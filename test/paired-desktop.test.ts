@@ -94,11 +94,16 @@ test("direct remote desktop access requires an approved device cookie and revoca
     body: JSON.stringify({ code: invitation.code, deviceLabel: "Mac fixture" }),
   });
   assert.equal(paired.status, 201);
-  assert.match(paired.headers.get("set-cookie")!, /HttpOnly; Secure; SameSite=Strict/);
+  assert.match(
+    paired.headers.get("set-cookie")!,
+    /HttpOnly; Secure; SameSite=Strict; Max-Age=34560000/,
+  );
   const device = await paired.json();
+  assert.equal(device.expiresAt, null);
   const cookie = { ...headers, Cookie: `tot-device=${device.accessToken}` };
   const approved = await call(`${base}/api/state`, { headers: cookie });
   assert.equal((await approved.json()).deviceId, device.deviceId);
+  assert.match(approved.headers.get("set-cookie")!, /Max-Age=34560000/);
   assert.equal(
     (await call(`${base}/api/state`, { headers: { ...cookie, Origin: "https://foreign.invalid" } }))
       .status,

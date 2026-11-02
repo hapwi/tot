@@ -6,10 +6,9 @@ enum SendAvailability: Equatable {
     case blocked(String)
 
     static func evaluate(connection: ConnectionRecord?, verifiedHost: Bool, pairingRequired: Bool,
-                         busy: Bool, uploading: Bool, pending: Bool, text: String, photos: Int,
-                         now: Double = Date().timeIntervalSince1970 * 1000) -> Self {
+                         busy: Bool, uploading: Bool, pending: Bool, text: String, photos: Int) -> Self {
         guard let connection else { return .blocked("Connect to your Tot host to send messages.") }
-        guard connection.expiresAt > now, !pairingRequired else { return .blocked("Device access expired or was revoked. Pair again in Settings.") }
+        guard !pairingRequired else { return .blocked("Device access expired or was revoked. Pair again in Settings.") }
         guard connection.canChat else { return .blocked("This device has read-only access. Create a chat-enabled pairing link on the host.") }
         guard verifiedHost else { return .blocked("Waiting for an authenticated response from your Tot host.") }
         guard !pending else { return .blocked("Check the saved message receipt before sending another message.") }

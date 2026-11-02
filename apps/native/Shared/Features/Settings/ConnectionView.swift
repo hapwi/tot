@@ -38,9 +38,6 @@ struct ConnectionView: View {
                         ForEach(connection.scopes.sorted(), id: \.self) { Text($0).font(.footnote.monospaced()).textSelection(.enabled) }
                     }
                     if let version = store.state?.service?.version { LabeledContent("Backend version", value: version) }
-                    LabeledContent("Access expires") {
-                        Text(Date(timeIntervalSince1970: connection.expiresAt / 1000), format: .dateTime.month().day().year())
-                    }
                     Button("Refresh conversation") { Task { do { try await store.refresh() } catch { self.error = error.localizedDescription } } }
                     Button("Disconnect this \(TotPlatform.deviceName)", role: .destructive) { disconnecting = true }
                         .confirmationDialog("Disconnect from this backend? The server conversation is retained.", isPresented: $disconnecting, titleVisibility: .visible) {

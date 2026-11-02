@@ -7,7 +7,8 @@ export interface PairedDevice {
   deviceLabel: string;
   scopes: string[];
   createdAt: number;
-  expiresAt: number;
+  /** null means trusted until explicitly revoked. Numeric values are legacy deadlines. */
+  expiresAt: number | null;
   revokedAt: number | null;
   tokenHash: string;
 }

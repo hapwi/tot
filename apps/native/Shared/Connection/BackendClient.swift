@@ -19,9 +19,6 @@ final class BackendClient {
 
     func request(_ path: String, method: String = "GET", data: Data? = nil,
                  mime: String = "application/json") throws -> URLRequest {
-        guard record.expiresAt > Date().timeIntervalSince1970 * 1000 else {
-            throw TotError.http(401, "Device access expired. Pair again on the host.")
-        }
         guard path.hasPrefix("/api/"), !path.hasPrefix("//"),
               let base = try? ConnectionRecord.secureOrigin(record.endpoint),
               let url = URL(string: path, relativeTo: base)?.absoluteURL,

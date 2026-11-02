@@ -9,16 +9,24 @@ extension ProtocolChecks {
                                         deviceId: "device", accessToken: "fixture-not-a-token", expiresAt: 2000, scopes: ["read"])
         func eligibility(_ connection: ConnectionRecord?, verified: Bool = true, pairing: Bool = false,
                          busy: Bool = false, uploading: Bool = false, pending: Bool = false,
-                         text: String = "Hello", photos: Int = 0, now: Double = 1000) -> SendAvailability {
+                         text: String = "Hello", photos: Int = 0) -> SendAvailability {
             .evaluate(connection: connection, verifiedHost: verified, pairingRequired: pairing,
-                      busy: busy, uploading: uploading, pending: pending, text: text, photos: photos, now: now)
+                      busy: busy, uploading: uploading, pending: pending, text: text, photos: photos)
         }
         // A healthy authenticated HTTP projection permits submission while SSE reconnects.
         // No display-phase string and no running-worker flag can silently disable it.
         check(eligibility(grant) == .ready)
+        let persistent = ConnectionRecord(endpoint: grant.endpoint, instanceId: grant.instanceId, origin: grant.origin,
+                                          deviceId: grant.deviceId, accessToken: grant.accessToken, expiresAt: nil, scopes: grant.scopes)
+        check(eligibility(persistent) == .ready)
+        let decoded = try JSONDecoder().decode(ConnectionRecord.self, from: JSONEncoder().encode(persistent))
+        check(decoded.expiresAt == nil && decoded.deviceId == grant.deviceId)
+        let client = BackendClient(record: grant)
+        defer { client.close() }
+        let request = try client.request("/api/state")
+        check(request.value(forHTTPHeaderField: "X-Tot-Instance") == grant.instanceId)
         check(eligibility(nil).reason != nil)
         check(eligibility(readOnly).reason?.contains("read-only") == true)
-        check(eligibility(grant, now: 2000).reason?.contains("expired") == true)
         check(eligibility(grant, pairing: true).reason != nil)
         check(eligibility(grant, verified: false).reason != nil)
         check(eligibility(grant, pending: true).reason?.contains("receipt") == true)

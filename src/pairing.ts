@@ -225,6 +225,15 @@ export class Pairing {
     this.now = now;
     this.instanceId = store.get("pairing:instanceId") ?? randomUUID();
     store.set("pairing:instanceId", this.instanceId);
+    const devices = this.devices();
+    let migrated = false;
+    for (const device of devices) {
+      if (device.expiresAt !== null && this.active(device)) {
+        device.expiresAt = null;
+        migrated = true;
+      }
+    }
+    if (migrated) store.set("pairing:devices", devices);
     this.pending = new Map();
     this.streams = new Map();
   }
@@ -234,8 +243,8 @@ export class Pairing {
   active(device: PairedDevice | null | undefined): device is PairedDevice {
     return (
       !!device &&
-      !device.revokedAt &&
-      device.expiresAt > this.now() &&
+      device.revokedAt === null &&
+      (device.expiresAt === null || device.expiresAt > this.now()) &&
       device.instanceId === this.instanceId &&
       device.endpoint === this.endpoint
     );
@@ -247,12 +256,15 @@ export class Pairing {
       (!/^(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) || forwardedRequest(req))
     );
   }
-  cookieDevice(req: Pick<IncomingMessage, "headers">) {
-    const token = (req.headers.cookie ?? "")
+  cookieToken(req: Pick<IncomingMessage, "headers">) {
+    return (req.headers.cookie ?? "")
       .split(";")
       .map((part) => part.trim())
       .find((part) => part.startsWith("tot-device="))
       ?.slice("tot-device=".length);
+  }
+  cookieDevice(req: Pick<IncomingMessage, "headers">) {
+    const token = this.cookieToken(req);
     const device =
       token && /^[\w-]{43}$/.test(token)
         ? this.devices().find((value) => value.tokenHash === digest(token))
@@ -360,19 +372,27 @@ export class Pairing {
       deviceLabel: input.deviceLabel.trim(),
       scopes: grant.scopes,
       createdAt: this.now(),
-      expiresAt: this.now() + 30 * 86400000,
+      expiresAt: null,
       revokedAt: null,
       tokenHash: digest(accessToken),
     };
     this.store.set("pairing:devices", [...this.devices(), device]);
     this.pending.delete(key);
     const { tokenHash: _tokenHash, ...record } = device;
-    if (device.origin === this.endpoint && this.endpoint.startsWith("https:"))
-      res.setHeader(
-        "set-cookie",
-        `tot-device=${accessToken}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${30 * 86400}`,
-      );
+    this.deviceCookie(res, device, accessToken);
     json(res, 201, { ...record, accessToken });
+  }
+  deviceCookie(res: ServerResponse, device: PairedDevice, token: string) {
+    if (device.origin !== this.endpoint || !this.endpoint.startsWith("https:")) return;
+    // Browsers cap cookie lifetime. Renew the transport cookie without expiring the pairing.
+    const seconds =
+      device.expiresAt === null
+        ? 400 * 86400
+        : Math.max(0, Math.floor((device.expiresAt - this.now()) / 1000));
+    res.setHeader(
+      "set-cookie",
+      `tot-device=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${seconds}`,
+    );
   }
   async guard(
     req: IncomingMessage,
@@ -410,6 +430,8 @@ export class Pairing {
           : writes[url.pathname];
       if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
         reject(403, "This device has not been approved for this action.");
+      const token = this.cookieToken(req)!;
+      this.deviceCookie(res, device, token);
       return { device };
     }
     if (
@@ -494,6 +516,7 @@ export class Pairing {
         : writes[url.pathname];
     if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
       reject(403, "This device has not been approved for this action.");
+    this.deviceCookie(res, device, token!);
     return { device };
   }
   stream(
@@ -506,6 +529,7 @@ export class Pairing {
     this.streams.set(device.deviceId, streams);
     let expiry: ReturnType<typeof setTimeout> | undefined;
     const expire = () => {
+      if (device.expiresAt === null) return;
       const remaining = device.expiresAt - this.now();
       if (remaining <= 0) {
         response.end();

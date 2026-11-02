@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { Pairing, pairingCommand } from "../src/pairing.ts";
-import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { createHash, randomUUID } from "node:crypto";
 import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
 
 const frontend = "https://approved.example";
@@ -261,7 +262,10 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     const { record: deviceB } = await pair(b);
     const readA = (path = "/api/state") => call(a, path, { record: deviceA });
     const previews = await call(b, "/api/workbench/servers?projectId=fixture", { record: deviceB });
-    assert.notEqual((await previews.json()).error, "This device has not been approved for this action.");
+    assert.notEqual(
+      (await previews.json()).error,
+      "This device has not been approved for this action.",
+    );
     assert.notEqual(previews.status, 401);
     assert.equal(
       (
@@ -370,7 +374,7 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
   }
 });
 
-test("pairing deadlines, persistent revocation, and route scopes fail closed", async (t) => {
+test("invitations expire while trusted pairings persist and revocation fails closed", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pairing-expiry-"));
   const store = new Store(directory);
   let now = Date.now();
@@ -460,7 +464,24 @@ test("pairing deadlines, persistent revocation, and route scopes fail closed", a
       new URL("https://private.example/pairing/exchange"),
     );
     authenticated.headers.authorization = `Bearer ${pairedClient(JSON.parse(body)).accessToken}`;
-    now += 30 * 86400000 + 1;
+    assert.equal(JSON.parse(body).expiresAt, null);
+    const stream = new EventEmitter() as EventEmitter & { end(): void };
+    let ended = false;
+    stream.end = () => {
+      ended = true;
+      stream.emit("close");
+    };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    pairing.stream(pairing.devices().at(-1), stream);
+    now += 365 * 86400000;
+    t.mock.timers.tick(365 * 86400000);
+    assert.equal(ended, false);
+    assert.ok(
+      (await pairing.guard(authenticated, response(), new URL("https://private.example/api/state")))
+        ?.device,
+    );
+    pairing.revoke(pairing.devices().at(-1)!.deviceId);
+    assert.equal(ended, true);
     await assert.rejects(
       pairing.guard(authenticated, response(), new URL("https://private.example/api/state")),
       (error: unknown) => isRecord(error) && error.status === 401,
@@ -562,6 +583,86 @@ test("a full-control connected client pairs another device to the same host with
     assert.equal((await call(host, "/api/state", { record: added })).status, 401);
   } finally {
     await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("upgrade preserves valid legacy credentials without reviving expired, revoked or foreign pairings", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-pairing-migration-"));
+  let store = new Store(directory);
+  let now = Date.now();
+  const endpoint = "https://private.example";
+  const token = "m".repeat(43);
+  const options = { endpoint, localOrigins: new Set<string>(), now: () => now };
+  try {
+    const original = new Pairing(store, options);
+    const device = {
+      deviceId: "legacy",
+      instanceId: original.instanceId,
+      endpoint,
+      origin: frontend,
+      label: "Existing",
+      deviceLabel: "Existing phone",
+      scopes: ["read"],
+      createdAt: now - 1000,
+      expiresAt: now + 1000,
+      revokedAt: null,
+      tokenHash: createHash("sha256").update(token).digest("hex"),
+    };
+    const retained = [
+      { ...device, deviceId: "expired", expiresAt: now },
+      { ...device, deviceId: "revoked", revokedAt: now - 1 },
+      { ...device, deviceId: "revoked-at-zero", revokedAt: 0 },
+      { ...device, deviceId: "foreign-instance", instanceId: "another-instance" },
+      { ...device, deviceId: "foreign-endpoint", endpoint: "https://other.example" },
+    ];
+    store.set("pairing:devices", [device, ...retained]);
+    store.close();
+    store = new Store(directory);
+    const upgraded = new Pairing(store, options);
+    assert.deepEqual(upgraded.devices(), [{ ...device, expiresAt: null }, ...retained]);
+    now += 3650 * 86400000;
+    store.close();
+    store = new Store(directory);
+    const restarted = new Pairing(store, options);
+    assert.deepEqual(restarted.devices(), [{ ...device, expiresAt: null }, ...retained]);
+    assert.ok(restarted.active(restarted.devices()[0]));
+    for (const rejected of restarted.devices().slice(1))
+      assert.equal(restarted.active(rejected), false);
+    const req = Object.assign(new IncomingMessage(new Socket()), {
+      method: "GET",
+      headers: {
+        origin: frontend,
+        "x-tot-instance": restarted.instanceId,
+        authorization: `Bearer ${token}`,
+      },
+    });
+    const res = new ServerResponse(req);
+    assert.equal(
+      (await restarted.guard(req, res, new URL(`${endpoint}/api/state`)))?.device?.deviceId,
+      "legacy",
+    );
+    await assert.rejects(
+      restarted.guard(
+        Object.assign(req, { method: "POST" }),
+        res,
+        new URL(`${endpoint}/api/message`),
+      ),
+      (error: unknown) => isRecord(error) && error.status === 403,
+    );
+    req.method = "GET";
+    req.headers.origin = "https://unapproved.example";
+    await assert.rejects(restarted.guard(req, res, new URL(`${endpoint}/api/state`)));
+    req.headers.origin = frontend;
+    restarted.revoke("legacy");
+    const afterRevoke = new Pairing(store, options);
+    await assert.rejects(
+      afterRevoke.guard(req, res, new URL(`${endpoint}/api/state`)),
+      (error: unknown) => isRecord(error) && error.status === 401,
+    );
+    assert.equal("tokenHash" in afterRevoke.list().devices[0], false);
+  } finally {
+    store.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });
