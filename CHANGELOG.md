@@ -6,7 +6,6 @@
 
 - Update this app and its hosting computer together. On a client computer with chat and control, Settings → Updates offers Update everything when both are behind: the host updates first (pausing and resuming its work), then this app downloads, installs and restarts. The plan continues across the reload a host update causes, stops before changing this app if the host update fails, and is never offered on the hosting computer, whose app update already updates its backend.
 
-- Fix host updates rolling back at the backend pause check. systemd records a deliberately stopped backend that exits with status 130 as failed, and the updater required exactly inactive, so it treated a completed pause as unsuccessful and restored the previous installation. Deliberate stops now clear that failed marker, and every stopped-service check accepts inactive or failed.
 - Show Worker computers in Settings → Projects. The settings existed but were never displayed, while messages pointed to them; those messages and the docs now name the current pages (Projects, and Host & devices for pairing).
 
 - Show why the backend installer failed instead of a generic message: a timeout, too much output, or the installer's last output line (with private paths removed) now appears in the update error.
@@ -26,6 +25,12 @@
 - Pair devices with a QR code. Settings → Host & devices → Pair device shows the pairing link as a QR code beside the link, and the pairing screen and Add host form can scan one with the camera (the platform barcode reader where available, otherwise a bundled decoder). A scanned code is checked as a Tot pairing link before it fills the form; the camera stops when the scanner closes. The Mac app declares camera use for this.
 
 - Refresh Tot's interface as one design system. Settings gain a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and onboarding uses one centred layout: the welcome steps (including connect and reconnect), the device pairing screen and saved hosts share the same header and card, with suggestion tiles once Tot is ready. Connection-lost notices in the conversation and in worker threads show a clear Retry or Reconnect button.
+
+## 0.5.3 - 2026-11-02
+
+Published as [`v0.5.3`](https://github.com/hapwi/tot/releases/tag/v0.5.3) from `abdf8679bb5728bc3a5fc12e04bdf390b6ee4874`.
+
+- Recognize a stopped Linux backend that exits with status 130 during an update pause, while still rejecting running or differently failed services.
 
 ## 0.5.2 - 2026-11-02
 

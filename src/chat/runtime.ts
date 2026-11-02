@@ -8,7 +8,7 @@ import {
   serviceStop,
   serviceReload,
   serviceStatus,
-  serviceStopped,
+  serviceStoppedAfterInterrupt,
   launchAgent,
 } from "../host-service.ts";
 import { HapstackUpdates } from "../hapstack-updates.ts";
@@ -417,7 +417,10 @@ export class TotChatRuntime {
   }
   async updateBoundary(saved: ChatRuntimeRecord | null, { pauseActive = false } = {}) {
     const service = await serviceStatus("tot-local.service");
-    if (!serviceStopped(service) || !saved || this.store.get("coordinator-backend") !== "tot-t3")
+    // Intake can also exit 130 on a requested stop; accept only that exact interrupted state.
+    const intakeStopped =
+      service === "inactive" || (await serviceStoppedAfterInterrupt("tot-local.service"));
+    if (!intakeStopped || !saved || this.store.get("coordinator-backend") !== "tot-t3")
       throw new Error(
         "An owned Tot Chat update requires Tot intake to be stopped at an idle boundary.",
       );
@@ -428,7 +431,7 @@ export class TotChatRuntime {
     if (paused?.phase === "paused" && paused.fromCommit === saved.sourceCommit &&
       paused.environmentId === saved.environmentId && paused.sessionId === session.id &&
       paused.threadId === session.threadId && paused.epoch === session.epoch &&
-      serviceStopped(await serviceStatus(unit))) return paused;
+      (await serviceStatus(unit) === "inactive" || await serviceStoppedAfterInterrupt(unit))) return paused;
     const owned = this.store.get("connection");
     const controlled = pauseActive && owned?.owner === "tot" && owned.environmentId === saved.environmentId;
     if (!controlled && (session.activeInputId || session.activeRunId))
@@ -478,7 +481,8 @@ export class TotChatRuntime {
         this.store.set("chat-update-pause", receipt);
         // Native shutdown records idempotent restart effects before releasing provider sessions.
         await serviceStop(unit);
-        if (!serviceStopped(await serviceStatus(unit))) throw new Error("The backend did not confirm its update pause.");
+        if (await serviceStatus(unit) !== "inactive" && !await serviceStoppedAfterInterrupt(unit))
+          throw new Error("The backend did not confirm its update pause.");
         const confirmed = { ...receipt, phase: "paused" as const };
         this.store.set("chat-update-pause", confirmed);
         return confirmed;

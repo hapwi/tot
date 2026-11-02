@@ -51,7 +51,11 @@ try {
       state.release.assets.push(result);
     } else if (/\/releases\/42(?:\?|$)/.test(endpoint)) {
       if (method === 'PATCH') {
-        if (args.includes('--input')) Object.assign(state.release, input());
+        if (args.includes('--input')) {
+          const patch = input();
+          if (!patch.tag_name) state.release.tag_name = 'untagged-placeholder';
+          Object.assign(state.release, patch);
+        }
         else {
           if (state.failPublication) {
             state.failPublication = false;
