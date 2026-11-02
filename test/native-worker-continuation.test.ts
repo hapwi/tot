@@ -136,3 +136,32 @@ for (const invalid of ["no-request", "pending", "approval", "wrong-turn", "wrong
     if (invalid === "changed-owner") f.afterRead(() => f.store.set("workers:task", [{...f.owner,runId:"other"}]));
     assert.equal(await continuedOwner(f.store, f.worker, f.work as never, f.owner, f.data), null);
   });
+
+
+for (const invalid of [null, "stop", "hold", "forged-message", "unlinked", "wrong-source", "interrupted"])
+ test(`native update restart adoption preserves ${invalid ?? "exact cancelled predecessor"}`, async t => {
+  const f = fixture(t);
+  f.original.status = "cancelled";
+  f.owner.status = "cancelled";
+  f.store.set("workers:task", [f.owner]);
+  f.wake.restartContinuationOfRunId = f.original.id;
+  f.wake.userMessageId = `message:restart-continuation:${f.original.id}`;
+  f.projection.turnItems = [{ ...f.notification,
+    id: `turn-item:message:${encodeURIComponent(f.wake.userMessageId)}`,
+    type: "notification", source: { kind: "system" },
+  } as typeof f.notification];
+  if (invalid === "stop") f.store.set("stopped-run:run-4", true);
+  if (invalid === "hold") f.store.set("ordered-work", { items: [{ workId: "task", gate: "deferred" }] } as never);
+  if (invalid === "forged-message") f.wake.userMessageId = "arbitrary";
+  if (invalid === "unlinked") f.wake.restartContinuationOfRunId = null;
+  if (invalid === "wrong-source") f.projection.turnItems[0] = { ...f.notification, source: { kind: "command" } } as typeof f.notification;
+  if (invalid === "interrupted") f.original.status = "interrupted";
+  if (invalid) {
+    assert.equal(await continuedOwner(f.store, f.worker, f.work as never, f.owner, f.data), null);
+    assert.equal(f.store.get("workers:task")![0].runId, "run-4");
+  } else {
+    const result = await projectOwner(f.store, f.worker, "task", "worker");
+    assert.equal(result.owner.runId, "run-5");
+    assert.equal(f.store.get("workers:task")![0].runId, "run-5");
+  }
+});

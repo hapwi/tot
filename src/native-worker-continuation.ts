@@ -32,7 +32,10 @@ export async function nativeWorkerContinuation(
     JSON.stringify(store.get("chat-t3-runtime")) === JSON.stringify(runtime) &&
     JSON.stringify(store.get(`workers:${work.id}`)) === savedOwners &&
     store.all("work", "id=?", work.id)[0]?.status === work.status &&
-    !store.get(`stop:${work.id}`);
+    !store.get(`stop:${work.id}`) &&
+    !store.get("ordered-work")?.items.some(item => item.workId &&
+      (store.get(`work-goal:${item.workId}`) ?? item.workId) ===
+        (store.get(`work-goal:${work.id}`) ?? work.id) && item.gate !== "continue");
   if (!current()) return null;
   // Use Tot's existing authenticated, supported RPC. No browser cookies, new grant or native DB read.
   const client = new T3ChatClient(store);
@@ -68,7 +71,7 @@ export async function nativeWorkerContinuation(
     if (!previous.providerThreadId || previous.providerThreadId !== run.providerThreadId ||
       previous.providerInstanceId !== run.providerInstanceId ||
       JSON.stringify(previous.modelSelection) !== JSON.stringify(run.modelSelection) ||
-      run.threadId !== owner.threadId || stopped.has(previous.status) || stopped.has(run.status) ||
+      run.threadId !== owner.threadId || stopped.has(run.status) ||
       store.get(`stopped-run:${previous.id}`) || store.get(`stopped-run:${run.id}`) ||
       !run.rootNodeId || !input || input.nodeId !== run.rootNodeId || input.runId !== run.id ||
       input.threadId !== owner.threadId || input.providerThreadId !== run.providerThreadId)
@@ -91,7 +94,12 @@ export async function nativeWorkerContinuation(
           turn.nodeId === previous.rootNodeId && turn.runAttemptId === previous.activeAttemptId &&
           turn.providerThreadId === previous.providerThreadId);
       });
-    if (!notification && !answer) return null;
+    const restart = previous.status === "cancelled" &&
+      run.restartContinuationOfRunId === previous.id &&
+      run.userMessageId === `message:restart-continuation:${previous.id}` &&
+      input.type === "notification" &&
+      (input.source as { kind?: unknown } | null)?.kind === "system";
+    if ((!restart && stopped.has(previous.status)) || (!notification && !answer && !restart)) return null;
     links.push({ from: previous.id, to: run.id, itemId: String(input.id) });
   }
   return current() ? {
