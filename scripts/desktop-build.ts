@@ -56,13 +56,13 @@ if (release) {
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   const sourceCommit = git("rev-parse", "HEAD");
   if (
-    !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(version) ||
+    !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) ||
     process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
     process.env.GITHUB_REF !== `refs/tags/v${version}` ||
     process.env.GITHUB_SHA !== sourceCommit ||
     git("status", "--porcelain", "--untracked-files=normal")
   )
-    throw new Error("Release packaging requires the exact clean alpha-tagged GitHub source.");
+    throw new Error("Release packaging requires the exact clean release-tagged GitHub source.");
   buildIdentity = {
     channel: "release",
     sourceRepository: "hapwi/tot",

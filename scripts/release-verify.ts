@@ -1,3 +1,4 @@
+import { releaseFeedName } from "../desktop/release-version.ts";
 import { readFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join, basename } from "node:path";
@@ -71,7 +72,7 @@ if (target === "linux-x64") {
     hash(await readFile(artifact.appImage)) !== manifest.appImageSha256
   )
     throw new Error("AppImage checksum failed.");
-  const feed = await readFile(join(root, "out/install/linux-x64/alpha-linux.yml"), "utf8");
+  const feed = await readFile(join(root, "out/install/linux-x64", releaseFeedName(version)), "utf8");
   if (!feed.includes(`version: ${version}\n`) || !feed.includes(manifest.appImage))
     throw new Error("The Linux updater feed does not match this release.");
 }

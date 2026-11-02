@@ -1,3 +1,4 @@
+import { releaseFeedName } from "./release-version.ts";
 import { releaseDownloadUrl, type DownloadTicket } from "./download-security.ts";
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 import type { AppAdapter } from "electron-updater/out/AppAdapter.js";
@@ -101,8 +102,8 @@ export class ReleaseDownloads {
 export async function linuxUpdateInfo(downloads: ReleaseDownloads, version: string) {
   const { parseUpdateInfo } = await import("electron-updater/out/providers/Provider.js");
   const info = parseUpdateInfo(
-    await downloads.text("alpha-linux.yml"),
-    "alpha-linux.yml",
+    await downloads.text(releaseFeedName(version)),
+    releaseFeedName(version),
     new URL("https://github.com/hapwi/tot/"),
   );
   const expected = `Tot-${version}-linux-x64.AppImage`;

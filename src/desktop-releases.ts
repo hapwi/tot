@@ -8,20 +8,8 @@ import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-sec
 
 const exec = promisify(execFile);
 const repository = "hapwi/tot";
-export function alphaVersion(value: unknown): number[] | null {
-  if (typeof value !== "string") return null;
-  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-alpha\.([1-9]\d*)$/.exec(value);
-  if (!match) return null;
-  const parts = match.slice(1).map(Number);
-  return parts.every(Number.isSafeInteger) ? parts : null;
-}
-export function newerVersion(candidate: string, current: string) {
-  const a = alphaVersion(candidate),
-    b = alphaVersion(current);
-  if (!a || !b) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return false;
-}
+import { alphaVersion, releaseVersion, newerVersion, releaseFeedName } from "../desktop/release-version.ts";
+export { alphaVersion, newerVersion } from "../desktop/release-version.ts";
 type Asset = { id: number; name: string; size: number; digest?: string };
 export type DesktopRelease = {
   id: number;
@@ -33,13 +21,16 @@ export type DesktopRelease = {
   assets: Asset[];
 };
 export function publishedAlpha(releases: DesktopRelease[]) {
+  return publishedRelease(releases.filter((release) => alphaVersion(release.tag_name.slice(1))));
+}
+export function publishedRelease(releases: DesktopRelease[]) {
   return (
     releases
       .filter(
         (r) =>
           !r.draft &&
           r.published_at &&
-          alphaVersion(r.tag_name.slice(1)) &&
+          releaseVersion(r.tag_name.slice(1)) &&
           r.tag_name.startsWith("v"),
       )
       .sort((a, b) =>
@@ -55,7 +46,7 @@ export function interveningReleases(releases: DesktopRelease[], current: string,
   return releases
     .filter(
       (release) =>
-        publishedAlpha([release]) &&
+        publishedRelease([release]) &&
         newerVersion(release.tag_name.slice(1), current) &&
         !newerVersion(release.tag_name.slice(1), target),
     )
@@ -68,7 +59,7 @@ export function interveningReleases(releases: DesktopRelease[], current: string,
 export function releaseAsset(release: DesktopRelease, name: string) {
   const version = release.tag_name.slice(1);
   const allowed = [
-    "alpha-linux.yml",
+    releaseFeedName(version),
     `Tot-${version}-linux-x64.AppImage`,
     `Tot-${version}-linux-x64.zip`,
     `Tot-${version}-linux-x64.manifest.json`,
@@ -136,7 +127,7 @@ export async function directAssetTicket(
   return { name, url: releaseDownloadUrl(location).href, size: asset.size, digest: asset.digest };
 }
 
-/** Private GitHub access stays on the host. Only published Tot alpha assets are exposed. */
+/** Private GitHub access stays on the host. Only published Tot release assets are exposed. */
 export class DesktopReleases {
   private checked = 0;
   private latest: DesktopRelease | null = null;
@@ -188,7 +179,7 @@ export class DesktopReleases {
     this.checking ??= this.api("releases?per_page=100", true)
       .then((pages) => {
         this.releases = pages.flat();
-        this.latest = publishedAlpha(this.releases);
+        this.latest = publishedRelease(this.releases);
         this.checked = Date.now();
         return this.latest;
       })
@@ -210,9 +201,9 @@ export class DesktopReleases {
     };
   }
   async asset(tag: string, name: string) {
-    if (!tag.startsWith("v") || !alphaVersion(tag.slice(1)))
-      throw new Error("Choose an exact Tot alpha release.");
-    const release = publishedAlpha([await this.api(`releases/tags/${tag}`)]);
+    if (!tag.startsWith("v") || !releaseVersion(tag.slice(1)))
+      throw new Error("Choose an exact Tot release.");
+    const release = publishedRelease([await this.api(`releases/tags/${tag}`)]);
     if (!release) throw new Error("This Tot release is not published.");
     const asset = releaseAsset(release, name);
     let download = this.downloads.get(asset.id);
@@ -230,9 +221,9 @@ export class DesktopReleases {
     };
   }
   async direct(tag: string, name: string) {
-    if (!tag.startsWith("v") || !alphaVersion(tag.slice(1)))
-      throw new Error("Choose an exact Tot alpha release.");
-    const release = publishedAlpha([await this.api(`releases/tags/${tag}`)]);
+    if (!tag.startsWith("v") || !releaseVersion(tag.slice(1)))
+      throw new Error("Choose an exact Tot release.");
+    const release = publishedRelease([await this.api(`releases/tags/${tag}`)]);
     if (!release) throw new Error("This Tot release is not published.");
     return directAssetTicket(release, name);
   }
@@ -299,7 +290,7 @@ export class DesktopReleases {
       if (!(await valid(path)))
         throw new Error("The Tot release download failed its integrity check.");
       // Updater metadata may only point back to the exact release through this host.
-      if (asset.name === "alpha-linux.yml") {
+      if (asset.name === releaseFeedName(release.tag_name.slice(1))) {
         const text = await readFile(path, "utf8");
         const expected = `Tot-${release.tag_name.slice(1)}-linux-x64.AppImage`;
         if (

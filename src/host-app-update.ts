@@ -1,7 +1,8 @@
 import { changedUpdateOffer } from "../desktop/update-offer.ts";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store.ts";
-import { alphaVersion, newerVersion } from "./desktop-releases.ts";
+import { newerVersion } from "./desktop-releases.ts";
+import { releaseVersion } from "../desktop/release-version.ts";
 
 export type HostAppUpdateState = {
   controller?: { id: string; version: string; seenAt: number };
@@ -64,8 +65,8 @@ export class HostAppUpdates {
     };
   }
   async request(version: unknown): Promise<ReturnType<HostAppUpdates["view"]>> {
-    if (typeof version !== "string" || !alphaVersion(version))
-      reject(400, "Choose an exact Tot alpha release.");
+    if (typeof version !== "string" || !releaseVersion(version))
+      reject(400, "Choose an exact Tot release.");
     const state = this.state();
     if (active(state)) {
       if (state.request!.version !== version)
@@ -97,7 +98,7 @@ export class HostAppUpdates {
       typeof input.id !== "string" ||
       !input.id ||
       typeof input.version !== "string" ||
-      !alphaVersion(input.version)
+      !releaseVersion(input.version)
     )
       reject(400, "Invalid host desktop identity.");
     const state = this.state();

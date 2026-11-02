@@ -84,7 +84,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
     throw new Error("This release supports Linux x64 and Mac hosting.");
   const metadata = JSON.parse(await readFile(join(bundle, "tot-host-release.json"), "utf8"));
   if (
-    !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(metadata.version) ||
+    !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(metadata.version) ||
     !/^[a-f0-9]{40}$/.test(metadata.sourceCommit)
   )
     throw new Error("Invalid host release identity.");

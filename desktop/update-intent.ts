@@ -5,7 +5,7 @@ export type UpdateIntent = { version: string; origin: string; instanceId: string
 
 function intent(value: UpdateIntent) {
   if (
-    !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(value.version) ||
+    !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(value.version) ||
     !value.instanceId ||
     typeof value.instanceId !== "string" ||
     serviceOrigin(value.origin) !== value.origin ||

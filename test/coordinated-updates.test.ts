@@ -279,3 +279,14 @@ test("one Tot version is shown only for a complete host, including partial updat
     assert.equal(completedHostUpdate(partial, "request", "same-host"), false);
   }
 });
+
+
+test("the coordinated host update accepts the first stable release after an alpha installation", async (t) => {
+  const f = await fixture(t);
+  const host = new HostAppUpdates(f.store, old, async () => ({ version: "0.1.0" }), () => 1000);
+  host.controller({ id: "stable-transition", version: old });
+  const requested = await host.request("0.1.0");
+  assert.equal(requested.request?.version, "0.1.0");
+  assert.equal(requested.request?.phase, "queued");
+  assert.doesNotThrow(() => host.controller({ id: "stable-transition", version: "0.1.0" }));
+});

@@ -59,3 +59,15 @@ test("draft uploads cannot overwrite a published release or another source", asy
   ])
     assert.throws(() => assertReleaseDraft(invalid, tag, sha));
 });
+
+
+test("stable publication requires the stable feed and exact release asset identities", () => {
+  const stableTag = "v0.1.0";
+  const stable = { ...release, tag_name: stableTag, assets: release.assets.map((asset) => ({
+    ...asset, name: asset.name === "alpha-linux.yml" ? "latest-linux.yml" : asset.name.replace("0.6.0-alpha.7", "0.1.0"),
+  })) };
+  assert.deepEqual(publishedBuildArtifacts(run, sha, stableTag, stable, []), []);
+  assert.throws(() => publishedBuildArtifacts(run, sha, stableTag, {
+    ...stable, assets: stable.assets.map((asset) => ({ ...asset, name: asset.name === "latest-linux.yml" ? "alpha-linux.yml" : asset.name })),
+  }, []));
+});

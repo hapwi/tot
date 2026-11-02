@@ -1,3 +1,4 @@
+import { releaseFeedName } from "../desktop/release-version.ts";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
@@ -20,14 +21,14 @@ export function publishedBuildArtifacts(
     !Number.isSafeInteger(runId) ||
     runId < 1 ||
     !/^[a-f0-9]{40}$/.test(sha) ||
-    !/^v\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(tag)
+    !/^v\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(tag)
   )
     throw new Error("Invalid release cleanup identity.");
   if (release.draft || !release.published_at || release.tag_name !== tag)
     throw new Error("The release is not published; build artifacts were retained.");
   const version = tag.slice(1);
   const expected = [
-    "alpha-linux.yml",
+    releaseFeedName(version),
     "install.sh",
     ...["linux-x64", "darwin-arm64"].flatMap((platform) => [
       `Tot-${version}-${platform}.zip`,
