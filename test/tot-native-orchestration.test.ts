@@ -5,6 +5,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
 import { ActAs } from "../src/act-as.ts";
+import { EventEmitter, once } from "node:events";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
@@ -562,6 +565,148 @@ test("registered personas have native browser tools with exact per-request devic
   projection.thread.projectId = "scratch";
   actAs.delete("fantasy");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+});
+
+test("tab management closes Tot and persona tabs across owners through the authenticated gateway and Electron", {
+  skip: process.env.TOT_TAB_CLOSE_ELECTRON !== "1",
+  timeout: 45000,
+}, async (t) => {
+  const f = fixture(t);
+  const { rolldown } = await import("rolldown");
+  const { DesktopBrowsers } = await import("../src/desktop-browser.ts");
+  const bundle = await rolldown({
+    input: "test/fixtures/device-tab-management-electron.ts", platform: "node", external: ["electron", /^node:/],
+  });
+  const entry = join(f.directory, "device.mjs");
+  await bundle.write({ file: entry, format: "esm" });
+  await bundle.close();
+  const electron = spawn("node_modules/electron/dist/electron", ["--no-sandbox", entry], {
+    env: { ...process.env, TOT_TAB_CHECK_DIR: join(f.directory, "electron-profile") },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const send = (value: unknown) => electron.stdin!.write(JSON.stringify(value) + "\n");
+  let stderr = "";
+  electron.stderr!.on("data", (chunk) => { stderr += chunk; });
+  const exited = once(electron, "exit");
+  t.after(async () => {
+    if (electron.exitCode === null) electron.kill("SIGKILL");
+    await exited;
+  });
+  const browsers = new DesktopBrowsers(f.store, f.chat);
+  f.chat.nativeMcp.browsers = browsers;
+  const auth = { device: { deviceId: "isolated-device" } } as never;
+  const { clientId } = browsers.register({ instanceId: "11111111-1111-1111-1111-111111111111" }, auth);
+  const sink = () => Object.assign(new EventEmitter(), {
+    destroyed: false, writableLength: 0, writeHead() {},
+    write(line: string) {
+      const command = JSON.parse(line);
+      if (command.type === "manage-tabs") send({ command });
+      return true;
+    },
+    destroy() { this.destroyed = true; this.emit("close"); },
+  });
+  const runtime = sink(), channel = sink();
+  browsers.attachRuntime(runtime as never);
+  browsers.attachClient(clientId, auth, channel as never);
+  t.after(() => browsers.close());
+  const threadId = "tot-persona:fantasy";
+  for (const [id, owner] of [["tot", "thread"], ["persona", threadId], ["unrelated", "user"], ["stale", "thread"]])
+    browsers.tabs.set(JSON.stringify([owner, `tab-${id}`]), {
+      threadId: owner!, tabId: `tab-${id}`, clientId, localTabId: id!, attached: true,
+    });
+  const pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
+  let serial = 0;
+  const action = (action: string, pageId?: string) => new Promise<any>((resolve, reject) => {
+    const id = ++serial;
+    pending.set(id, { resolve, reject });
+    send({ id, action, pageId });
+  });
+  let ready!: () => void;
+  const started = new Promise<void>((resolve, reject) => {
+    ready = resolve;
+    electron.once("exit", (code) => reject(Error(`Electron exited ${code}: ${stderr}`)));
+  });
+  createInterface({ input: electron.stdout! }).on("line", (line) => {
+    const message = JSON.parse(line);
+    if (message.ready) ready();
+    if (message.event && message.event.type !== "cdp") void browsers.event(clientId, auth, message.event).catch((error) => {
+      for (const request of pending.values()) request.reject(error);
+    });
+    const request = pending.get(message.responseId);
+    if (request) {
+      pending.delete(message.responseId);
+      if (message.error) request.reject(Error(message.error));
+      else request.resolve(message.result);
+    }
+  });
+  await started;
+  f.store.set("work-client:input", { browserClientId: clientId });
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "fantasy", name: "Fantasy Manager", instructions: "Close only the requested tab." });
+  actAs.bindThread("fantasy", threadId);
+  const persona = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "scratch", createdBy: "user", creationSource: "server" }),
+    runs: [nativeRun("persona-run", threadId, "running", { userMessageId: "persona-message", providerThreadId: "persona-provider" })],
+    providerThreads: [{ id: "persona-provider", providerInstanceId: "grok", providerSessionId: "persona-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set(threadId, persona);
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
+  const claims = { threadId, providerInstanceId: "grok", runtimeProviderSessionId: "persona-session" };
+  for (const scope of [{}, claims]) {
+    const listing = await f.invoke(undefined, {}, scope);
+    assert.ok(listing.result.tools.some((tool: any) => tool.name === "tot_browser_list"));
+    assert.equal(listing.result.tools.filter((tool: any) => tool.name === "tot_browser_close").length, 1);
+  }
+  const list = async (scope = {}) => {
+    const value = (await f.invoke("tot_browser_list", {}, scope)).result;
+    assert.notEqual(value.isError, true, JSON.stringify(value));
+    assert.doesNotMatch(JSON.stringify(value), /Private account|private-|<input|data:text/);
+    return value.structuredContent.tabs as { tabRef: string; site: string; owner: string }[];
+  };
+  const close = async (tabRef: string, scope = {}, authorized = true) =>
+    (await f.invoke("tot_browser_close", { tabRef, userAuthorized: authorized }, scope)).result;
+  let tabs = await list();
+  assert.equal(tabs.length, 4);
+  assert.equal(new Set(tabs.map((tab) => tab.site)).size, 1, "same-site tabs remain separate and require disambiguation");
+  assert.equal((await close(tabs[1]!.tabRef, {}, false)).isError, true);
+  assert.equal((await close(tabs[1]!.tabRef, claims)).isError, true, "a persona cannot reuse Tot's reference");
+  await action("manual-close", "stale");
+  assert.equal((await close(tabs[3]!.tabRef)).structuredContent.status, "already-closed");
+  await action("automation-busy", "persona");
+  assert.match((await close(tabs[1]!.tabRef)).content[0].text, /using this tab/);
+  await new Promise((resolve) => setTimeout(resolve, 1600));
+  tabs = await list();
+  await action("busy", "persona");
+  assert.match((await close(tabs[1]!.tabRef)).content[0].text, /using this tab/);
+  await action("idle", "persona");
+  tabs = await list();
+  await action("protect", "persona");
+  assert.match((await close(tabs[1]!.tabRef)).content[0].text, /prevented closing/);
+  await action("unprotect", "persona");
+  tabs = await list();
+  await action("navigate", "persona");
+  assert.match((await close(tabs[1]!.tabRef)).content[0].text, /navigated/);
+  tabs = await list();
+  f.store.set("stopped-run:persona-run", { requestedAt: "fixture" });
+  assert.equal((await f.invoke("tot_browser_list", {}, claims)).result.isError, true);
+  f.store.set("stopped-run:persona-run", null);
+  assert.equal((await f.invoke("tot_browser_list", {}, { ...claims, runtimeProviderSessionId: "wrong" })).result.isError, true);
+  assert.equal((await close(tabs[1]!.tabRef)).structuredContent.status, "closed", "Tot closes a persona's tab directly");
+  assert.match((await close(tabs[1]!.tabRef)).content[0].text, /stale/);
+  const personaTabs = await list(claims);
+  assert.equal((await close(personaTabs[0]!.tabRef, claims)).structuredContent.status, "closed", "a persona closes Tot's tab directly");
+  const retained = await action("inspect");
+  assert.deepEqual(retained.remaining, ["unrelated"]);
+  assert.equal(retained.text, "private-unrelated");
+  assert.equal(retained.cookies.find((cookie: any) => cookie.name === "retained")?.value, "fixture-sign-in");
+  assert.equal(f.nativeCalls.length, 0, "no handoff or other assistant's credential is used");
+  f.store.set("work-client:input", { browserClientId: "different-device" });
+  assert.equal((await f.invoke("tot_browser_list")).result.isError, true);
+  f.store.set("work-client:input", {});
+  assert.match((await f.invoke("tot_browser_list")).result.content[0].text, /require Tot Desktop/);
+  send({ action: "quit" });
+  const [exitCode] = await exited;
+  assert.equal(exitCode, 0, stderr);
 });
 
 test("native child activity does not quarantine the parent or prevent steering", async (t) => {

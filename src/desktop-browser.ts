@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -10,6 +10,7 @@ import { isRecord } from "./shared/json.ts";
 import { desktopBrowserKey, type DesktopBrowserKey } from "./shared/browser-transport.ts";
 import { BrowserSockets, socketSink, type BrowserSink } from "./browser-sockets.ts";
 import type { WebSocket } from "ws";
+import type { BrowserTabRequest } from "./shared/browser-tab-management.ts";
 
 type NativeResult = Awaited<ReturnType<T3["rpc"]>>;
 type Tab = DesktopBrowserKey & {
@@ -48,6 +49,21 @@ export class DesktopBrowsers {
   tabs = new Map<string, Tab>();
   runtime?: BrowserSink;
   sockets = new BrowserSockets();
+  private managementRequests = new Map<string, {
+    clientId: string;
+    channel: BrowserSink;
+    finish: (value: unknown) => void;
+  }>();
+  private tabReferences = new Map<string, {
+    clientId: string;
+    threadId: string;
+    channel: BrowserSink;
+    runtime: BrowserSink | undefined;
+    localTabId: string;
+    url: string;
+    expiresAt: number;
+    scopeId: string;
+  }>();
   waiting = new Map<
     string,
     {
@@ -328,6 +344,14 @@ export class DesktopBrowsers {
   }
   async event(clientId: unknown, access: WorkClientAccess, value: unknown) {
     const client = this.client(clientId, access);
+    if (isRecord(value) && value.type === "managed-tabs" && identity(value.requestId)) {
+      const pending = this.managementRequests.get(value.requestId);
+      if (!pending) return;
+      if (pending.clientId !== client.id || pending.channel !== client.response)
+        throw new Error("This browser management request is stale or belongs to another device.");
+      pending.finish(value.result);
+      return;
+    }
     if (!isRecord(value) || !identity(value.threadId) || !identity(value.tabId))
       throw new Error("Invalid browser event.");
     const key = { threadId: value.threadId, tabId: value.tabId };
@@ -424,6 +448,102 @@ export class DesktopBrowsers {
       url: input.url ?? "about:blank",
     });
     return tab;
+  }
+  async manage(
+    clientId: string | null,
+    threadId: string,
+    operation: string,
+    args: Record<string, unknown>,
+    assertCurrent: () => void,
+    scopeId: string,
+  ): Promise<NativeResult> {
+    assertCurrent();
+    if (!clientId)
+      throw new Error("Tab listing and closing require Tot Desktop on the requesting computer. No host browser or other device was used.");
+    const client = this.connected(clientId);
+    const channel = client.response!;
+    const runtime = this.runtime;
+    const current = () => {
+      assertCurrent();
+      if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+        throw this.connectionChanged();
+    };
+    const request = async (command: BrowserTabRequest) => {
+      current();
+      if (this.managementRequests.size >= 64) throw new Error("Too many pending tab requests.");
+      const requestId = randomUUID();
+      const reply = await new Promise<unknown>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.managementRequests.delete(requestId);
+          reject(new Error("The desktop did not confirm the tab request within 5 seconds. Closing may be uncertain. List again before acting; older desktops need an update for this capability."));
+        }, 5000);
+        this.managementRequests.set(requestId, {
+          clientId, channel,
+          finish: (value) => {
+            clearTimeout(timer);
+            this.managementRequests.delete(requestId);
+            resolve(value);
+          },
+        });
+        this.write(channel, { ...command, type: "manage-tabs", requestId });
+      });
+      current();
+      if (!isRecord(reply)) throw new Error("Invalid desktop tab response.");
+      // Device failures are fixed protocol messages, never page or native error text.
+      if (typeof reply.error === "string") {
+        const errors: Record<string, string> = {
+          changed: "The tab navigated since it was listed. List again before closing.",
+          busy: "The user or browser automation is using this tab. Nothing was closed. Wait and list again.",
+          protected: "The page prevented closing, possibly due to unsaved changes. Close it manually on the requesting computer.",
+          failed: "The desktop could not confirm closing. List again before acting.",
+        };
+        throw new Error(errors[reply.error] ?? "The desktop rejected this tab request.");
+      }
+      return reply;
+    };
+    for (const [key, ref] of this.tabReferences)
+      if (ref.expiresAt < Date.now()) this.tabReferences.delete(key);
+    if (operation === "preview_list") {
+      if (Object.keys(args).length) throw new Error("Tab listing takes no arguments.");
+      const reply = await request({ operation: "list" });
+      if (!Array.isArray(reply.tabs) || reply.tabs.length > 128)
+        throw new Error("Invalid desktop tab listing.");
+      for (const [key, ref] of this.tabReferences)
+        if (ref.clientId === clientId && ref.threadId === threadId) this.tabReferences.delete(key);
+      const tabs = reply.tabs.map((row: unknown) => {
+        if (!isRecord(row) || !identity(row.localTabId) || typeof row.url !== "string" || row.url.length > 16384)
+          throw new Error("Invalid desktop tab identity.");
+        const tabRef = randomUUID();
+        this.tabReferences.set(tabRef, {
+          clientId, threadId, channel, runtime, localTabId: row.localTabId, url: row.url,
+          expiresAt: Date.now() + 60000,
+          scopeId,
+        });
+        let site = "local or blank page";
+        try {
+          const url = new URL(row.url);
+          if (url.protocol === "https:" || url.protocol === "http:") site = url.origin;
+        } catch { /* Local page addresses are intentionally omitted. */ }
+        const owner = [...this.tabs.values()].find((tab) =>
+          tab.clientId === clientId && tab.localTabId === row.localTabId && !tab.closed,
+        );
+        return { tabRef, site, owner: owner?.threadId === threadId ? "this conversation" : "another conversation or user" };
+      });
+      while (this.tabReferences.size > 512) this.tabReferences.delete(this.tabReferences.keys().next().value!);
+      return result({ device: client.label, tabs, note: "References expire in 60 seconds. Ask which tab if several match. Listing does not authorize closing." });
+    }
+    if (operation !== "preview_close") throw new Error("Unsupported tab operation.");
+    if (args.userAuthorized !== true || !identity(args.tabRef) ||
+        Object.keys(args).some((key) => !["tabRef", "userAuthorized"].includes(key)))
+      throw new Error("Closing requires explicit user authorization and a fresh tabRef from tot_browser_list.");
+    const ref = this.tabReferences.get(args.tabRef);
+    if (!ref || ref.clientId !== clientId || ref.threadId !== threadId || ref.channel !== channel || ref.runtime !== runtime || ref.scopeId !== scopeId)
+      throw new Error("That tab reference is stale or belongs to another conversation or computer. List again.");
+    this.tabReferences.delete(args.tabRef);
+    const reply = await request({ operation: "close", localTabId: ref.localTabId, expectedUrl: ref.url });
+    if (!["closed", "already-closed"].includes(String(reply.status)))
+      throw new Error("The desktop did not confirm closing. List again before acting.");
+    return result({ status: reply.status, device: client.label });
   }
   restoreThread(clientId: string, input: Record<string, unknown>) {
     if (!identity(input.localTabId)) {

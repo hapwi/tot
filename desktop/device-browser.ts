@@ -9,6 +9,7 @@ import {
   type DesktopBrowserKey,
 } from "../src/shared/browser-transport.ts";
 import { connectBrowserDuplex, type BrowserDuplex } from "../src/shared/browser-duplex.ts";
+import type { BrowserTabCommand, BrowserTabReply } from "../src/shared/browser-tab-management.ts";
 
 type Page = { id: string; wc: WebContents };
 type Attached = Page & {
@@ -16,6 +17,8 @@ type Attached = Page & {
   relay: CdpRelayConnection | null;
   humanAt: number;
   agentAt: number;
+  pendingCommands: number;
+  closing: boolean;
   dispose: () => void;
 };
 /** The page stays in Electron on this device; only native automation messages reach the host. */
@@ -233,7 +236,7 @@ export class DeviceBrowser {
     existing?.dispose();
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-    const tab: Attached = { ...page, key, relay: null, humanAt: 0, agentAt: 0, dispose: () => {} };
+    const tab: Attached = { ...page, key, relay: null, humanAt: 0, agentAt: 0, pendingCommands: 0, closing: false, dispose: () => {} };
     const message = (_event: unknown, method: string, params: unknown, sessionId: string) =>
       tab.relay?.event(method, params, sessionId);
     const detached = () => {
@@ -277,6 +280,7 @@ export class DeviceBrowser {
     const relay = createCdpRelayConnection(
       {
         send: async (method, params, sessionId) => {
+          if (tab.closing) throw new Error("This browser tab is closing on the user's request.");
           if (/^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(method)) {
             if (Date.now() - tab.humanAt < 1500)
               throw new Error(
@@ -297,20 +301,20 @@ export class DeviceBrowser {
             method === "Page.setInterceptFileChooserDialog"
           )
             return {};
-          // The backend marks whole native-view snapshots with fromSurface=false.
-          // Capture then resize the pixels, without scaling Chromium's live surface.
-          if (method === "Page.captureScreenshot" && !sessionId &&
-              params.fromSurface === false && params.format === "png" && !params.clip) {
-            const png = await captureBrowserSnapshot(tab.wc, () =>
-              this.attached.get(tab.id) === tab && tab.relay === relay &&
-              this.connection === connection && !connection?.signal.aborted,
-            );
-            return { data: png.toString("base64") };
-          }
           const started = performance.now();
+          tab.pendingCommands++;
           try {
+            if (method === "Page.captureScreenshot" && !sessionId &&
+                params.fromSurface === false && params.format === "png" && !params.clip) {
+              const png = await captureBrowserSnapshot(tab.wc, () =>
+                this.attached.get(tab.id) === tab && tab.relay === relay &&
+                this.connection === connection && !connection?.signal.aborted,
+              );
+              return { data: png.toString("base64") };
+            }
             return await tab.wc.debugger.sendCommand(method, params, sessionId);
           } finally {
+            tab.pendingCommands--;
             if (process.env.TOT_BROWSER_TIMING === "1")
               console.error(
                 JSON.stringify({
@@ -340,6 +344,14 @@ export class DeviceBrowser {
   }
   async command(command: Record<string, unknown>, connection = this.connection) {
     if (command.type === "heartbeat") return;
+    if (command.type === "manage-tabs") {
+      if (typeof command.requestId !== "string" || command.requestId.length > 128 ||
+          !["list", "close"].includes(String(command.operation))) return;
+      const reply = await this.manageTabs(command as BrowserTabCommand, connection);
+      if (connection === this.connection && !connection?.signal.aborted)
+        this.send({ type: "managed-tabs", requestId: command.requestId, result: reply });
+      return;
+    }
     if (command.type === "inventory") {
       for (const page of this.pages())
         void this.share(page).catch((error) => {
@@ -392,6 +404,47 @@ export class DeviceBrowser {
       tab.wc.send("tot:browser-agent-pointer", null);
     }
     if (command.type === "close") await this.closePage(tab.id);
+  }
+  private async manageTabs(command: BrowserTabCommand, connection?: AbortController): Promise<BrowserTabReply> {
+    if (connection !== this.connection || connection?.signal.aborted) return { error: "failed" };
+    if (command.operation === "list") {
+      const pages = this.pages().filter((page) => !page.wc.isDestroyed());
+      if (pages.length > 128) return { error: "failed" };
+      return { tabs: pages.map((page) => ({ localTabId: page.id, url: page.wc.getURL() })) };
+    }
+    if (typeof command.localTabId !== "string" || typeof command.expectedUrl !== "string")
+      return { error: "failed" };
+    const page = this.pages().find((page) => page.id === command.localTabId);
+    if (!page || page.wc.isDestroyed()) return { status: "already-closed" };
+    const tab = this.attached.get(page.id);
+    if (!tab || tab.closing || tab.pendingCommands > 0 ||
+        Date.now() - tab.humanAt < 1500 || Date.now() - tab.agentAt < 1500)
+      return { error: "busy" };
+    if (page.wc.getURL() !== command.expectedUrl) return { error: "changed" };
+    tab.closing = true;
+    try {
+      const outcome = await new Promise<"closed" | "protected" | "failed">((resolve) => {
+        const finish = (value: "closed" | "protected" | "failed") => {
+          clearTimeout(timer);
+          page.wc.off("destroyed", destroyed);
+          page.wc.off("will-prevent-unload", protectedPage);
+          resolve(value);
+        };
+        const destroyed = () => finish("closed");
+        const protectedPage = () => finish("protected");
+        const timer = setTimeout(() => finish("failed"), 3000);
+        page.wc.once("destroyed", destroyed);
+        page.wc.once("will-prevent-unload", protectedPage);
+        page.wc.close({ waitForBeforeUnload: true });
+      });
+      if (outcome !== "closed") return { error: outcome };
+      await this.closePage(page.id);
+      return { status: "closed" };
+    } catch {
+      return { error: "failed" };
+    } finally {
+      tab.closing = false;
+    }
   }
   stop() {
     this.closed = true;
