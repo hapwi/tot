@@ -68,6 +68,7 @@ export type LifecycleResult =
     };
 export type LifecycleReceipt = LifecycleBasis & LifecycleResult;
 export type LifecycleCommandReceipt =
+  | import("../task-closeout.ts").TaskCloseoutReceipt
   | BackgroundLifecycleReceipt
   | LifecycleReceipt
   | TaskReviewReceipt

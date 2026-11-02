@@ -1,3 +1,4 @@
+import { closeTask } from "./task-closeout.ts";
 import { userTaskAcceptance } from "./task-acceptance.ts";
 import { taskChangeCurrent } from "./task-change.ts";
 import { retainDelegatedRequest, settleRequests } from "./chat/requests.ts";
@@ -790,8 +791,12 @@ export class TaskLifecycle {
     const { store } = this;
     const id = root(store, input.workId),
       rows = taskRows(store, id);
-    if (!workById(store, id) || !workersOf(store, rows).length)
+    if (!workById(store, id) || (input.action !== "close-out" && !workersOf(store, rows).length))
       throw new Error("Choose a verified original task owner.");
+    if (input.action === "close-out") {
+      return closeTask(store, id, rows, input.requestId,
+        receipt => store.set(key, { fingerprint, receipt }), authority.workId);
+    }
     const before = basis(store, id);
     if (input.action === "require-review") {
       if (

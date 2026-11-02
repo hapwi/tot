@@ -67,6 +67,7 @@ type ChatRecord3 = {
 };
 type ChatRecord4 = {
   action:
+    | "close-out"
     | "complete"
     | "supersede"
     | "bind-hold"

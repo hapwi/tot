@@ -76,7 +76,7 @@ import { recordReleaseCoverage } from "./release-coverage.ts";
 import { localExecutables } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
-import { allAgents } from "./agents.ts";
+import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
 import { RoutineScheduler } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
@@ -1725,7 +1725,7 @@ const server = createServer(async (req, res) => {
       if (!agentsCache || Date.now() - Date.parse(agentsCache.checkedAt) >= 4000) {
         await refreshAgents();
       }
-      return json(res, 200, agentsCache);
+      return json(res, 200, { ...agentsCache, agents: currentAgents(store, agentsCache!.agents) });
     }
     if (url.pathname === "/api/agent") {
       const threadId = url.searchParams.get("threadId");

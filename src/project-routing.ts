@@ -984,6 +984,8 @@ export class ProjectRouter {
       };
     } else {
       if (!threadId) throw new Error("An exact owner threadId is required.");
+      if (store.get(`closed-worker:${environmentId}:${threadId}`))
+        throw new Error("This task was closed out. Start a fresh task and thread.");
       if (intent === "reopen") {
         // The model cannot grant itself a reopen by setting a boolean. Require
         // action-specific authority in the original, app-recorded user request.

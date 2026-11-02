@@ -4,6 +4,10 @@
 
 Candidate: 0.6.0
 
+- Explicitly close out a selected task from chat: remove its task records and task-owned reports, delete its idle exclusively owned Tot worker threads, and start later work in a fresh task and thread. Closing abandoned work does not record delivery, acceptance or shipment. Active work, stops, holds, pending decisions, shared threads, external workers and outstanding shipment cleanup prevent closure. Shared conversation, files, worktrees and shipment facts remain. Native event journals and provider transcripts are retained; close-out is not secure erasure.
+
+- Show accepted project work above the composer without waiting for the agent inventory refresh or a run ID. Worker dispatch and activity updates now reach the card subscription directly. Elapsed time uses the reported run start, never card appearance or dispatch time, and other projects keep their own cards.
+
 - Stop showing finished work as Working. When a worker's final event was lost (for example after a disconnected stream) and its task's own record had already closed, the worker stayed marked running and the task kept spinning in the task list indefinitely. Tot now checks such workers' actual run status in the background and records only a finished status, without waking or delivering anything.
 
 - Run independent background and request work concurrently instead of one call after another: refreshing from T3 discovers the primary and remote computers together; Apps & connections starts provider listings and their flag checks at once; app tool calls, task check verification, task resumption, the update pause, thread-title search across projects and the work area's thread worktrees each read in parallel; and saving a draft prepares images and files together while the QR scanner loads its decoder as the camera starts.

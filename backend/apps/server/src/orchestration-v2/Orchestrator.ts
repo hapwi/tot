@@ -1,3 +1,4 @@
+import { idleThreadDeletionAllowed } from "./IdleThreadDeletion.ts";
 import { verifyTotFactProof } from "../totFact.ts";
 import { threadHasQueuedTurnStart } from "./ThreadSettlementService.ts";
 import type {
@@ -10806,6 +10807,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
             ),
           );
+        if (command.expectedIdleRunIds !== undefined &&
+          !idleThreadDeletionAllowed(command.expectedIdleRunIds, projection)) {
+          return yield* new OrchestratorCommandRejectedError({
+            commandId: command.commandId, commandType: command.type,
+            cause: "Close-out requires the inspected idle runs with no pending decisions or children.",
+          });
+        }
         return yield* mapDispatchError(command)(
           planThreadDeletion({
             command,
