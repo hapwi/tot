@@ -230,6 +230,14 @@ function taskState({
     };
   if (latest?.status === "failed") return { state: "failed", label: "Failed" };
   const unassessed = owners.filter((row) => row.outcome?.status !== "completed");
+  // A run that was stopped produces no result to assess, so it must not wait in "Checking result".
+  if (
+    unassessed.length &&
+    unassessed.every((row) =>
+      row.workers.every((worker) => ["cancelled", "interrupted"].includes(worker.status)),
+    )
+  )
+    return { state: "held", label: "Stopped" };
   // The task list mirrors activity: a completed run whose result is showing in chat is done. It
   // needs no separate sign-off; a correction starts new work. Only a run that did not complete
   // still waits on someone.
