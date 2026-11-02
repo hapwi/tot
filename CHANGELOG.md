@@ -2,11 +2,10 @@
 
 ## Unreleased
 
-- Keep private worker-result reviews attached to their original tasks through nested verification, answer failed results once, and preserve stops during reply delivery.
-
-- Use Tot’s styled, accessible select for grouped mobile settings navigation.
-
 ## 0.9.1 - pending publication
+
+- Keep private worker-result reviews attached to their original tasks through nested verification, answer failed results once, and preserve stops during reply delivery.
+- Use Tot’s styled, accessible select for grouped mobile settings navigation.
 
 - Keep independent project requests attached to their selected owner during overlapping messages. Retain prepared assignments before dispatch so failed launches and later turns can continue without losing the request.
 - Keep coordinated client updates behind the exact host update completion receipt and reject changed desktop offers. Show backend installation, readiness and restoration progress on the hosting desktop.
