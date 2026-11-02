@@ -76,7 +76,9 @@ function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
 /** Plain text only: notes come from the release and are bounded and stripped before they reach here. */
 export function UpdateDetails({ state, step }: { state: UpdateState; step: UpdateStep }) {
   const progress = Math.round(state.progress ?? 0);
-  const releases = state.releases ?? [{ version: state.version ?? "", notes: state.notes }];
+  const releases = state.releases?.length
+    ? state.releases
+    : [{ version: state.version ?? "", notes: state.notes }];
   const transferring = ["downloading", "downloading-changes"].includes(
     state.downloadStage ?? "downloading",
   );
@@ -92,7 +94,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold">{updateTitle(state, step)}</span>
             <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
-              Alpha
+              {state.track === "alpha" ? "Alpha" : "Stable"}
             </span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-1 text-xs text-muted-foreground tabular-nums">

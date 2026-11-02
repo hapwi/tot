@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh offered desktop updates as new releases appear, select the newest published eligible version, and let explicit checks bypass cached host metadata. Show missed release notes by version in descending order with a fallback for missing notes and the correct stable or alpha label.
+
 ## 0.8.2 - 2026-11-02
 
 Published as [`v0.8.2`](https://github.com/hapwi/tot/releases/tag/v0.8.2) from `2552f326263e887795d622b8cfe89652fa646c69` by [release workflow run 41437820317](https://github.com/hapwi/tot/actions/runs/41437820317). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
