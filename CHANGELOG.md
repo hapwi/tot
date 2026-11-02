@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.8.2
+## 0.8.2 - 2026-11-02
+
+Published as [`v0.8.2`](https://github.com/hapwi/tot/releases/tag/v0.8.2) from `2552f326263e887795d622b8cfe89652fa646c69` by [release workflow run 41437820317](https://github.com/hapwi/tot/actions/runs/41437820317). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
 
 - Keep prepared worker corrections reportable under their accepted task, and verify Tot-owned command evidence through Tot's authenticated backend instead of requiring external T3 read pairing. Retain exact-run exit checks, stop gates and native-grant cache invalidation.
 
