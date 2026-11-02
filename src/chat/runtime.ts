@@ -8,6 +8,7 @@ import {
   serviceStop,
   serviceReload,
   serviceStatus,
+  serviceStoppedAfterInterrupt,
   launchAgent,
 } from "../host-service.ts";
 import { HapstackUpdates } from "../hapstack-updates.ts";
@@ -427,7 +428,7 @@ export class TotChatRuntime {
     if (paused?.phase === "paused" && paused.fromCommit === saved.sourceCommit &&
       paused.environmentId === saved.environmentId && paused.sessionId === session.id &&
       paused.threadId === session.threadId && paused.epoch === session.epoch &&
-      await serviceStatus(unit) === "inactive") return paused;
+      (await serviceStatus(unit) === "inactive" || await serviceStoppedAfterInterrupt(unit))) return paused;
     const owned = this.store.get("connection");
     const controlled = pauseActive && owned?.owner === "tot" && owned.environmentId === saved.environmentId;
     if (!controlled && (session.activeInputId || session.activeRunId))
@@ -477,7 +478,8 @@ export class TotChatRuntime {
         this.store.set("chat-update-pause", receipt);
         // Native shutdown records idempotent restart effects before releasing provider sessions.
         await serviceStop(unit);
-        if (await serviceStatus(unit) !== "inactive") throw new Error("The backend did not confirm its update pause.");
+        if (await serviceStatus(unit) !== "inactive" && !await serviceStoppedAfterInterrupt(unit))
+          throw new Error("The backend did not confirm its update pause.");
         const confirmed = { ...receipt, phase: "paused" as const };
         this.store.set("chat-update-pause", confirmed);
         return confirmed;

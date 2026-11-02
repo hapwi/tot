@@ -8,7 +8,7 @@ import { Store } from "../src/store.ts";
 
 test("a controlled update seals its exact pause after graceful shutdown and reuses it after reconstruction", async t => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pause-boundary-"));
-  let store = new Store(directory), nativeState = "active", stops = 0, reads = 0;
+  let store = new Store(directory), nativeState = "active", stops = 0, reads = 0, interrupted = false;
   const session = { id: "main", threadId: "thread", epoch: "epoch", environmentId: "owned", activeRunId: "run", state: "running" };
   store.set("coordinator-backend", "tot-t3");
   store.set("connection", { owner: "tot", environmentId: "owned" } as never);
@@ -31,12 +31,13 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   }
   const services = {
     serviceStatus: async (unit: string) => unit === "tot-local.service" ? "inactive" : nativeState,
-    serviceStop: async () => { stops++; nativeState = "inactive"; },
+    serviceStop: async () => { stops++; nativeState = "failed"; },
+    serviceStoppedAfterInterrupt: async () => interrupted,
   };
   Reflect.set(globalThis, "__totControlledUpdate", { Client, services });
   const hook = registerHooks({ resolve(specifier, context, next) {
     if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
-      if (specifier.endsWith("/host-service.ts")) return next("data:text/javascript,export const {serviceStatus,serviceStop}=globalThis.__totControlledUpdate.services; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''", context);
+      if (specifier.endsWith("/host-service.ts")) return next("data:text/javascript,export const {serviceStatus,serviceStop,serviceStoppedAfterInterrupt}=globalThis.__totControlledUpdate.services; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''", context);
       if (specifier === "./t3-client.ts") return next("data:text/javascript,export const T3ChatClient=globalThis.__totControlledUpdate.Client", context);
     }
     return next(specifier, context);
@@ -52,15 +53,17 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /provider decision/);
   assert.equal(stops, 0);
   projection.runtimeRequests = [];
+  await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /did not confirm its update pause/);
+  interrupted = true;
   const receipt = await runtime.updateBoundary(saved, { pauseActive: true });
   assert.equal(receipt.phase, "paused");
-  assert.equal(stops, 1);
+  assert.equal(stops, 2);
   assert.deepEqual(receipt.runs, [{ threadId: "thread", runId: "run" }]);
   const before = reads;
   store.close(); store = new Store(directory);
   runtime = new TotChatRuntime(store, directory, "unused");
   assert.deepEqual(await runtime.updateBoundary(saved), receipt);
   assert.equal(reads, before, "a stopped backend must not be queried or restarted to validate its sealed pause");
-  assert.equal(stops, 1);
+  assert.equal(stops, 2);
   await assert.rejects(runtime.updateBoundary({ ...saved, environmentId: "foreign" }), /exact Tot Chat source/);
 });

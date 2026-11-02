@@ -40,6 +40,18 @@ export async function serviceStatus(unit: TotService) {
     throw new Error("The logged-in macOS service manager is unavailable.");
   }
 }
+// Some Linux launchers propagate SIGINT as exit 130 after a requested stop.
+// Only accept that specific stopped state, never a running or differently failed service.
+export async function serviceStoppedAfterInterrupt(unit: TotService) {
+  if (process.platform === "darwin") return false;
+  const output = (await exec("systemctl", ["--user", "show", serviceName(unit), "-p", "ActiveState", "-p", "MainPID", "-p", "Result", "-p", "ExecMainCode", "-p", "ExecMainStatus"], options)).stdout;
+  const fields = Object.fromEntries(output.trim().split("\n").map(line => {
+    const index = line.indexOf("=");
+    return [line.slice(0, index), line.slice(index + 1)];
+  }));
+  return fields.ActiveState === "failed" && fields.MainPID === "0" &&
+    fields.Result === "exit-code" && fields.ExecMainCode === "1" && fields.ExecMainStatus === "130";
+}
 export async function serviceStart(unit: TotService) {
   if (process.platform !== "darwin") {
     await exec("systemctl", ["--user", "start", serviceName(unit)], options);
