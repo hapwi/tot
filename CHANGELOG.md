@@ -4,6 +4,8 @@
 
 ## 0.9.1 - pending publication
 
+- Keep release preparation working as the published release history grows.
+
 - Keep private worker-result reviews attached to their original tasks through nested verification, answer failed results once, and preserve stops during reply delivery.
 - Use Tot’s styled, accessible select for grouped mobile settings navigation.
 

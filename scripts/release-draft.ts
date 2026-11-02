@@ -41,10 +41,16 @@ function releaseTag(tag: string, sha: string) {
 }
 function taggedRelease(tag: string, required = true) {
   // GitHub's by-tag endpoint excludes drafts; list releases with write access instead.
-  const pages = JSON.parse(
-    gh("api", "--paginate", "--slurp", `${repo}/releases?per_page=100&check=${Date.now()}`),
+  const releases = gh(
+    "api",
+    "--paginate",
+    `${repo}/releases?per_page=100&check=${Date.now()}`,
+    "--jq",
+    ".[] | {id, tag_name} | @json",
+  ).trim();
+  const matches = (releases ? releases.split("\n").map((line) => JSON.parse(line)) : []).filter(
+    (value: Pick<Draft, "id" | "tag_name">) => value.tag_name === tag,
   );
-  const matches = pages.flat().filter((value: Draft) => value.tag_name === tag);
   if (matches.length > 1)
     throw new Error(`Multiple drafts exist for ${tag}; select the release ID explicitly.`);
   const release = matches[0];

@@ -33,7 +33,7 @@ try {
       state.tag = {type: 'commit', sha: input().sha};
       result = {object: state.tag};
     } else if (/\/releases\?/.test(endpoint)) {
-      result = [state.release ? [state.release] : []];
+      result = [[...(state.history ?? []), ...(state.release ? [state.release] : [])]];
     } else if (endpoint.endsWith('/releases') && method === 'POST') {
       state.release = {...input(), id: 42, created_at: '2026-11-01', published_at: null, assets: []};
       result = state.release;
@@ -68,7 +68,10 @@ try {
     } else throw Error('Unexpected endpoint ' + endpoint);
   } else throw Error('Unexpected gh arguments ' + args.join(' '));
   fs.writeFileSync(file, JSON.stringify(state));
-  if (result !== null) process.stdout.write(JSON.stringify(result));
+  if (result !== null) {
+    if (args.includes('--jq')) process.stdout.write(result.flat().map(({id, tag_name}) => JSON.stringify({id, tag_name})).join('\n'));
+    else process.stdout.write(JSON.stringify(result));
+  }
 } catch (error) {
   fs.writeFileSync(file, JSON.stringify(state));
   process.stderr.write(error.message);
@@ -276,4 +279,16 @@ test("publication remains blocked until both packages pass and GitHub lookup fai
   f.save(state);
   assert.notEqual(f.run("prepare", sha).status, 0);
   assert.deepEqual(f.state(), state);
+});
+
+test("release preparation handles history larger than the command output buffer", (t) => {
+  const f = fixture(t);
+  const sha = f.commit("Release candidate");
+  f.save({
+    ...f.state(),
+    history: [{ id: 41, tag_name: "v1.2.2", body: "x".repeat(2 * 1024 * 1024) }],
+  });
+  f.ok("prepare", sha);
+  assert.equal(f.state().release.target_commitish, sha);
+  assert.equal(f.state().tag, null);
 });
