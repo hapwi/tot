@@ -11,6 +11,7 @@ import { workerAssignments } from "../src/agents.ts";
 import { finishQueuedWork } from "../src/queue.ts";
 import { registerWorkerReference } from "../src/work-references.ts";
 import { recordRelease, releaseEvents } from "../src/releases.ts";
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-release-"));
@@ -152,6 +153,10 @@ function fixture(t: test.TestContext) {
     },
     t3,
     calls,
+    checkEvidence(workId = "ship-request") {
+      for (const worker of store.get(`workers:${workId}`, []))
+        seedTaskEvidence(store, workId, worker);
+    },
     handoff,
     work,
     done() {
@@ -262,6 +267,7 @@ test("a next-stage handoff in a completion followup restores exact ownership and
     key,
   );
   assert.equal(engine.work("ship-request").run_id, "delivery");
+  f.checkEvidence();
   f.answer(
     '<tot-outcome work-id="ship-request" status="completed">Remote commit verified</tot-outcome> Shipped 0.1.0.',
   );
@@ -423,6 +429,7 @@ test("a shared completion run leaves the ship work unfinished while independentl
   ]);
   f.store.set("work-environment:ui-request", "env");
   f.store.set("workers:ui-request", f.store.get("workers:ship-request", []));
+  f.checkEvidence("ui-request");
   f.answer(
     '<tot-outcome work-id="ui-request" status="completed">UI integrated</tot-outcome><tot-outcome work-id="ship-request" status="blocked">Release stage remains</tot-outcome> UI done; ship unfinished.',
   );
@@ -456,6 +463,10 @@ test("a release-stage assessment cannot complete before its verified durable rec
     readGithub: github,
     readRepository: async () => "https://github.com/hapwi/tot.git",
   });
+  finishQueuedWork(f.store, "ship-request", "completed", outcome);
+  assert.equal(f.store.get("queue", [])[0].status, "blocked");
+  assert.match(f.store.get("queue", [])[0].evidence ?? "", /saved task contract/);
+  f.checkEvidence();
   finishQueuedWork(f.store, "ship-request", "completed", outcome);
   assert.equal(f.store.get("queue", [])[0].status, "completed");
 });
