@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.5.3
+## 0.5.3 - 2026-11-02
+
+Published as [`v0.5.3`](https://github.com/hapwi/tot/releases/tag/v0.5.3) from `abdf8679bb5728bc3a5fc12e04bdf390b6ee4874`.
 
 - Recognize a stopped Linux backend that exits with status 130 during an update pause, while still rejecting running or differently failed services.
 
