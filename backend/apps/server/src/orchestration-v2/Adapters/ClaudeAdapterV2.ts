@@ -1178,8 +1178,7 @@ export function makeClaudeQueryOptions(input: {
           harness: "Claude Code",
           workspace: input.cwd,
           ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-        }) +
-        (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
+        }) + (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
     ...(coordinator
@@ -8073,7 +8072,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          const queryPolicyKey = claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides) + (process.env.TOT_CHAT_GATEWAY_URL ? (yield* sha256Hex(crypto, buildRuntimeInstructions({ harness: "Claude Code", workspace: turnInput.runtimePolicy.cwd, threadId: turnInput.threadId }))) : "");
+          const queryPolicyKey =
+            claudeEffectiveQueryPolicyKey(queryPolicy, mcpOverrides) +
+            (process.env.TOT_CHAT_GATEWAY_URL
+              ? yield* sha256Hex(
+                  crypto,
+                  buildRuntimeInstructions({
+                    harness: "Claude Code",
+                    workspace: turnInput.runtimePolicy.cwd,
+                    threadId: turnInput.threadId,
+                  }),
+                )
+              : "");
           const compiledSelection = compileClaudeModelSelection(turnInput.modelSelection);
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);

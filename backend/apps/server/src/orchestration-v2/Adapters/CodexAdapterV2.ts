@@ -1,5 +1,9 @@
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
-import { totChatAdditionalContext, totChatCoordinatorConfig, totChatDeveloperInstructions } from "../../totChat.ts";
+import {
+  totChatAdditionalContext,
+  totChatCoordinatorConfig,
+  totChatDeveloperInstructions,
+} from "../../totChat.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
@@ -766,10 +770,9 @@ export function buildCodexTurnStartParams(input: {
         { kind: "untrusted" as const, value: entry.text },
       ]),
     );
-    const t3Context =
-      process.env.TOT_CHAT_GATEWAY_URL
-        ? totChatAdditionalContext(developerInstructions, input.runtimePolicy.cwd, input.threadId)
-        : input.hasT3Mcp === true
+    const t3Context = process.env.TOT_CHAT_GATEWAY_URL
+      ? totChatAdditionalContext(developerInstructions, input.runtimePolicy.cwd, input.threadId)
+      : input.hasT3Mcp === true
         ? buildCodexAdditionalContext(
             { model: input.modelSelection.model, reasoningEffort: effort ?? "medium" },
             {
@@ -4938,11 +4941,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return;
               }
               const artifacts = yield* buildDynamicToolArtifacts(context, payload.item);
-              const publicImages = payload.item.type === "dynamicToolCall" &&
+              const publicImages =
+                payload.item.type === "dynamicToolCall" &&
                 (yield* emitAssistantImages(context, payload.item));
-              const turnItem = publicImages && payload.item.type === "dynamicToolCall"
-                ? { ...artifacts.turnItem, output: payload.item.contentItems?.filter(block => block.type !== "inputImage") }
-                : artifacts.turnItem;
+              const turnItem =
+                publicImages && payload.item.type === "dynamicToolCall"
+                  ? {
+                      ...artifacts.turnItem,
+                      output: payload.item.contentItems?.filter(
+                        (block) => block.type !== "inputImage",
+                      ),
+                    }
+                  : artifacts.turnItem;
               yield* emitProviderEvent({
                 type: "node.updated",
                 driver: CODEX_PROVIDER,
@@ -7233,11 +7243,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             ),
           mcpApps,
-          refreshPlugins: () => ensureInitialized.pipe(
-            Effect.andThen(client.request("config/mcpServer/reload", undefined)),
-            Effect.asVoid,
-            Effect.mapError(mcpAppsError("Failed to queue Codex plugin refresh. No service access is confirmed.")),
-          ),
+          refreshPlugins: () =>
+            ensureInitialized.pipe(
+              Effect.andThen(client.request("config/mcpServer/reload", undefined)),
+              Effect.asVoid,
+              Effect.mapError(
+                mcpAppsError(
+                  "Failed to queue Codex plugin refresh. No service access is confirmed.",
+                ),
+              ),
+            ),
           readThreadSnapshot: (threadInput) =>
             Effect.gen(function* () {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);

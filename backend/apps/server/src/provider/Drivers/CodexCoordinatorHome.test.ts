@@ -22,8 +22,14 @@ describe("prepareCodexCoordinatorHome", () => {
 
     prepareCodexCoordinatorHome({ coordinatorHome: coordinator, sharedHome: shared });
 
-    expect(fs.readdirSync(coordinator).sort()).toEqual(["archived_sessions", "auth.json", "sessions"]);
-    expect(fs.readlinkSync(path.join(coordinator, "auth.json"))).toBe(path.join(shared, "auth.json"));
+    expect(fs.readdirSync(coordinator).sort()).toEqual([
+      "archived_sessions",
+      "auth.json",
+      "sessions",
+    ]);
+    expect(fs.readlinkSync(path.join(coordinator, "auth.json"))).toBe(
+      path.join(shared, "auth.json"),
+    );
     expect(fs.readlinkSync(path.join(coordinator, "sessions"))).toBe(path.join(shared, "sessions"));
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -47,7 +53,9 @@ describe("prepareCodexCoordinatorHome", () => {
 
   it("refuses to use the user's own home as the coordinator home", () => {
     const { root, shared } = homes();
-    expect(() => prepareCodexCoordinatorHome({ coordinatorHome: shared, sharedHome: shared })).toThrow();
+    expect(() =>
+      prepareCodexCoordinatorHome({ coordinatorHome: shared, sharedHome: shared }),
+    ).toThrow();
     fs.rmSync(root, { recursive: true, force: true });
   });
 });
