@@ -19,7 +19,7 @@ export async function hasCommittedHistory(root: string): Promise<boolean> {
 
 /** True when the worker environment is Tot's own backend on this host, where its folders are local. */
 export function isLocalEnvironment(
-  chat: { rpc: { runtime(): { environmentId: string } } },
+  chat: { rpc: { runtime(): { environmentId?: string | undefined } } },
   environmentId: string | undefined,
 ): boolean {
   try {
