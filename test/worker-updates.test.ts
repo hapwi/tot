@@ -117,11 +117,23 @@ for (const blockedBy of ["backoff", "unfinished-scan", "stopped-run", "expired"]
 }
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
+const testStreams = new WeakMap<test.TestContext, WorkerStream[]>();
+function workerStream(t: test.TestContext, ...args: ConstructorParameters<typeof WorkerStream>) {
+  const stream = new WorkerStream(...args);
+  const streams = testStreams.get(t) ?? [];
+  streams.push(stream);
+  testStreams.set(t, streams);
+  return stream;
+}
+
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-worker-updates-")),
     store = new Store(directory);
   let closeChat = () => {};
-  t.after(() => {
+  t.after(async () => {
+    const streams = testStreams.get(t) ?? [];
+    for (const stream of streams) stream.close();
+    await Promise.all(streams.map((stream) => stream.waking));
     closeChat();
     store.close();
     rmSync(directory, { recursive: true, force: true });
@@ -267,7 +279,7 @@ function fixture(t: test.TestContext) {
     },
   );
   const pending = new PendingInputs(store, worker),
-    stream = new WorkerStream(store, worker, chat, () => {});
+    stream = workerStream(t, store, worker, chat, () => {});
   stream.pendingInputs = pending;
   chat.autonomy = stream.autonomy;
   const target = {
@@ -406,7 +418,7 @@ test("waiting to completed and duplicate events report one terminal run, using s
     const wake = JSON.parse(String(row.value));
     f.store.set(String(row.key), { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
   }
-  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  const restarted = workerStream(t, f.store, f.worker, f.chat, () => {});
   await restarted.wake();
   assert.equal(f.deliveries.length, 1);
   assert.equal(f.store.get("worker-wake:duplicate")!.phase, "coalesced");
@@ -573,7 +585,7 @@ test("uncertain wake acceptance is retained across recovery without redispatch",
   const row = f.store.db.prepare("SELECT value FROM worker_wakes WHERE key LIKE 'worker-wake:%'").get();
   assert.ok(row);
   assert.equal(JSON.parse(String(row.value)).phase, "uncertain");
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.deliveries.length, 1);
 });
 
@@ -638,7 +650,7 @@ test("accepted notifications without visible reports survive restart and retry o
     const wake = JSON.parse(String(row.value));
     f.store.set(String(row.key), { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
   }
-  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  const restarted = workerStream(t, f.store, f.worker, f.chat, () => {});
   await restarted.wake();
   assert.equal(f.deliveries.length, 1);
   f.store.set(`provider-input:${inputId}`, {
@@ -690,7 +702,7 @@ test("restart reconciles persisted visible output before retrying a report with 
   t.after(() => chat.close());
   for (const method of ["session", "active", "pending", "canRetryReport", "dispatch"] as const)
     t.mock.method(chat, method, f.chat[method]);
-  await new WorkerStream(reopened, f.worker, chat, () => {}).wake();
+  await workerStream(t, reopened, f.worker, chat, () => {}).wake();
   assert.equal(reopened.get(reportKey)!.phase, "delivered");
   assert.equal(reopened.get(reportKey)!.messageId, "saved-output");
   assert.equal(f.deliveries.length, 1);
@@ -712,7 +724,7 @@ test("retrying a pending completed report grants delivery only and preserves sto
     status: "completed",
   });
   Object.assign(f.session, { activeRunId: null, activeInputId: null, state: "idle" });
-  const retryStream = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  const retryStream = workerStream(t, f.store, f.worker, f.chat, () => {});
   await retryStream.wake();
   f.forceRetryDue();
   await retryStream.wake();
@@ -817,7 +829,7 @@ test("canonical terminal projection recovers a delayed visible reply before disp
       },
     ],
   }));
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.store.get(event.reportKey!)!.messageId, "tot-chat-message:tot:delayed");
   assert.equal(f.deliveries.length, 1);
 });
@@ -924,7 +936,7 @@ test("interleaved projects wait for the conversation and retain distinct request
   t.after(() => chat.close());
   for (const method of ["session", "active", "pending", "canRetryReport", "dispatch"] as const)
     t.mock.method(chat, method, f.chat[method]);
-  const restarted = new WorkerStream(reopened, f.worker, chat, () => {});
+  const restarted = workerStream(t, reopened, f.worker, chat, () => {});
   await restarted.wake();
   await restarted.wake();
   assert.deepEqual(
@@ -978,7 +990,7 @@ test("a terminal worker question does not consume its completion report", async 
     schemaHash: question.schemaHash,
     answers: { q: "Yes" },
   });
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.deepEqual(
     f.deliveries.map((delivery) => delivery.events[0].update.kind),
     ["question", "completed"],
@@ -1109,7 +1121,7 @@ test("oversized worker snapshots recover completion through bounded reads withou
     const wake = JSON.parse(String(row.value));
     f.store.set(String(row.key), { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
   }
-  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  const restarted = workerStream(t, f.store, f.worker, f.chat, () => {});
   await restarted.recover();
   assert.equal(f.deliveries[0].events[0].update.kind, "completed");
   assert.deepEqual(f.calls[0], {
@@ -1210,7 +1222,7 @@ test("verified budget failure schedules a durable same-owner wake while manual h
     false,
   );
   const count = f.deliveries.length;
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.deliveries.length, count);
   f.store.set("ordered-work", {
     version: 1,
@@ -1486,7 +1498,7 @@ test("a busy coordinator or an unrelated question still shows the worker's facts
     assert.equal(f.facts.length, 1, `${hold}: the fact is visible without a model turn`);
     assert.equal(f.deliveries.length, 0, `${hold}: assessment stays queued`);
     assert.deepEqual(wakePhases(f.store), ["pending"]);
-    await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+    await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
     assert.equal(f.facts.length, 1, `${hold}: a restart does not repeat the fact`);
     Object.assign(f.session, { state: "idle" });
     t.mock.method(f.chat, "pending", () => []);
@@ -2133,7 +2145,7 @@ test("a saved handoff rides the one report path: visible while the coordinator i
   assert.equal(receipt.state, "handoff-ready");
   await f.receive("completed", 1);
   await f.stream.wake();
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.facts.length, 1, "busy coordinator and restart: still one visible message");
   assert.ok(f.facts[0].text.includes("> Final words from the worker."));
   assert.ok(f.facts[0].text.includes("**Handoff**"));
@@ -2209,11 +2221,11 @@ test("a needs-input report wakes Tot once through the existing path, survives a 
   );
   assert.equal(first.state, "reported");
   await f.stream.wake();
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.deliveries.length, 0, "busy: saved, not lost, not delivered");
   Object.assign(f.session, { state: "idle" });
   await f.stream.wake();
-  await new WorkerStream(f.store, f.worker, f.chat, () => {}).wake();
+  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
   assert.equal(f.deliveries.length, 1, "delivered once across busy periods and restart");
   const { update } = f.deliveries[0].events[0];
   assert.deepEqual(
@@ -2543,7 +2555,7 @@ test("visible assessed completion is acknowledged without replay after restart a
     phase: "terminal",
     status: "completed",
   });
-  const restarted = new WorkerStream(f.store, f.worker, f.chat, () => {});
+  const restarted = workerStream(t, f.store, f.worker, f.chat, () => {});
   await restarted.wake();
   f.forceRetryDue();
   await restarted.wake();
@@ -2916,11 +2928,11 @@ test("an older run's result is not delivered again once a later run of the same 
       f.store.set(first.reportKey!, earlier);
       const before = f.deliveries.length;
       const stream =
-        guard === "restart" ? new WorkerStream(f.store, f.worker, f.chat, () => {}) : f.stream;
+        guard === "restart" ? workerStream(t, f.store, f.worker, f.chat, () => {}) : f.stream;
       await stream.wake();
       f.forceRetryDue();
       await (
-        guard === "restart" ? new WorkerStream(f.store, f.worker, f.chat, () => {}) : stream
+        guard === "restart" ? workerStream(t, f.store, f.worker, f.chat, () => {}) : stream
       ).wake();
       const redelivered = f.deliveries
         .slice(before)

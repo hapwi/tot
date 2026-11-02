@@ -4,6 +4,8 @@
 
 Candidate: 0.1.0
 
+- Normalize the host program path before preparing its backend launcher, so macOS setup through a symlink keeps the same launcher when the host starts. Keep iPhone development versions and build numbers independent of desktop releases.
+
 - Begin stable releases at 0.1.0. Select stable updates ahead of historical alpha builds, retain exact-version verification and move Linux updates to the stable feed. Existing alpha clients require a one-time stable installation or a separately authorized compatibility update.
 
 - Restore Tot browser tools for saved personas whose threads are recorded as user-created by the backend. Verify ownership through the host’s exact persona registration while preserving project, provider-session and device checks.
