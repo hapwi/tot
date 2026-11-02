@@ -1191,7 +1191,7 @@ export function BrowserSurfaceView({
   const sharedState = useSharedBrowserState();
   const { bridge, snapshot, error, run } = useDesktop();
   const tab = useDesktopTab(surface.tabId);
-  if (shared && !bridge && (surface.pending || surface.tabId.startsWith("t3:")))
+  if (shared && (surface.pending || surface.tabId.startsWith("t3:")))
     return !surface.pending &&
       sharedState.tabs.some((item) => shared.key(item) === surface.tabId) ? (
       <SharedBrowserView surface={surface} onRebind={onRebind} onCapture={onCapture} />

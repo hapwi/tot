@@ -50,13 +50,13 @@ export const totBrowserText = (text: string) =>
     .replace(/\bbrowser preview\b/g, "Tot browser");
 
 const routing =
-  "Runs in Tot's own browser, never the user's regular T3 app. Tabs live on the computer whose Tot app sent the request, with its local logins and direct user input; private children get separate tabs on that same computer. A disconnected computer is an error, never an empty browser or another computer's tab.";
+  "Runs in Tot's own browser, never the user's regular T3 app. New desktop and web requests share the Tot host's browser and host logins; localhost means the Tot host. Private children get separate thread-owned tabs on that host. Previously bound device requests retain their exact device and fail if it disconnects; never move their tabs or sessions.";
 
 const descriptions: Record<string, string> = {
   preview_status:
-    "List this conversation's Tot browser tabs on the requesting computer with url, title, loading state, control owner, dialog and attached. attached=false means the page exists but its debugger link is not connected yet; it does not mean the page is blank. visible is not reported for device tabs because the backend cannot see which tab is in front. Pass tabId for one tab; omit it for the most recent attached tab.",
+    "List this conversation's Tot browser tabs on the bound browser host with url, title, loading state, control owner, dialog and attached. attached=false means the page exists but its debugger link is not connected yet; it does not mean the page is blank. visible is not reported for device tabs because the backend cannot see which tab is in front. Pass tabId for one tab; omit it for the most recent attached tab.",
   preview_open:
-    "Open a page in a Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. Device tabs use the computer's own Tot browser logins, so profileId is not needed.",
+    "Open a page in a Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. New requests use the shared host browser profile. Legacy device-bound requests retain that device's logins.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:

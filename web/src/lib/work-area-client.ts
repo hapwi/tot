@@ -32,33 +32,24 @@ export function acceptWorkAreaClient(client: { clientToken: string }) {
   tokenUntil = Date.now() + 25000;
 }
 let registration: Promise<string> | null = null;
-let registeredDesktop = false;
-let registeredBrowserClient: string | undefined;
 let context = { open: false, projectId: null as string | null };
 export function setWorkAreaContext(next: typeof context) {
   context = next;
 }
 export async function messageClientToken(): Promise<string> {
-  const desktop = window.totDesktop ? await window.totDesktop.getState() : null;
-  return token &&
-    tokenEpoch === machineEpoch() &&
-    Date.now() < tokenUntil &&
-    (!window.totDesktop ||
-      (registeredDesktop && desktop?.browserClientId === registeredBrowserClient))
+  return token && tokenEpoch === machineEpoch() && Date.now() < tokenUntil
     ? token
     : totClientToken();
 }
 export function totClientToken(): Promise<string> {
   if (registration) return registration;
   const epoch = machineEpoch();
-  let browserClientId: string | undefined;
-  const request = Promise.resolve(window.totDesktop?.getState())
-    .then((desktop) => {
-      browserClientId = desktop?.browserClientId;
+  const request = Promise.resolve()
+    .then(() => {
       return post<{ clientToken: string }>("/api/workbench/client", {
         clientToken: token,
         nativePreview: Boolean(window.totDesktop),
-        browserClientId: desktop?.browserClientId,
+        sharedBrowser: true,
         visible: !document.hidden,
         ...context,
       });
@@ -66,8 +57,6 @@ export function totClientToken(): Promise<string> {
     .then((result) => {
       if (epoch !== machineEpoch())
         throw new Error("The selected Tot host changed before sending.");
-      registeredDesktop = Boolean(window.totDesktop);
-      registeredBrowserClient = browserClientId;
       acceptWorkAreaClient(result);
       return result.clientToken;
     })
