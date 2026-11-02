@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.8.3
+## 0.8.3 - 2026-11-02
+
+Published as [`v0.8.3`](https://github.com/hapwi/tot/releases/tag/v0.8.3) from `77d1bb5f0a46e578705e4c952aa402a02aebb882` by [release workflow run 41441025228](https://github.com/hapwi/tot/actions/runs/41441025228). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
 
 - Refresh offered desktop updates as new releases appear, select the newest published eligible version, and let explicit checks bypass cached host metadata. Show missed release notes by version in descending order with a fallback for missing notes and the correct stable or alpha label.
 
