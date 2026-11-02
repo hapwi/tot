@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.8.3
+
 - Refresh offered desktop updates as new releases appear, select the newest published eligible version, and let explicit checks bypass cached host metadata. Show missed release notes by version in descending order with a fallback for missing notes and the correct stable or alpha label.
 
 ## 0.8.2 - 2026-11-02
