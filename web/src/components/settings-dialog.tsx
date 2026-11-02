@@ -194,9 +194,6 @@ const settingsPages = settingsGroups.flatMap((group) => group.pages);
 const navTriggerClass =
   "h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-[0.8125rem] font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:opacity-80 data-active:[&_svg]:opacity-100";
 
-const mobileTriggerClass =
-  "h-8 flex-none rounded-full border px-3 text-[0.8125rem] font-normal text-muted-foreground shadow-none data-active:border-foreground/15 data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-foreground/15 dark:data-active:bg-accent";
-
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
   { value: "dark", label: "Dark", icon: MoonIcon },
@@ -281,11 +278,15 @@ export function SettingsDialog({
       <TabsContent
         value={value}
         forceMount
-        className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background data-[state=inactive]:hidden"
+        role={wide ? "tabpanel" : "region"}
+        aria-labelledby={`settings-page-${value}`}
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background data-[state=inactive]:hidden"
       >
-        <header className="sticky top-0 z-10 border-b bg-background/90 px-5 pt-4 pb-3.5 backdrop-blur-md sm:px-8 sm:pt-6 sm:pb-5">
+        <header className="border-b bg-background/90 px-5 pt-4 pb-3.5 backdrop-blur-md sm:sticky sm:top-0 sm:z-10 sm:px-8 sm:pt-6 sm:pb-5">
           <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
-            <h2 className="text-lg font-semibold tracking-tight">{info.label}</h2>
+            <h2 id={`settings-page-${value}`} className="text-lg font-semibold tracking-tight">
+              {info.label}
+            </h2>
             <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
               {info.description}
             </p>
@@ -299,7 +300,7 @@ export function SettingsDialog({
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20">
+      <DialogContent className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20">
         <DialogDescription className="sr-only">
           Preferences, appearance, models, connections and updates.
         </DialogDescription>
@@ -309,7 +310,7 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
+          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
             <DialogTitle className="px-5 pt-4 pb-3 text-[0.9375rem] font-semibold tracking-tight sm:px-5 sm:pt-5 sm:pb-4">
               Settings
             </DialogTitle>
@@ -364,16 +365,29 @@ export function SettingsDialog({
                 ))}
               </div>
             ) : (
-              <TabsList
-                aria-label="Settings pages"
-                className="h-auto w-full justify-start gap-1.5 overflow-x-auto bg-transparent px-4 pt-0 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-              >
-                {visiblePages.map(({ tab: value, label }) => (
-                  <TabsTrigger key={value} value={value} className={mobileTriggerClass}>
-                    {label}
-                  </TabsTrigger>
-                ))}
-              </TabsList>
+              <div className="px-4 pb-3">
+                <label htmlFor="settings-section" className="sr-only">
+                  Settings section
+                </label>
+                <select
+                  id="settings-section"
+                  value={tab}
+                  onChange={(event) => onTabChange(event.target.value as SettingsTab)}
+                  className="h-11 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-base text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  {settingsGroups.map((group) => (
+                    <optgroup key={group.label} label={group.label}>
+                      {group.pages
+                        .filter((page) => !mobile || page.tab !== "browser")
+                        .map(({ tab: value, label }) => (
+                          <option key={value} value={value}>
+                            {label}
+                          </option>
+                        ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </div>
             )}
             <div className="hidden border-t px-3 py-3 sm:block">
               <VersionLine
