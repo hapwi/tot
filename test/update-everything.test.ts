@@ -14,7 +14,7 @@ registerHooks({
 
 const { planStep } = await import("../web/src/lib/update-everything.ts");
 const plan = { version: "0.5.3", instanceId: "host", requestId: "req", startedAt: Date.now() };
-const host = (backend: string, app: string | null, request: object | null = null) =>
+const host = (backend: string, app: string | null, request: object | null = { id: "req", version: "0.5.3", phase: "completed" }) =>
   ({ instanceId: "host", backendVersion: backend, appVersion: app, available: true, request }) as never;
 const app = (phase: string, currentVersion = "0.5.2", mode = "automatic") =>
   ({ phase, currentVersion, version: "0.5.3", mode }) as never;
@@ -59,4 +59,19 @@ test("a failed host update or a different host stops the plan before this app ch
     planStep(plan, { ...(host("0.5.3", "0.5.3") as object), instanceId: "other" } as never, app("available")).kind,
     "host-failed",
   );
+});
+
+
+test("matching versions do not bypass readiness or a different device update", () => {
+  for (const request of [null, { id: "req", version: "0.5.3", phase: "installing" },
+    { id: "other", version: "0.5.3", phase: "completed" }]) {
+    assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3", request), app("ready")), { kind: "wait-host" });
+  }
+});
+
+test("a moving client release cannot replace the exact authorized version", () => {
+  const changed = { ...app("ready") as object, version: "0.5.4" } as never;
+  assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), changed), {
+    kind: "host-failed", error: "The desktop update offer changed. Check for updates before continuing.",
+  });
 });
