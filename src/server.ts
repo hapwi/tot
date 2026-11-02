@@ -325,7 +325,7 @@ if (typeof servicePackage.version !== "string")
 const serviceVersion = servicePackage.version;
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(store, serviceVersion, () =>
-  desktopReleases.view(serviceVersion), Date.now, () => {
+  desktopReleases.view(serviceVersion, { refresh: true }), Date.now, () => {
     const runtime = store.get("chat-t3-runtime");
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
@@ -498,7 +498,9 @@ const server = createServer(async (req, res) => {
       return json(
         res,
         200,
-        await desktopReleases.view(url.searchParams.get("current") ?? serviceVersion),
+        await desktopReleases.view(url.searchParams.get("current") ?? serviceVersion, {
+          refresh: url.searchParams.get("refresh") === "1",
+        }),
       );
     if (req.method === "GET" && url.pathname.startsWith("/api/desktop-updates/")) {
       const direct = /^\/api\/desktop-updates\/(v[^/]+)\/direct\/([^/]+)$/.exec(url.pathname);

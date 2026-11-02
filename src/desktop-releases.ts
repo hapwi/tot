@@ -8,7 +8,13 @@ import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-sec
 
 const exec = promisify(execFile);
 const repository = "hapwi/tot";
-import { alphaVersion, releaseVersion, newerVersion, releaseFeedName } from "../desktop/release-version.ts";
+import {
+  alphaVersion,
+  stableVersion,
+  releaseVersion,
+  newerVersion,
+  releaseFeedName,
+} from "../desktop/release-version.ts";
 export { alphaVersion, newerVersion } from "../desktop/release-version.ts";
 type Asset = { id: number; name: string; size: number; digest?: string };
 export type DesktopRelease = {
@@ -29,6 +35,7 @@ export function publishedRelease(releases: DesktopRelease[]) {
       .filter(
         (r) =>
           !r.draft &&
+          !(stableVersion(r.tag_name.slice(1)) && r.prerelease) &&
           r.published_at &&
           releaseVersion(r.tag_name.slice(1)) &&
           r.tag_name.startsWith("v"),
@@ -148,6 +155,7 @@ export class DesktopReleases {
           headers: { accept: "application/vnd.github+json" },
           redirect: "error",
           signal: AbortSignal.timeout(10000),
+          cache: "no-store",
         });
         if (!response.ok) throw new Error("Private or unavailable release.");
         const data: unknown = await response.json();
@@ -174,8 +182,8 @@ export class DesktopReleases {
       );
     }
   }
-  async current() {
-    if (Date.now() - this.checked < 60000) return this.latest;
+  async current(options: { refresh?: boolean } = {}) {
+    if (!options.refresh && Date.now() - this.checked < 60000) return this.latest;
     this.checking ??= this.api("releases?per_page=100", true)
       .then((pages) => {
         this.releases = pages.flat();
@@ -188,8 +196,8 @@ export class DesktopReleases {
       });
     return this.checking;
   }
-  async view(current: string) {
-    const release = await this.current();
+  async view(current: string, options: { refresh?: boolean } = {}) {
+    const release = await this.current(options);
     if (!release) return { available: false, version: null, releaseUrl: null, notes: null };
     return {
       available: newerVersion(release.tag_name.slice(1), current),

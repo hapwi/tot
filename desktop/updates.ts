@@ -1,4 +1,4 @@
-import { alphaVersion, stableTransition } from "./release-version.ts";
+import { alphaVersion, stableTransition, newerVersion, releaseVersion } from "./release-version.ts";
 import { ChangedUpdateOffer } from "./update-offer.ts";
 import { ReleaseDownloads } from "./release-download.ts";
 import type { HostUpdateStatus } from "../src/shared/host-update.ts";
@@ -85,6 +85,31 @@ export function releaseNotes(value: unknown, version?: string): UpdateState["not
   }
   return items.length ? { items, more } : undefined;
 }
+export function updateReleaseNotes(
+  value: unknown,
+  current: string,
+  target: string,
+  notes: unknown,
+): NonNullable<UpdateState["releases"]> {
+  const groups = new Map<string, { version: string; notes: UpdateState["notes"] }>();
+  groups.set(target, { version: target, notes: releaseNotes(notes, target) });
+  if (Array.isArray(value))
+    for (const item of value) {
+      if (
+        !item ||
+        typeof item !== "object" ||
+        !releaseVersion(item.version) ||
+        !newerVersion(item.version, current) ||
+        newerVersion(item.version, target)
+      )
+        continue;
+      groups.set(item.version, {
+        version: item.version,
+        notes: releaseNotes(item.notes, item.version) ?? groups.get(item.version)?.notes,
+      });
+    }
+  return [...groups.values()].sort((a, b) => (newerVersion(a.version, b.version) ? -1 : 1));
+}
 /** Background checks reuse a recent answer so focus and polling never hammer the host or GitHub. */
 export const BACKGROUND_CHECK_MIN_AGE_MS = 10 * 60 * 1000;
 type Updater = {
@@ -160,8 +185,6 @@ export class DesktopUpdates {
   async check(options: { background?: boolean } = {}) {
     if (["checking", "downloading", "ready"].includes(this.state.phase)) return this.state;
     if (options.background) {
-      // An offered update stays offered until the user acts, and a fresh answer is reused.
-      if (this.state.phase === "available") return this.state;
       const now = (this.options.now ?? Date.now)();
       if (
         this.state.checkedAt !== undefined &&
@@ -183,7 +206,7 @@ export class DesktopUpdates {
     });
     try {
       const response = await (this.options.fetch ?? fetch)(
-        `${this.options.origin}/api/desktop-updates?current=${encodeURIComponent(this.options.version)}`,
+        `${this.options.origin}/api/desktop-updates?current=${encodeURIComponent(this.options.version)}${options.background ? "" : "&refresh=1"}`,
         { redirect: "error", signal: AbortSignal.timeout(25000), cache: "no-store" },
       );
       if (!response.ok)
@@ -195,7 +218,8 @@ export class DesktopUpdates {
       if (!release.available) return this.set({ phase: "current", checkedAt });
       if (
         typeof release.version !== "string" ||
-        !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(release.version) ||
+        !releaseVersion(release.version) ||
+        !newerVersion(release.version, this.options.version) ||
         release.releaseUrl !== `https://github.com/hapwi/tot/releases/tag/v${release.version}`
       )
         throw new Error("The Tot host returned an invalid release identity.");
@@ -244,12 +268,12 @@ export class DesktopUpdates {
         version: release.version,
         releaseUrl: release.releaseUrl,
         notes: releaseNotes(release.notes, release.version),
-        releases: Array.isArray(release.releases)
-          ? release.releases.map((item: { version: string; notes: unknown }) => ({
-              version: item.version,
-              notes: releaseNotes(item.notes, item.version),
-            }))
-          : undefined,
+        releases: updateReleaseNotes(
+          release.releases,
+          this.options.version,
+          release.version,
+          release.notes,
+        ),
       });
     } catch (error) {
       this.updater = null;
