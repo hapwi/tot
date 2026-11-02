@@ -52,6 +52,8 @@ function resolvedDraftNotice(
   return null;
 }
 
+type AnswerNotice = { kind: "success" | "warning"; message: string };
+
 export function PendingInputPanel({
   requests,
   onChanged,
@@ -60,7 +62,17 @@ export function PendingInputPanel({
   onChanged: () => Promise<void>;
 }) {
   const [selected, setSelected] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<AnswerNotice | null>(null);
+  const noticeOwner = useRef<AnswerNotice | null>(null);
+  const showNotice = (next: AnswerNotice | null) => {
+    noticeOwner.current = next;
+    setNotice(next);
+  };
+  useEffect(() => {
+    if (notice?.kind !== "success") return;
+    const timer = window.setTimeout(() => setNotice((current) => current === notice ? null : current), 3000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   const acknowledged = useRef(new Set<string>());
   const signature = requests.map((request) => request.key).join("\0");
   const [seen, setSeen] = useState<{ signature: string; requests: PendingInput[] }>({
@@ -70,7 +82,7 @@ export function PendingInputPanel({
   if (signature !== seen.signature) {
     const message = resolvedDraftNotice(seen.requests, requests, acknowledged.current);
     setSeen({ signature, requests });
-    if (message) setNotice(message);
+    if (message) showNotice({ kind: "warning", message });
   }
   const open = requests.filter((request) => request.requestId && !acknowledged.current.has(request.key));
   const current = open.find((request) => request.key === selected) ?? open[0];
@@ -106,13 +118,13 @@ export function PendingInputPanel({
           role="status"
           className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground"
         >
-          <span className="min-w-0 flex-1 wrap-anywhere">{notice}</span>
+          <span className="min-w-0 flex-1 wrap-anywhere">{notice.message}</span>
           <Button
             variant="ghost"
             size="icon-sm"
             className="min-h-11 min-w-11 md:min-h-8 md:min-w-8"
             aria-label="Dismiss answer status"
-            onClick={() => setNotice(null)}
+            onClick={() => showNotice(null)}
           >
             <XIcon />
           </Button>
@@ -152,16 +164,23 @@ export function PendingInputPanel({
           onChanged={onChanged}
           onAnswered={(status) => {
             acknowledged.current.add(current.key);
-            setNotice(
-              status === "answered"
+            const confirmation: AnswerNotice = {
+              kind: status === "answered" ? "success" : "warning",
+              message: status === "answered"
                 ? "Answer sent."
                 : "This question has already been resolved. Your draft is saved on this device.",
-            );
-            void onChanged().catch(() => setNotice(
-              status === "answered"
-                ? "Answer sent. Could not refresh other questions."
-                : "This question was resolved. Could not refresh other questions. Your draft is saved.",
-            ));
+            };
+            showNotice(confirmation);
+            void onChanged().catch(() => {
+              // A late refresh must not replace a newer answer's status or a manual dismissal.
+              if (noticeOwner.current !== confirmation) return;
+              showNotice({
+                kind: "warning",
+                message: status === "answered"
+                  ? "Answer sent. Could not refresh other questions."
+                  : "This question was resolved. Could not refresh other questions. Your draft is saved.",
+              });
+            });
           }}
         />
       )}
@@ -309,7 +328,9 @@ function QuestionHeader({
           <span className="font-medium text-foreground">{request.projectTitle}</span>
         )}
         {request.projectTitle && " · "}
-        <span title={request.title}>{request.title}</span>
+        <span title={collapsed ? request.questions[index]?.question : request.title}>
+          {collapsed ? request.questions[index]?.question ?? request.title : request.title}
+        </span>
       </p>
       {request.questions.length > 1 && (
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
@@ -519,6 +540,9 @@ function QuestionForm({
           >
             {question.question}
           </legend>
+          {question.multiSelect && (
+            <p className="mb-1 text-xs text-muted-foreground">Select all that apply, then {last ? "send" : "continue"}.</p>
+          )}
           <QuestionOptions
             request={request}
             question={question}
@@ -654,7 +678,7 @@ function QuestionOptions({
         return (
           <label
             key={`${optionIndex}:${value}`}
-            className="group flex min-h-11 cursor-pointer items-start gap-2.5 rounded-xl border border-border/60 px-2.5 py-2 transition-colors hover:border-border hover:bg-muted/50 focus-within:ring-2 focus-within:ring-ring/60 has-checked:border-primary/70 has-checked:bg-primary/8 has-disabled:cursor-default has-disabled:opacity-60 md:min-h-9 md:py-1.5"
+            className="group flex min-h-11 cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 transition-colors hover:bg-muted/40 focus-within:ring-2 focus-within:ring-ring/60 has-checked:bg-primary/8 has-disabled:cursor-default has-disabled:opacity-60 md:min-h-9 md:py-1.5"
           >
             <input
               type={question.multiSelect ? "checkbox" : "radio"}
@@ -669,11 +693,11 @@ function QuestionOptions({
             />
             <span
               aria-hidden
-              className="mt-px flex size-5 shrink-0 items-center justify-center rounded-md border border-border/80 text-[11px] font-medium text-muted-foreground tabular-nums group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground"
+              className={`mt-px flex size-4 shrink-0 items-center justify-center border border-border/80 group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground ${question.multiSelect ? "rounded-sm" : "rounded-full"}`}
             >
-              {checked ? <CheckIcon className="size-3" /> : optionIndex < 9 ? optionIndex + 1 : ""}
+              {checked && <CheckIcon className="size-3" />}
             </span>
-            <span className="min-w-0 wrap-anywhere text-[15px] leading-snug md:text-sm">
+            <span className="min-w-0 flex-1 wrap-anywhere text-[15px] leading-snug md:text-sm">
               <span>{option.label}</span>
               {option.description && option.description.trim() !== option.label.trim() && (
                 <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground md:text-xs">
@@ -681,6 +705,7 @@ function QuestionOptions({
                 </span>
               )}
             </span>
+            {optionIndex < 9 && <span aria-hidden className="mt-px shrink-0 text-xs text-muted-foreground tabular-nums">{optionIndex + 1}</span>}
           </label>
         );
       })}

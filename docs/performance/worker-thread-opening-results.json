@@ -1,0 +1,338 @@
+[
+  {
+    "mode": "host",
+    "status": "running",
+    "injectedPhaseDelayMs": 0,
+    "counts": {
+      "http": 5,
+      "tickets": 10,
+      "upgrades": 10,
+      "subscriptions": 10
+    },
+    "errors": 0,
+    "samples": [
+      {
+        "fast": false,
+        "displayMs": 18.388920000000013,
+        "liveMs": 18.696337
+      },
+      {
+        "fast": true,
+        "displayMs": 5.622945000000016,
+        "liveMs": 9.938081000000011
+      },
+      {
+        "fast": false,
+        "displayMs": 7.224345,
+        "liveMs": 7.306432000000001
+      },
+      {
+        "fast": true,
+        "displayMs": 3.495589999999993,
+        "liveMs": 7.467639999999989
+      },
+      {
+        "fast": false,
+        "displayMs": 6.673782999999986,
+        "liveMs": 6.754707999999994
+      },
+      {
+        "fast": true,
+        "displayMs": 3.011074000000008,
+        "liveMs": 7.288647999999995
+      },
+      {
+        "fast": false,
+        "displayMs": 6.062995999999998,
+        "liveMs": 6.1312269999999955
+      },
+      {
+        "fast": true,
+        "displayMs": 3.4906100000000038,
+        "liveMs": 7.7622029999999995
+      },
+      {
+        "fast": false,
+        "displayMs": 5.570986000000005,
+        "liveMs": 5.639657
+      },
+      {
+        "fast": true,
+        "displayMs": 3.736719999999991,
+        "liveMs": 7.8707299999999805
+      }
+    ],
+    "before": {
+      "median": 6.673782999999986,
+      "min": 5.570986000000005,
+      "max": 18.388920000000013
+    },
+    "after": {
+      "median": 3.495589999999993,
+      "min": 3.011074000000008,
+      "max": 5.622945000000016
+    },
+    "liveBefore": {
+      "median": 6.754707999999994,
+      "min": 5.639657,
+      "max": 18.696337
+    },
+    "liveAfter": {
+      "median": 7.7622029999999995,
+      "min": 7.288647999999995,
+      "max": 9.938081000000011
+    }
+  },
+  {
+    "mode": "host",
+    "status": "completed",
+    "injectedPhaseDelayMs": 0,
+    "counts": {
+      "http": 5,
+      "tickets": 10,
+      "upgrades": 10,
+      "subscriptions": 10
+    },
+    "errors": 0,
+    "samples": [
+      {
+        "fast": false,
+        "displayMs": 5.443130999999994,
+        "liveMs": 5.493978999999996
+      },
+      {
+        "fast": true,
+        "displayMs": 3.0640750000000025,
+        "liveMs": 6.447119999999984
+      },
+      {
+        "fast": false,
+        "displayMs": 5.355454000000009,
+        "liveMs": 5.435586999999998
+      },
+      {
+        "fast": true,
+        "displayMs": 3.3052559999999858,
+        "liveMs": 6.832045999999991
+      },
+      {
+        "fast": false,
+        "displayMs": 5.805823999999973,
+        "liveMs": 5.889002999999974
+      },
+      {
+        "fast": true,
+        "displayMs": 3.3630469999999946,
+        "liveMs": 7.219846999999987
+      },
+      {
+        "fast": false,
+        "displayMs": 5.976391000000007,
+        "liveMs": 6.023491000000007
+      },
+      {
+        "fast": true,
+        "displayMs": 2.008677999999975,
+        "liveMs": 5.291983000000016
+      },
+      {
+        "fast": false,
+        "displayMs": 5.332229000000041,
+        "liveMs": 5.380691000000013
+      },
+      {
+        "fast": true,
+        "displayMs": 3.0351810000000228,
+        "liveMs": 6.420729999999992
+      }
+    ],
+    "before": {
+      "median": 5.443130999999994,
+      "min": 5.332229000000041,
+      "max": 5.976391000000007
+    },
+    "after": {
+      "median": 3.0640750000000025,
+      "min": 2.008677999999975,
+      "max": 3.3630469999999946
+    },
+    "liveBefore": {
+      "median": 5.493978999999996,
+      "min": 5.380691000000013,
+      "max": 6.023491000000007
+    },
+    "liveAfter": {
+      "median": 6.447119999999984,
+      "min": 5.291983000000016,
+      "max": 7.219846999999987
+    }
+  },
+  {
+    "mode": "connected-desktop-transport",
+    "status": "running",
+    "injectedPhaseDelayMs": 80,
+    "counts": {
+      "http": 5,
+      "tickets": 10,
+      "upgrades": 10,
+      "subscriptions": 10
+    },
+    "errors": 0,
+    "samples": [
+      {
+        "fast": false,
+        "displayMs": 243.471358,
+        "liveMs": 243.564617
+      },
+      {
+        "fast": true,
+        "displayMs": 83.123424,
+        "liveMs": 245.590008
+      },
+      {
+        "fast": false,
+        "displayMs": 243.93460400000004,
+        "liveMs": 244.03031699999997
+      },
+      {
+        "fast": true,
+        "displayMs": 82.98819600000002,
+        "liveMs": 244.62655700000005
+      },
+      {
+        "fast": false,
+        "displayMs": 243.295163,
+        "liveMs": 243.35831400000006
+      },
+      {
+        "fast": true,
+        "displayMs": 82.08907700000009,
+        "liveMs": 243.47098899999992
+      },
+      {
+        "fast": false,
+        "displayMs": 242.98679300000003,
+        "liveMs": 243.0415680000001
+      },
+      {
+        "fast": true,
+        "displayMs": 81.53875599999992,
+        "liveMs": 243.42010200000004
+      },
+      {
+        "fast": false,
+        "displayMs": 244.6059779999996,
+        "liveMs": 244.66422999999986
+      },
+      {
+        "fast": true,
+        "displayMs": 82.45136000000002,
+        "liveMs": 244.06907300000012
+      }
+    ],
+    "before": {
+      "median": 243.471358,
+      "min": 242.98679300000003,
+      "max": 244.6059779999996
+    },
+    "after": {
+      "median": 82.45136000000002,
+      "min": 81.53875599999992,
+      "max": 83.123424
+    },
+    "liveBefore": {
+      "median": 243.564617,
+      "min": 243.0415680000001,
+      "max": 244.66422999999986
+    },
+    "liveAfter": {
+      "median": 244.06907300000012,
+      "min": 243.42010200000004,
+      "max": 245.590008
+    }
+  },
+  {
+    "mode": "connected-desktop-transport",
+    "status": "completed",
+    "injectedPhaseDelayMs": 80,
+    "counts": {
+      "http": 5,
+      "tickets": 10,
+      "upgrades": 10,
+      "subscriptions": 10
+    },
+    "errors": 0,
+    "samples": [
+      {
+        "fast": false,
+        "displayMs": 243.76222600000028,
+        "liveMs": 243.84251900000027
+      },
+      {
+        "fast": true,
+        "displayMs": 83.75498100000004,
+        "liveMs": 246.05685100000028
+      },
+      {
+        "fast": false,
+        "displayMs": 243.93374499999982,
+        "liveMs": 244.00534100000004
+      },
+      {
+        "fast": true,
+        "displayMs": 83.18991199999982,
+        "liveMs": 245.37019999999984
+      },
+      {
+        "fast": false,
+        "displayMs": 245.95495600000004,
+        "liveMs": 246.03857599999992
+      },
+      {
+        "fast": true,
+        "displayMs": 83.46157099999982,
+        "liveMs": 245.84286299999985
+      },
+      {
+        "fast": false,
+        "displayMs": 245.88388100000066,
+        "liveMs": 245.95735200000036
+      },
+      {
+        "fast": true,
+        "displayMs": 83.14737999999943,
+        "liveMs": 245.5030339999994
+      },
+      {
+        "fast": false,
+        "displayMs": 243.93468699999994,
+        "liveMs": 244.02568100000008
+      },
+      {
+        "fast": true,
+        "displayMs": 83.24280199999976,
+        "liveMs": 245.0945329999995
+      }
+    ],
+    "before": {
+      "median": 243.93468699999994,
+      "min": 243.76222600000028,
+      "max": 245.95495600000004
+    },
+    "after": {
+      "median": 83.24280199999976,
+      "min": 83.14737999999943,
+      "max": 83.75498100000004
+    },
+    "liveBefore": {
+      "median": 244.02568100000008,
+      "min": 243.84251900000027,
+      "max": 246.03857599999992
+    },
+    "liveAfter": {
+      "median": 245.5030339999994,
+      "min": 245.0945329999995,
+      "max": 246.05685100000028
+    }
+  }
+]
