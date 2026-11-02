@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognize a stopped Linux backend that exits with status 130 during an update pause, while still rejecting running or differently failed services.
+
 ## 0.5.2 - 2026-11-02
 
 Published as [`v0.5.2`](https://github.com/hapwi/tot/releases/tag/v0.5.2) from `6d3f3afb48798cee748b05b129d6ce6a4d70579e`. Installation remains separate. iPhone retains its independent development build.

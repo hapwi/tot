@@ -57,7 +57,7 @@ test("the final native update boundary defers busy work without hiding identity 
       if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
         if (specifier.endsWith("/host-service.ts"))
           return next(
-            "data:text/javascript,export const serviceStatus=async()=> 'inactive'; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceStop=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''",
+            "data:text/javascript,export const serviceStatus=async()=> 'inactive'; export const serviceStoppedAfterInterrupt=async()=>false; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceStop=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''",
             context,
           );
         if (specifier === "./t3-client.ts")
