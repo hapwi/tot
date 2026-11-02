@@ -1,0 +1,210 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { Store } from "../src/store.ts";
+import { ActAs } from "../src/act-as.ts";
+import { StateFeed, StateProjector } from "../src/state-feed.ts";
+import { createPersonaCatalog } from "../web/src/lib/persona-catalog.ts";
+import { personaSetupMessages } from "../web/src/lib/persona-setup.ts";
+
+const persona = { id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." };
+const create = {
+  id: "create",
+  type: "user_message",
+  text: 'Manage my team\n<tot-act-as>{"create":true}</tot-act-as>',
+};
+const reply = (id: string, runId = "run") => ({
+  id,
+  type: "assistant_message",
+  text: "A reply",
+  runId,
+});
+const save = (output: unknown = { structuredContent: persona }) => ({
+  id: "save",
+  type: "dynamic_tool",
+  toolName: "mcp__tot__tot_act_as",
+  status: "completed",
+  runId: "save-run",
+  input: { action: "save", id: "fantasy" },
+  output,
+});
+
+test("persona saves, edits and deletion publish a revision through the real state feed", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-personas-"));
+  const store = new Store(directory);
+  const actAs = new ActAs(directory, store);
+  const projector = new StateProjector({ store } as never);
+  const frames: { topics: string[] }[] = [];
+  const feed = new StateFeed(
+    { store, read: () => projector.read(["personas"]) } as never,
+    (frame) => frames.push(frame),
+  );
+  t.after(() => {
+    feed.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const initial = feed.rev;
+  actAs.command({ action: "save", ...persona });
+  feed.flush();
+  assert.deepEqual(frames[0]?.topics, ["personas"]);
+  const revision = feed.delta(initial).personasRevision;
+  assert.equal(typeof revision, "string");
+  assert.equal(actAs.list()[0]?.id, "fantasy");
+  actAs.save({ ...persona, name: "Playoff Manager" });
+  feed.flush();
+  assert.notEqual(feed.value.personasRevision, revision);
+  assert.equal(actAs.list()[0]?.name, "Playoff Manager");
+  const beforeFailure = feed.value.personasRevision;
+  assert.throws(() => actAs.save({ ...persona, name: "" }));
+  feed.flush();
+  assert.equal(feed.value.personasRevision, beforeFailure);
+  actAs.delete("fantasy");
+  feed.flush();
+  assert.equal(frames.length, 3);
+  assert.deepEqual(actAs.list(), []);
+});
+
+test("a save notification during a persona fetch triggers a trailing fetch without app reload", async () => {
+  const reads: ((value: string[]) => void)[] = [];
+  const catalog = createPersonaCatalog(
+    () => new Promise<string[]>((resolve) => reads.push(resolve)),
+  );
+  let changed = 0;
+  const stop = catalog.subscribe(() => changed++);
+  const first = catalog.refresh();
+  const saved = catalog.refresh();
+  assert.equal(first, saved);
+  reads[0]!([]);
+  await new Promise<void>((resolve) => queueMicrotask(resolve));
+  assert.equal(reads.length, 2);
+  reads[1]!(["fantasy"]);
+  await saved;
+  assert.deepEqual(catalog.getSnapshot(), ["fantasy"]);
+  assert.equal(changed, 2);
+  stop();
+});
+
+test("a late old-host persona fetch never replaces the selected host's list", async () => {
+  const reads: ((value: string[]) => void)[] = [];
+  const catalog = createPersonaCatalog(
+    () => new Promise<string[]>((resolve) => reads.push(resolve)),
+  );
+  const old = catalog.refresh();
+  catalog.reset();
+  const current = catalog.refresh();
+  reads[1]!(["current"]);
+  await current;
+  reads[0]!(["old"]);
+  await old;
+  assert.deepEqual(catalog.getSnapshot(), ["current"]);
+});
+
+test("setup framing spans follow-up questions and ends after an observed save", () => {
+  const setup = personaSetupMessages([
+    create,
+    reply("question"),
+    { id: "answer", type: "user_message", text: "Daily" },
+    reply("question2"),
+    save(),
+    reply("saved", "save-run"),
+    { id: "next", type: "user_message", text: "Run it" },
+    reply("normal", "next-run"),
+  ]);
+  assert.deepEqual(setup.get("question"), { phase: "setup" });
+  assert.deepEqual(setup.get("question2"), { phase: "setup" });
+  assert.deepEqual(setup.get("saved"), { phase: "saved", id: "fantasy", name: "Fantasy Manager" });
+  assert.equal(setup.has("normal"), false);
+});
+
+test("reply prose, failed saves and wrong output cannot manufacture a saved persona", () => {
+  for (const output of [
+    null,
+    { isError: true, structuredContent: persona },
+    { ...persona, id: "other" },
+  ]) {
+    const setup = personaSetupMessages([
+      create,
+      save(output),
+      { ...reply("claim", "save-run"), text: "Fantasy Manager is saved." },
+    ]);
+    assert.deepEqual(setup.get("claim"), { phase: "setup" });
+  }
+  const setup = personaSetupMessages([
+    create,
+    { ...save(), status: "failed" },
+    reply("failed", "save-run"),
+  ]);
+  assert.deepEqual(setup.get("failed"), { phase: "setup" });
+});
+
+test("ordinary chat and persona invocations do not get setup framing", () => {
+  assert.equal(personaSetupMessages([reply("ordinary")]).size, 0);
+  assert.equal(
+    personaSetupMessages([
+      create,
+      { id: "invoke", type: "user_message", text: '<tot-act-as>{"invoke":"fantasy"}</tot-act-as>' },
+      reply("called"),
+    ]).size,
+    0,
+  );
+});
+
+test("Tot and the user continue the same persona thread with separate request browser bindings", async (t) => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-thread-"));
+  const store = new Store(directory);
+  const actAs = new ActAs(directory, store);
+  actAs.save(persona);
+  const commands: Record<string, unknown>[] = [];
+  const bindings: unknown[][] = [];
+  const items: { type: string; text: string }[] = [];
+  const session = { projectId: "scratch", selection: { runtimeMode: "approval-required" } };
+  const main = {
+    store,
+    requireSession: () => session,
+    modelSelection: () => ({ instanceId: "provider", model: "model" }),
+    nativeMcp: { bindPersonaBrowser: (...args: unknown[]) => bindings.push(args) },
+    rpc: { request: async () => ({ turnItems: items, runs: [] }) },
+    command: async (command: Record<string, unknown>) => {
+      commands.push(command);
+      if (command.type === "message.dispatch")
+        items.push({ type: "user_message", text: String(command.text) });
+    },
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  actAs.delivery = threads;
+  t.after(() => {
+    threads.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await Promise.all([
+    threads.send("fantasy", "Review my roster", "message-one", "request-one"),
+    threads.send("fantasy", "Check playoff prospects", "message-two", "request-two"),
+  ]);
+  await actAs.command(
+    { action: "send", id: "fantasy", message: "Which trade improves the team?" },
+    "tot-request",
+  );
+  const read = (await actAs.command({ action: "read", id: "fantasy" })) as {
+    threadId: string;
+    messages: unknown[];
+  };
+  const created = commands.filter((command) => command.type === "thread.create");
+  assert.equal(created.length, 1);
+  assert.equal(created[0]?.runtimeMode, "approval-required");
+  assert.equal(read.threadId, created[0]?.threadId);
+  assert.equal(read.messages.length, 3);
+  assert.ok(
+    commands
+      .filter((command) => command.type === "message.dispatch")
+      .every((command) => command.threadId === read.threadId),
+  );
+  assert.deepEqual(
+    bindings.map((binding) => binding[2]),
+    ["request-one", "request-two", "tot-request"],
+  );
+});

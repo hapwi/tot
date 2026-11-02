@@ -1,30 +1,22 @@
 import { useSyncExternalStore } from "react";
 import { getJson } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
+import { machineEpoch, subscribeMachines } from "./machines";
+import { createPersonaCatalog } from "./persona-catalog";
 
 export type PersonaSummary = Persona & { threadId?: string | null; working?: boolean };
 
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
-let personas: PersonaSummary[] = [];
-let loading: Promise<void> | null = null;
-const listeners = new Set<() => void>();
+const catalog = createPersonaCatalog(async () =>
+  (await getJson<{ personas: PersonaSummary[] }>("/api/act-as")).personas,
+);
 export function refreshPersonas() {
-  loading ??= getJson<{ personas: PersonaSummary[] }>("/api/act-as")
-    .then((result) => {
-      personas = result.personas;
-      for (const listener of listeners) listener();
-      syncPoll();
-    })
-    .catch(() => {})
-    .finally(() => {
-      loading = null;
-    });
-  return loading;
+  return catalog.refresh().finally(syncPoll);
 }
 // While a persona works, the list refreshes so its card and reply state stay current.
 let poll: ReturnType<typeof setInterval> | null = null;
 function syncPoll() {
-  const wanted = listeners.size > 0 && personas.some((item) => item.working);
+  const wanted = catalog.subscriberCount > 0 && catalog.getSnapshot().some((item) => item.working);
   if (wanted && !poll) poll = setInterval(() => void refreshPersonas(), 3000);
   if (!wanted && poll) {
     clearInterval(poll);
@@ -33,20 +25,23 @@ function syncPoll() {
 }
 /** After a message calls a persona, look again soon so its working card appears. */
 export function nudgePersonas() {
-  for (const delay of [1200, 3500]) setTimeout(() => void refreshPersonas(), delay);
+  const started = machineEpoch();
+  for (const delay of [1200, 3500]) setTimeout(() => {
+    if (started === machineEpoch()) void refreshPersonas();
+  }, delay);
 }
+subscribeMachines(() => {
+  catalog.reset();
+  syncPoll();
+  if (catalog.subscriberCount) void refreshPersonas();
+});
+const subscribe = (listener: () => void) => {
+  const stop = catalog.subscribe(listener);
+  if (catalog.subscriberCount === 1) void refreshPersonas();
+  return () => { stop(); syncPoll(); };
+};
 export function usePersonas() {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      if (listeners.size === 1) void refreshPersonas();
-      return () => {
-        listeners.delete(listener);
-        syncPoll();
-      };
-    },
-    () => personas,
-  );
+  return useSyncExternalStore(subscribe, catalog.getSnapshot, catalog.getSnapshot);
 }
 
 const TAG = /\n*<tot-act-as>[\s\S]*?<\/tot-act-as>\s*$/;
@@ -75,18 +70,7 @@ export function withActAs(text: string, list: readonly PersonaSummary[], invoked
   });
 }
 
-/** The persona a sent message called, read from its hidden note. */
-export function actAsNote(text: string): { create: true } | { invoke: string; name: string } | null {
-  const match = /<tot-act-as>([\s\S]*?)<\/tot-act-as>\s*$/.exec(text);
-  if (!match) return null;
-  try {
-    const value = JSON.parse(match[1]!) as { create?: boolean; invoke?: string; name?: string };
-    if (value.create) return { create: true };
-    return typeof value.invoke === "string" ? { invoke: value.invoke, name: value.name ?? value.invoke } : null;
-  } catch {
-    return null;
-  }
-}
+export { actAsNote } from "./persona-setup";
 
 /** Tot opens a relayed persona reply with `[[act-as:<id>]]`. */
 export function actAsReply(text: string) {

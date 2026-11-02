@@ -30,6 +30,8 @@ Hosting is a user-selected role on supported Linux and Mac desktops, not a requi
 
 ## Primary experience
 
+Act As personas are user-created specialists with one clear job, each keeping its own continuing private thread. Tot can read their work and ask bounded follow-up questions in that same thread. Their browser tools operate independently in their own tabs on the requesting device, reusing its existing sign-ins while preserving native permissions and account-action approvals. Tot should suggest a focused persona when repeated requests reveal a recurring job, reuse an existing match first and respect declined suggestions. Suggestions do not create personas or schedules; setup and saving remain user choices. Setup must look distinct from ordinary conversation, and a saved persona must appear in the command picker without reloading the app.
+
 Tot is an installed desktop coding workbench built around one ongoing conversation across sessions and connected projects. The composer remains available while inspecting project files, changes, agent activity and native desktop previews. Phone and web connect to the same local service; embedded browsing is desktop-only. This is the user's continuing relationship with their head developer, rather than a new chat for every assignment. A user can discuss a project, assign a goal, change priorities, ask for progress, or redirect work without managing each worker conversation.
 
 The interface must be simple, clean, modern, and carefully designed. Show relevant work in progress without turning the primary experience into a dashboard. Use compact activity indicators and expandable details. Put project management and customization behind secondary icon controls with accessible labels.

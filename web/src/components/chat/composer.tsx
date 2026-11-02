@@ -1,7 +1,8 @@
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
-import { nudgePersonas, usePersonas, withActAs } from "@/lib/act-as";
+import { nudgePersonas, refreshPersonas, usePersonas, withActAs } from "@/lib/act-as";
+import { totClientToken } from "@/lib/work-area-client";
 import { PersonaIcon } from "@/components/act-as";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
@@ -186,6 +187,10 @@ export function DirectComposer({
   const slashToken = busy ? null : /(^|\s)\/([a-z0-9-]*)$/i.exec(beforeCaret);
   const slashQuery =
     slashToken && `${slashToken.index}:${slashToken[2]}` !== dismissedSlash ? slashToken[2]!.toLowerCase() : null;
+  const slashOpen = slashQuery !== null;
+  useEffect(() => {
+    if (slashOpen) void refreshPersonas();
+  }, [slashOpen]);
   const slashOptions =
     slashQuery === null
       ? []
@@ -406,7 +411,10 @@ export function DirectComposer({
       const text = (invoked ? draft : draft.replace(new RegExp(`(^|\\s)/${target.id}\\b\\s*`, "i"), "$1")).trim();
       try {
         setBusy(true);
-        await post("/api/act-as/message", { id: target.id, text: text || draft.trim(), messageId: crypto.randomUUID() });
+        await post("/api/act-as/message", {
+          id: target.id, text: text || draft.trim(), messageId: crypto.randomUUID(),
+          clientToken: await totClientToken(),
+        });
         flushDraft();
         update("");
         changeTasks([]);

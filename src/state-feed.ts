@@ -126,6 +126,7 @@ const fields: Record<string, string[]> = {
   releases: ["releases"],
   knowledge: ["knowledge"],
   preferences: ["preferences", "companionChoices"],
+  personas: ["personasRevision"],
   connection: [
     "connection",
     "connectionError",
@@ -415,6 +416,7 @@ export class StateProjector {
       if (topic === "releases")
         result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));
       if (topic === "knowledge") result.knowledge = store.all("knowledge");
+      if (topic === "personas") result.personasRevision = store.get("act-as-revision");
       if (topic === "preferences") {
         result.preferences = this.preferences(store);
         // Lets the web app offer only what this host will accept; older hosts omit it.
@@ -556,6 +558,7 @@ export function changeTopics(table: string, key = "") {
   return table === "work" || SUMMARY_SOURCES.test(key) ? [...topics, "workSummary"] : topics;
 }
 function feedTopics(table: string, key: string) {
+  if (key === "act-as-revision") return ["personas"];
   if (table === "messages") return ["messages"];
   if (table === "work") return ["work", "messages"];
   if (table === "knowledge" || /^memory[-:]|^profile/.test(key)) return ["knowledge"];

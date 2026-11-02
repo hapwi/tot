@@ -290,7 +290,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");
-      if (!["list", "get"].includes(String(rawArgs.action))) {
+      if (!["list", "get", "read"].includes(String(rawArgs.action))) {
         if (
           this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
           typeof rawArgs.evidence !== "string" ||
@@ -302,7 +302,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         await authority.verify();
         authority.assertCurrent();
       }
-      return this.actAs.command(rawArgs);
+      return this.actAs.command(rawArgs, binding.sourceWorkId ?? work.id);
     }
     if (rawName === "tot_routine") {
       if (!this.routines) throw new Error("Tot routines are unavailable on this host.");

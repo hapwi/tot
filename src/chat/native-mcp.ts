@@ -220,6 +220,12 @@ export class NativeMcp {
     let thread = projection.thread;
     const seen = new Set<string>();
     while (thread.id !== session.threadId) {
+      // Personas are registered persistent roots, not disposable research descendants.
+      if (this.chat.actAs?.list().some((persona) => this.chat.actAs!.threadOf(persona.id) === thread.id)) {
+        if (thread.projectId !== session.projectId || thread.createdBy !== "system" || thread.creationSource !== "server")
+          throw new Error("The persona conversation identity changed.");
+        break;
+      }
       if (
         seen.size >= 16 ||
         seen.has(thread.id) ||
@@ -303,7 +309,17 @@ export class NativeMcp {
     const route = this.browserRoute(receipt.sourceWorkId);
     return route.binding === "unresolved" ? undefined : route;
   }
-  private childBrowserRoute(projection: ChatProjection): BrowserRoute {
+  private childBrowserRoute(projection: ChatProjection, claims?: unknown): BrowserRoute {
+    const run = projection.runs.find((item) => {
+      const provider = projection.providerThreads.find((thread) => thread.id === item.providerThreadId);
+      return ["preparing", "starting", "running", "waiting"].includes(item.status) &&
+        isRecord(claims) && provider?.providerInstanceId === claims.providerInstanceId &&
+        provider?.providerSessionId === claims.runtimeProviderSessionId;
+    });
+    const personaInput = run?.userMessageId && this.chat.store.get<{ sourceWorkId?: string }>(
+      `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
+    );
+    if (personaInput?.sourceWorkId) return this.browserRoute(personaInput.sourceWorkId);
     const key = `desktop-browser-thread:${projection.thread.id}`;
     const current = this.storedRoute(this.chat.store.get(key));
     if (current && current.binding !== "unresolved") return current;
@@ -321,6 +337,13 @@ export class NativeMcp {
     const unresolved: BrowserRoute = { binding: "unresolved" };
     if (!current) this.chat.store.set(key, unresolved);
     return unresolved;
+  }
+  /** Each queued persona input retains its own requesting device, including late client links. */
+  bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string) {
+    const source = sourceWorkId ?? this.chat.store.get<string>(`persona-browser-source:${threadId}`);
+    if (sourceWorkId) this.chat.store.set(`persona-browser-source:${threadId}`, sourceWorkId);
+    if (source) this.chat.store.set(`persona-browser-input:${threadId}:${messageId}`, { sourceWorkId: source });
+    else this.chat.store.set(`desktop-browser-thread:${threadId}`, { binding: "unresolved" });
   }
   private browserClient(route: BrowserRoute) {
     if (route.binding === "unresolved")
@@ -369,7 +392,7 @@ export class NativeMcp {
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
-    const route = this.childBrowserRoute(projection);
+    const route = this.childBrowserRoute(projection, claims);
     const browserId = operation === BROWSER_ACT || browserOperation(operation)
       ? this.browserClient(route) : null;
     const invoke = (tool: string, input: Record<string, unknown>) =>

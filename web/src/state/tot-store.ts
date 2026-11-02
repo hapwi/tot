@@ -15,6 +15,7 @@ import {
   type Work,
 } from "@/lib/api";
 import { canUseNativeClient, subscribeChanges, type ChangeEvent } from "@/lib/machines";
+import { refreshPersonas } from "@/lib/act-as";
 import {
   applyThreadFrame,
   EMPTY_LIVE_THREAD,
@@ -259,7 +260,9 @@ export class TotStore {
 
   private commit(next: TotClientState) {
     if (next === this.state) return;
+    const personasChanged = next.meta?.personasRevision !== this.state.meta?.personasRevision;
     this.state = next;
+    if (personasChanged) void refreshPersonas();
     for (const listener of Array.from(this.listeners)) listener();
   }
 

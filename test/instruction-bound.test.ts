@@ -79,7 +79,10 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 49);
+  assert.equal(policy.version, 50);
+  assert.match(policy.text, /When repeated requests reveal one recurring job/);
+  assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
+  assert.match(policy.text, /respect declines, and wait for opt-in before setup/);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
@@ -117,7 +120,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Reuse known SSH aliases or have the child inspect host SSH config; never invent credentials or change access/,
     /background work stays pending across later messages/,
     /one user-facing assistant/,
-    /Do not create or name specialist profiles/,
+    /Do not invent specialist profiles for ordinary work/,
     /Omit target to inherit this thread's provider, model, options and mode/,
     /pass target only for an explicit user request/,
     /Rate limits and roles never switch provider or model/,

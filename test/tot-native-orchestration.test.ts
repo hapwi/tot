@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
+import { ActAs } from "../src/act-as.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
@@ -210,7 +211,7 @@ function fixture(t: test.TestContext) {
     );
     return result;
   };
-  return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls, catalog };
+  return { chat, store, session, parent, projections, invoke, nativeCalls, workerCalls, catalog, directory };
 }
 
 function projectFixture(t: test.TestContext) {
@@ -499,6 +500,59 @@ test("child gateways expose native tools only and enforce exact descendant/sessi
     /not a descendant/,
   );
   assert.equal(f.nativeCalls.length, before);
+});
+
+test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." });
+  const threadId = "tot-persona:fantasy";
+  actAs.bindThread("fantasy", threadId);
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "scratch", createdBy: "system", creationSource: "server" }),
+    runs: [nativeRun("persona-run", threadId, "running", { userMessageId: "persona-message", providerThreadId: "persona-provider" })],
+    providerThreads: [{ id: "persona-provider", providerInstanceId: "grok", providerSessionId: "persona-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set(threadId, projection);
+  const claims = { threadId, providerInstanceId: "grok", runtimeProviderSessionId: "persona-session" };
+  const routed: unknown[][] = [];
+  f.chat.nativeMcp.browsers = {
+    call: async (...args: unknown[]) => { routed.push(args.slice(0, 4)); return { content: [], structuredContent: { tabId: "persona-tab" } }; },
+    callHost: async () => { throw new Error("A persona must never fall back to the host browser."); },
+  } as never;
+  actAs.delivery = {
+    read: async () => ({ threadId, messages: [{ from: "Fantasy Manager", text: "Roster reviewed." }] }),
+    send: async () => ({ delivered: true, threadId }),
+    working: () => false,
+  };
+  const read = await f.invoke("tot_act_as", { action: "read", id: "fantasy" });
+  assert.notEqual(read.result.isError, true, "Tot can inspect a persona's work without write evidence");
+  f.store.set("work-client:input", { browserClientId: "device-one" });
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
+  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_remember"));
+  assert.notEqual((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
+  assert.deepEqual(routed[0], ["device-one", threadId, "preview_open", { url: "https://sleeper.com" }]);
+  // A queued request from another computer must not redirect the currently running persona.
+  f.store.set("work-client:other-input", { browserClientId: "device-two" });
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "queued-message", "other-input");
+  await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
+  assert.equal(routed[1]?.[0], "device-one");
+  // Missing provenance fails closed; a late input link repairs this same request without a restart.
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "late-input");
+  assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+  f.store.set("work-client:late-input", { browserClientId: "device-two" });
+  await f.invoke("tot_browser_open", {}, claims);
+  assert.equal(routed.at(-1)?.[0], "device-two");
+  f.store.set("work-client:late-input", { browserClientId: "disconnected:device-two" });
+  assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+  assert.equal((await f.invoke("tot_browser_open", {}, { ...claims, runtimeProviderSessionId: "wrong" })).result.isError, true);
+  f.store.set("stopped-run:persona-run", { requestedAt: "fixture" });
+  assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+  f.store.set("stopped-run:persona-run", null);
+  actAs.delete("fantasy");
+  assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
 });
 
 test("native child activity does not quarantine the parent or prevent steering", async (t) => {
