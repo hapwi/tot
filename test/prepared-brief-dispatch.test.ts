@@ -840,3 +840,65 @@ test("a post-update follow-up reconciles native restart evidence before the stop
   assert.equal(f.calls.length, 2, "one original launch and one authorized follow-up");
   assert.equal(f.store.get("workers:A")![0].continuations?.[0].to, resumed.id);
 });
+
+
+test("a same-turn independent focus prepares and dispatches beside another project's request", async t => {
+  const f = fixture(t, true);
+  const row = f.store.get("chat-retained-request:A")!;
+  f.store.set("chat-retained-request:A", { ...row, retained: false, retention: undefined, revision: 0 });
+  f.store.set("goal:B", { workId: "B", projectId: "tot-project", title: "Tot update",
+    summary: "Independent Tot work", done: [], next: [], revisions: [], version: 1, createdAt: "2026-10-20" });
+  await f.chat.requestToolCall("session", { action: "focus", workId: "A", revision: 0 });
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+    projectId: "project", intendedBehavior: "Review pricing read only.",
+    context: "Independent accepted review, not the later Tot screenshot.",
+    acceptanceCriteria: ["Report findings without edits."], readOnly: true,
+    checksNotApplicable: "Read-only review.",
+  });
+  assert.equal(brief.assignmentWorkId, "A");
+  assert.equal(f.store.get("chat-retained-request:A")?.retained, true);
+  f.catalog(() => f.input("screenshot"));
+  const result = await f.bridge.call({ workId: "A", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(brief) });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.get("workers:A")?.[0]?.threadId, "worker-A");
+  assert.equal(f.store.get("workers:B"), null);
+  assert.equal(f.store.get("workers:screenshot"), null);
+  assert.deepEqual(await f.bridge.call({ workId: "screenshot", sourceWorkId: "screenshot", coordinatorRunId: "run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(brief) }), result);
+  assert.equal(f.calls.length, 1);
+});
+
+test("preparing an accepted brief retains its request before a failed dispatch or turn end", async t => {
+  const f = fixture(t, true);
+  assert.equal(f.store.get("chat-retained-request:A")?.retained, true);
+  f.chat.receiveRun(nativeRun("run", "thread", "completed", { userMessageId: "A" }));
+  assert.equal(f.store.get("chat-retained-request:A")?.status, "pending");
+  assert.equal(f.store.get("chat-retained-request:B")?.status, "addressed");
+});
+
+test("a prepared request continues in a later turn with its original owner and no stale-brief replay", async t => {
+  const f = fixture(t, true);
+  f.chat.receiveRun(nativeRun("run", "thread", "completed", { userMessageId: "A" }));
+  const next = nativeRun("next-run", "thread", "running", { userMessageId: "later" });
+  f.chat.receiveRun(next);
+  f.chat.adoptNativeMessage(nativeMessage("later", {
+    role: "user", createdBy: "user", creationSource: "web", runId: "next-run",
+    text: "Continue the authorized read-only review.", createdAt: "2026-10-20T02:00:00Z",
+  }));
+  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ runs: [next] }));
+  await assert.rejects(f.bridge.call({ workId: "later", sourceWorkId: "later", coordinatorRunId: "next-run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(f.brief) }), /ownership transfer/);
+  const row = f.store.get("chat-retained-request:A")!;
+  await f.chat.requestToolCall("session", { action: "focus", workId: "A", revision: row.revision });
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("later"), {
+    projectId: "project", intendedBehavior: "Review pricing read only.", context: "Continue original authorized scope.",
+    acceptanceCriteria: ["Report findings."], readOnly: true, checksNotApplicable: "Read-only review.",
+  });
+  assert.equal(brief.assignmentWorkId, "A");
+  await f.bridge.call({ workId: "A", sourceWorkId: "later", coordinatorRunId: "next-run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(brief) });
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.get("workers:A")?.[0]?.threadId, "worker-A");
+  assert.equal(f.store.get("workers:later"), null);
+});

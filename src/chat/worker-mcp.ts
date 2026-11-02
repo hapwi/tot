@@ -831,7 +831,7 @@ export class WorkerMcp {
       const goal = store.get(`goal:${store.get(`work-goal:${requestWorkId}`) ?? requestWorkId}`);
       if (launch && goal && goal.projectId !== args.projectId && !selectedBrief?.coordination)
         throw new Error(
-          "Select the independent accepted request for this project before launching.",
+          "Select the independent accepted request for this project before launching. Use tot_requests read, focus that pending request at its current revision, then prepare a fresh brief.",
         );
       // Read-only research reads the project checkout beside any writers: no reservation, no worktree.
       if (launch && !contract?.readOnly) {

@@ -76,7 +76,11 @@ export function prepareDeveloperBrief(
   const origin = store.get(`work-source:${source.id}`);
   const background = store.get(`chat-background-control:${source.id}`);
   const session = origin && store.get(`chat-session:${background?.parentSessionId ?? origin.sessionId}`);
-  if (focus && (!retained || !focusedWork || !session || !retained.retained ||
+  const focusedInput = focus && store.get(`provider-input:${focus.workId}`);
+  const sameTurnFocus = retained?.runId === source.run_id &&
+    focusedInput?.kind === "user" && focusedInput.phase === "accepted" &&
+    focusedInput.runId === source.run_id;
+  if (focus && (!retained || !focusedWork || !session || (!retained.retained && !sameTurnFocus) ||
     retained.status !== "pending" || retained.revision !== focus.revision ||
     origin?.assignmentWorkId !== focus.workId || requestGate(store, session, retained)))
     throw new Error("The selected retained request changed, stopped or needs a decision before continuing.");
@@ -324,6 +328,16 @@ export function prepareDeveloperBrief(
       sourceWorkId: source.id,
       recordedAt: new Date().toISOString(),
     });
+  }
+  // A validated brief accepts unfinished work before dispatch can fail or the turn can end.
+  for (const id of ids) {
+    const row = store.get(`chat-retained-request:${id}`);
+    if (!row || row.retained || row.status !== "pending") continue;
+    const next = { ...row, retained: true, retention: "task" as const,
+      revision: row.revision + 1, reason: "Prepared assignment awaiting dispatch and result." };
+    store.set(`chat-retained-request:${id}`, next);
+    if (focus?.workId === id)
+      store.set(`chat-request-focus:${source.id}`, { ...focus, revision: next.revision });
   }
   return record;
 }

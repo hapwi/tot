@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep independent project requests attached to their selected owner during overlapping messages. Retain prepared assignments before dispatch so failed launches and later turns can continue without losing the request.
 - Keep coordinated client updates behind the exact host update completion receipt and reject changed desktop offers. Show backend installation, readiness and restoration progress on the hosting desktop.
 - Remove recovered provider retry notices from main chat while retaining active retries and genuine failures. Reconnecting never replays uncertain commands.
 
