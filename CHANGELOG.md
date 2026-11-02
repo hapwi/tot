@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.8.0
+## 0.8.0 - 2026-11-02
+
+Published as [`v0.8.0`](https://github.com/hapwi/tot/releases/tag/v0.8.0) from `e0ee784b32baa3dd61d5eab6fcaec579c62f2c64` by [release workflow run 41429780684](https://github.com/hapwi/tot/actions/runs/41429780684). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
 
 - Keep Tot's project tools working when you send a follow-up while an earlier reply is still waiting on delegated work. Updates for the earlier reply no longer take the conversation away from the new one, so starting project work, opening a PR or resuming a build is no longer refused with "The Tot Chat source is no longer the exact active environment/thread/run."
 - Explicitly close out a selected task from chat: remove its task records and task-owned reports, delete its idle exclusively owned Tot worker threads, and start later work in a fresh task and thread. Closing abandoned work does not record delivery, acceptance or shipment. Active work, stops, holds, pending decisions, shared threads, external workers and outstanding shipment cleanup prevent closure. Shared conversation, files, worktrees and shipment facts remain. Native event journals and provider transcripts are retained; close-out is not secure erasure.
