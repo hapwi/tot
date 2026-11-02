@@ -18,15 +18,16 @@ final class PhoneViewportTests: XCTestCase {
         for _ in 0..<3 where !connection.isHittable { app.swipeUp() }
         XCTAssertTrue(connection.isHittable)
         connection.tap()
-        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 40), "Require a fresh successful host connection, not only a saved pairing")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@ OR label == %@", "Connected", "Status, Connected")).firstMatch.waitForExistence(timeout: 40), "Require a fresh successful host connection, not only a saved pairing")
         let address = app.staticTexts["tot.connection.endpoint"]
         let host = app.staticTexts["tot.connection.instance"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
-        XCTAssertEqual(address.label, endpoint)
-        XCTAssertEqual(host.label, instance)
+        XCTAssertTrue(address.label == endpoint || address.label == "Address, \(endpoint)")
+        XCTAssertTrue(host.label == instance || host.label == "Host instance, \(instance)")
         print("TOT_PHONE_HOST_VERIFIED endpoint=\(address.label) instance=\(host.label)")
         capture("phone53-existing-host-identity")
         app.buttons["Retry connection"].tap()
+        app.navigationBars["Connection"].buttons["BackButton"].tap()
         app.buttons["Done"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         XCTAssertEqual(composer.value as? String, draft)

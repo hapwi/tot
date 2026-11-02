@@ -70,3 +70,18 @@ Physical host/draft verification is prepared in `PhoneViewportTests/testPairedHo
 The existing Linux host remains at0.5.0 with the old mirror. Installing phone53 cannot repair that host-side omission. The user has not yet approved activating the scoped host correction or restarting that service. Their question about whether mobile is another host was clarified; it was not treated as approval. No backend restart, host activation or general release has occurred.
 
 A `needs-input` report for host activation returned HTTP422 (`a4fa9e`). It was not retried. The source result, this reporting error and any subsequent physical blocker must remain in the final handoff. Native reports grant no approval and do not prove completion.
+
+
+## User hold and unlocked-device follow-up
+
+The user explicitly declined a separate host activation. All host changes, merges, publication and further app installations wait for the combined release/install. Phone53 had already been installed under the earlier explicit authorization. It was not reinstalled after the hold. No host or backend service was restarted.
+
+After the phone was unlocked, physical checks used Xcode's documented `UseDestinationArtifacts=true` mode. The generated run file excludes local app/test-host/bundle paths and names the existing destination bundles instead. Xcode therefore installs neither the application nor the test runner. An initial run-file format mismatch (version1 versus version2) produced no test bundles, exit70; corrected configuration uses the observed version1 schema.
+
+The existing runner's identity case reached Connection settings. Its first assertion failed because iOS exposes the value as `Address, https://...`, rather than just the address, exit65 (`660e96`). The actual device recording was exported and inspected. It shows the same host endpoint and instance as the host API, Status Connected, Last synchronized3sec, and Backend version0.5.0. This establishes that the phone uses the same host; it is not a separate mobile backend.
+
+A second destination-only run supplied the literal observed accessibility labels. It verified both exact host fields and printed `TOT_PHONE_HOST_VERIFIED`, then failed when the older runner tried Done from the nested Connection page (`7f0ccf`, extraction `ba4c1b`). The source test now accepts the two normal LabeledContent representations, checks a fresh Connected state and returns to Settings before Done. The corrected runner cannot be installed while the user's installation hold remains. Do not call that entire automated identity case passing.
+
+The existing `PhoneViewportTests/testFinishedResultHistory` passed on the actual installed phone in destination-only mode. One case, zero failures,20.927sec (`0df599`), bundle `Evidence/sync53-phone-draft-existing.xcresult`. It verified an existing completion and actions, retained composer value through full process reopen, and the saved pairing remained usable. No message was sent. This verifies post-install draft preservation across reopen; it does not establish pre-install versus post-install byte equality, since iOS denied the earlier export.
+
+The missing persona response itself remains absent on the unchanged host. End-to-end persona/live-backfill acceptance must wait for the user-authorized combined host update. Source checks and the real-record isolated projection pass; they are not delivery evidence for that held change.
