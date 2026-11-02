@@ -1,4 +1,4 @@
-import { hostInstallerError } from "./host-update-progress.ts";
+import { hostInstallerError, saveInstallerDiagnostic } from "./host-update-progress.ts";
 import { app } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,7 +46,12 @@ async function installLocalHost(): Promise<HostInstallResult & { mode: "host" }>
         .filter(Boolean)
         .join(":"),
     },
-  }).catch((error) => {
+  }).catch(async (error) => {
+    try {
+      await saveInstallerDiagnostic(app.getPath("userData"), error);
+    } catch {
+      console.error("Tot could not save its private installer diagnostic.");
+    }
     throw hostInstallerError(error);
   });
   const result = JSON.parse(stdout.trim().split("\n").at(-1)!);
