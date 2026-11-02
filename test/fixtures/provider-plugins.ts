@@ -124,7 +124,6 @@ export async function pluginFixture(driver = "claudeAgent") {
       action,
       id,
       scope: "user",
-      reviewed: true,
     };
   }
   return {

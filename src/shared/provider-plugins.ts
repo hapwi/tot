@@ -43,7 +43,6 @@ export type ExtensionRequest = {
   action: ExtensionAction;
   id: string;
   scope: "user";
-  reviewed: true;
   profileKey: string;
   url?: string;
 };

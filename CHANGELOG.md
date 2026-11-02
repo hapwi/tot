@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add and manage provider apps directly from Apps & connections without an extra review form or checkbox. Show progress on the selected app, keep its details open, refresh observed installation state and surface catalog errors. Refresh reads fresh provider state. Provider sign-in and native permissions still apply.
+
 - Open ordinary reply notifications in Tot’s main conversation, jumping to the matching reply when it is loaded. Keep task results and pending decisions attached to their own views.
 
 - Add native iPhone alerts for replies, finished project work and decisions, with exact task and request navigation. Keep alerts private, honor revoked devices and foreground activity, and retain bounded retries for temporary Apple delivery failures. Apple push requires a matching signed app and host configuration.

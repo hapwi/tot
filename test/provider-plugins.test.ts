@@ -65,6 +65,18 @@ test("Codex uses add/remove rather than a universal plugin command", async (t) =
   assert.equal((await f.manager.change(await f.request("remove"), true)).outcome, "confirmed");
 });
 
+test("explicit refresh reads changed native state instead of the cached listing", async (t) => {
+  const f = await pluginFixture("codex");
+  t.after(f.cleanup);
+  const original = await f.manager.list("fixture");
+  assert.equal(original.entries.some((entry) => entry.kind === "plugin"), false);
+  f.setInstalled(true);
+  assert.equal(await f.manager.list("fixture"), original);
+  const refreshed = await f.manager.list("fixture", false, true);
+  assert.equal(refreshed.entries.find((entry) => entry.kind === "plugin")?.state, "installed");
+  assert.equal(await f.manager.list("fixture"), refreshed);
+});
+
 test("exit success without a state change remains unconfirmed; native failure stays a failure", async (t) => {
   const f = await pluginFixture();
   t.after(f.cleanup);
@@ -74,12 +86,12 @@ test("exit success without a state change remains unconfirmed; native failure st
   await assert.rejects(f.manager.change(await f.request(), true), /Native provider exit 1/);
 });
 
-test("host permission, active work, unreviewed requests, stale profile and identifiers fail closed", async (t) => {
+test("host permission, active work, invalid scope, stale profile and identifiers fail closed", async (t) => {
   const f = await pluginFixture();
   t.after(f.cleanup);
   const request = await f.request();
   await assert.rejects(f.manager.change(request, false), /host computer/);
-  await assert.rejects(f.manager.change({ ...request, reviewed: false } as never, true), /Review/);
+  await assert.rejects(f.manager.change({ ...request, scope: "project" } as never, true), /user-scope/);
   f.setBusy(true);
   await assert.rejects(f.manager.change(request, true), /current work/);
   f.setBusy(false);
@@ -120,7 +132,7 @@ test("OpenCode config queues packages, preserves unrelated settings and removes 
   );
   const result = await f.manager.change(await f.request("install", "example@1.2.3"), true);
   assert.equal(result.outcome, "confirmed");
-  assert.match(result.message, /installation is pending/);
+  assert.match(result.message, /configured.*install it at its next start/);
   assert.equal(result.view?.entries.find((e) => e.id === "example@1.2.3")?.state, "configured");
   assert.deepEqual(JSON.parse(await readFile(file, "utf8")), {
     provider: { private: "fixture-secret" },
@@ -318,7 +330,7 @@ test("auth overlays and relative paths require native management rather than cha
   assert.equal(view.capabilities[0]?.support, "manual");
   assert.match(view.notice, /auth-overlay/);
   instance.config = { homePath: "relative-profile" };
-  await assert.rejects(f.manager.list("fixture"), /Relative provider paths/);
+  await assert.rejects(f.manager.list("fixture", false, true), /Relative provider paths/);
 });
 
 test("paired readers can inspect the manager route but cannot authorize its mutation", async (t) => {
@@ -466,7 +478,6 @@ test("Grok flat catalog distinguishes available, owned and inherited plugins and
     kind: "plugin" as const,
     id: "owned",
     scope: "user" as const,
-    reviewed: true as const,
   };
   assert.equal(
     (await f.manager.change({ ...request, action: "disable" }, true)).outcome,

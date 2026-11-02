@@ -28,6 +28,7 @@ import {
   filterApps,
   groupApps,
   isAdded,
+  reconcileCatalog,
   type CatalogApp,
   type CatalogFilter,
 } from "@/lib/app-catalog";
@@ -51,7 +52,7 @@ const kindSections: { kind: ExtensionKind; title: string }[] = [
   { kind: "skill", title: "Skills" },
 ];
 const labels: Record<ExtensionAction, string> = {
-  install: "Install",
+  install: "Add",
   remove: "Remove",
   enable: "Enable",
   disable: "Disable",
@@ -59,6 +60,15 @@ const labels: Record<ExtensionAction, string> = {
 };
 const kindLabel = { plugin: "Plugins", mcp: "MCP servers", skill: "Skills" };
 const RENDER_LIMIT = 120;
+const progressLabels: Record<ExtensionAction, string> = {
+  install: "Adding",
+  remove: "Removing",
+  enable: "Enabling",
+  disable: "Disabling",
+  update: "Updating",
+};
+type PendingAction = { request: ExtensionRequest; name: string };
+type ActionMessage = { text: string; error: boolean };
 
 function RowStatus({ app }: { app: CatalogApp }) {
   const { entry } = app;
@@ -68,6 +78,8 @@ function RowStatus({ app }: { app: CatalogApp }) {
     return <span className="text-xs text-muted-foreground">Disabled</span>;
   if (entry.state === "error")
     return <span className="text-xs text-destructive">Needs attention</span>;
+  if (entry.state === "configured")
+    return <span className="text-xs text-muted-foreground">Configured</span>;
   return (
     <span className="flex size-8 items-center justify-center" title="Installed">
       <CheckIcon aria-label="Installed" className="size-4 text-emerald-500" />
@@ -78,12 +90,14 @@ function RowStatus({ app }: { app: CatalogApp }) {
 function AppRow({
   app,
   disabled,
+  pending,
   onChoose,
   onOpen,
   onPrefetch,
 }: {
   app: CatalogApp;
   disabled: boolean;
+  pending: ExtensionAction | null;
   onChoose: (action: ExtensionAction, kind: ExtensionKind, id: string) => void;
   /** Opens the plugin's page, when the provider has one. */
   onOpen?: () => void;
@@ -94,7 +108,7 @@ function AppRow({
   const canInstall = entry.state === "available" && entry.actions.includes("install");
   const manage = isAdded(entry) ? entry.actions : [];
   return (
-    <li className="flex min-w-0 items-center gap-2 py-1.5">
+    <li className="flex min-w-0 items-center gap-2 py-1.5" aria-busy={Boolean(pending)}>
       <button
         type="button"
         disabled={!onOpen}
@@ -114,16 +128,20 @@ function AppRow({
         </div>
       </button>
       <div className="flex shrink-0 items-center gap-0.5">
-        {canInstall ? (
+        {pending ? (
+          <span role="status" className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
+            <Spinner className="size-3.5" /> {progressLabels[pending]}…
+          </span>
+        ) : canInstall ? (
           <Button
-            size="icon-sm"
-            variant="ghost"
+            size="sm"
+            variant="secondary"
             disabled={disabled}
             aria-label={`Add ${app.name}`}
             title={`Add ${app.name}`}
             onClick={() => onChoose("install", entry.kind, entry.id)}
           >
-            <PlusIcon />
+            <PlusIcon data-icon="inline-start" /> Add
           </Button>
         ) : entry.state === "available" ? (
           <span className="text-xs text-muted-foreground">Set up in provider</span>
@@ -162,8 +180,8 @@ function AppRow({
 
 /**
  * Apps & connections: the selected provider's native plugin and MCP catalog on this Tot host. Every
- * row is something that provider reported; nothing signs in or installs until the exact native
- * change has been reviewed and confirmed.
+ * row is something that provider reported. Explicit actions run directly; the provider retains
+ * its own sign-in, trust and tool permission requirements.
  */
 export function AppsConnections({
   active,
@@ -187,28 +205,28 @@ export function AppsConnections({
 
   const [states, setStates] = useState<Record<string, Listing>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [review, setReview] = useState<Omit<ExtensionRequest, "reviewed"> | null>(null);
-  const [trusted, setTrusted] = useState(false);
-  const [message, setMessage] = useState("");
+  const [pending, setPending] = useState<PendingAction | null>(null);
+  const actionLock = useRef(false);
+  const [message, setMessage] = useState<ActionMessage | null>(null);
   const [tab, setTab] = useState<"installed" | "browse">("installed");
   const [opened, setOpened] = useState<CatalogApp | null>(null);
   const [filter, setFilter] = useState<CatalogFilter>({ query: "", category: "all" });
   const epoch = machineEpoch();
-  const reviewRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (active) void refreshProviders();
   }, [active]);
   useEffect(() => {
     setStates({});
-    setReview(null);
-    setMessage("");
-    setPending(false);
+    setOpened(null);
+    setMessage(null);
+    setPending(null);
+    setRefreshing(false);
+    actionLock.current = false;
   }, [epoch]);
   useEffect(() => {
-    setReview(null);
-    setMessage("");
+    setOpened(null);
+    setMessage(null);
     setFilter({ query: "", category: "all" });
   }, [selectedId]);
   useEffect(() => {
@@ -217,15 +235,12 @@ export function AppsConnections({
       void loadAll(selectedId);
     }
   }, [active, selectedId, states]);
-  useEffect(() => {
-    if (review) reviewRef.current?.focus();
-  }, [review]);
 
-  async function load(target: string, discover: boolean) {
+  async function load(target: string, discover: boolean, refresh = false) {
     const started = machineEpoch();
     try {
       const view = await getJson<PluginManagerView>(
-        `/api/provider-plugins?instanceId=${encodeURIComponent(target)}${discover ? "&discover=1" : ""}`,
+        `/api/provider-plugins?instanceId=${encodeURIComponent(target)}${discover ? "&discover=1" : ""}${refresh ? "&refresh=1" : ""}`,
       );
       if (started === machineEpoch())
         setStates((current) => ({
@@ -244,65 +259,88 @@ export function AppsConnections({
     }
   }
   // Installed first: it is small and shows at once. The catalog follows for Browse.
-  async function loadAll(target: string) {
+  async function loadAll(target: string, refresh = false) {
+    const started = machineEpoch();
     setRefreshing(true);
     try {
-      await load(target, false);
-      await load(target, true);
+      await load(target, false, refresh);
+      if (started === machineEpoch()) await load(target, true, refresh);
     } finally {
-      setRefreshing(false);
+      if (started === machineEpoch()) setRefreshing(false);
     }
   }
   const listing = selectedId ? states[selectedId] : undefined;
   const view = listing?.catalog ?? listing?.installed ?? null;
 
   function choose(action: ExtensionAction, entryKind: ExtensionKind, entryId: string) {
-    setTrusted(false);
-    setMessage("");
-    if (!view) return;
-    setReview({
+    if (!view || !local || actionLock.current) return;
+    const entry = view.entries.find(
+      (item) => item.kind === entryKind && item.id === entryId && item.scope === "user" &&
+        item.actions.includes(action),
+    );
+    if (!entry) return;
+    const request: ExtensionRequest = {
       instanceId: view.instanceId,
       profileKey: view.profileKey,
       kind: entryKind,
       action,
       id: entryId,
       scope: "user",
-    });
+    };
+    actionLock.current = true;
+    setMessage(null);
+    setPending({ request, name: describeApp(entry, 0).name });
+    void apply(request);
   }
-  async function apply() {
-    if (!review || !trusted) return;
+  async function apply(request: ExtensionRequest) {
     const started = machineEpoch();
-    const target = review.instanceId;
-    setPending(true);
+    const target = request.instanceId;
     try {
-      const result = await post<ExtensionResult>("/api/provider-plugins/action", {
-        ...review,
-        reviewed: true,
-      });
+      const result = await post<ExtensionResult>("/api/provider-plugins/action", request);
       if (started !== machineEpoch()) return;
-      setReview(null);
-      await loadAll(target);
-      setMessage(`${result.outcome === "unconfirmed" ? "Unconfirmed. " : ""}${result.message}`);
+      // Use the provider's observed state immediately, even if catalog refresh fails.
+      if (result.view) {
+        const installed = result.view;
+        setStates((current) => {
+          const previous = current[target];
+          const catalog = previous?.catalog;
+          return {
+            ...current,
+            [target]: {
+              ...previous,
+              installed,
+              catalog: catalog
+                ? { ...catalog, entries: reconcileCatalog(catalog.entries, installed.entries) }
+                : undefined,
+            },
+          };
+        });
+      }
+      setMessage({ text: result.message, error: result.outcome === "unconfirmed" });
+      await loadAll(target, true);
     } catch (error) {
       if (started === machineEpoch()) {
-        setMessage(
-          error instanceof Error
+        setMessage({
+          text: error instanceof Error
             ? error.message
-            : "The native action failed. Refresh before retrying.",
-        );
-        setReview(null);
+            : "Could not complete this action. Refresh before retrying.",
+          error: true,
+        });
       }
     } finally {
-      if (started === machineEpoch()) setPending(false);
+      if (started === machineEpoch()) {
+        actionLock.current = false;
+        setPending(null);
+      }
     }
   }
 
-  const installedApps = (view?.entries ?? []).filter(isAdded).map(describeApp);
+  const installedApps = (listing?.installed?.entries ?? view?.entries ?? [])
+    .filter(isAdded)
+    .map(describeApp);
   // Some catalogs list apps only by an opaque id; with no name there is nothing to choose from.
   const opaque = (app: CatalogApp) => /^app-[0-9a-f]{16,}$/i.test(app.name);
-  const fullCatalog = (listing?.catalog?.entries ?? [])
-    .filter((entry) => !isAdded(entry))
-    .map(describeApp);
+  const fullCatalog = (listing?.catalog?.entries ?? []).map(describeApp);
   const catalogApps = fullCatalog.filter((app) => !opaque(app));
   const unnamed = fullCatalog.length - catalogApps.length;
   const browsing = tab === "browse";
@@ -331,19 +369,18 @@ export function AppsConnections({
 
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
-      <EverydayWorkflows />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <h3 className="text-base font-medium">Apps &amp; connections</h3>
           <p className="text-sm text-muted-foreground">
-            What {providerName} can use. Tot uses these in its own work on this host.
+            Add apps for Tot to use with {providerName}.
           </p>
         </div>
         {providers.length > 1 && (
           <RadioGroupPrimitive.Root
             aria-label="Provider"
             value={selectedId ?? ""}
-            disabled={pending}
+            disabled={Boolean(pending)}
             onValueChange={onInstanceChange}
             className="flex shrink-0 rounded-lg bg-muted p-0.5"
           >
@@ -389,23 +426,27 @@ export function AppsConnections({
                   icon: opened.nativeIcon,
                   brandIcon: opened.icon,
                   version: opened.entry.version,
-                  installed: isAdded(opened.entry),
+                  installed: installedApps.some(
+                    (app) => app.entry.kind === opened.entry.kind && app.entry.id === opened.entry.id,
+                  ),
                 }
               : null
           }
-          canInstall={Boolean(local && opened?.entry.actions.includes("install"))}
+          canInstall={Boolean(local && !pending && opened?.entry.actions.includes("install"))}
+          pending={pending && pending.request.id === opened?.entry.id && pending.request.kind === opened?.entry.kind
+            ? pending.request.action : null}
+          message={message}
           onOpenChange={(open) => !open && setOpened(null)}
           onInstall={() => {
             if (!opened) return;
             choose("install", opened.entry.kind, opened.entry.id);
-            setOpened(null);
           }}
         />
       )}
       {providers.length > 0 && (
         <>
           <div className="flex flex-col gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <div role="tablist" aria-label="Apps view" className="flex shrink-0 rounded-lg bg-muted p-0.5">
                 {(
                   [
@@ -427,7 +468,7 @@ export function AppsConnections({
                   </button>
                 ))}
               </div>
-              <div className="relative min-w-0 flex-1">
+              <div className="relative min-w-40 flex-1">
                 <SearchIcon
                   aria-hidden
                   className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -445,8 +486,8 @@ export function AppsConnections({
                 size="icon-sm"
                 variant="ghost"
                 aria-label="Refresh apps"
-                disabled={refreshing || pending}
-                onClick={() => selectedId && void loadAll(selectedId)}
+                disabled={refreshing || Boolean(pending)}
+                onClick={() => selectedId && void loadAll(selectedId, true)}
               >
                 {refreshing ? <Spinner /> : <RefreshCwIcon />}
               </Button>
@@ -478,79 +519,26 @@ export function AppsConnections({
               {pending && (
                 <p role="status" className="flex items-center gap-2 text-sm">
                   <Spinner className="size-3" />
-                  Applying the change…
+                  {progressLabels[pending.request.action]} {pending.name}…
                 </p>
               )}
               {message && (
-                <p role="status" className="text-sm whitespace-pre-wrap">
-                  {message}
+                <p
+                  role={message.error ? "alert" : "status"}
+                  className={cn("text-sm whitespace-pre-wrap", message.error && "text-destructive")}
+                >
+                  {message.text}
                 </p>
               )}
             </div>
           )}
-          {listing?.error && !view && (
+          {listing?.error && (
             <p role="alert" className="text-sm text-destructive">
               {listing.error}
             </p>
           )}
           {view && !local && (
             <p className="text-xs text-muted-foreground">View only. Make changes from Tot on the host computer.</p>
-          )}
-
-          {view && review && (
-            <div
-              ref={reviewRef}
-              tabIndex={-1}
-              className="flex flex-col gap-3 rounded-xl border border-foreground/20 bg-muted/40 p-4 text-sm outline-none"
-              role="region"
-              aria-label="Review extension change"
-            >
-              <p className="break-all font-medium">
-                {labels[review.action]} {review.id}
-              </p>
-              <p className="break-all text-xs">
-                User scope · {view.profile}
-                {review.url && (
-                  <>
-                    <br />
-                    {review.url}
-                  </>
-                )}
-              </p>
-              <p className="text-xs text-muted-foreground">
-                {review.kind === "mcp"
-                  ? "Registering lets the provider contact this endpoint and discover its tools when it next connects. Service access and permissions depend on your separate native authorization. Tot does not sign in or test the service."
-                  : "Plugin packages are untrusted code and instructions. They can include hooks, tools and dependencies running as your host account. Native listings do not enumerate all permissions. Review the package source and its provider guide before continuing. Native policy and capability approval still apply."}{" "}
-                {review.action === "remove" &&
-                  "Removal changes the native profile and cached installation. Saved data is preserved where the native command supports it."}
-              </p>
-              <label className="flex items-start gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={trusted}
-                  disabled={pending}
-                  onChange={(e) => setTrusted(e.target.checked)}
-                />
-                I reviewed this exact native action, its source, user scope and permissions.
-              </label>
-              <div className="flex gap-2">
-                <Button
-                  size="sm"
-                  disabled={!trusted || pending || !local}
-                  onClick={() => void apply()}
-                >
-                  {pending && <Spinner data-icon="inline-start" />}Apply native change
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={pending}
-                  onClick={() => setReview(null)}
-                >
-                  Cancel
-                </Button>
-              </div>
-            </div>
           )}
 
           {!view && !listing?.error && (
@@ -576,7 +564,7 @@ export function AppsConnections({
                   {filter.query.trim()
                     ? `Nothing matches “${filter.query.trim()}”.`
                     : browsing
-                      ? "Nothing more to add in this category."
+                      ? "No apps in this category."
                       : `${providerName} has nothing installed yet. Browse to add apps.`}
                 </p>
               )}
@@ -591,9 +579,13 @@ export function AppsConnections({
                       <AppRow
                         key={app.key}
                         app={app}
-                        disabled={!local || pending}
+                        disabled={!local || Boolean(pending)}
+                        pending={pending && pending.request.id === app.entry.id && pending.request.kind === app.entry.kind
+                          ? pending.request.action : null}
                         onChoose={choose}
-                        onOpen={view?.driver === "codex" && app.entry.kind === "plugin" ? () => setOpened(app) : undefined}
+                        onOpen={view?.driver === "codex" && app.entry.kind === "plugin"
+                          ? () => { setOpened(app); setMessage(null); }
+                          : undefined}
                         onPrefetch={
                           view?.driver === "codex" && app.entry.kind === "plugin" && selectedId
                             ? () => prefetchPluginDetail(selectedId, app.entry.id)
@@ -666,6 +658,7 @@ export function AppsConnections({
           )}
         </>
       )}
+      <EverydayWorkflows />
     </div>
   );
 }
