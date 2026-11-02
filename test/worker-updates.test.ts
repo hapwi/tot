@@ -3083,3 +3083,115 @@ test("a closed task's worker left running by a lost final event settles quietly 
   assert.equal(f.store.get("workers:owner")![0].status, "completed");
   assert.equal(wakes().n, before, "settling a status wakes nothing and delivers nothing");
 });
+
+test("a pending result with promised follow-through retains actionable assignment ownership", async (t) => {
+  const f = fixture(t);
+  f.store.set("task-then:owner", {
+    then: "Inspect the result and continue the accepted correction",
+    sourceWorkId: "owner",
+    recordedAt: "now",
+  });
+  f.setMessages([workerMessage("Ready for the next authorized step.")]);
+  await f.receive("completed", 1);
+  f.chat.update("owner", { status: "completed" });
+  const event = { ...f.deliveries[0].events[0], key: "follow-through-retry", reportOnly: true };
+  const control = f.chat.retainedEventWork(event);
+  assert.equal(f.store.get(`report-only:${control.id}`), null);
+  assert.equal(f.store.get(`work-source:${control.id}`)?.assignmentWorkId, "owner");
+  assert.equal(f.chat.retainedEventWork(event).id, control.id, "the continuation is idempotent");
+});
+
+test("conflict news automatically continues current owned work after its conversation turn completed", async (t) => {
+  const f = fixture(t);
+  const call = f.worker.call;
+  t.mock.method(f.worker, "call", async (name: T3ToolName, args: Record<string, unknown>) =>
+    name === "t3_queue_list" ? { items: [], nextCursor: null } : call(name, args),
+  );
+  f.setMessages([workerMessage("PR is prepared; no merge approval.")]);
+  await f.receive("completed", 1);
+  f.chat.update("owner", { status: "completed" });
+  f.store.set("pull-request-cards", [
+    {
+      id: "github.com/owner/repo#338",
+      state: "open",
+      mergeState: "DIRTY",
+      workId: "owner",
+      linkedThreadId: "worker",
+      linkedEnvironmentId: "regular",
+    },
+  ] as never);
+  await f.stream.wake();
+  const delivery = f.deliveries.find((d) => d.events[0].wakeKey);
+  assert.ok(delivery, "conflict news starts a coordinator continuation automatically");
+  assert.equal(f.chat.work("owner").status, "waiting_for_workers");
+  assert.equal(f.store.get(`work-source:${delivery.control.id}`)?.assignmentWorkId, "owner");
+  assert.equal(f.store.get(`report-only:${delivery.control.id}`), null);
+  f.chat.synchronized = true;
+  f.chat.update(delivery.control.id, { run_id: "conflict-control-run" });
+  f.store.set(`work-source:${delivery.control.id}`, {
+    ...f.store.get(`work-source:${delivery.control.id}`), runId: "conflict-control-run",
+  });
+  Object.assign(f.session, { activeRunId: "conflict-control-run", state: "running" });
+  f.chat.source({ workId: "owner", sourceWorkId: delivery.control.id, coordinatorRunId: "conflict-control-run" }).assertCurrent();
+  assert.match(delivery.events[0].update.reason ?? "", /merge conflicts/);
+  assert.match(delivery.events[0].update.guidance ?? "", /never authority to merge/);
+  await f.stream.wake();
+  assert.equal(f.deliveries.filter((d) => d.events[0].wakeKey).length, 1);
+  assert.equal(
+    f.calls.some((c) => /merge|launch/.test(c.name)),
+    false,
+  );
+});
+
+for (const boundary of [
+  "hold",
+  "stop",
+  "question",
+  "stale-run",
+  "old-session",
+  "review",
+] as const) {
+  test(`conflict continuation preserves ${boundary} after a result update`, async (t) => {
+    const f = fixture(t);
+    const call = f.worker.call;
+    t.mock.method(f.worker, "call", async (name: T3ToolName, args: Record<string, unknown>) =>
+      name === "t3_queue_list" ? { items: [], nextCursor: null } : call(name, args),
+    );
+    f.setMessages([workerMessage("PR prepared.")]);
+    await f.receive("completed", 1);
+    f.chat.update("owner", { status: "completed" });
+    if (boundary === "hold")
+      f.store.set("ordered-work", {
+        version: 1,
+        items: [{ id: "hold", workId: "owner", gate: "check", title: "Await approval" }],
+      });
+    if (boundary === "stop") f.store.set("stop:owner", { requestedAt: "now" });
+    if (boundary === "question") f.question();
+    if (boundary === "review")
+      f.store.set("provider-outcome:owner", {
+        status: "completed",
+        review: { kind: "decision", needs: "User merge approval" },
+      });
+    if (boundary === "stale-run") f.setRun("new-native-run");
+    if (boundary === "old-session")
+      f.store.set("work-source:owner", { ...f.store.get("work-source:owner"), epoch: "old" });
+    f.store.set("pull-request-cards", [
+      {
+        id: "repo#338",
+        state: "open",
+        mergeState: "DIRTY",
+        workId: "owner",
+        linkedThreadId: "worker",
+        linkedEnvironmentId: "regular",
+      },
+    ] as never);
+    await f.stream.wake();
+    await f.stream.wake();
+    assert.equal(f.deliveries.filter((d) => d.events[0].wakeKey).length, 0);
+    assert.equal(f.chat.work("owner").status, "completed");
+    assert.equal(
+      f.calls.some((c) => /merge|launch/.test(c.name)),
+      false,
+    );
+  });
+}

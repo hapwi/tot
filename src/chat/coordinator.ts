@@ -2,7 +2,8 @@ import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { resultPreviewView } from "./result-previews.ts";
 import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
-import { continuationGate } from "../autonomous-coordination.ts";
+import { taskLifecycle, taskReview } from "../task-lifecycle.ts";
+import { continuationGate, type DurableWake } from "../autonomous-coordination.ts";
 import type { OwnPullRequests } from "../task-pull-requests.ts";
 import type { ProofPost } from "../proof-attachments.ts";
 import { firstBy } from "../shared/first-by.ts";
@@ -100,6 +101,7 @@ type WorkerEventReference = {
   key: string;
   reportOnly?: boolean;
   reportKey?: string;
+  wakeKey?: string;
   taskOwned?: boolean;
   sessionId?: string;
   epoch?: string;
@@ -2678,6 +2680,32 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       report.event.workId === original?.id &&
       report.event.threadId === event.threadId &&
       report.event.runId === event.runId;
+    const wake = event.wakeKey ? this.store.get<DurableWake>(event.wakeKey) : null;
+    const actionable =
+      current &&
+      original &&
+      this.store
+        .get(`workers:${original.id}`, [])
+        .some(
+          (owner) =>
+            owner.environmentId === event.environmentId &&
+            owner.threadId === event.threadId &&
+            owner.runId === event.runId &&
+            ["completed", "failed"].includes(owner.status),
+        ) &&
+      !continuationGate(this.store, original.id) &&
+      !["done", "shipped", "superseded"].includes(
+        taskLifecycle(this.store, original.id)?.status ?? "",
+      ) &&
+      !taskReview(this.store, original.id) &&
+      ((pendingReport &&
+        pendingThen(this.store, [{ workId: original.id, status: "completed" }]).length > 0) ||
+        (wake?.kind === "pr-checks" &&
+          wake.workId === original.id &&
+          wake.threadId === event.threadId &&
+          wake.runId === event.runId &&
+          wake.environmentId === event.environmentId &&
+          wake.phase === "queued"));
     // A task-owned wake belongs to the task and the verified current session, not to a worker.
     const taskOwned =
       event.taskOwned === true && event.sessionId === session?.id && event.epoch === session?.epoch;
@@ -2692,7 +2720,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.store.get(`stop:${original.id}`) ||
       this.store.get(`stopped-run:${event.runId}`) ||
       ["cancelled", "interrupted", "rolled_back"].includes(original.status) ||
-      (original.status === "completed" && !pendingReport && !taskOwned)
+      (original.status === "completed" && !pendingReport && !taskOwned && !actionable)
     )
       throw new Error("This worker event has no live acknowledged Tot Chat ownership transfer.");
     // Cutover preserves historical notifications without reviving old backlog. Only a
@@ -2722,6 +2750,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const id = `control-${hash([session.epoch, event.key]).slice(0, 48)}`,
       existing = this.work(id);
     if (existing) return existing;
+    // A completed conversation turn is not completion of the accepted task.
+    // Reopen only current owned work with a durable actionable event, after ownership checks.
+    if (actionable && original.status === "completed")
+      this.update(original.id, { status: "waiting_for_workers" });
     const work = {
       id,
       project_id: original.project_id,
@@ -2755,12 +2787,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         backend: "tot-t3",
         sessionId: session.id,
         epoch: session.epoch,
-        assignmentWorkId: pendingReport ? null : original.id,
+        assignmentWorkId: pendingReport && !actionable ? null : original.id,
         environmentId: session.environmentId,
         threadId: session.threadId,
       });
       // A report whose task still has steps Tot promised to do itself is not delivery-only.
-      if (pendingReport && !pendingThen(this.store, [{ workId: original.id, status: "completed" }]).length)
+      if (pendingReport && !actionable)
         this.store.set(`report-only:${id}`, event.reportKey);
       this.store.set(`work-environment:${id}`, session.environmentId);
       this.store.set(

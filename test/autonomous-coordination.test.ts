@@ -1012,3 +1012,81 @@ test("persistent transient failures park durably instead of retrying forever", (
   assert.deepEqual(f.store.get("worker-wake:bounded"), saved);
   assert.match(saved.error!, /Reconcile saved work/);
 });
+
+for (const gate of [
+  "none",
+  "deferred",
+  "check",
+  "stop",
+  "stopped-run",
+  "wrong-environment",
+  "active",
+] as const) {
+  test(`conflict detection respects ${gate} and deduplicates after restart`, (t) => {
+    const f = fixture(t);
+    const card = {
+      id: "github.com/owner/repo#338",
+      state: "open",
+      mergeState: "DIRTY",
+      workId: "task",
+      linkedThreadId: "thread-task",
+      linkedEnvironmentId: gate === "wrong-environment" ? "elsewhere" : "regular",
+    };
+    if (gate === "deferred" || gate === "check")
+      f.store.set("ordered-work", {
+        version: 1,
+        items: [{ id: "hold", workId: "task", title: "Held", gate }],
+      });
+    if (gate === "stop") f.store.set("stop:task", { requestedAt: "now" });
+    if (gate === "stopped-run") f.store.set("stopped-run:run-task", true);
+    if (gate === "active")
+      f.store.set(
+        "workers:task",
+        f.store.get("workers:task", []).map((w) => ({ ...w, status: "running" })),
+      );
+    f.store.set("pull-request-cards", [card] as never);
+    f.service.pump();
+    new AutonomousCoordination(
+      f.store,
+      () => "regular",
+      () => instant,
+    ).pump();
+    const wakes = taskWakes(f.store, ["task"]);
+    const inbox = f.store.db.prepare("SELECT value FROM worker_wakes").all();
+    if (gate === "wrong-environment" || gate === "active") {
+      assert.equal(wakes.length, 0);
+      assert.equal(inbox.length, 0);
+    } else {
+      assert.equal(wakes.length, 1);
+      assert.match(
+        wakes[0].reason,
+        /merge conflicts.*Preserve merge approvals; do not merge or ship/,
+      );
+      assert.equal(wakes[0].phase, gate === "none" ? "queued" : "held");
+      assert.equal(inbox.length, gate === "none" ? 1 : 0);
+    }
+  });
+}
+
+test("conflict wakes do not transfer ownership to a later run", (t) => {
+  const f = fixture(t);
+  f.store.set("pull-request-cards", [
+    {
+      id: "repo#338",
+      state: "open",
+      mergeState: "DIRTY",
+      workId: "task",
+      linkedThreadId: "thread-task",
+      linkedEnvironmentId: "regular",
+    },
+  ] as never);
+  f.service.pump();
+  const [wake] = taskWakes(f.store, ["task"]);
+  f.store.set(
+    "workers:task",
+    f.store.get("workers:task", []).map((w) => ({ ...w, runId: "next-run", status: "running" })),
+  );
+  f.service.pump();
+  assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "obsolete");
+  assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes").get()?.n, 1);
+});

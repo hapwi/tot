@@ -174,3 +174,32 @@ test("task review can distinguish observed branch and merge commits without inve
   assert.equal(record.mergeCommit, merge);
   assert.equal(githubSnapshot({ mergeCommit: { oid: "not-a-commit" } }).mergeCommit, null);
 });
+
+test("native conflict snapshots survive unavailable GitHub reads and unknown recomputation", async (t) => {
+  const { store, t3 } = fixture(t);
+  let mergeability = "conflicting";
+  const pr = {
+    host: "github.com",
+    repository: "owner/repo",
+    number: 338,
+    url: "https://github.com/owner/repo/pull/338",
+    state: "open",
+  };
+  t.mock.method(t3, "call", async () => ({ pullRequests: [{ ...pr, mergeability }] }));
+  const request = work("conflict", "worker");
+  const options = {
+    readGithub: async () => {
+      throw new Error("offline");
+    },
+  };
+  await syncPullRequests(store, t3, request, options);
+  assert.equal(store.get("pull-request-cards", [])[0].mergeState, "DIRTY");
+  mergeability = "unknown";
+  forgetPullRequestCheck(store, request.id);
+  await syncPullRequests(store, t3, request, options);
+  assert.equal(store.get("pull-request-cards", [])[0].mergeState, "DIRTY");
+  mergeability = "mergeable";
+  forgetPullRequestCheck(store, request.id);
+  await syncPullRequests(store, t3, request, options);
+  assert.equal(store.get("pull-request-cards", [])[0].mergeState, "CLEAN");
+});
