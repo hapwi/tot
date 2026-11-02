@@ -45,8 +45,14 @@ struct ConnectionView: View {
                 }
             }
             Section(store.connection == nil ? "Connect to your Tot host" : "Pair with a different host") {
-                Text("Paste a pairing link from your Tot host. Each link works once, within five minutes.")
+                Text("Scan the QR code or paste the pairing link from your Tot host. Each link works once, within five minutes.")
                     .font(.footnote).foregroundStyle(.secondary)
+                #if os(iOS)
+                ScanPairingCodeButton(disabled: pairing || store.busy) { scanned in
+                    link = scanned
+                    connect()
+                }
+                #endif
                 SecureField("Pairing link", text: $link).secretEntry()
                 if let preview = linkPreview {
                     switch preview {

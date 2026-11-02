@@ -61,7 +61,7 @@ struct OnboardingView: View {
             VStack(spacing: 6) {
                 Text(store.connection == nil ? "Welcome to Tot" : "Reconnect to Tot")
                     .font(.largeTitle.weight(.semibold))
-                Text(store.connection == nil ? "Paste a pairing link from your Tot host to connect." : "Paste a new pairing link from your Tot host. Your conversation stays on that host.")
+                Text(store.connection == nil ? "Scan or paste a pairing link from your Tot host to connect." : "Scan or paste a new pairing link from your Tot host. Your conversation stays on that host.")
                     .font(.title3)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -83,6 +83,14 @@ struct OnboardingView: View {
                 .onSubmit(connect)
                 .disabled(pairing)
             if link.isEmpty {
+                #if os(iOS)
+                ScanPairingCodeButton(compact: true, disabled: pairing) { scanned in
+                    link = scanned
+                    connect()
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(store.tintColor)
+                #endif
                 PasteButton(payloadType: String.self) { strings in
                     Task { @MainActor in
                         if let pasted = strings.first { link = pasted }
