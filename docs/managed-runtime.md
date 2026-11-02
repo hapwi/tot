@@ -4,7 +4,9 @@ Source development must leave the running host and client usable. Install or act
 
 The latest stable release is [`0.1.0`](https://github.com/hapwi/tot/releases/tag/v0.1.0). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#010---2026-11-02); installed hosts and apps require a separately authorized update.
 
-Releases follow the [alpha release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
+The pending desktop release candidate is 0.5.0. It is not yet published.
+
+Releases follow the [stable release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 
 The same selected Tot host and data serve web, phone and desktop clients over the existing private HTTPS/Tailscale address. Remote clients do not connect to the backend's loopback port or start another conversation database. Either desktop platform can host locally or connect as a remote client; that role is selected explicitly. Settings → Connections shows the Linux host and private address, paired client access and host-only invitation/revocation controls. Direct private HTTPS access uses that same host; separately hosted web clients reuse the existing one-use connection-file pairing flow.
 

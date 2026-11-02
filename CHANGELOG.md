@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.5.0
+
 - Let Tot and Act As personas list and close Tot Desktop browser tabs on the requesting computer, including each other's tabs, on an explicit user request. Use expiring tab references, omit page and account contents, and preserve active user input, busy automation, beforeunload protection and browser sign-ins. Web host tabs remain outside this device-only capability.
 
 - Align Tot's working pill with project activity pills above the composer at the same visual height, preserving their labels, indicators and controls.
