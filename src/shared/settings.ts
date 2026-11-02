@@ -535,6 +535,8 @@ export interface Settings {
   [key: `coordinator-budget:${string}`]: CoordinatorBudget;
   [key: `task-resumption:${string}`]: TaskResumption;
   [key: `task-identity:${string}`]: TaskIdentity;
+  [key: `task-closed:${string}`]: { taskId: string; recordedAt: string };
+  [key: `closed-worker:${string}`]: { taskId: string };
   [key: `task-change:${string}`]: TaskChange;
   [key: `chat-thread-settlement:${string}`]: import("../chat/thread-settlement.ts").ThreadSettlementReceipt;
   [key: `task-user-acceptance:${string}`]: import("../task-acceptance.ts").UserTaskAcceptance;

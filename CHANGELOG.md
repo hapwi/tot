@@ -4,6 +4,10 @@
 
 Candidate: 0.7.0
 
+- Explicitly close out a selected task from chat: remove its task records and task-owned reports, delete its idle exclusively owned Tot worker threads, and start later work in a fresh task and thread. Closing abandoned work does not record delivery, acceptance or shipment. Active work, stops, holds, pending decisions, shared threads, external workers and outstanding shipment cleanup prevent closure. Shared conversation, files, worktrees and shipment facts remain. Native event journals and provider transcripts are retained; close-out is not secure erasure.
+
+- Show accepted project work above the composer without waiting for the agent inventory refresh or a run ID. Worker dispatch and activity updates now reach the card subscription directly. Elapsed time uses the reported run start, never card appearance or dispatch time, and other projects keep their own cards.
+
 - Keep trusted devices paired until explicitly revoked. Valid existing pairings retain their credentials and permissions when the host upgrades; expired or revoked access stays rejected. Show trust status instead of an Until date, and present Unpair device with a clear confirmation dialog.
 
 - Let Tot clear old tasks when you ask it to clean up the Tasks bar. Stopped, held and unresolved tasks are dismissed from the bar without being marked complete; their workers, holds and results are kept, running work is never hidden, and new work on a dismissed task brings it back.

@@ -176,12 +176,13 @@ const tools = [
   {
     name: "tot_lifecycle",
     description:
-      "Reconcile exact task scope with current user evidence and terminal results. complete queues verified completion; queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes.",
+      "Reconcile exact task scope with current user evidence and terminal results. close-out is only for an explicit user request to close a selected task and delete its history: removes task records and deletes its idle exclusively owned native threads. It does not assert delivery or shipment. Rejects active work, holds, stops, pending questions, shared threads, external environments and unfinished cleanup. Shared conversation, files and shipment facts remain; native event journals and provider transcripts are retained, so disclose this restriction. Future work uses a fresh task/thread. Never use close-out for routine completion or notification dismissal. complete queues verified completion; queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes.",
     inputSchema: schema(
       {
         action: {
           enum: [
             "complete",
+            "close-out",
             "supersede",
             "bind-hold",
             "assign-cleanup",

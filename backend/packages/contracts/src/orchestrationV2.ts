@@ -2581,6 +2581,7 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("thread.delete"),
     commandId: CommandId,
     threadId: ThreadId,
+    expectedIdleRunIds: Schema.optional(Schema.Array(RunId)),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.settle"),

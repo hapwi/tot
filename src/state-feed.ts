@@ -2,6 +2,7 @@ import type { T3 } from "./t3.ts";
 import type { ReadStore } from "./store.ts";
 import type { MessageRow, WorkRow } from "./shared/records.ts";
 import type { ChatProviderSession } from "./shared/settings.ts";
+import { currentAgents } from "./agents.ts";
 import type { agents } from "./agents.ts";
 import type { localExecutables } from "./t3.ts";
 import type { sourceIdentity } from "./source-identity.ts";
@@ -408,7 +409,10 @@ export class StateProjector {
         )
           .filter((row) => store.get(`work-kind:${row.id}`) !== "provider-control")
           .map((row) => this.work(row, store));
-      if (topic === "agents") result.agents = this.agents();
+      if (topic === "agents") {
+        const inventory = this.agents();
+        result.agents = { ...inventory, agents: currentAgents(this.store, inventory.agents) };
+      }
       if (topic === "pendingInputs") result.pendingInputs = this.pendingInputs.view();
       if (topic === "workSummary")
         result.workSummary = workSummary(this.store, this.pendingInputs.view(), Date.now(), false, true);
@@ -585,6 +589,7 @@ function feedTopics(table: string, key: string) {
   if (/hapstack/.test(key)) return ["hapstack"];
   if (/^(message-|media-message:|photo:|artifacts:|artifact:|live-response:)/.test(key))
     return ["messages"];
+  if (key.startsWith("workers:")) return ["work", "messages", "agents"];
   if (/^(goal:|work-goal:|workers:|run-state:|stop:|send-intent:|queue$|work-)/.test(key))
     return ["work", "messages"];
   if (/^(paused-agents|agent-run-starts)/.test(key)) return ["agents"];

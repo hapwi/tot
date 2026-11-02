@@ -5333,7 +5333,7 @@ export type ChatInput5 =
   | ChatRecord179
   | { [key: string]: unknown; type: "thread.archive"; commandId: string; threadId: string }
   | { [key: string]: unknown; type: "thread.unarchive"; commandId: string; threadId: string }
-  | { [key: string]: unknown; type: "thread.delete"; commandId: string; threadId: string }
+  | { [key: string]: unknown; type: "thread.delete"; commandId: string; threadId: string; expectedIdleRunIds?: string[] }
   | ChatRecord180
   | ChatRecord181
   | ChatRecord182

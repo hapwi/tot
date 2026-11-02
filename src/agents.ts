@@ -6,7 +6,7 @@ import type { Store } from "./store.ts";
 import type { T3Item, WorkerRecord } from "./shared/settings.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
-import type { PendingInput } from "../web/src/lib/api.ts";
+import type { Agent, PendingInput } from "../web/src/lib/api.ts";
 import type { ChatMethods } from "./shared/chat-contracts.ts";
 export type AgentInventory = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "snapshot" }>["snapshot"];
 type AgentRow = Pick<T3ToolOutput<"t3_thread_list">["threads"][number],
@@ -392,4 +392,39 @@ export function workerAssignments(items: Pick<T3Item, "type" | "text">[]) {
     } catch {}
   }
   return [...ids].map((threadId) => assignments.get(threadId) ?? { threadId });
+}
+
+/** Accepted dispatch and stream records reach cards without waiting for the inventory sweep. */
+export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
+  const rows = new Map(cached.filter(agent => !store.get(`closed-worker:${agent.environmentId}:${agent.threadId}`))
+    .map(agent => [JSON.stringify([agent.environmentId, agent.threadId]), agent]));
+  for (const work of store.all("work")) {
+    for (const worker of store.get(`workers:${work.id}`, [])) {
+      if (!worker.environmentId) continue;
+      const key = JSON.stringify([worker.environmentId, worker.threadId]);
+      const prior = rows.get(key);
+      if (!running.has(worker.status) || store.get(`stop:${work.id}`)) {
+        if (prior?.runId === worker.runId) rows.delete(key);
+        continue;
+      }
+      // A later inventory run wins over an older saved owner. Same-run native timing wins too.
+      if (prior && prior.runId !== worker.runId &&
+        Date.parse(prior.updatedAt ?? "") > Date.parse(work.updated_at)) continue;
+      rows.set(key, {
+        ...prior,
+        environmentId: worker.environmentId, threadId: worker.threadId,
+        runId: worker.runId ?? null, title: worker.title ?? prior?.title ?? "Project work",
+        projectId: worker.projectId ?? prior?.projectId ?? null,
+        projectTitle: worker.projectTitle ?? prior?.projectTitle ?? null,
+        providerInstanceId: worker.providerInstanceId ?? prior?.providerInstanceId ?? null,
+        driverKind: worker.driverKind ?? prior?.driverKind ?? null,
+        model: worker.model ?? prior?.model ?? null, status: worker.status,
+        startedAt: worker.startedAt ?? (prior?.runId === worker.runId ? prior?.startedAt : null) ?? null,
+        requestedAt: worker.requestedAt ?? (prior?.runId === worker.runId ? prior?.requestedAt : null) ?? null,
+        updatedAt: work.updated_at, parentThreadId: prior?.parentThreadId ?? null,
+        ownedByTot: true,
+      });
+    }
+  }
+  return orderAgents([...rows.values()]);
 }

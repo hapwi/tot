@@ -87,3 +87,33 @@ test("agent refresh updates changed project icons without another discovery requ
   await agents(t3, store);
   assert.deepEqual(store.get("discovery")?.projects, [old], "late old-environment data is not written after switching");
 });
+
+import { currentAgents } from "../src/agents.ts";
+import { backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import { StateFeed, StateProjector } from "../src/state-feed.ts";
+
+test("accepted dispatch publishes its project card immediately, before inventory or a run start timestamp", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-dispatch-card-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  store.put("work", { id: "assignment", project_id: "tot", coordinator_id: "chat", request: "Fix", prompt: "", status: "running", created_at: "2026-11-02T10:00:00Z", updated_at: "2026-11-02T10:00:00Z" });
+  const other = { threadId: "other", environmentId: "remote", projectId: "other", projectTitle: "Other", title: "Other work", status: "running", startedAt: "2026-11-02T09:00:00Z", runId: "other-run", ownedByTot: true };
+  const cached = { agents: [other], paused: [], errors: [], checkedAt: "", projectActivity: { environmentId: "native", latestByProject: {} } };
+  const projector = new StateProjector({ store, agents: () => cached } as never);
+  const frames: unknown[] = [];
+  const feed = new StateFeed({
+    store, read: (topics: string[] = ["agents"]) => topics.includes("agents") ? projector.read(["agents"]) : {},
+  } as never, frame => frames.push(frame));
+  t.after(() => feed.close());
+  store.set("workers:assignment", [{ threadId: "worker", environmentId: "native", projectId: "tot", projectTitle: "Tot", status: "preparing" }]);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.ok(frames.some(frame => (frame as { topics: string[] }).topics.includes("agents")));
+  let agents = currentAgents(store, cached.agents as never);
+  assert.deepEqual(agents.map(agent => agent.threadId).sort(), ["other", "worker"]);
+  assert.equal(agents.find(agent => agent.threadId === "worker")!.startedAt, null, "dispatch time never masquerades as provider start time");
+  const cards = backgroundActivity({ children: [], agents, chatLive: true, agentsLive: true });
+  assert.deepEqual(groupBackgroundActivity(cards).map(group => group.row.label).sort(), ["Working in Other", "Working in Tot"]);
+  store.set("workers:assignment", [{ ...store.get("workers:assignment")![0], runId: "run", status: "running", startedAt: "2026-11-02T10:00:27Z" }]);
+  agents = currentAgents(store, cached.agents as never);
+  assert.equal(agents.find(agent => agent.threadId === "worker")!.startedAt, "2026-11-02T10:00:27Z");
+});

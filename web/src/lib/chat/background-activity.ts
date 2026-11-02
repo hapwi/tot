@@ -144,7 +144,7 @@ export function backgroundActivity(input: {
   for (const agent of input.agents) {
     if (
       !agent.ownedByTot ||
-      !agent.runId ||
+      (!agent.runId && agent.status !== "preparing" && agent.status !== "starting") ||
       (!active.has(agent.status) && (!agent.resumable || agent.stopMode === "stop")) ||
       childThreads.has(`${agent.environmentId}:${agent.threadId}`)
     )

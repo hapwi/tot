@@ -797,6 +797,8 @@ export class ProjectRouter {
       throw new Error(
         "Provide intent (new/continue/reopen), a stable routeId and a bounded task message.",
       );
+    if (store.get(`task-closed:${workId}`) || store.get(`task-closed:${assignmentWorkId}`))
+      throw new Error("This task was closed out. Start a fresh task and thread.");
     const authority = coordinatorSource(store, this.t3, input);
     const { target: work, assertCurrent: current } = authority;
     const t3 = this.workerFor(input);
@@ -984,6 +986,8 @@ export class ProjectRouter {
       };
     } else {
       if (!threadId) throw new Error("An exact owner threadId is required.");
+      if (store.get(`closed-worker:${environmentId}:${threadId}`))
+        throw new Error("This task was closed out. Start a fresh task and thread.");
       if (intent === "reopen") {
         // The model cannot grant itself a reopen by setting a boolean. Require
         // action-specific authority in the original, app-recorded user request.
