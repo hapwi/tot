@@ -1,3 +1,4 @@
+import { hasCommittedHistory, isLocalEnvironment } from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { assertExternalProjectIdle } from "../projects.ts";
 import type { T3 } from "../t3.ts";
@@ -830,15 +831,28 @@ export class WorkerMcp {
               integrationOwnerWorkId: requestWorkId,
             },
           });
+        // A local folder without Git history (not a repository, or no commit yet) has nothing to
+        // branch a worktree from, so its writer works in the folder itself, as T3 Code does.
+        const folderOnly =
+          worker.connection()?.owner === "tot" &&
+          !!contract?.workspaceRoot &&
+          isLocalEnvironment(this.chat, environmentId) &&
+          !(await hasCommittedHistory(contract.workspaceRoot));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
-        const requested = args.workspaceStrategy
-          ? workspaceBinding(args.workspaceStrategy)
-          : isolatedWorkspace(requestWorkId);
+        const requested: WorkspaceBinding = folderOnly
+          ? { type: "root" }
+          : args.workspaceStrategy
+            ? workspaceBinding(args.workspaceStrategy)
+            : isolatedWorkspace(requestWorkId);
         try {
           await reserve(requested);
           args.workspaceStrategy = requested;
         } catch (error) {
+          if (folderOnly && error instanceof WriterBusyError)
+            throw new Error(
+              "This project folder has no Git history, so its work cannot run in a separate worktree and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
+            );
           // New work never waits for another writer: it starts now in its own worktree.
           if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested)) throw error;
           const isolated = isolatedWorkspace(requestWorkId);
