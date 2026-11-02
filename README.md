@@ -75,6 +75,8 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
+The pending desktop release candidate is 0.5.0. It is not yet published.
+
 The latest stable release is [0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
 
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.
