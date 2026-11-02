@@ -38,7 +38,6 @@ import {
   continuationGate,
   retryWake,
   wakeBackoffMs,
-  WAKE_RETRY_CEILING_MS,
 } from "../autonomous-coordination.ts";
 import { createHash } from "node:crypto";
 import { localProviderDirectory } from "./host-source.ts";

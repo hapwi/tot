@@ -9,6 +9,7 @@ const store = (values: Record<string, unknown>) => ({
 test("a finished worker hands back the steps Tot promised to do itself, by task", () => {
   const values = {
     "work-goal:worker-run": "task-1",
+    // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
     "task-then:task-1": { then: "Open http://localhost:5181 with tot_browser_open", sourceWorkId: "w", recordedAt: "now" },
   };
   assert.deepEqual(pendingThen(store(values), [{ workId: "worker-run", update: { kind: "completed" } }]), [
@@ -18,6 +19,7 @@ test("a finished worker hands back the steps Tot promised to do itself, by task"
 });
 
 test("a progress update does not use up the promised steps", () => {
+  // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
   const values = { "task-then:task": { then: "Open the page", sourceWorkId: "w", recordedAt: "now" } };
   assert.deepEqual(pendingThen(store(values), [{ workId: "task", status: "activity", update: { kind: "progress" } }]), []);
 });

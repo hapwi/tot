@@ -82,7 +82,7 @@ export class DesktopBrowsers {
   save() {
     this.store.set(
       "desktop-browser-tabs",
-      [...this.tabs.values()].map(({ attached: _, failure: _failure, ...tab }) => tab),
+      [...this.tabs.values()].map(({ attached: _attached, failure: _failure, ...tab }) => tab),
     );
   }
   register(input: Record<string, unknown>, access: WorkClientAccess) {

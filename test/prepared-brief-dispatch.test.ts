@@ -603,6 +603,7 @@ for (const strategy of [undefined, { type: "root" }])
     });
     const queued = await f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
       projectId: "project", message: second.message, workspaceStrategy: strategy,
+      // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
       then: "Open the combined preview", title: "Second change",
     });
     assert.match(JSON.stringify(queued), /queued/);

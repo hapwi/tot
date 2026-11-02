@@ -264,7 +264,7 @@ export class RoutineScheduler {
       owner: "tot" as const,
       checkedAt: new Date(this.clock()).toISOString(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      routines: this.list().map(({ sourceWorkId: _, deletedAt: _deleted, ...routine }) => routine),
+      routines: this.list().map(({ sourceWorkId: _sourceWorkId, deletedAt: _deleted, ...routine }) => routine),
     };
   }
   command(args: Record<string, unknown>, sourceWorkId: string) {

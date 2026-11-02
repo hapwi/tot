@@ -67,6 +67,7 @@ export function releaseNotes(value: unknown, version?: string): UpdateState["not
       .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
       .replace(/<[^>]*>/g, "")
       .replace(/[`*_]/g, "")
+      // eslint-disable-next-line no-control-regex -- strips control and bidirectional override characters from release notes
       .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, " ")
       .replace(/\s+/g, " ")
       .trim();

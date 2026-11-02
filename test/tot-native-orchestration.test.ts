@@ -773,6 +773,7 @@ test("only a verified V2 completion receipt can resume Tot tools, and original s
 
 test("a delegated completion carries promised preview work until the final coordinator turn succeeds", t => {
   const f = fixture(t);
+  // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
   const receipt = { then: "Open the combined local preview", sourceWorkId: "input", recordedAt: "today" };
   f.store.set("task-then:input", receipt);
   f.store.set("provider-input:input", { ...f.store.get("provider-input:input"),

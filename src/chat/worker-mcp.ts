@@ -132,6 +132,7 @@ export function withPreparedBrief(tool: McpTool): McpTool {
           maxLength: 60,
           description: "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread, the task list and result cards.",
         },
+        // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
         then: {
           type: "string",
           maxLength: 500,
@@ -925,6 +926,7 @@ export class WorkerMcp {
             });
           if (then)
             store.set(`task-then:${taskId}`, {
+              // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
               then,
               sourceWorkId,
               recordedAt: new Date().toISOString(),
@@ -1022,6 +1024,7 @@ function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: st
       : `Send the follow-up that was waiting for this checkout, even if this worker failed: worker_t3_thread_send ${JSON.stringify(args)}.`;
   const existing = store.get(`task-then:${taskId}`);
   store.set(`task-then:${taskId}`, {
+    // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
     then: existing?.then ? `${existing.then} Then: ${step}` : step,
     sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,
     recordedAt: new Date().toISOString(),

@@ -9,7 +9,6 @@ import {
 } from "react";
 import { useStoreSelector } from "@/state/selectors";
 import { ChatRpc } from "@/lib/chat/rpc";
-import { machineStorageKey } from "@/lib/machines";
 import { importFramedDraft } from "@/lib/chat/draft";
 import { ChatSession, type ChatSessionState } from "@/lib/chat/session";
 import { SharedBrowserProvider } from "@/components/workbench/shared-browser-context";

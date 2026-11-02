@@ -271,6 +271,7 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
     },
   };
   const Ref = {
+    // eslint-disable-next-line require-yield -- mirrors Effect's Ref.make, which is consumed with yield* and returns without yielding
     make: function* (value: unknown) {
       return { value };
     },

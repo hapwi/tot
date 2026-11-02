@@ -16,7 +16,7 @@ import {
 import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "@/components/icons";
 
 import { post, type ReplyScope, type Photo } from "@/lib/api";
-import { useComposerGate, useMeta, useChatModelMeta, useStoreSelector } from "@/state/selectors";
+import { useComposerGate, useChatModelMeta, useStoreSelector } from "@/state/selectors";
 import { useTotStore } from "@/state/tot-store";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useMediaQuery } from "@/hooks/use-media-query";

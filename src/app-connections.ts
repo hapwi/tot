@@ -473,7 +473,7 @@ export class AppConnections {
         throw new SignInRequired();
       if (this.active.get(record.id) === controller) this.active.delete(record.id);
       await this.validate(record, false);
-    } catch (error) {
+    } catch {
       delete record.attempt;
       this.assertCurrent(record);
       record.status = "needs-sign-in";

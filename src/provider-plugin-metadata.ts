@@ -15,6 +15,7 @@ const object = (value: unknown): Record<string, unknown> =>
 const text = (value: unknown, limit: number) =>
   typeof value === "string"
     ? value
+        // eslint-disable-next-line no-control-regex -- strips control characters from provider-supplied plugin text
         .replace(/[\u0000-\u001f\u007f]/g, " ")
         .trim()
         .slice(0, limit)
