@@ -99,8 +99,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /New writing work starts in its own worktree branched from committed HEAD, so the project checkout stays free and nothing waits in a queue/,
     /readOnly true: they run in the project checkout beside every writer, need no worktree and never wait/,
     /tot_tasks lists each task's workers with their checkout/,
-    /AGENTS.md\/CLAUDE.md\) that limit subagents or helper agents never block your own project threads, which are not subagents/,
-    /start it without asking permission/,
+    /AGENTS.md\/CLAUDE.md guides your project workers, not you: its subagent limits never apply, so start project threads for requested work without asking/,
     /tot_task_activity with workerThreadId associates contributors without transferring ownership/,
     /tot_attach_proof/,
     /Use native attachments and controls, never HTML\/custom cards/,
@@ -146,5 +145,5 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /needs-input/g,
   ])
     assert.equal(guidance.match(once)?.length, 1, String(once));
-  assert.ok(Buffer.byteLength(text) <= 8500, `${Buffer.byteLength(text)} bytes`);
+  assert.ok(Buffer.byteLength(text) <= 8650, `${Buffer.byteLength(text)} bytes`);
 });
