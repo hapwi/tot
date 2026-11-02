@@ -186,6 +186,10 @@
     "./server/coordinatorRouting": {
       "types": "./src/server/coordinatorRouting.ts",
       "import": "./src/server/coordinatorRouting.ts"
+    },
+    "./server/isolatedProviderHome": {
+      "types": "./src/server/isolatedProviderHome.ts",
+      "import": "./src/server/isolatedProviderHome.ts"
     }
   },
   "scripts": {
