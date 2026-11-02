@@ -125,8 +125,10 @@ const reads = new Set([
   "/api/desktop-updates",
   "/api/machines",
   "/api/chat/status",
+  "/api/projects",
   "/api/providers",
   "/api/provider-plugins",
+  "/api/provider-plugins/detail",
   "/api/environments",
   "/api/coordinator/status",
   "/api/workbench/action",
@@ -141,6 +143,7 @@ const reads = new Set([
   "/api/workbench/files",
   "/api/workbench/file",
   "/api/workbench/content",
+  "/api/workbench/result-preview",
   "/api/workbench/changes",
   "/api/workbench/changed-projects",
   "/api/workflows",
@@ -161,6 +164,9 @@ const reads = new Set([
   "/api/agent",
   "/api/memory",
 ]);
+const readablePath = (path: string) =>
+  reads.has(path) || path === "/api/push" || path.startsWith("/api/desktop-updates/") ||
+  /^\/api\/work\/[^/]+$/.test(path);
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
 const secret = () => randomBytes(32).toString("base64url");
@@ -423,9 +429,7 @@ export class Pairing {
         reject(401, "Approve this device with an invitation from your Tot host.");
       const scope =
         req.method === "GET" &&
-        (reads.has(url.pathname) ||
-          url.pathname === "/api/push" ||
-          url.pathname.startsWith("/api/desktop-updates/"))
+        readablePath(url.pathname)
           ? "read"
           : writes[url.pathname];
       if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
@@ -509,9 +513,7 @@ export class Pairing {
     }
     const scope =
       req.method === "GET" &&
-      (reads.has(url.pathname) ||
-        url.pathname === "/api/push" ||
-        url.pathname.startsWith("/api/desktop-updates/"))
+      readablePath(url.pathname)
         ? "read"
         : writes[url.pathname];
     if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))

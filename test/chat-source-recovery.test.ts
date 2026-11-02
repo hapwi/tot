@@ -186,6 +186,55 @@ test("replayed steering still rejects changed native payloads and run identities
     assert.throws(() => chat.receiveMessage(changed), /steering acknowledgement changed/);
 });
 
+test("a late native steer promoted to its own V2 run survives reconnect and replay", async t => {
+  const { chat, store, projection, steer, current, replay } = fixture(t);
+  projection.runs = [
+    { ...projection.runs[0], status: "completed", ordinal: 1 },
+    nativeRun("followup-run", "thread", "completed", { userMessageId: steer.id, ordinal: 2 }),
+    { ...projection.runs[1], ordinal: 3 },
+  ];
+  projection.messages = projection.messages.map(message =>
+    message.id === steer.id ? { ...message, runId: "followup-run" } : message);
+  replay();
+  replay();
+  assert.equal(chat.synchronized, true);
+  assert.equal(store.get("provider-input:steer")?.runId, "followup-run");
+  assert.equal(store.get("provider-input:steer")?.delivery, "start");
+  assert.equal(store.get("work-source:steer")?.primaryMessageId, steer.id);
+  assert.equal(chat.work(steer.id).run_id, "followup-run");
+  assert.equal(store.get("message-task:steer")?.taskId, "original");
+  assert.equal(chat.requireSession().activeInputId, current.id);
+  assert.equal(chat.requireSession().activeRunId, "current-run");
+  const context = await chat.tool("session", "tot_context", { kind: "current" });
+  assert.equal((context as { sourceWorkId: string }).sourceWorkId, current.id);
+});
+
+test("a live V2 follow-up retains its request and cannot rebind across source boundaries", t => {
+  const { chat, store, steer } = fixture(t);
+  const prior = { ...store.get("chat-run:session:old-run")!, status: "completed" };
+  store.set("chat-run:session:old-run", prior);
+  const run = nativeRun("followup-run", "thread", "running", { userMessageId: steer.id, ordinal: 2 });
+  const source = store.get("work-source:steer")!;
+  for (const patch of [{ epoch: "foreign" }, { environmentId: "foreign" }, { threadId: "foreign" }]) {
+    store.set("work-source:steer", { ...source, ...patch });
+    assert.throws(() => chat.receiveRun(run), /run acceptance changed/);
+    assert.equal(store.get("provider-input:steer")?.runId, "old-run");
+  }
+  store.set("work-source:steer", source);
+  store.set("chat-run:session:old-run", { ...prior, status: "running" });
+  assert.throws(() => chat.receiveRun(run), /run acceptance changed/);
+  store.set("chat-run:session:old-run", prior);
+  chat.receiveRun(run);
+  chat.receiveMessage({ ...steer, runId: run.id });
+  assert.equal(chat.requireSession().activeInputId, steer.id);
+  assert.equal(chat.requireSession().activeRunId, run.id);
+  assert.equal(store.get("provider-input:steer")?.delivery, "start");
+  chat.synchronized = true;
+  chat.source({ workId: steer.id, coordinatorRunId: run.id });
+  store.set("stop:steer", true);
+  assert.throws(() => chat.source({ workId: steer.id, coordinatorRunId: run.id }), /exact active/);
+});
+
 test("recovered control retains exact source, stop, child and synchronization gates", async (t) => {
   const { store, chat, projection, replay, read } = fixture(t);
   replay();

@@ -1454,9 +1454,25 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     }
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
-    const input = inputId && this.store.get(`provider-input:${inputId}`);
+    let input = inputId && this.store.get(`provider-input:${inputId}`);
     if (input && input.restartSources?.some(source => source.runId === run.id)) return;
     if (input && input.messageId !== run.userMessageId) return;
+    if (input?.runId && input.runId !== run.id && input.nativeClient &&
+      input.kind === "user" && input.delivery === "steer" && input.workId === workId &&
+      input.sessionId === session.id) {
+      const previous = this.store.get(`chat-run:${session.id}:${input.runId}`);
+      const source = this.store.get(`work-source:${workId}`);
+      // V2 redispatches a too-late steer as a new run with the same user message.
+      // Observe that exact native transition; never dispatch another copy ourselves.
+      if (previous && terminal.has(previous.status) && typeof previous.ordinal === "number" &&
+        previous.userMessageId !== run.userMessageId && previous.ordinal < run.ordinal &&
+        source?.backend === "tot-t3" && source.sessionId === session.id &&
+        source.epoch === session.epoch && source.environmentId === session.environmentId &&
+        source.threadId === session.threadId && source.runId === input.runId &&
+        source.messageId === run.userMessageId) {
+        input = { ...input, runId: run.id, delivery: "start" };
+      }
+    }
     if (!input || input.workId !== workId || (input.runId && input.runId !== run.id))
       throw new Error("Tot Chat run acceptance changed.");
     if (!run.delegatedCompletion || run.delegatedCompletion.disposition === "disposed")
@@ -1491,6 +1507,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       ...source,
       runId: run.id,
       messageId: run.userMessageId,
+      primaryMessageId: run.userMessageId,
     });
     this.update(workId, {
       run_id: run.id,

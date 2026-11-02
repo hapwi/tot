@@ -260,6 +260,8 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     assert.equal((await call(a, "/api/state")).status, 403);
     const { record: deviceA, exchange } = await pair(a, "control");
     const { record: deviceB } = await pair(b);
+    assert.equal((await call(a, "/api/projects", { record: deviceA })).status, 200);
+    assert.equal((await call(b, "/api/projects", { record: deviceB })).status, 200);
     const readA = (path = "/api/state") => call(a, path, { record: deviceA });
     const previews = await call(b, "/api/workbench/servers?projectId=fixture", { record: deviceB });
     assert.notEqual(
@@ -370,6 +372,50 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
     assert.equal(disk.includes(Buffer.from(deviceA.accessToken)), false);
   } finally {
     await Promise.all(instances.map((value) => value.close()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("paired Settings and task reads use existing approval for bearer and cookie clients", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-pairing-reads-"));
+  const store = new Store(directory);
+  const endpoint = "https://private.example";
+  const token = "r".repeat(43);
+  try {
+    const pairing = new Pairing(store, { endpoint, localOrigins: new Set() });
+    pairing.requireRemoteDevices = true;
+    store.set("pairing:devices", [{
+      deviceId: "reader", instanceId: pairing.instanceId, endpoint, origin: endpoint,
+      label: "Reader", deviceLabel: "Mac", scopes: ["read"], createdAt: Date.now(),
+      expiresAt: null, revokedAt: null, tokenHash: createHash("sha256").update(token).digest("hex"),
+    }]);
+    for (const cookie of [false, true]) {
+      const req = Object.assign(new IncomingMessage(new Socket()), {
+        method: "GET",
+        headers: {
+          host: "private.example", origin: endpoint,
+          ...(cookie ? { cookie: `tot-device=${token}` } : {
+            authorization: `Bearer ${token}`, "x-tot-instance": pairing.instanceId,
+          }),
+        },
+      });
+      const res = Object.assign(new ServerResponse(req), { req });
+      for (const path of ["/api/projects", "/api/provider-plugins/detail", "/api/workbench/result-preview", "/api/work/task-id"])
+        assert.equal((await pairing.guard(req, res, new URL(path, endpoint)))?.device?.deviceId, "reader");
+      for (const path of ["/api/private", "/api/work/task-id/delete", "/api/projects/add"])
+        await assert.rejects(pairing.guard(req, res, new URL(path, endpoint)),
+          (error: unknown) => isRecord(error) && error.status === 403);
+      req.method = "POST";
+      await assert.rejects(pairing.guard(req, res, new URL("/api/work/task-id", endpoint)),
+        (error: unknown) => isRecord(error) && error.status === 403);
+      req.method = "GET";
+      req.headers.origin = "https://foreign.example";
+      await assert.rejects(pairing.guard(req, res, new URL("/api/projects", endpoint)));
+    }
+    pairing.revoke("reader");
+    assert.equal(pairing.cookieDevice({ headers: { cookie: `tot-device=${token}` } }), null);
+  } finally {
+    store.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });
