@@ -611,7 +611,7 @@ for (const strategy of [undefined, { type: "root" }])
     const workspace = sent.workspaceStrategy as Record<string, unknown>;
     assert.equal(workspace.type, "worktree");
     assert.equal(workspace.baseRef, "HEAD", "it branches from committed HEAD, not the other writer's edits");
-    assert.match(String(workspace.branch), /^tot\/work-[0-9a-f]{10}$/);
+    assert.match(String(workspace.branch), /^tot-work-[0-9a-f]{10}$/);
     assert.equal(f.store.get("task-then:A"), null, "nothing is parked behind the busy writer");
     assert.equal(f.store.get("workers:B")?.[0].threadId, "worker-A");
   });

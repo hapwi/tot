@@ -28,7 +28,8 @@ export function isolatedWorkspace(workId: string): Extract<WorkspaceBinding, { t
     .update(`${workId}:${Date.now()}:${Math.random()}`)
     .digest("hex")
     .slice(0, 10);
-  return { type: "worktree", branch: `tot/work-${suffix}`, baseRef: "HEAD" };
+  // Flat, not `tot/...`: an existing branch named `tot` would block every ref nested under it.
+  return { type: "worktree", branch: `tot-work-${suffix}`, baseRef: "HEAD" };
 }
 
 /** Only brand-new work in the project's own checkout moves into its own worktree. */
