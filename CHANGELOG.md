@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.8.1
+## 0.8.1 - 2026-11-02
+
+Published as [`v0.8.1`](https://github.com/hapwi/tot/releases/tag/v0.8.1) from `f1c0230ed1a3d7b6f8aebd18f37562397a0e107e` by [release workflow run 41434064046](https://github.com/hapwi/tot/actions/runs/41434064046). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
 
 - Keep browser and other native tools connected across turns in Tot, personas and project workers. Reuse the original authorized tool credential behind Tot's gateway instead of revoking it during a provider reattachment; explicit revocation and access changes still apply.
 
