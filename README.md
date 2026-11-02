@@ -75,7 +75,7 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
-The latest stable release is [0.5.0](https://github.com/hapwi/tot/releases/tag/v0.5.0). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
+The upcoming combined fix candidate is 0.5.1. The latest published stable release is [0.5.0](https://github.com/hapwi/tot/releases/tag/v0.5.0). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
 
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.
 - Tot owns recurring routines in its database and scheduler. Ask for an interval or a timezone-aware daily or weekday schedule. Routines have run history and pause/resume controls; occurrences run in Tot chat rather than creating T3 scheduled tasks.

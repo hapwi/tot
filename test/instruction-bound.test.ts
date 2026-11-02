@@ -47,7 +47,10 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const policy = providerInstructions(store);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
-  assert.match(text, /Reply once per turn, after tools; never announce then repeat/);
+  assert.match(text, /Acknowledge action requests and follow-ups briefly before tools/);
+  assert.match(text, /signals intent, not worker acceptance or delivery/);
+  assert.match(text, /Report the dispatch result or failure without repeating the acknowledgement/);
+  assert.doesNotMatch(text, /Dispatch first, reply once|Reply once per turn, after tools/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
   assert.match(text, /Tot automatically closes its recorded project worktrees after verified merge/);
   assert.match(text, /A follow-up question does not revoke earlier scope/);
@@ -79,7 +82,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 50);
+  assert.equal(policy.version, 51);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
   assert.match(policy.text, /respect declines, and wait for opt-in before setup/);

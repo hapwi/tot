@@ -6,7 +6,7 @@ import { nativeThreadSnapshotStore, type NativeThreadSnapshotStore } from "./nat
  * Each viewer owns its transport: reconnecting it must never reset Tot's main chat socket.
  */
 export class NativeThreadSessions {
-  private entries = new Map<string, { session: ChatSession; readers: number; unsubscribe: () => void; loading: boolean }>();
+  private entries = new Map<string, { session: ChatSession; readers: number; unsubscribe: () => void; saveTimer?: ReturnType<typeof setTimeout> }>();
   private create: (environmentId: string, threadId: string) => ChatSession;
   private limit: number;
   private snapshots?: NativeThreadSnapshotStore;
@@ -19,16 +19,23 @@ export class NativeThreadSessions {
     const key = JSON.stringify([environmentId, threadId]);
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = { session: this.create(environmentId, threadId), readers: 0, unsubscribe: () => {}, loading: Boolean(this.snapshots) };
+      entry = { session: this.create(environmentId, threadId), readers: 0, unsubscribe: () => {} };
       const current = entry;
       let saved: unknown;
       current.unsubscribe = current.session.subscribe(() => {
         const state = current.session.getState();
-        if (state.status === "closed") void this.snapshots?.remove?.(key).catch(() => {});
-        if (state.status === "live" && state.projection && saved !== state.projection &&
-          !state.projection.runs.some(run => !["completed", "failed", "interrupted", "cancelled"].includes(run.status))) {
-          saved = state.projection;
-          void this.snapshots?.save(key, { projection: state.projection, sequence: state.sequence, history: state.history }).catch(() => {});
+        if (state.status === "closed") {
+          clearTimeout(current.saveTimer);
+          void this.snapshots?.remove?.(key).catch(() => {});
+        }
+        if (this.snapshots && state.status === "live" && state.projection && saved !== state.projection && !current.saveTimer) {
+          current.saveTimer = setTimeout(() => {
+            current.saveTimer = undefined;
+            const latest = current.session.getState();
+            if (!latest.projection || latest.status === "closed" || this.entries.get(key) !== current) return;
+            saved = latest.projection;
+            void this.snapshots?.save(key, { projection: latest.projection, sequence: latest.sequence, history: latest.history }).catch(() => {});
+          }, 250);
         }
         // Hover warms one bounded snapshot, then stops the subscription until a viewer mounts.
         if (!current.readers && current.session.getState().status === "live") current.session.thread.stop();
@@ -40,15 +47,12 @@ export class NativeThreadSessions {
         current.session.thread.receive({ kind: "snapshot", projection: snapshot.projection,
           snapshotSequence: snapshot.sequence, historyCursor: snapshot.history.cursor,
           hasMoreHistory: snapshot.history.hasMore, latestLocalTurnOrdinal: snapshot.history.latestLocalTurnOrdinal } as never);
-      }).catch(() => {}).finally(() => {
-        current.loading = false;
-        if (this.entries.get(key) === current) current.session.thread.start();
-      });
+      }).catch(() => {});
     } else {
       this.entries.delete(key);
       this.entries.set(key, entry);
     }
-    if (!entry.loading) entry.session.thread.start();
+    entry.session.thread.start();
     this.trim(key);
     return entry.session;
   }
@@ -61,7 +65,7 @@ export class NativeThreadSessions {
     const entry = this.entries.get(key);
     if (!entry) return () => {};
     entry.readers++;
-    if (!entry.loading) entry.session.thread.start();
+    entry.session.thread.start();
     return () => {
       entry.readers--;
       if (!entry.readers) entry.session.thread.stop();
@@ -73,12 +77,13 @@ export class NativeThreadSessions {
       const candidate = [...this.entries].find(([key, value]) => key !== protectedKey && !value.readers);
       if (!candidate) break;
       this.entries.delete(candidate[0]);
+      clearTimeout(candidate[1].saveTimer);
       candidate[1].unsubscribe();
       candidate[1].session.close();
     }
   }
   close() {
-    for (const entry of this.entries.values()) { entry.unsubscribe(); entry.session.close(); }
+    for (const entry of this.entries.values()) { clearTimeout(entry.saveTimer); entry.unsubscribe(); entry.session.close(); }
     this.entries.clear();
   }
 }

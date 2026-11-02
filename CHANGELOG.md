@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+## 0.5.1 - Publication pending
+
+Combined fix candidate. Publication and installation are not yet verified. iPhone retains its independent development build.
+
+- Show saved read-only history when reopening running Work threads while their live connection attaches. Cache active conversations in bounded batches, keep cache reads off the connection path, and preserve exact thread identity, ordering and connection errors.
+
+- Recheck native checkout ownership before queueing project work. Release idle workers with historical run references or missing reservations, and verify retired owners across replacement worktrees. Preserve active writers, pending input, holds and existing work history.
+
+- Remove a saved prompt after successfully placing it in the composer. Persist restored text before removal, retain the saved entry on failure, and protect existing task context and files still being read. Saving the draft again adds it back to the shared list.
+
+- Load saved provider settings without waiting for native readiness probes, fetch the app catalog only when Browse opens, and show retryable persona loading errors. List Codex’s already-connected runtime apps from the selected profile without re-adding them or copying credentials.
+- Keep pasted-image previews local through upload, accept image paste without Web Crypto, and avoid reading image bytes for ordinary single-image pastes. Preserve original uploads and retry behavior.
+- Rename the Settings page to Personas and group navigation under Personal, Workspace, Integrations and System, preserving existing page identifiers and forwarding tab orientation for keyboard navigation.
+
+- Send a single-select question immediately when its option is chosen, advancing through multi-question flows without a separate Send step. Keep explicit submission for multi-select and typed answers. Send question-card answers without waiting for unrelated question polling. Show confirmation as soon as the native answer receipt arrives, refresh other questions in the background, and retain drafts and delivery safeguards on errors or uncertain responses.
+
+- Restore Tot's natural acknowledgement before worker dispatch and worktree preparation. Stream and retain Codex commentary while keeping worker delivery receipts, failure reporting and duplicate-final suppression separate from preparation intent.
+
+- Restore public persona replies, background summaries and proof-message text to native history, including facts recorded before the host update. Keep persona attribution, chronological replies across steering messages and gap-aware history recovery after reconnect. Replayed facts reuse their original message IDs without creating or dispatching work. Requires the matching host correction; development iPhone build 53 does not update the host.
+- Pause active Tot work durably during host/backend updates, hold execution until activation is verified, and resume the same requests through native restart continuations. Preserve user stops, manual holds, pending decisions and rollback state.
+- Show accepted Play actions immediately while agent inventory refreshes in the background. Resume project threads with an atomic exact-run command, without a preliminary history read or duplicate concurrent sends.
+
 ## 0.5.0 - 2026-11-02
 
 Published [v0.5.0](https://github.com/hapwi/tot/releases/tag/v0.5.0) from `7b01400ab876f0d7150941c0c7b67d0ce1267d9e` through release preparation PR #299, including PRs #296, #297 and #298. Publication at `2026-11-02T04:28:06Z` is verified by [release workflow 41388252014](https://github.com/hapwi/tot/actions/runs/41388252014), with the release marked Latest. Linux x64 and Apple Silicon Mac packages passed asset verification and isolated host/backend startup. Uploaded metadata, source identities, archive/AppImage/blockmap digest records, checksums and the stable Linux feed were verified after publication. Installation remains separate. iPhone keeps its independent development version and build sequence. iCloud authentication and real plugin service access were not verified.

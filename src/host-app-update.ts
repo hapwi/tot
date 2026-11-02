@@ -26,6 +26,7 @@ export class HostAppUpdates {
   private version: string;
   private latest: () => Promise<{ version: string | null }>;
   private now: () => number;
+  private completionReady: () => boolean;
   // The desktop pings every few seconds. Its liveness stays in memory; the store changes only when
   // the owner or the request does, so a ping never counts as new data.
   private seen: { id: string; at: number } | null = null;
@@ -34,11 +35,13 @@ export class HostAppUpdates {
     version: string,
     latest: () => Promise<{ version: string | null }>,
     now = Date.now,
+    completionReady = () => true,
   ) {
     this.store = store;
     this.version = version;
     this.latest = latest;
     this.now = now;
+    this.completionReady = completionReady;
   }
   state(): HostAppUpdateState {
     const state: HostAppUpdateState = this.store.get("host-app-update") ?? {};
@@ -154,6 +157,7 @@ export class HostAppUpdates {
     }
     if (
       request?.phase === "installing" &&
+      this.completionReady() &&
       request.version === this.version &&
       request.version === input.version
     ) {

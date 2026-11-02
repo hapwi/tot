@@ -72,8 +72,8 @@ test("a save notification during a persona fetch triggers a trailing fetch witho
   const catalog = createPersonaCatalog(
     () => new Promise<string[]>((resolve) => reads.push(resolve)),
   );
-  let changed = 0;
-  const stop = catalog.subscribe(() => changed++);
+  const observations: string[][] = [];
+  const stop = catalog.subscribe(() => observations.push(catalog.getSnapshot()));
   const first = catalog.refresh();
   const saved = catalog.refresh();
   assert.equal(first, saved);
@@ -83,7 +83,8 @@ test("a save notification during a persona fetch triggers a trailing fetch witho
   reads[1]!(["fantasy"]);
   await saved;
   assert.deepEqual(catalog.getSnapshot(), ["fantasy"]);
-  assert.equal(changed, 2);
+  assert.ok(observations.some(items => items.length === 0));
+  assert.deepEqual(observations.at(-1), ["fantasy"]);
   stop();
 });
 
@@ -207,4 +208,28 @@ test("Tot and the user continue the same persona thread with separate request br
     bindings.map((binding) => binding[2]),
     ["request-one", "request-two", "tot-request"],
   );
+});
+
+
+test("persona settings stop loading on failure, retry, retain saved data and reset by host", async () => {
+  let fail = true;
+  const catalog = createPersonaCatalog(async () => {
+    if (fail) throw new Error("Persona read timed out");
+    return [{ id: "inbox" }];
+  });
+  assert.equal(catalog.getStatus().loaded, false);
+  await catalog.refresh();
+  assert.equal(catalog.getStatus().loading, false);
+  assert.equal(catalog.getStatus().loaded, false);
+  assert.equal(catalog.getStatus().error, "Persona read timed out");
+  fail = false;
+  await catalog.refresh();
+  assert.deepEqual(catalog.getStatus(), { items: [{ id: "inbox" }], loaded: true, loading: false, error: null });
+  fail = true;
+  await catalog.refresh();
+  assert.deepEqual(catalog.getSnapshot(), [{ id: "inbox" }]);
+  assert.equal(catalog.getStatus().loaded, true);
+  assert.equal(catalog.getStatus().error, "Persona read timed out");
+  catalog.reset();
+  assert.deepEqual(catalog.getStatus(), { items: [], loaded: false, loading: false, error: null });
 });

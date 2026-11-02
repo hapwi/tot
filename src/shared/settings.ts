@@ -172,6 +172,7 @@ export interface GoalRecord {
   source?: Record<string, unknown>;
 }
 export interface InputReceipt {
+  restartSources?: { runId: string; messageId: string }[];
   id: string;
   workId: string;
   sessionId: string;
@@ -443,6 +444,7 @@ export interface RuntimeHandoff extends Omit<RuntimeMigration, "from" | "directi
 /** Settings keys written by Tot, distinct from source T3 execution records. */
 export interface Settings {
   "host-app-update": HostAppUpdateState;
+  "chat-update-pause": import("../chat/update-pause.ts").UpdatePause;
   [key: `chat-browser:${string}`]: {
     environmentId: string;
     deviceId: string | null;

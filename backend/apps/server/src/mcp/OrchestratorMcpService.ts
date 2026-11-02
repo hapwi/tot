@@ -1065,7 +1065,7 @@ const make = Effect.gen(function* () {
   const assertLiveCallerForOtherThread = (
     scope: McpInvocationScope,
     parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs"> | undefined,
-    target: Pick<OrchestrationV2ThreadProjection, "thread">,
+    target: { readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id"> },
   ) =>
     parent === undefined || target.thread.id === parent.thread.id
       ? Effect.void
@@ -2539,7 +2539,12 @@ const make = Effect.gen(function* () {
       }),
     sendToThread: (scope, input) =>
       Effect.gen(function* () {
-        const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId);
+        const { parent, limits } = yield* loadCaller(scope);
+        const shell = yield* threadManagement.getThreadShell(input.threadId)
+          .pipe(Effect.mapError(threadManagementFailure));
+        if (shell === null || shell.deletedAt !== null)
+          return yield* failure("thread_not_found", `Thread ${input.threadId} was not found.`);
+        const target = { thread: shell };
         yield* assertLiveCallerForOtherThread(scope, parent, target);
         yield* resolveRuntimeMode(limits.runtimeMode, target.thread.runtimeMode);
         yield* resolveInteractionMode(limits.interactionMode, target.thread.interactionMode);
@@ -2560,6 +2565,7 @@ const make = Effect.gen(function* () {
               operation: "thread-send",
             }),
             threadId: input.threadId,
+            ...(input.resumeRunId === undefined ? {} : { resumeRunId: input.resumeRunId }),
             ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
             messageId,
             text: input.message,

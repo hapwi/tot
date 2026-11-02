@@ -8,7 +8,9 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { WorkerMcp, withPreparedBrief } from "../src/chat/worker-mcp.ts";
 import { prepareDeveloperBrief, preparedBriefId } from "../src/chat/developer-brief.ts";
 import { isRecord } from "../src/shared/json.ts";
+import { applyThreadFrame, EMPTY_LIVE_THREAD, liveReplyMessage } from "../web/src/lib/live-thread.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
+import type { McpResult } from "../src/shared/worker-mcp.ts";
 
 function fixture(t: test.TestContext, owned = false) {
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
@@ -121,6 +123,76 @@ function fixture(t: test.TestContext, owned = false) {
       duringDispatch = callback;
     },
   };
+}
+
+for (const outcome of ["accepted", "failed", "lost-response"] as const) {
+  test(`client retains acknowledgements across rapid follow-ups and ${outcome} dispatch`, async t => {
+    const f = fixture(t, true);
+    const entered = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<McpResult>();
+    let dispatches = 0;
+    t.mock.method(f.chat.worker, "rpc", async (method: string) => {
+      if (method === "tools/list") return { tools: [{ name: "t3_thread_launch" }] };
+      dispatches++;
+      entered.resolve();
+      return response.promise;
+    });
+    let visible = EMPTY_LIVE_THREAD;
+    f.chat.live.reset("thread");
+    f.chat.live.subscribe(frame => { visible = applyThreadFrame(visible, frame); });
+    f.chat.live.run({ id: "run", threadId: "thread", userMessageId: "A", status: "running" }, id => id);
+    let sequence = 1;
+    const reply = (id: string, text: string) => {
+      const event = { kind: "event" as const, sequence: sequence++, event: {
+        type: "message.updated", payload: nativeMessage(id, {
+          role: "assistant", runId: "run", text, streaming: false,
+          createdAt: "2026-10-20T02:00:00Z",
+        }),
+      } };
+      f.chat.receive(event);
+      f.chat.receive(event);
+    };
+    reply("preparing", "I'll get that work going.");
+    const pending = f.dispatch();
+    const settled = pending.then(result => ({ result }), error => ({ error }));
+    await entered.promise;
+    assert.deepEqual(visible.replies.map(row => liveReplyMessage(row).text), ["I'll get that work going."]);
+    assert.equal(visible.runs[0]?.status, "running");
+    assert.equal(f.store.get("workers:A"), null, "intent is not accepted worker delivery");
+    assert.notEqual(f.chat.work("A").status, "completed");
+    for (const [id, text] of [["rapid-1", "Keep the scope."], ["rapid-2", "Retain the checks."], ["rapid-3", "Do not release."]] as const) {
+      f.input(id);
+      f.chat.live.message(nativeMessage(id, { role: "user", runId: "run", text }), {}, value => value);
+      reply(`ack-${id}`, `I'll include that correction: ${text}`);
+    }
+    assert.deepEqual(visible.acks, ["A", "rapid-1", "rapid-2", "rapid-3"]);
+    assert.equal(visible.replies.length, 4);
+    assert.equal(f.chat.requireSession().activeRunId, "run");
+    await assert.rejects(f.dispatch(), /acceptance is uncertain/);
+    assert.equal(dispatches, 1);
+    if (outcome === "accepted") response.resolve({ structuredContent: {
+      threadId: "worker-A", runId: "worker-run", projectId: "project", status: "starting",
+    } });
+    else if (outcome === "failed") response.resolve({ isError: true, content: [{ type: "text", text: "Worktree base is unavailable." }] });
+    else response.reject(new Error("Lost launch response"));
+    const result = await settled;
+    if (outcome === "accepted") {
+      assert.equal(f.store.get("workers:A")?.[0]?.threadId, "worker-A");
+      assert.equal(f.store.get("workers:A")?.[0]?.status, "starting");
+      assert.deepEqual(await f.dispatch(), "result" in result ? result.result : null);
+      reply("dispatch-result", "The worker accepted the request and is preparing its workspace.");
+    } else {
+      assert.equal(f.store.get("workers:A"), null);
+      assert.equal(outcome === "failed" ? ("result" in result && result.result.isError) : ("error" in result && result.error.message),
+        outcome === "failed" ? true : "Lost launch response");
+      await assert.rejects(f.dispatch(), /acceptance is uncertain/);
+      reply("dispatch-result", outcome === "failed" ? "Preparation failed. The worktree base is unavailable." : "Delivery is uncertain. I'll reconcile the saved receipt before retrying.");
+    }
+    assert.equal(dispatches, 1, "acknowledgements and retries must not launch duplicate workers");
+    assert.equal(visible.replies.length, 5, "native message replay keeps each acknowledgement once");
+    assert.notEqual(f.chat.work("A").status, "completed");
+    assert.equal(visible.runs.length, 1, "a preparation reply cannot finish the conversation turn");
+  });
 }
 
 test("Tot-owned project dispatch uses its native environment and preserves the original request", async t => {

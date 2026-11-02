@@ -33,7 +33,7 @@ enum ConversationRow: Identifiable, Equatable {
     static func build(messages: [ChatMessage], activityStarts: [String: Date], tasks: [TaskSummary] = []) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
-        var groups: [String: Int] = [:]
+        var representedWork: Set<String> = []
         for (order, message) in messages.enumerated() {
             let at = NativeTimestampParser.parse(message.created_at) ?? .distantPast
             if WorkerResult(message) != nil {
@@ -44,15 +44,17 @@ enum ConversationRow: Identifiable, Equatable {
                 entries.append(Entry(at: at, order: order, row: message.role == "user" ? .user(message) : .response(workId: nil, messages: [message])))
                 continue
             }
-            if let index = groups[workId], case .response(_, let existing) = entries[index].row {
-                entries[index].row = .response(workId: workId, messages: existing + [message])
+            if let index = entries.indices.last,
+               case .response(let displayedWork, let existing) = entries[index].row,
+               existing.last?.work_id == workId {
+                entries[index].row = .response(workId: displayedWork, messages: existing + [message])
             } else {
-                groups[workId] = entries.count
-                entries.append(Entry(at: at, order: order, row: .response(workId: workId, messages: [message])))
+                let displayedWork = representedWork.insert(workId).inserted ? workId : nil
+                entries.append(Entry(at: at, order: order, row: .response(workId: displayedWork, messages: [message])))
             }
         }
         let requests = Set(messages.filter { WorkerResult($0) == nil }.map { $0.work_id ?? $0.id })
-        for (workId, at) in activityStarts.sorted(by: { $0.key < $1.key }) where requests.contains(workId) && groups[workId] == nil {
+        for (workId, at) in activityStarts.sorted(by: { $0.key < $1.key }) where requests.contains(workId) && !representedWork.contains(workId) {
             entries.append(Entry(at: at, order: messages.count + entries.count, row: .workLog(workId: workId)))
         }
         entries.sort { ($0.at, $0.order) < ($1.at, $1.order) }

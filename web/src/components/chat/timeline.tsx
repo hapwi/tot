@@ -457,7 +457,7 @@ export function DirectTimeline({
   const session = useDirectChat()!;
   const state = useDirectChatState();
   const hydratingShell = useStoreSelector(
-    (shell) => Boolean(shell.meta?.harnessPending) && !shell.error,
+    (shell) => surface === "chat" && Boolean(shell.meta?.harnessPending) && !shell.error,
   );
   const [loading, setLoading] = useState(false);
   const [positioned, setPositioned] = useState(false);
@@ -650,7 +650,7 @@ export function DirectTimeline({
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
-          Connecting to Tot…
+          {surface === "work-area" ? "Loading thread history…" : "Connecting to Tot…"}
         </p>
       )}
       {showJump && (

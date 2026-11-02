@@ -5,6 +5,7 @@ import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { updateHoldFile } from "./chat/update-hold.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
 import { writeEvent } from "./event-stream.ts";
@@ -197,12 +198,11 @@ const providerPlugins = new ProviderPlugins({
     }
   },
 });
-// Read every provider's apps once after start, so Settings opens on a ready list.
+// Warm installed entries only; marketplace discovery waits until Browse opens.
 setTimeout(() => {
   for (const provider of store.get("chat-catalog")?.providers ?? [])
     if (provider.enabled && provider.installed)
-      for (const discover of [false, true])
-        void providerPlugins.list(provider.instanceId, discover).catch(() => {});
+      void providerPlugins.list(provider.instanceId).catch(() => {});
 }, 15_000).unref();
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;
@@ -325,7 +325,10 @@ if (typeof servicePackage.version !== "string")
 const serviceVersion = servicePackage.version;
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(store, serviceVersion, () =>
-  desktopReleases.view(serviceVersion),
+  desktopReleases.view(serviceVersion), Date.now, () => {
+    const runtime = store.get("chat-t3-runtime");
+    return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
+  },
 );
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));
@@ -1499,6 +1502,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/runtime/instructions") return json(res, 200, engine.instructions());
     if (url.pathname === "/api/state") {
+      await chatProvider.syncPublicFacts();
       const snapshot = state(pageLimit(url.searchParams.get("messages")));
       return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot);
     }
@@ -1513,7 +1517,8 @@ const server = createServer(async (req, res) => {
         nativeView && ("work" in delta || "coordinator" in delta) ? nativeStateView(delta) : delta,
       );
     }
-    if (url.pathname === "/api/messages")
+    if (url.pathname === "/api/messages") {
+      await chatProvider.syncPublicFacts();
       return json(
         res,
         200,
@@ -1522,6 +1527,7 @@ const server = createServer(async (req, res) => {
           url.searchParams.get("before"),
         ),
       );
+    }
     if (url.pathname.startsWith("/api/work/")) {
       const work = engine.work(decodeURIComponent(url.pathname.slice("/api/work/".length)));
       if (!work) return json(res, 404, { error: "This assignment is unavailable." });

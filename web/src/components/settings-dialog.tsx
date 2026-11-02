@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   BlocksIcon,
   CalendarClockIcon,
-  ChevronDownIcon,
   CpuIcon,
   DownloadIcon,
   FolderIcon,
@@ -49,7 +48,6 @@ import { AppsConnections } from "@/components/apps-connections";
 import { ProviderSettings } from "@/components/provider-settings";
 import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -71,22 +69,30 @@ export type SettingsTab =
   | "actas"
   | "updates";
 
-const settingsPages = [
-  { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
-  { tab: "tot", label: "Appearance", icon: PaletteIcon },
-  { tab: "providers", label: "Providers", icon: CpuIcon },
-  { tab: "apps", label: "Apps & connections", icon: LayoutGridIcon },
-  { tab: "workers", label: "Projects", icon: FolderIcon },
-  { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
-  { tab: "connection", label: "Connections", icon: NetworkIcon },
-  { tab: "routines", label: "Routines", icon: CalendarClockIcon },
-  { tab: "actas", label: "Act As", icon: MaskTheaterIcon },
-  { tab: "browser", label: "Browser", icon: GlobeIcon },
-  { tab: "updates", label: "Updates", icon: DownloadIcon },
+const settingsGroups = [
+  { label: "Personal", pages: [
+    { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
+    { tab: "tot", label: "Appearance", icon: PaletteIcon },
+  ] },
+  { label: "Workspace", pages: [
+    { tab: "workers", label: "Projects", icon: FolderIcon },
+    { tab: "actas", label: "Personas", icon: MaskTheaterIcon },
+    { tab: "routines", label: "Routines", icon: CalendarClockIcon },
+    { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
+  ] },
+  { label: "Integrations", pages: [
+    { tab: "providers", label: "Providers", icon: CpuIcon },
+    { tab: "apps", label: "Apps & connections", icon: LayoutGridIcon },
+    { tab: "browser", label: "Browser", icon: GlobeIcon },
+  ] },
+  { label: "System", pages: [
+    { tab: "connection", label: "Host & devices", icon: NetworkIcon },
+    { tab: "updates", label: "Updates", icon: DownloadIcon },
+  ] },
 ] as const;
 
 const settingsNavigationClass =
-  "mx-4 mb-3 h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 sm:w-full sm:max-w-none justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5";
+  "mx-4 mb-3 h-auto group-data-horizontal/tabs:h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 items-start justify-start gap-4 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:w-full sm:max-w-none sm:flex-col sm:items-stretch sm:gap-3 sm:overflow-visible sm:px-3";
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
@@ -180,28 +186,25 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-w-0 max-w-full shrink-0 flex-col bg-muted/30 sm:w-52 sm:border-r">
+          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col bg-muted/30 sm:w-52 sm:overflow-y-auto sm:border-r">
             <DialogTitle className="px-6 pt-5 pb-3 text-base sm:px-5 sm:pt-6 sm:pb-4">
               Settings
             </DialogTitle>
             <TabsList className={settingsNavigationClass} aria-label="Settings pages">
-              {settingsPages
-                .filter((page) => (!wide || page.tab !== "updates") && (!mobile || page.tab !== "browser"))
-                .map(({ tab: value, label, icon: Icon }) => (
-                  <TabsTrigger key={value} value={value}>
-                    <Icon className="hidden sm:block" />
-                    {label}
-                  </TabsTrigger>
-                ))}
+              {settingsGroups.map(group => (
+                <div key={group.label} role="group" aria-label={group.label} className="flex shrink-0 flex-col gap-1 sm:shrink">
+                  <span className="px-2.5 text-[0.6875rem] font-medium text-muted-foreground/70">{group.label}</span>
+                  <div className="flex gap-0.5 sm:flex-col">
+                    {group.pages.filter(page => !mobile || page.tab !== "browser").map(({ tab: value, label, icon: Icon }) => (
+                      <TabsTrigger key={value} value={value} className="h-8 shrink-0 flex-none justify-start gap-2.5 px-2.5 sm:w-full">
+                        <Icon className="hidden sm:block" />
+                        {label}
+                      </TabsTrigger>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </TabsList>
-            {wide && (
-              <TabsList className={settingsNavigationClass} aria-label="Updates">
-                <TabsTrigger value="updates">
-                  <DownloadIcon />
-                  Updates
-                </TabsTrigger>
-              </TabsList>
-            )}
             <div className="hidden px-3 pt-3 pb-4 sm:mt-auto sm:block">
               <VersionLine
                 app={client.version}

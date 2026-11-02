@@ -34,6 +34,8 @@ final class TotStore {
     private var projectionTask: Task<Void, Never>?
     private static var draftRevision: UInt64 = 0
     private var older: [ChatMessage] = []
+    private var personaNames: [String: String] = [:]
+    func personaName(_ id: String) -> String { personaNames[id] ?? id }
     private var cursor: String?
     private var foreground = false
     private var connectionTask: Task<Void, Never>?
@@ -247,7 +249,7 @@ final class TotStore {
         connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
         publishPending()
-        workByID = [:]; rebuildActivity(); rebuildConversation()
+        workByID = [:]; personaNames = [:]; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         if record.expiresAt > Date().timeIntervalSince1970 * 1000,
            let saved = try? ConversationSnapshot.load(record.instanceId),
@@ -288,7 +290,7 @@ final class TotStore {
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; rebuildActivity(); rebuildConversation()
+            workByID = [:]; personaNames = [:]; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -424,7 +426,7 @@ final class TotStore {
         var affectsNativeState: Bool {
             let changed = scopes ?? topics ?? []
             if changed.isEmpty { return true }
-            let relevant: Set<String> = ["messages", "work", "agents", "workSummary", "pendingInputs", "preferences", "connection", "discovery"]
+            let relevant: Set<String> = ["messages", "personas", "work", "agents", "workSummary", "pendingInputs", "preferences", "connection", "discovery"]
             return !relevant.isDisjoint(with: changed)
         }
     }
@@ -468,14 +470,22 @@ final class TotStore {
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
+        let readPersonas = personaNames.isEmpty || state?.personasRevision != next.personasRevision
+        if readPersonas {
+            struct Persona: Decodable, Sendable { let id: String; let name: String }
+            struct Catalog: Decodable, Sendable { let personas: [Persona] }
+            if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
+                personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
+            }
+            guard self.api === api else { return }
+        }
+        if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
         if state == nil || restoredSnapshot || resetHistory {
             older = []; cursor = next.history?.cursor
         } else {
-            let nextIDs = Set(next.messages.map(\.id))
-            older += (state?.messages ?? []).filter { !nextIDs.contains($0.id) && $0.streaming != true }
-            var byID: [String: ChatMessage] = [:]
-            for message in older { byID[message.id] = message }
-            older = Array(byID.values)
+            let history = ConversationHistory.reconcile(previous: state?.messages ?? [], recent: next.messages,
+                                                        older: older, cursor: cursor, recentCursor: next.history?.cursor)
+            older = history.older; cursor = history.cursor
         }
         state = next
         restoredSnapshot = false; connectionIssue = nil; phase = "Connected"

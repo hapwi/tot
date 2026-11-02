@@ -686,6 +686,104 @@ for (const [name, other, rejects] of [
     else await check;
   });
 
+for (const state of ["idle", "active", "pending", "queued", "isolated", "wrong-project", "changed"] as const) {
+  test(`unreserved checkout owner uses native activity (${state})`, async t => {
+    const { reserveAvailableScope, WriterBusyError } = await import("../src/autonomous-coordination.ts");
+    const { T3 } = await import("../src/t3.ts");
+    const f = fixture(t);
+    f.store.set("connection", { environmentId: "regular" });
+    const owner = { ...f.store.get("workers:task")![0], status: "running" };
+    f.store.set("workers:task", [owner]);
+    const t3 = new T3(f.store);
+    t.mock.method(t3, "call", async (name: string) => {
+      if (name === "t3_pending_request_list") return { requestIds: state === "pending" ? ["question"] : [] };
+      if (name === "t3_queue_list") {
+        if (state === "changed") f.store.set("workers:task", [{ ...owner, runId: "new" }]);
+        return { items: state === "queued" ? [{}] : [], nextCursor: null };
+      }
+      return {
+        thread: { threadId: "thread-task", projectId: state === "wrong-project" ? "wrong" : "tot",
+          latestRunId: "run-task", activeRunId: ["active", "isolated"].includes(state) ? "new" : null,
+          pendingRequestCount: 0, worktreePath: ["isolated", "wrong-project"].includes(state) ? "/wt" : null },
+        recentRuns: [{ runId: "run-task", ordinal: 1, status: "completed" }],
+      };
+    });
+    const input = { workId: "other", projectId: "tot", environmentId: "regular", receiptKey: "route:new",
+      workspace: { type: "root" as const },
+      scope: { key: "new", files: ["*"], dependsOn: [], integrationOwnerWorkId: "other" } };
+    const launch = () => reserveAvailableScope(f.store, t3, input);
+    if (["idle", "isolated"].includes(state)) {
+      await launch();
+      const rows = f.store.db.prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'").all();
+      assert.deepEqual(rows.map(row => JSON.parse(String(row.value)).receiptKey), ["route:new"]);
+      assert.deepEqual(f.store.get("workers:task"), [owner]);
+    } else if (state === "changed") await assert.rejects(launch(), /ownership changed/);
+    else await assert.rejects(launch(), error => error instanceof WriterBusyError && error.blockingWorkId === "task");
+  });
+}
+
+for (const state of ["idle", "active", "unseen"] as const) {
+  test(`historical run references use current checkout ownership (${state})`, async t => {
+    const { reserveAvailableScope } = await import("../src/autonomous-coordination.ts");
+    const { T3 } = await import("../src/t3.ts");
+    const f = fixture(t);
+    f.add("history");
+    const input = { workId: "task", projectId: "tot", environmentId: "regular", receiptKey: "route:old",
+      workspace: { type: "root" as const },
+      scope: { key: "old", files: ["*"], dependsOn: [], integrationOwnerWorkId: "task" } };
+    reserveFocusedScope(f.store, input);
+    f.store.set("route:old", { phase: "accepted", accepted: { threadId: "thread-task", runId: "run-task" } });
+    f.store.set("workers:task", [{ ...f.store.get("workers:task")![0], status: "completed" }]);
+    f.store.set("workers:history", [{ ...f.store.get("workers:task")![0], runId: "run-later", status: state === "unseen" ? "running" : "completed" }]);
+    const owners = [f.store.get("workers:task"), f.store.get("workers:history")];
+    f.store.set("connection", { environmentId: "regular" });
+    const t3 = new T3(f.store);
+    t.mock.method(t3, "call", async (name: string) => name === "t3_pending_request_list" ? { requestIds: [] }
+      : name === "t3_queue_list" ? { items: [], nextCursor: null }
+      : { thread: { threadId: "thread-task", projectId: "tot", latestRunId: state === "unseen" ? "run-task" : "run-later",
+          activeRunId: state === "active" ? "run-new" : null, pendingRequestCount: 0 },
+        recentRuns: [{ runId: "run-task", ordinal: 1, status: "completed" },
+          ...(state === "unseen" ? [] : [{ runId: "run-later", ordinal: 2, status: "completed" }])] });
+    const launch = () => reserveAvailableScope(f.store, t3, { ...input, workId: "other", receiptKey: "route:new",
+      scope: { ...input.scope, key: "new", integrationOwnerWorkId: "other" } });
+    if (state === "idle") await launch();
+    else await assert.rejects(launch(), /owns this checkout/);
+    const rows = f.store.db.prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'").all();
+    assert.deepEqual(rows.map(row => JSON.parse(String(row.value)).receiptKey).sort(),
+      state === "idle" ? ["route:new", "route:old"] : ["route:old"]);
+    assert.deepEqual([f.store.get("workers:task"), f.store.get("workers:history")], owners);
+  });
+}
+
+for (const state of ["retired", "idle", "active"] as const) {
+  test(`replacement in another worktree verifies the original scope owner (${state})`, async t => {
+    const { reserveAvailableScope } = await import("../src/autonomous-coordination.ts");
+    const { T3 } = await import("../src/t3.ts");
+    const f = fixture(t);
+    f.add("replacement");
+    f.store.set("work-goal:replacement", "task");
+    f.store.set("connection", { environmentId: "regular" });
+    const input = { workId: "task", projectId: "tot", environmentId: "regular", receiptKey: "route:old",
+      workspace: { type: "root" as const },
+      scope: { key: "same", files: ["*"], dependsOn: [], integrationOwnerWorkId: "task" } };
+    reserveFocusedScope(f.store, input);
+    f.store.set("route:old", { phase: "accepted", accepted: { threadId: "thread-task", runId: "run-task" } });
+    const t3 = new T3(f.store);
+    t.mock.method(t3, "call", async (name: string) => name === "t3_pending_request_list" ? { requestIds: [] }
+      : name === "t3_queue_list" ? { items: [], nextCursor: null }
+      : { thread: { threadId: "thread-task", projectId: "tot", latestRunId: "run-task", activeRunId: state === "active" ? "new" : null,
+          pendingRequestCount: 0, settled: state === "retired" },
+        recentRuns: [{ runId: "run-task", ordinal: 1, status: "completed" }] });
+    const launch = () => reserveAvailableScope(f.store, t3, { ...input, workId: "replacement", receiptKey: "route:new",
+      workspace: { type: "worktree", branch: "replacement", baseRef: "main" } });
+    if (state === "retired") {
+      await launch();
+      const rows = f.store.db.prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'").all();
+      assert.deepEqual(rows.map(row => JSON.parse(String(row.value)).receiptKey).sort(), ["route:new", "route:old"]);
+    } else await assert.rejects(launch(), /already has a worker/);
+  });
+}
+
 function totSession(store: Store, id = "chat") {
   store.set("chat-current-session", id);
   store.set(`chat-session:${id}`, {
