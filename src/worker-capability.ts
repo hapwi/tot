@@ -130,15 +130,30 @@ export function workerForCapability(
     if (!worker) continue;
     if (store.get(`stopped-run:${worker.runId}`)) throw refused("that run was stopped.");
     if (!LIVE.has(worker.status)) throw refused("that worker is not running.");
-    // The capability rides in the brief Tot dispatched. Only the worker that accepted that exact
-    // brief, on the run that acceptance created, may use it: a replacement, a later brief to the
-    // same thread, or a run T3 resumed natively is a different caller with no credential here.
+    // Only the accepted brief and its verified update or explicit Play receipts retain reporting authority.
     const receipt = worker.routingReceipt?.startsWith("native-mcp:")
       ? store.get(worker.routingReceipt as `native-mcp:${string}`)
       : worker.routingReceipt?.startsWith("project-route:")
         ? store.get(worker.routingReceipt as `project-route:${string}`)
         : null;
     const acceptedRun = receipt?.accepted?.runId;
+    let currentRun = acceptedRun;
+    for (let step = 0; currentRun && currentRun !== worker.runId && step < 50; step++) {
+      const resumed = store.get(`resume-run:${currentRun}`);
+      if (resumed?.environmentId === capability.environmentId && resumed.threadId === threadId &&
+        resumed.accepted?.threadId === threadId && resumed.accepted.runId !== currentRun) {
+        currentRun = resumed.accepted.runId;
+        continue;
+      }
+      const link = worker.continuations?.find(link => link.from === currentRun);
+      if (!link) break;
+      const native = store.get<{ environmentId: string; threadId: string; from: string; to: string; itemId: string }>(`native-update-continuation:${link.to}`);
+      if (currentRun === link.from && native?.environmentId === capability.environmentId &&
+        native.threadId === threadId && native.from === link.from && native.to === link.to &&
+        native.itemId === link.itemId && !store.get(`stopped-run:${link.from}`) && !store.get(`stopped-run:${link.to}`))
+        currentRun = link.to;
+      else break;
+    }
     if (
       receipt?.phase !== "accepted" ||
       !(
@@ -148,7 +163,7 @@ export function workerForCapability(
           : receipt.reportingCapabilityHash === digest(token))
       ) ||
       receipt.accepted?.threadId !== threadId ||
-      (acceptedRun ? acceptedRun !== worker.runId : Boolean(worker.previousRunId))
+      (acceptedRun ? currentRun !== worker.runId : Boolean(worker.previousRunId))
     )
       throw refused("it belongs to an earlier brief or run, not this worker's current one.");
     return { capability, worker, workId: capability.workId, rowId: work.id };

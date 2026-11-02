@@ -290,3 +290,16 @@ test("the coordinated host update accepts the first stable release after an alph
   assert.equal(requested.request?.phase, "queued");
   assert.doesNotThrow(() => host.controller({ id: "stable-transition", version: "0.1.0" }));
 });
+
+test("the exact app/backend pair cannot complete an update while execution remains held", async t => {
+  const f = await fixture(t);
+  f.controller();
+  const id = (await f.host.request(target)).request!.id;
+  f.controller({ requestId: id, phase: "downloading" });
+  f.controller({ requestId: id, phase: "installing" });
+  let ready = false;
+  const restarted = new HostAppUpdates(f.store, target, async () => ({ version: target }), Date.now, () => ready);
+  assert.equal(restarted.controller({ id: "new", version: target }).request?.phase, "installing");
+  ready = true;
+  assert.equal(restarted.controller({ id: "new", version: target }).request?.phase, "completed");
+});

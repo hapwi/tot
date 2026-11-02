@@ -5069,7 +5069,7 @@ it.layer(layerSharedApplicationDataPlaneTest)("shared application data plane", (
 });
 
 it.layer(layerTest)("usage-limit recovery", (it) => {
-  it.effect.each(["interrupted", "usage_limit"] as const)(
+  it.effect.each(["interrupted", "cancelled", "usage_limit"] as const)(
     "manually resumes an %s run ahead of its queued message only once",
     (reason) =>
       Effect.gen(function* () {
@@ -5145,7 +5145,8 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
               occurredAt: now,
               payload: {
                 ...source,
-                status: reason === "interrupted" ? "interrupted" : "failed",
+                status: reason === "usage_limit" ? "failed" : reason,
+                startedAt: now,
                 completedAt: now,
               },
             },
@@ -5212,13 +5213,22 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
           createdBy: "user" as const,
           creationSource: "web" as const,
         });
-        yield* orchestrator.dispatch(resume("first"));
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const send = (suffix: string) => threads.sendToThread({
+          projectId, threadId, commandId: resume(suffix).commandId,
+          messageId: resume(suffix).messageId, text: "Continue where you left off.",
+          attachments: [], mode: "queue", resumeRunId: source.id,
+          createdBy: "user", creationSource: "web",
+        });
+        const accepted = yield* send("first");
+        assert.equal(accepted.delivery, "started");
+        assert.equal((yield* send("first")).run.id, accepted.run.id);
         const after = yield* orchestrator.getThreadProjection(threadId);
         assert.lengthOf(after.runs, 3);
         assert.equal(after.runs[1]?.status, "queued");
         assert.equal(after.runs[2]?.status, "starting");
         assert.equal(
-          (yield* orchestrator.dispatch(resume("second")).pipe(Effect.exit))._tag,
+          (yield* send("second").pipe(Effect.exit))._tag,
           "Failure",
         );
         if (scheduledResume !== null) {

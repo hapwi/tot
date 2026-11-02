@@ -49,6 +49,7 @@ import { pendingPhotos } from "../photos.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
 import { finishQueuedWork } from "../queue.ts";
 import { automationPaused, observeAutomationControl } from "./automation-pause.ts";
+import { adoptRestartedRun, pendingUpdateRun } from "./restart-ownership.ts";
 import { factEnvelope } from "../personal-memory.ts";
 import { rememberMedia } from "../artifacts.ts";
 import {
@@ -1311,6 +1312,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             status: run.status,
             delegatedCompletion: run.delegatedCompletion,
           });
+        for (const run of [...(item.projection.runs ?? [])].sort((a, b) => a.ordinal - b.ordinal))
+          adoptRestartedRun(this.store, session.environmentId, run, this.requireSession());
         for (const message of item.projection.messages ?? []) this.adoptNativeMessage(message);
         for (const run of item.projection.runs ?? []) this.receiveRun(run);
         for (const message of item.projection.messages ?? []) this.receiveMessage(message);
@@ -1405,11 +1408,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
   }
   receiveRun(run: ChatRun) {
+    const current = this.requireSession();
+    if (run.threadId === current.threadId)
+      adoptRestartedRun(this.store, current.environmentId, run, current);
     const session = this.requireSession(),
       workId = this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`),
       work = workId && this.work(workId);
     if (run.threadId !== session.threadId) return;
-    if (["interrupted", "cancelled"].includes(run.status)) {
+    const updateSource = this.store.get<{ environmentId: string; threadId: string }>(`native-update-source:${run.id}`);
+    const updateCut = run.status === "cancelled" &&
+      ((updateSource?.environmentId === session.environmentId && updateSource.threadId === run.threadId) ||
+        (this.store.get("chat-update-pause")?.environmentId === session.environmentId && this.store.get("chat-update-pause")?.runs
+          .some(target => target.threadId === run.threadId && target.runId === run.id)));
+    if (["interrupted", "cancelled"].includes(run.status) && !updateCut) {
       this.store.set(`stopped-run:${run.id}`, true);
       if (run.status === "interrupted" && run.completedAt)
         observeAutomationControl(this.store, session, run.completedAt, true);
@@ -1421,8 +1432,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       delegatedCompletion: run.delegatedCompletion,
     });
     if (!work) return;
+    if (run.status === "cancelled" && pendingUpdateRun(this.store, session.environmentId, run.threadId, run.id)) {
+      this.update(work.id, { status: "recovering", error: "Waiting for the backend's saved update continuation." });
+      return;
+    }
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
     const input = inputId && this.store.get(`provider-input:${inputId}`);
+    if (input && input.restartSources?.some(source => source.runId === run.id)) return;
     if (input && input.messageId !== run.userMessageId) return;
     if (!input || input.workId !== workId || (input.runId && input.runId !== run.id))
       throw new Error("Tot Chat run acceptance changed.");
@@ -1835,6 +1851,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.adoptNativeMessage(message);
       const workId = this.store.get(`chat-message-work:${session.id}:${message.id}`),
         input = workId ? this.store.get(`provider-input:${workId}`) : null;
+      if (input?.restartSources?.some(source => source.runId === message.runId && source.messageId === message.id)) return;
       if (input?.delivery !== "steer" || !message.runId || !workId) return;
       const work = this.work(workId),
         run = this.store.get(`chat-run:${session.id}:${message.runId}`),
@@ -2050,6 +2067,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   settleProjection(projection: ChatProjection) {
     const session = this.requireSession();
+    if (projection.runs.some(run => run.status === "cancelled" && session.activeRunId === run.id &&
+      pendingUpdateRun(this.store, session.environmentId, session.threadId, run.id))) {
+      this.saveSession({ ...session, state: "unverified" });
+      return;
+    }
     if (
       session.nativeChildGate ||
       projection.runs.some((run: { status: string }) => !terminal.has(run.status)) ||
