@@ -4,6 +4,8 @@
 
 Candidate: 0.8.1
 
+- Keep browser and other native tools connected across turns in Tot, personas and project workers. Reuse the original authorized tool credential behind Tot's gateway instead of revoking it during a provider reattachment; explicit revocation and access changes still apply.
+
 - Recover Tot's coordinator connection when Orchestrator V2 turns a late follow-up into its own run. Retain the same request and task references instead of rejecting the valid transition, disconnecting replay and blocking task actions or new project workers.
 - Stop Settings from reporting that an already paired device is unapproved when it reads Projects. Apply the same existing read permission to task details, result previews and plugin details for both paired app and browser clients.
 

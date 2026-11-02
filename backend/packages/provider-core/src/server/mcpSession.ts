@@ -7,6 +7,8 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  /** Original registry credential when a host gateway wraps the provider-facing header. */
+  readonly nativeAuthorizationHeader?: string;
   /**
    * Adapters read it to keep developer instructions truthful: when the user
    * withholds agent browser access, the prompt must not advertise `preview_*`
