@@ -7,12 +7,14 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  TriangleAlertIcon,
 } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
 import { PluginDetailDialog, prefetchPluginDetail } from "@/components/plugin-detail-dialog";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
@@ -572,9 +574,11 @@ export function AppsConnections({
             </div>
           )}
           {listing?.error && (
-            <p role="alert" className="text-sm text-destructive">
-              {listing.error}
-            </p>
+            <Alert variant="destructive">
+              <TriangleAlertIcon />
+              <AlertTitle>Apps could not be listed</AlertTitle>
+              <AlertDescription>{listing.error}</AlertDescription>
+            </Alert>
           )}
           {view && !local && (
             <p className="text-xs text-muted-foreground">View only. Make changes from Tot on the host computer.</p>

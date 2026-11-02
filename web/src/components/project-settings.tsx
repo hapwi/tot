@@ -77,17 +77,30 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
         <SettingsRow
           key={project.id}
           title={
-            <span className="flex items-center gap-2.5">
-              <span className="flex size-7 shrink-0 items-center justify-center rounded-md border border-border bg-muted/50">
+            <span className="flex min-w-0 items-center gap-3">
+              <span className="tot-card-tile size-8">
                 <ProjectFavicon
                   project={known.find((item) => item.id === project.id) ?? project}
                   className="size-4"
                 />
               </span>
-              {project.title}
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="truncate">{project.title}</span>
+                  {project.location === "remote" && (
+                    <span className="tot-status-chip text-muted-foreground before:hidden">
+                      Remote
+                    </span>
+                  )}
+                </span>
+                <span className="truncate font-mono text-ui-2xs font-normal text-muted-foreground">
+                  {project.location === "remote"
+                    ? (project.remoteWorkspaceRoot ?? "On another computer")
+                    : shortPath(project.workspaceRoot ?? "", home)}
+                </span>
+              </span>
             </span>
           }
-          description={<span className="font-mono text-xs">{shortPath(project.workspaceRoot ?? "", home)}</span>}
         />
       ))}
       <SettingsRow

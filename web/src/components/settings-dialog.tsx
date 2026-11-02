@@ -11,6 +11,7 @@ import {
   MoonIcon,
   NetworkIcon,
   PaletteIcon,
+  SearchIcon,
   SlidersHorizontalIcon,
   MaskTheaterIcon,
   SunIcon,
@@ -69,6 +70,8 @@ type SettingsPage = {
   label: string;
   icon: typeof SunIcon;
   description: ReactNode;
+  /** Extra words people search for that the label does not contain. */
+  keywords: string;
 };
 
 /** Grouped by what each page is about, so the list reads as three short sets instead of eleven rows. */
@@ -79,18 +82,21 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "instructions",
         label: "General",
+        keywords: "conversation detailed replies progress updates notifications instructions custom",
         icon: SlidersHorizontalIcon,
         description: "How Tot talks with you and what it should always keep in mind.",
       },
       {
         tab: "tot",
         label: "Appearance",
+        keywords: "theme dark light system companion color colour name motion pebble loop drop",
         icon: PaletteIcon,
         description: "Your companion's name and look, and the app theme.",
       },
       {
         tab: "actas",
         label: "Act As",
+        keywords: "personas bots commands",
         icon: MaskTheaterIcon,
         description: (
           <>
@@ -103,6 +109,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "routines",
         label: "Routines",
+        keywords: "schedule scheduled automation recurring",
         icon: CalendarClockIcon,
         description: "Scheduled work Tot runs on time and reports back on in your conversation.",
       },
@@ -114,24 +121,28 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "providers",
         label: "Providers",
+        keywords: "models lead model codex claude gemini update sign in",
         icon: CpuIcon,
         description: "The model that leads Tot and the providers its project threads can use.",
       },
       {
         tab: "workers",
         label: "Projects",
+        keywords: "repositories repos folders import worker computers environments",
         icon: FolderIcon,
         description: "Repository folders Tot works in and the computers that run the work.",
       },
       {
         tab: "apps",
         label: "Apps & connections",
+        keywords: "plugins tools skills mcp integrations",
         icon: LayoutGridIcon,
         description: "Apps, tools and skills Tot can use through your providers.",
       },
       {
         tab: "hapstack",
         label: "Hapstack",
+        keywords: "workflows engineering bundle",
         icon: BlocksIcon,
         description: "Engineering workflows Tot applies to new requests.",
       },
@@ -143,18 +154,21 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "connection",
         label: "Connections",
+        keywords: "devices pairing pair qr code tailscale host phone",
         icon: NetworkIcon,
         description: "This Tot host, your paired devices and other hosts you can reach.",
       },
       {
         tab: "browser",
         label: "Browser",
+        keywords: "sign-ins sign in cookies sessions",
         icon: GlobeIcon,
         description: "Sign-ins the Tot browser can reuse on this computer.",
       },
       {
         tab: "updates",
         label: "Updates",
+        keywords: "version release install upgrade",
         icon: DownloadIcon,
         description: "Versions of this app and of the computer hosting Tot.",
       },
@@ -240,7 +254,13 @@ export function SettingsDialog({
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
   const [appsProvider, setAppsProvider] = useState<string | null>(null);
-  const visiblePages = settingsPages.filter((page) => !mobile || page.tab !== "browser");
+  const [query, setQuery] = useState("");
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const visiblePages = settingsPages.filter(
+    (page) =>
+      (!mobile || page.tab !== "browser") &&
+      terms.every((term) => `${page.label} ${page.keywords}`.toLowerCase().includes(term)),
+  );
   // Every page stays mounted while the dialog is open, so switching tabs never refetches or re-lays out.
   const page = (value: SettingsTab, children: ReactNode) => {
     const info = settingsPages.find((entry) => entry.tab === value)!;
@@ -280,9 +300,33 @@ export function SettingsDialog({
             <DialogTitle className="px-5 pt-4 pb-3 text-[0.9375rem] font-semibold tracking-tight sm:px-5 sm:pt-5 sm:pb-4">
               Settings
             </DialogTitle>
+            {wide && (
+              <div className="relative px-3 pb-3">
+                <SearchIcon
+                  aria-hidden
+                  className="pointer-events-none absolute top-1/2 left-5.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                />
+                <Input
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && visiblePages[0]) onTabChange(visiblePages[0].tab);
+                  }}
+                  placeholder="Search settings"
+                  aria-label="Search settings"
+                  className="h-8 bg-background pl-8 text-ui"
+                />
+              </div>
+            )}
             {wide ? (
               <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-3">
-                {settingsGroups.map((group) => (
+                {visiblePages.length === 0 && (
+                  <p className="px-2.5 text-ui-xs text-muted-foreground">No settings match.</p>
+                )}
+                {settingsGroups
+                  .filter((group) => group.pages.some((page) => visiblePages.includes(page)))
+                  .map((group) => (
                   <div key={group.label} className="flex flex-col gap-1">
                     <p className="px-2.5 pb-0.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground/70 uppercase">
                       {group.label}
@@ -468,9 +512,6 @@ function UpdatesPage({ active, onError }: { active: boolean; onError: (message: 
         manage={machines?.host.canManageDevices ?? false}
         onError={onError}
       />
-      <SettingsSection title="Release channel">
-        <SettingsRow title="Stable" description="Tot publishes stable releases." />
-      </SettingsSection>
     </>
   );
 }
@@ -506,6 +547,7 @@ function AppUpdateSection({ active }: { active: boolean }) {
               </code>
             </span>
           }
+          description="Stable release channel."
         />
       </SettingsSection>
     );
@@ -548,9 +590,12 @@ function AppUpdateSection({ active }: { active: boolean }) {
           </span>
         }
         description={
-          <span className={cn(state.phase === "error" && !step && "text-destructive")}>
-            {status}
-          </span>
+          <>
+            <span className={cn(state.phase === "error" && !step && "text-destructive")}>
+              {status}
+            </span>
+            <span className="block">Stable release channel.</span>
+          </>
         }
         control={
           <Button
@@ -770,32 +815,67 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
         />
       </SettingsSection>
 
-      <SettingsSection title="Theme">
-        <SettingsRow
-          title="Mode"
-          control={
-            <ToggleGroup
-              type="single"
-              variant="outline"
-              size="sm"
-              value={prefs.theme}
-              onValueChange={(value) => value && void save({ theme: value as Theme })}
+      <SettingsSection title="Theme" bare>
+        <ToggleGroup
+          type="single"
+          spacing={3}
+          value={prefs.theme}
+          onValueChange={(value) => value && void save({ theme: value as Theme })}
+          aria-label="Theme"
+          className="grid w-full grid-cols-3"
+        >
+          {themes.map(({ value, label, icon: Icon }) => (
+            <ToggleGroupItem
+              key={value}
+              value={value}
+              aria-label={label}
+              className="tot-card tot-card-interactive h-auto flex-col items-stretch gap-0 overflow-hidden rounded-xl! p-0 hover:bg-card data-[state=on]:border-primary data-[state=on]:bg-card data-[state=on]:ring-1 data-[state=on]:ring-primary"
             >
-              {themes.map(({ value, label, icon: Icon }) => (
-                <ToggleGroupItem
-                  key={value}
-                  value={value}
-                  className="gap-1.5 px-2.5 data-[state=on]:bg-muted"
-                >
-                  <Icon data-icon="inline-start" />
-                  {label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-          }
-        />
+              <ThemePreview theme={value} />
+              <span className="flex items-center gap-1.5 border-t px-3 py-2 text-ui-xs font-medium">
+                <Icon className="size-3.5 text-muted-foreground" />
+                {label}
+              </span>
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
       </SettingsSection>
     </>
+  );
+}
+
+/** A miniature of the app in each theme: canvas, a message and the composer. System is split. */
+function ThemePreview({ theme }: { theme: Theme }) {
+  const pane = (dark: boolean) => (
+    <span
+      className={cn(
+        "flex flex-1 flex-col justify-end gap-1.5 p-2.5",
+        dark ? "bg-[#0a0a0a]" : "bg-[#fcfcfc]",
+      )}
+    >
+      <span className={cn("h-1.5 w-3/5 rounded-full", dark ? "bg-white/25" : "bg-black/15")} />
+      <span
+        className={cn("ml-auto h-3 w-2/5 rounded-md", dark ? "bg-white/15" : "bg-black/10")}
+      />
+      <span
+        className={cn(
+          "h-4 rounded-md border",
+          dark ? "border-white/15 bg-[#161616]" : "border-black/10 bg-white",
+        )}
+      />
+    </span>
+  );
+  return (
+    <span aria-hidden className="flex h-20 w-full">
+      {theme === "system" ? (
+        <>
+          {pane(false)}
+          {pane(true)}
+        </>
+      ) : (
+        pane(theme === "dark")
+      )}
+    </span>
   );
 }
 

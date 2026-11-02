@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   CheckIcon,
+  ChevronRightIcon,
   CopyIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -19,6 +20,7 @@ import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
 type Host = {
@@ -232,9 +234,11 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         )}
         {manage && pairing && remoteReady && (
           <div className="flex flex-col gap-4 px-4 py-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="tot-device-label">Device name</FieldLabel>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="tot-device-label" className="text-ui-xs font-medium">
+                  Device name
+                </FieldLabel>
                 <Input
                   id="tot-device-label"
                   value={label}
@@ -242,28 +246,44 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                   onChange={(event) => setLabel(event.target.value)}
                 />
               </Field>
-              <Field>
-                <FieldLabel htmlFor="tot-device-access">Access</FieldLabel>
-                <select
-                  id="tot-device-access"
-                  className="h-8 rounded-md border bg-background px-2 text-sm"
+              <Field className="gap-1.5">
+                <FieldLabel id="tot-device-access-label" className="text-ui-xs font-medium">
+                  Access
+                </FieldLabel>
+                <ToggleGroup
+                  type="single"
+                  size="sm"
+                  spacing={0}
                   value={access}
-                  onChange={(event) => setAccess(event.target.value)}
+                  aria-labelledby="tot-device-access-label"
+                  onValueChange={(value) => value && setAccess(value)}
+                  className="h-8 w-full gap-0.5 rounded-lg bg-muted p-0.5 ring-1 ring-border ring-inset"
                 >
-                  <option value="control">Chat and control</option>
-                  <option value="read">Read only</option>
-                </select>
+                  {[
+                    ["control", "Chat and control"],
+                    ["read", "Read only"],
+                  ].map(([value, text]) => (
+                    <ToggleGroupItem
+                      key={value}
+                      value={value}
+                      className="h-full flex-1 rounded-md! border-0 text-ui-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
+                    >
+                      {text}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
               </Field>
             </div>
-            <Collapsible>
-              <CollapsibleTrigger asChild>
-                <Button variant="ghost" size="sm" className="-ml-2 self-start">
-                  Separate web client
-                </Button>
+            <Collapsible className="group/client">
+              <CollapsibleTrigger className="focus-ring flex items-center gap-1 rounded-sm text-ui-xs text-muted-foreground hover:text-foreground">
+                <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]/client:rotate-90 motion-reduce:transition-none" />
+                Pairing a separate web client
               </CollapsibleTrigger>
-              <CollapsibleContent className="pt-2">
-                <Field>
-                  <FieldLabel htmlFor="tot-client-origin">Client website address</FieldLabel>
+              <CollapsibleContent className="pt-3">
+                <Field className="gap-1.5">
+                  <FieldLabel htmlFor="tot-client-origin" className="text-ui-xs font-medium">
+                    Client website address
+                  </FieldLabel>
                   <Input
                     id="tot-client-origin"
                     type="url"

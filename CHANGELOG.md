@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refine controls inside Settings: search settings from the sidebar (Enter opens the first match); choose the theme from Light, Dark and System preview tiles; pair devices with a segmented Access control and a tidier option for a separate web client; see remote projects labelled with their location; find provider maintenance in one card under a standard section header; read Apps & connections errors as an alert; and see the release channel on the app's version row.
+
 - Stop project work from waiting behind a busy checkout, and keep the project checkout free. New writing work now starts in its own worktree branched from committed HEAD (the project's setup script, when defined, prepares it), so nothing parks behind a note that relied on Tot remembering to resume it. Asking for the project checkout itself is still honored, and moves to a worktree if that checkout is busy. Research, review and investigation can be marked read-only: they run in the project checkout beside every writer, need no worktree, and never wait for or block writers. Tot's task list now shows each task's workers with their checkout or worktree branch, so related follow-ups go to the right owner while several worktrees run in parallel. Follow-ups to an existing writer still stay in that writer's checkout.
 
 - Refresh the composer's run settings panel: a header names the model and provider, model options sit under clear labels with a quiet segmented control, access modes show full descriptions with a check on the chosen one, and Hapstack explains what it does.
