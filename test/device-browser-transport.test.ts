@@ -153,3 +153,84 @@ test("a page creation rejection reports its real error without resetting the bro
   assert.equal(bridge.error, "Protected browser storage is unavailable.");
   bridge.stop();
 });
+
+test("human input stays immediate during automation, interrupts its result and delays fresh actions without takeover", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const bridge = fixture();
+  bridge.connection = new AbortController();
+  let finish!: (value: unknown) => void;
+  const pending = new Promise((resolve) => { finish = resolve; });
+  const nativeCalls: string[] = [];
+  const debug = Object.assign(new EventEmitter(), {
+    isAttached: () => true, attach() {},
+    sendCommand: async (method: string) => {
+      nativeCalls.push(method);
+      return nativeCalls.length === 1 ? pending : { result: "fresh" };
+    },
+  });
+  const wc = Object.assign(new EventEmitter(), {
+    debugger: debug, ipc: new EventEmitter(), isDestroyed: () => false, send() {},
+  });
+  const replies: { id: number; error?: { message: string }; result?: unknown }[] = [];
+  t.mock.method(bridge, "send", (event: Record<string, unknown>) => {
+    if (event.type === "cdp") replies.push(JSON.parse(String(event.message)));
+  });
+  bridge.attach({ id: "page", wc: wc as never }, { threadId: "persona", tabId: "tab" });
+  const relay = bridge.relay(bridge.attached.get("page")!);
+  const call = (id: number) => relay.receive(JSON.stringify({ id, sessionId: "t3-preview-page", method: "Runtime.evaluate", params: { expression: "readPage()" } }));
+  call(1);
+  let prevented = false;
+  wc.emit("before-input-event", { preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false, "automation never blocks local human input");
+  finish({ result: "stale observation" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(replies.find((reply) => reply.id === 1)?.error?.message ?? "", /user interacted/);
+  call(2);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(replies.find((reply) => reply.id === 2)?.error?.message ?? "", /user is interacting/);
+  assert.equal(nativeCalls.length, 1, "interrupted actions are not replayed");
+  t.mock.timers.tick(1501);
+  call(3);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replies.find((reply) => reply.id === 3)!.error, undefined);
+  assert.equal(nativeCalls.length, 2);
+  bridge.stop();
+});
+
+test("local close honors beforeunload, changed pages and current human input", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const bridge = fixture();
+  bridge.connection = new AbortController();
+  const debug = Object.assign(new EventEmitter(), { isAttached: () => true, attach() {} });
+  let closes = 0;
+  const wc = Object.assign(new EventEmitter(), {
+    debugger: debug, ipc: new EventEmitter(), isDestroyed: () => false, send() {},
+    getURL: () => "https://example.com",
+    close: (options: unknown) => {
+      assert.deepEqual(options, { waitForBeforeUnload: true });
+      closes++;
+      queueMicrotask(() => wc.emit("will-prevent-unload"));
+    },
+  });
+  const page = { id: "page", wc: wc as never };
+  t.mock.method(bridge, "pages", () => [page]);
+  const replies: { result: { error: string } }[] = [];
+  t.mock.method(bridge, "send", (reply: unknown) => { replies.push(reply as never); });
+  t.mock.method(bridge, "closePage", async () => { throw Error("A protected page must remain open"); });
+  bridge.attach(page, { threadId: "persona", tabId: "tab" });
+  const close = (expectedUrl = "https://example.com") => bridge.command({
+    type: "manage-tabs", operation: "close", localTabId: "page", expectedUrl, requestId: "request",
+  });
+  await close("https://changed.example");
+  assert.equal(replies.at(-1)!.result.error, "changed");
+  wc.emit("before-input-event");
+  await close();
+  assert.equal(replies.at(-1)!.result.error, "busy");
+  assert.equal(closes, 0);
+  t.mock.timers.tick(1501);
+  await close();
+  assert.equal(replies.at(-1)!.result.error, "protected");
+  assert.equal(closes, 1);
+  assert.equal(bridge.attached.has("page"), true);
+  bridge.stop();
+});

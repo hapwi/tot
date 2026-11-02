@@ -620,7 +620,8 @@ function useWorkbenchTabActions(
             .catch((error) => browsers.failed(error));
           return;
         }
-        void runDesktop((bridge) => bridge.command({ type: "close", tabId: surface.tabId }));
+        if (!surface.tabId.startsWith("t3:"))
+          void runDesktop((bridge) => bridge.command({ type: "close", tabId: surface.tabId }));
       }
       dispatch({ type: "close", id: surface.id });
     },

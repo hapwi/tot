@@ -490,7 +490,7 @@ export interface Settings {
   [key: `native-mcp:${string}`]: NativeMcpReceipt;
   [key: `native-mcp-pending:${string}`]: `native-mcp:${string}`;
   "work-area-actions": WorkAreaRecord[];
-  [key: `work-client:${string}`]: { clientId: string; bootId: string; environmentId?: string };
+  [key: `work-client:${string}`]: { clientId: string; bootId: string; environmentId?: string; browserClientId?: string; nativePreview?: boolean };
   [key: `task-wake:${string}`]: DurableWake;
   [key: `worker-wake:${string}`]: WorkerWake;
   [key: `shipment-settlement:${string}`]: ShipmentSettlementRecord;
