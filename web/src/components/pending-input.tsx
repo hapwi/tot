@@ -99,7 +99,7 @@ export function PendingInputPanel({
     <section
       ref={section}
       aria-label="Questions from your work"
-      className="pointer-events-auto flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl border border-border/70 bg-background shadow-[0_8px_24px_-12px_rgb(0_0_0/0.35)]"
+      className="pointer-events-auto flex min-h-0 min-w-0 flex-col overflow-hidden tot-card rounded-2xl bg-background shadow-(--tot-shadow-popover)"
     >
       {notice && (
         <div

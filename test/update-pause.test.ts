@@ -73,7 +73,7 @@ test("unrelated runs, foreign environments and user stops never replace a paused
 });
 
 test("an interrupted installer leaves a durable, exact-target execution hold until commit or rollback", async t => {
-  const f = fixture(t);
+  fixture(t);
   const { retainUpdateHold, releaseUpdateHold, updateHoldFile } = await import("../src/chat/update-hold.ts");
   const { existsSync } = await import("node:fs");
   const baseDir = join(tmpdir(), `tot-update-hold-${process.pid}`), target = { sourceCommit: "a".repeat(40), version: "0.5.1" };

@@ -895,8 +895,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, result);
       }
       if (url.pathname === "/api/discover") {
-        await t3.discover();
-        await connections.discoverEnvironments();
+        // The primary T3 and the remote computers are discovered together.
+        await Promise.all([t3.discover(), connections.discoverEnvironments()]);
         if (connections.current() !== t3) await connections.current().discover();
         const data = connections.discovery();
         store.set("connectionError", null);

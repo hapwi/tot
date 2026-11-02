@@ -234,6 +234,19 @@ test("installer feedback preserves the actual failure instead of the command wra
     "Backend authorization failed",
   );
   assert.match(hostInstallerError(new Error("unstructured")).message, /installer failed/);
+  assert.match(
+    hostInstallerError({ message: "x", killed: true, signal: "SIGTERM", stderr: "" }).message,
+    /did not finish within 10 minutes/,
+  );
+  assert.match(
+    hostInstallerError({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stderr: "" }).message,
+    /more output than expected/,
+  );
+  const plain = hostInstallerError({
+    stderr: "systemctl: Failed to start /home/me/.config/tot/host.service: unit masked\n",
+  }).message;
+  assert.match(plain, /^The backend installer failed: systemctl: Failed to start …: unit masked$/);
+  assert.doesNotMatch(plain, /home\/me/, "private paths stay hidden");
 });
 
 test("completed host updates do not claim the latest release is installed", async () => {

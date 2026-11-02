@@ -36,7 +36,13 @@ import type { T3 } from "../t3.ts";
 import type { Engine } from "../engine.ts";
 import type { ProjectRouter } from "../project-routing.ts";
 import type { WorkerStream } from "./worker-stream.ts";
-import { canonicalTaskId, taskWakes } from "../autonomous-coordination.ts";
+import {
+  canonicalTaskId,
+  readOnlyWorker,
+  taskWakes,
+  workerCheckouts,
+  type AcceptedOwner,
+} from "../autonomous-coordination.ts";
 import { taskRows } from "../task-lifecycle.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { taskPullRequest, type OwnPullRequests } from "../task-pull-requests.ts";
@@ -393,6 +399,19 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           (!query || taskMatches(item, query)),
       );
       matches.sort((a, b) => Number(taskVisible(b, now)) - Number(taskVisible(a, now)));
+      const checkouts = workerCheckouts(this.store);
+      const taskWorkers = (workIds: string[]) =>
+        workIds
+          .flatMap((id) => this.store.get<AcceptedOwner[]>(`workers:${id}`, []) ?? [])
+          .slice(-6)
+          .map((worker) => ({
+            threadId: worker.threadId,
+            status: worker.status,
+            projectId: worker.projectId,
+            checkout: readOnlyWorker(this.store, worker)
+              ? "project checkout, read-only"
+              : (checkouts.get(worker.threadId) ?? "project checkout"),
+          }));
       return {
         total: matches.length,
         visibleCount: matches.filter((item) => taskVisible(item, now)).length,
@@ -420,6 +439,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           commits: [...new Set([...(item.releaseCoverage ?? []).map(entry => entry.commit), ...item.pullRequests.flatMap(pr => [pr.mergeCommit,pr.headCommit].filter((value): value is string => Boolean(value)))])].slice(0, 16),
           workIds: item.workIds.slice(-8),
           olderWorkCount: Math.max(0, item.workIds.length - 8),
+          workers: taskWorkers(item.workIds),
         })),
         nextOffset: offset + 6 < matches.length ? offset + 6 : null,
       };

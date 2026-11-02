@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useUpdateEverythingRunner } from "@/hooks/use-update-everything";
 import {
   ArrowDownIcon,
   ArrowRightIcon,
@@ -261,6 +262,8 @@ export function DesktopUpdateButton({
 }: {
   onOpenProviderSettings: () => void;
 }) {
+  // Always mounted, so an "Update everything" plan continues after the host's reload.
+  useUpdateEverythingRunner();
   const { state, error, run } = useDesktopUpdates();
   const { snapshot, requested } = useProviders();
   const [open, setOpen] = useState(false);

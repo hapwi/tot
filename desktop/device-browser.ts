@@ -208,7 +208,7 @@ export class DeviceBrowser {
     const request = this.post({
       action: "open",
       localTabId: page.id,
-      ...(previous ?? {}),
+      ...previous,
       url: page.wc.getURL() || "about:blank",
     })
       .then(async (key) => {

@@ -4,10 +4,14 @@ import {
   DownloadIcon,
   LayoutGridIcon,
   RefreshCwIcon,
-  ServerCogIcon,
 } from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
-import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import {
+  SettingsCard,
+  SettingsRow,
+  SettingsSection,
+  SettingsSectionHeader,
+} from "@/components/settings-layout";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
@@ -175,8 +179,8 @@ function ProviderItem({
   return (
     <li
       className={cn(
-        "min-w-0 rounded-xl border border-border/60 transition-colors",
-        row.enabled ? "bg-card/50" : "bg-transparent",
+        "min-w-0 rounded-xl border transition-colors",
+        row.enabled ? "tot-card" : "border-dashed bg-transparent",
       )}
     >
       <div className="flex min-w-0 items-center gap-3.5 p-4">
@@ -448,7 +452,7 @@ export function ProviderSettings({
   if (snapshot.phase === "loading") return null;
   if (snapshot.phase !== "ready")
     return (
-      <SettingsSection title="Providers" icon={<ServerCogIcon />}>
+      <SettingsSection title="Providers">
         <SettingsRow
           title={
             snapshot.phase === "unsupported" ? "Update this Tot host" : "Providers unavailable"
@@ -473,18 +477,12 @@ export function ProviderSettings({
   const { view } = snapshot;
   const eligible = updatable(view.providers, requested);
   return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex min-h-7 items-center justify-between gap-4 px-1">
-        <div className="min-w-0">
-          <h3 className="flex items-center gap-2 text-sm text-foreground/70 [&_svg]:size-4">
-            <ServerCogIcon />
-            Providers
-          </h3>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            The AI tools Tot can use on {view.host.name}. Each signs in through its own CLI.
-          </p>
-        </div>
-                <div className="flex items-center gap-2">
+    <section className="flex flex-col gap-3">
+      <SettingsSectionHeader
+        title="Providers"
+        description={`The AI tools Tot can use on ${view.host.name}. Each signs in through its own CLI.`}
+        action={
+          <>
           {(eligible.length >= 2 || starting) && (
             <Button size="sm" disabled={starting} onClick={() => void updateAll(eligible)}>
               {starting ? (
@@ -510,8 +508,9 @@ export function ProviderSettings({
             )}
             Check for updates
           </Button>
-        </div>
-      </div>
+          </>
+        }
+      />
       <ul className="flex flex-col gap-2.5">
       {view.providers.map((row) => (
         <ProviderItem
@@ -523,7 +522,7 @@ export function ProviderSettings({
         />
       ))}
       </ul>
-      <div className="rounded-xl border border-border/60 bg-card/40">
+      <SettingsCard className="mt-2">
         <SettingsRow
           title={<label htmlFor="provider-update-checks">Check for updates automatically</label>}
           description={
@@ -544,12 +543,10 @@ export function ProviderSettings({
             />
           }
         />
-      </div>
-      {local && view.drivers.length > 0 && (
-        <div className="rounded-xl border border-border/60 bg-card/40">
+        {local && view.drivers.length > 0 && (
           <AddProvider drivers={view.drivers} report={onError} />
-        </div>
-      )}
+        )}
+      </SettingsCard>
     </section>
   );
 }

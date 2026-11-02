@@ -175,19 +175,23 @@ export class TaskCheckVerifier {
   }
   async verifyTask(workId: string, runs?: { threadId: string; runId: string }[]) {
     const { root, workers } = taskEvidenceSubjects(this.store, workId, runs);
-    for (const { workId: rowId, worker } of workers.values()) {
-      if (!worker.environmentId || !worker.runId || !worker.projectId) continue;
-      const ref = {
-        environmentId: worker.environmentId,
-        threadId: worker.threadId,
-        runId: worker.runId,
-      };
-      const handoff =
-        handoffForRun(this.store, { ...ref, workId: root }) ??
-        handoffForRun(this.store, { ...ref, workId: rowId });
-      if (!handoff || !handoff.handoff.checks.some((check) => check.result !== "not-run")) continue;
-      await this.verifyHandoff(handoff, worker.projectId, worker.status);
-    }
+    // Each handoff has its own receipt and in-flight entry, so their reads run together.
+    await Promise.all(
+      [...workers.values()].map(({ workId: rowId, worker }) => {
+        if (!worker.environmentId || !worker.runId || !worker.projectId) return null;
+        const ref = {
+          environmentId: worker.environmentId,
+          threadId: worker.threadId,
+          runId: worker.runId,
+        };
+        const handoff =
+          handoffForRun(this.store, { ...ref, workId: root }) ??
+          handoffForRun(this.store, { ...ref, workId: rowId });
+        if (!handoff || !handoff.handoff.checks.some((check) => check.result !== "not-run"))
+          return null;
+        return this.verifyHandoff(handoff, worker.projectId, worker.status);
+      }),
+    );
   }
   retryUnavailable() {
     for (const row of this.store.db

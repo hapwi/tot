@@ -320,9 +320,11 @@ export class NativeMcp {
         isRecord(claims) && provider?.providerInstanceId === claims.providerInstanceId &&
         provider?.providerSessionId === claims.runtimeProviderSessionId;
     });
-    const personaInput = run?.userMessageId && this.chat.store.get<{ sourceWorkId?: string }>(
-      `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
-    );
+    const personaInput = run?.userMessageId
+      ? this.chat.store.get<{ sourceWorkId?: string }>(
+          `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
+        )
+      : undefined;
     if (personaInput?.sourceWorkId) return this.browserRoute(personaInput.sourceWorkId);
     const key = `desktop-browser-thread:${projection.thread.id}`;
     const current = this.storedRoute(this.chat.store.get(key));

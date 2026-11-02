@@ -31,7 +31,7 @@ export function EverydayWorkflows() {
     }
   };
   return (
-    <Collapsible className="rounded-xl border border-border/60 p-4">
+    <Collapsible className="tot-card p-4">
       <CollapsibleTrigger className="text-sm font-medium">Everyday workflows</CollapsibleTrigger>
       <CollapsibleContent className="mt-3 space-y-4">
         <p className="text-sm text-muted-foreground">

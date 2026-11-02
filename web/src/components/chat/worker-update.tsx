@@ -29,7 +29,7 @@ export function WorkerFilesCard({
 }) {
   return (
     <details className="group min-w-0 py-3" data-slot="worker-files">
-      <summary className="inline-flex min-h-7 max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg border border-border bg-card px-2 py-1 text-[11px] text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
+      <summary className="tot-card tot-card-interactive inline-flex min-h-7 max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
         <PaperclipIcon aria-hidden className="size-3.5 shrink-0" />
         <span>Files</span>
         <span className="text-muted-foreground tabular-nums">{count}</span>
@@ -38,7 +38,7 @@ export function WorkerFilesCard({
           className="size-3 shrink-0 transition-transform group-open:rotate-180 motion-reduce:transition-none"
         />
       </summary>
-      <div className="mt-2 flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3">
+      <div className="tot-card mt-2 flex min-w-0 flex-col gap-2 p-3">
         {caption && <Markdown text={caption} />}
         <div className="flex flex-wrap gap-2">{children}</div>
       </div>
@@ -80,11 +80,11 @@ export function WorkerUpdateCard({
   return (
     <Collapsible
       data-slot="worker-update"
-      className="group/result my-3 max-w-2xl min-w-0 overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-xs"
+      className="tot-card group/result my-3 max-w-2xl min-w-0 overflow-hidden"
     >
-      <div className="flex min-w-0 items-start gap-3 px-3 pt-3">
+      <div className="flex min-w-0 items-start gap-3 px-3.5 pt-3.5">
         {/* The project's own icon identifies the card; the corner badge says how the run ended. */}
-        <span className="relative mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
+        <span className="tot-card-tile relative mt-0.5 size-9">
           {project ? (
             <ProjectFavicon project={projectRecord} className="size-4.5" />
           ) : (
@@ -96,10 +96,13 @@ export function WorkerUpdateCard({
             </span>
           )}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h3 className="truncate text-ui font-medium leading-5" title={task}>
-            {task}
-          </h3>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex min-w-0 items-center gap-2">
+            <h3 className="min-w-0 flex-1 truncate text-ui font-semibold leading-5" title={task}>
+              {task}
+            </h3>
+            <span className={cn("tot-status-chip", tone)}>{status}</span>
+          </div>
           {summary && (
             <p className="line-clamp-2 text-ui leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
               {summary}
@@ -107,13 +110,11 @@ export function WorkerUpdateCard({
           )}
         </div>
       </div>
-      {/* One quiet footer: where and how it ended on the left, what you can do on the right. */}
-      <div className="flex min-w-0 items-center gap-1 pt-1 pr-1.5 pb-1.5 pl-14">
-        <span className="flex min-w-0 items-center gap-1.5 text-ui-2xs text-muted-foreground">
-          {project && <span className="truncate">{project}</span>}
-          {project && <span aria-hidden>·</span>}
-          <span className={cn("shrink-0 font-medium", tone)}>{status}</span>
-        </span>
+      {/* One quiet footer: where it ran on the left, what you can do on the right. */}
+      <div className="flex min-w-0 items-center gap-1 pt-1.5 pr-2 pb-2 pl-[3.875rem]">
+        {project && (
+          <span className="min-w-0 truncate text-ui-2xs text-muted-foreground">{project}</span>
+        )}
         <span className="ml-auto flex shrink-0 items-center gap-0.5">
           <Button
             variant="ghost"
@@ -148,7 +149,7 @@ export function WorkerUpdateCard({
       </div>
       {/* Height follows Radix's measured content, so opening grows smoothly instead of snapping. */}
       <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
-        <div className="flex min-w-0 flex-col gap-3 border-t border-border py-3 pr-3 pl-14 text-ui">
+        <div className="flex min-w-0 flex-col gap-3 border-t bg-muted/40 py-3.5 pr-3.5 pl-[3.875rem] text-ui">
           <Markdown text={result} />
           <CopyButton
             text={result}

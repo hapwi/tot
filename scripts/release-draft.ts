@@ -212,7 +212,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       if (
         file &&
         !release.assets.some(
-          (a: { name: string; digest: string }) =>
+          (a: { name: string; digest?: string | null }) =>
             a.name === file && a.digest === `sha256:${digest}`,
         )
       )

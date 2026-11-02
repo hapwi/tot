@@ -1,7 +1,7 @@
 // Adapted from T3 Code (MIT). Copyright T3 Tools Inc.
 // Source: /apps/desktop/src/preview/PickPreload.ts and /packages/contracts/src/ipc.ts.
 // See T3-LICENSE.txt.
-import type { DesktopPreviewAnnotationTheme, PickedElementStackFrame, PickedElementPayload, PreviewAnnotationRect, PreviewAnnotationPoint, PreviewAnnotationElementTarget, PreviewAnnotationRegionTarget, PreviewAnnotationStrokeTarget, PreviewAnnotationStyleChange, PreviewAnnotationScreenshot, PreviewAnnotationPayload, PreviewAnnotationSubmission } from "./browser-annotation-types.ts";
+import type { DesktopPreviewAnnotationTheme, PickedElementStackFrame, PickedElementPayload, PreviewAnnotationRect, PreviewAnnotationPoint, PreviewAnnotationRegionTarget, PreviewAnnotationStrokeTarget, PreviewAnnotationStyleChange, PreviewAnnotationPayload, PreviewAnnotationSubmission } from "./browser-annotation-types.ts";
 const { ipcRenderer }: typeof import("electron") = require("electron");
 
 /* Static Hugeicons control glyphs from @hugeicons/core-free-icons 4.3.5.

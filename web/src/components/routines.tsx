@@ -23,13 +23,7 @@ import {
 import { cn } from "@/lib/utils";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from "@/components/ui/empty";
+import { SettingsEmpty, SettingsSectionHeader } from "@/components/settings-layout";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
@@ -147,31 +141,25 @@ function RoutineGroups({
 }) {
   if (!data.routines.length)
     return (
-      <Empty className="rounded-xl border bg-card">
-        <EmptyHeader>
-          <EmptyMedia variant="icon">
-            <CalendarClockIcon />
-          </EmptyMedia>
-          <EmptyTitle>No routines yet</EmptyTitle>
-          <EmptyDescription>
-            Ask Tot in the conversation, or start from one of these. Tot keeps the schedule, runs it
-            on time and reports back in your conversation.
-          </EmptyDescription>
-        </EmptyHeader>
+      <SettingsEmpty
+        icon={<CalendarClockIcon />}
+        title="No routines yet"
+        description="Ask Tot in the conversation, or start from one of these. Tot keeps the schedule, runs it on time and reports back in your conversation."
+      >
         <div className="flex w-full max-w-md flex-col gap-1.5">
           {ROUTINE_IDEAS.map((idea) => (
             <button
               key={idea.title}
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent("tot-compose", { detail: idea.prompt }))}
-              className="flex flex-col items-start gap-0.5 rounded-lg border border-border/60 bg-card/60 px-3 py-2 text-left text-sm transition-colors hover:bg-accent"
+              className="tot-card tot-card-interactive focus-ring flex flex-col items-start gap-0.5 px-3.5 py-2.5 text-left text-sm hover:bg-accent"
             >
               <span className="font-medium">{idea.title}</span>
               <span className="text-xs text-muted-foreground">{idea.prompt}</span>
             </button>
           ))}
         </div>
-      </Empty>
+      </SettingsEmpty>
     );
   return (
     <ul className="flex flex-col gap-2.5">
@@ -238,12 +226,10 @@ export function Routines({
     // In Settings it reads like every other page there: the section header and the dialog's own surface.
     <div className={cn("flex min-w-0 flex-col", embedded ? "gap-2.5" : "h-full min-h-0 w-full bg-background")}>
       {embedded && (
-        <div className="flex min-h-7 items-center justify-between gap-4 px-1">
-          <h3 className="flex min-w-0 items-center gap-2 text-sm text-foreground/70 [&_svg]:size-4 [&_svg]:shrink-0">
-            <CalendarClockIcon />
-            <span className="truncate">Routines</span>
-          </h3>
-          <div className="flex items-center gap-1">
+        <SettingsSectionHeader
+          title="Your routines"
+          action={
+          <>
             <Button
               size="icon-sm"
               variant="ghost"
@@ -263,8 +249,9 @@ export function Routines({
               <PlusIcon data-icon="inline-start" />
               New routine
             </Button>
-          </div>
-        </div>
+          </>
+          }
+        />
       )}
       <div className={cn(embedded ? "" : "min-h-0 flex-1 overflow-y-auto px-5 sm:px-6")}>
         <div
@@ -357,7 +344,7 @@ function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise
   const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
   const ran = task.lastRunStatus !== "never";
   return (
-    <li className="min-w-0 rounded-xl border border-border/60 bg-card/40">
+    <li className="tot-card min-w-0">
       <div className="flex min-w-0 items-start gap-3.5 p-4">
         <span
           className={cn(

@@ -1,17 +1,16 @@
 import { useEffect, useState } from "react";
 import {
   CheckIcon,
+  ChevronRightIcon,
   CopyIcon,
-  MonitorIcon,
   PlusIcon,
   RefreshCwIcon,
-  ServerIcon,
-  SmartphoneIcon,
 } from "@/components/icons";
 import { post } from "@/lib/api";
 import { currentMachine, forgetMachine } from "@/lib/machines";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { pairingLink } from "../../../desktop/pairing-link";
+import { QrCode } from "@/components/qr-code";
 import type { PairingInvitation } from "../../../src/shared/pairing";
 import type { PrivateNetworkStatus } from "../../../src/private-network";
 import { MachineControls } from "@/components/machines";
@@ -21,6 +20,7 @@ import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
 type Host = {
@@ -133,7 +133,6 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
     <div className="flex flex-col gap-6">
       <SettingsSection
         title="Tot host"
-        icon={<ServerIcon />}
         action={
           <Button
             size="icon-sm"
@@ -218,7 +217,6 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
 
       <SettingsSection
         title="Devices"
-        icon={<SmartphoneIcon />}
         action={
           manage && (
             <Button size="sm" variant="outline" onClick={() => setPairing((value) => !value)}>
@@ -236,9 +234,11 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         )}
         {manage && pairing && remoteReady && (
           <div className="flex flex-col gap-4 px-4 py-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field>
-                <FieldLabel htmlFor="tot-device-label">Device name</FieldLabel>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="tot-device-label" className="text-ui-xs font-medium">
+                  Device name
+                </FieldLabel>
                 <Input
                   id="tot-device-label"
                   value={label}
@@ -246,28 +246,44 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                   onChange={(event) => setLabel(event.target.value)}
                 />
               </Field>
-              <Field>
-                <FieldLabel htmlFor="tot-device-access">Access</FieldLabel>
-                <select
-                  id="tot-device-access"
-                  className="h-8 rounded-md border bg-background px-2 text-sm"
+              <Field className="gap-1.5">
+                <FieldLabel id="tot-device-access-label" className="text-ui-xs font-medium">
+                  Access
+                </FieldLabel>
+                <ToggleGroup
+                  type="single"
+                  size="sm"
+                  spacing={0}
                   value={access}
-                  onChange={(event) => setAccess(event.target.value)}
+                  aria-labelledby="tot-device-access-label"
+                  onValueChange={(value) => value && setAccess(value)}
+                  className="h-8 w-full gap-0.5 rounded-lg bg-muted p-0.5 ring-1 ring-border ring-inset"
                 >
-                  <option value="control">Chat and control</option>
-                  <option value="read">Read only</option>
-                </select>
+                  {[
+                    ["control", "Chat and control"],
+                    ["read", "Read only"],
+                  ].map(([value, text]) => (
+                    <ToggleGroupItem
+                      key={value}
+                      value={value}
+                      className="h-full flex-1 rounded-md! border-0 text-ui-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
+                    >
+                      {text}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
               </Field>
             </div>
-            <Collapsible>
-              <CollapsibleTrigger asChild>
-                <Button variant="ghost" size="sm" className="-ml-2 self-start">
-                  Separate web client
-                </Button>
+            <Collapsible className="group/client">
+              <CollapsibleTrigger className="focus-ring flex items-center gap-1 rounded-sm text-ui-xs text-muted-foreground hover:text-foreground">
+                <ChevronRightIcon className="size-3.5 transition-transform group-data-[state=open]/client:rotate-90 motion-reduce:transition-none" />
+                Pairing a separate web client
               </CollapsibleTrigger>
-              <CollapsibleContent className="pt-2">
-                <Field>
-                  <FieldLabel htmlFor="tot-client-origin">Client website address</FieldLabel>
+              <CollapsibleContent className="pt-3">
+                <Field className="gap-1.5">
+                  <FieldLabel htmlFor="tot-client-origin" className="text-ui-xs font-medium">
+                    Client website address
+                  </FieldLabel>
                   <Input
                     id="tot-client-origin"
                     type="url"
@@ -282,46 +298,58 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
               </CollapsibleContent>
             </Collapsible>
             {invitation ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5">
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                    {link}
-                  </code>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={expired}
-                    onClick={() => void copy(link, "link")}
-                  >
-                    {copied === "link" ? "Copied" : "Copy link"}
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground" role="status">
-                  {expired
-                    ? "Link expired. Create a new one."
-                    : `Open it on the other device or paste it into its Tot app. Works once, over Tailscale, with no other approval; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    disabled={busy || !label.trim()}
-                    onClick={() => void action(invite)}
-                  >
-                    New link
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || expired}
-                    onClick={() =>
-                      void action(async () => {
-                        await post("/api/machines/revoke", { code: invitation.code });
-                        setInvitation(null);
-                      })
-                    }
-                  >
-                    Cancel link
-                  </Button>
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                {!expired && (
+                  <QrCode
+                    value={link}
+                    label="Pairing QR code. Scan it with the other device's camera."
+                    className="size-44 shrink-0 self-center sm:self-start"
+                  />
+                )}
+                <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+                  <p className="text-sm font-medium">
+                    {expired ? "This pairing code expired" : "Scan or open this on the other device"}
+                  </p>
+                  <div className="flex items-center gap-2 rounded-lg border bg-muted/40 py-1 pr-1 pl-2.5">
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                      {link}
+                    </code>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={expired}
+                      onClick={() => void copy(link, "link")}
+                    >
+                      {copied === "link" ? "Copied" : "Copy link"}
+                    </Button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground" role="status">
+                    {expired
+                      ? "Create a new one to pair a device."
+                      : `Point a phone's camera at the code, use Scan QR code in the other device's Tot app, or paste the link there. Works once, over Tailscale, with no other approval; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      disabled={busy || !label.trim()}
+                      onClick={() => void action(invite)}
+                    >
+                      New code
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || expired}
+                      onClick={() =>
+                        void action(async () => {
+                          await post("/api/machines/revoke", { code: invitation.code });
+                          setInvitation(null);
+                        })
+                      }
+                    >
+                      Cancel
+                    </Button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -331,7 +359,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                 disabled={busy || !label.trim()}
                 onClick={() => void action(invite)}
               >
-                Create pairing link
+                Create pairing code
               </Button>
             )}
           </div>
@@ -410,7 +438,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
       </SettingsSection>
 
 
-      <SettingsSection title="Other Tot hosts" icon={<MonitorIcon />}>
+      <SettingsSection title="Other Tot hosts">
         <Collapsible>
           <SettingsRow
             title="Connect to another host"

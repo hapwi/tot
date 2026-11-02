@@ -175,11 +175,12 @@ export class ManagedRuntime {
       )
         throw new Error("The pinned executable is not Linux x64 ELF.");
       await chmod(binary, 0o500);
-      const version = (
-        await run(binary, ["--version"], { ...options, env: childEnvironment() })
-      ).stdout.trim();
-      const help = (await run(binary, ["serve", "--help"], { ...options, env: childEnvironment() }))
-        .stdout;
+      const [versionRun, helpRun] = await Promise.all([
+        run(binary, ["--version"], { ...options, env: childEnvironment() }),
+        run(binary, ["serve", "--help"], { ...options, env: childEnvironment() }),
+      ]);
+      const version = versionRun.stdout.trim();
+      const help = helpRun.stdout;
       if (
         !version.includes(pin.version) ||
         !["--base-dir", "--host", "--port"].every((flag) => help.includes(flag))

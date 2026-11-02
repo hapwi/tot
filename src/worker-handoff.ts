@@ -27,16 +27,25 @@ export interface HandoffReceipt {
 }
 export type HandoffState = "handoff-ready" | "confirmed-by-native-terminal" | "delivered";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** Identifiers that verification matches exactly: never shortened, so they stay strict. */
 const line = (value: unknown, max: number, what: string) => {
   if (typeof value !== "string" || !value.trim() || value.length > max || /[\r\n]/.test(value))
     throw new Error(`${what} must be one non-empty line of at most ${max} characters.`);
   return value.trim();
 };
+// Free text is shortened, not refused: a rejected handoff keeps the worker running and Tot waiting.
+const clip = (value: string, max: number) => {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+};
+const prose = (value: unknown, max: number, what: string) => {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${what} must be text.`);
+  return clip(value, max);
+};
 const list = (value: unknown, max: number, each: number, what: string) => {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > max)
-    throw new Error(`${what} may list at most ${max} items.`);
-  return value.map((item) => line(item, each, what));
+  if (!Array.isArray(value)) throw new Error(`${what} must be a list.`);
+  return value.slice(0, max).map((item) => prose(item, each, what));
 };
 
 /** The public handoff a worker chooses to share. Plain bounded text; it carries no authority. */
@@ -46,12 +55,12 @@ export function checkedHandoff(
   input: Record<string, unknown>,
 ): WorkerHandoff {
   const summary = input.summary;
-  if (typeof summary !== "string" || !summary.trim() || summary.length > 2000)
-    throw new Error("Give a summary of at most 2000 characters.");
+  if (typeof summary !== "string" || !summary.trim()) throw new Error("Give a summary.");
   const checks = input.checks;
-  if (checks !== undefined && (!Array.isArray(checks) || checks.length > 20))
-    throw new Error("Checks may list at most 20 items.");
-  const proof = list(input.proof, 8, 80, "Proof references");
+  if (checks !== undefined && !Array.isArray(checks)) throw new Error("Checks must be a list.");
+  if (input.proof !== undefined && (!Array.isArray(input.proof) || input.proof.length > 8))
+    throw new Error("Proof references may list at most 8 items.");
+  const proof = ((input.proof ?? []) as unknown[]).map((id) => line(id, 80, "Proof references"));
   for (const id of proof) {
     const saved = store.get<{ taskId?: string }>(`proof-attachment:${id}`);
     if (!saved || saved.taskId !== workId)
@@ -62,9 +71,9 @@ export function checkedHandoff(
       ? {}
       : { decisions: list(input.decisions, 8, 300, "Decisions") }),
     ...(input.risks === undefined ? {} : { risks: list(input.risks, 8, 300, "Open risks") }),
-    summary: summary.trim(),
+    summary: summary.trim().length > 2000 ? `${summary.trim().slice(0, 1999).trimEnd()}…` : summary.trim(),
     changedFiles: list(input.changedFiles, 50, 300, "Changed files"),
-    checks: (checks ?? []).map((entry) => {
+    checks: (checks ?? []).slice(0, 20).map((entry) => {
       const check = entry as Record<string, unknown>;
       if (!["passed", "failed", "not-run"].includes(String(check.result)))
         throw new Error("Each check result is passed, failed or not-run.");
@@ -74,7 +83,7 @@ export function checkedHandoff(
           ? {}
           : { evidenceItemId: line(check.evidenceItemId, 1000, "Check evidence item") }),
         result: check.result as "passed" | "failed" | "not-run",
-        ...(check.note === undefined ? {} : { note: line(check.note, 300, "Check note") }),
+        ...(check.note === undefined ? {} : { note: prose(check.note, 300, "Check note") }),
       };
     }),
     unfinished: list(input.unfinished, 20, 300, "Unfinished work"),

@@ -54,7 +54,7 @@ export function WorkingCard({
         <div
           role={visible ? "status" : undefined}
           aria-label={visible ? `${name}: ${label}` : undefined}
-          className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-border bg-card pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
+          className="inline-flex h-7 items-center gap-1.5 tot-card rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
         >
           {avatar ?? <Companion className="size-6 shrink-0" mood={mood} label={name} />}
           <span

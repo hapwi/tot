@@ -603,7 +603,7 @@ test("tab management closes Tot and persona tabs across owners through the authe
       if (command.type === "manage-tabs") send({ command });
       return true;
     },
-    destroy() { this.destroyed = true; this.emit("close"); },
+    destroy(this: EventEmitter & { destroyed: boolean }) { this.destroyed = true; this.emit("close"); },
   });
   const runtime = sink(), channel = sink();
   browsers.attachRuntime(runtime as never);
@@ -773,6 +773,7 @@ test("only a verified V2 completion receipt can resume Tot tools, and original s
 
 test("a delegated completion carries promised preview work until the final coordinator turn succeeds", t => {
   const f = fixture(t);
+  // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
   const receipt = { then: "Open the combined local preview", sourceWorkId: "input", recordedAt: "today" };
   f.store.set("task-then:input", receipt);
   f.store.set("provider-input:input", { ...f.store.get("provider-input:input"),
@@ -1290,7 +1291,7 @@ test("public conversation facts backfill after upgrade and retry without dispatc
   const f = fixture(t);
   let reads = 0;
   const persona = nativeMessage("act-as-reply:existing", { threadId: "thread", runId: null, role: "assistant", streaming: false, text: "[[act-as:fantasy]]\n\nExisting team review" });
-  t.mock.method(f.chat.rpc, "request", async (method) => {
+  t.mock.method(f.chat.rpc, "request", async (method: string) => {
     assert.equal(method, "orchestration.getThreadProjection", "Backfill must never dispatch or replay work");
     reads++;
     if (reads === 1) throw new Error("Temporary read failure");

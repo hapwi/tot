@@ -83,13 +83,10 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
   return (
     <article
       aria-label={`${release.projectTitle} ${version} shipped${verified ? " and verified" : ""}`}
-      className="rounded-xl border bg-card px-4 py-3 text-card-foreground"
+      className="tot-card px-4 py-3.5"
     >
       <header className="flex min-w-0 items-start gap-3">
-        <span
-          aria-hidden
-          className="mt-px flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary"
-        >
+        <span aria-hidden className="tot-card-tile mt-px size-8 text-(--tot-settled)">
           <PackageCheckIcon className="size-4" />
         </span>
         <div className="min-w-0 flex-1">
@@ -101,7 +98,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
               {version}
             </span>
             <span
-              className="inline-flex items-center gap-1 rounded-md bg-primary/12 px-2 text-xs leading-5 font-medium text-primary"
+              className="tot-status-chip gap-1 text-(--tot-settled) before:hidden"
               title={verified ? verifiedDetail : undefined}
             >
               {verified ? (
@@ -124,7 +121,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
           {verified && <p className="sr-only">Verified: {verifiedDetail}</p>}
         </div>
       </header>
-      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pl-10 text-xs">
+      <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pl-11 text-xs">
         {hasDetails && (
           <button
             type="button"
@@ -158,7 +155,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
         <div
           id={detailsId}
           hidden={!open}
-          className="mt-2 grid gap-x-6 gap-y-3 border-t pt-3 pl-10 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]"
+          className="mt-2 grid gap-x-6 gap-y-3 border-t pt-3 pl-11 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]"
         >
           <ReleaseList title="Changes" items={release.changes} />
           <ReleaseList title="Checks" items={release.checks} icon />

@@ -7,12 +7,14 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
+  TriangleAlertIcon,
 } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
 import { PluginDetailDialog, prefetchPluginDetail } from "@/components/plugin-detail-dialog";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
@@ -413,8 +415,7 @@ export function AppsConnections({
     <div className="@container flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <h3 className="text-base font-medium">Apps &amp; connections</h3>
-          <p className="text-sm text-muted-foreground">
+          <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
             Use apps already connected to {providerName}, or browse plugins to add capabilities.
             Connections belong to this host’s provider profile and account. Other profiles may need their own setup.
           </p>
@@ -445,7 +446,7 @@ export function AppsConnections({
       {snapshot.phase === "ready" && snapshot.view.refreshError && <p role="alert" className="text-sm text-destructive">{snapshot.view.refreshError}</p>}
       {snapshot.phase === "ready" && snapshot.view.refreshing && <p role="status" className="text-xs text-muted-foreground">Checking provider status…</p>}
       {snapshot.phase === "ready" && providers.length === 0 && (
-        <div className="flex flex-col items-start gap-3 rounded-xl border border-border/60 bg-card/40 p-4 text-sm">
+        <div className="tot-card flex flex-col items-start gap-3 p-4 text-sm">
           <p>No provider is ready. Install and enable one to manage its apps.</p>
           <Button size="sm" variant="outline" onClick={onOpenProviders}>
             Open Providers
@@ -588,10 +589,16 @@ export function AppsConnections({
             </div>
           )}
           {listing?.error && (
-            <div role="alert" className="text-sm text-destructive">
-              {listing.error}
-              <Button size="sm" variant="outline" disabled={refreshing} onClick={() => selectedId && void loadAll(selectedId, true)}>Retry</Button>
-            </div>
+            <Alert variant="destructive">
+              <TriangleAlertIcon />
+              <AlertTitle>Apps could not be listed</AlertTitle>
+              <AlertDescription>{listing.error}</AlertDescription>
+              <AlertAction>
+                <Button size="xs" variant="outline" disabled={refreshing} onClick={() => selectedId && void loadAll(selectedId, true)}>
+                  Retry
+                </Button>
+              </AlertAction>
+            </Alert>
           )}
           {view?.warnings?.length ? (
             <div role="alert" className="space-y-2 text-sm text-destructive">

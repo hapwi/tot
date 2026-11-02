@@ -423,6 +423,11 @@ const tools = [
           description:
             "Only when checks do not apply: explain why. Otherwise executed passing checks are required before review or completion.",
         },
+        readOnly: {
+          type: "boolean",
+          description:
+            "True for research, review or investigation that reads the project and changes no files. It runs in the project checkout beside any writers, needs no worktree and never waits for or blocks them.",
+        },
         environmentId: string,
         projectId: string,
         targetVersion: string,

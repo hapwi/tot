@@ -298,19 +298,23 @@ export class Connections {
   /** Refreshes each connected environment's project catalog; one unreachable computer does not hide the rest. */
   async discoverEnvironments() {
     if (this.worker.connection()?.owner === "tot") return [];
-    const failures: { slot: string; message: string }[] = [];
-    for (const [slot, client] of this.remotes) {
-      if (!client.connection()) continue;
-      try {
-        await client.discover();
-      } catch (error) {
-        failures.push({
-          slot,
-          message: error instanceof Error ? error.message : "Discovery failed.",
-        });
-      }
-    }
-    return failures;
+    // Each remote has its own client and saved slot, so discovery runs on all of them at once.
+    const results = await Promise.all(
+      [...this.remotes]
+        .filter(([, client]) => client.connection())
+        .map(async ([slot, client]) => {
+          try {
+            await client.discover();
+            return null;
+          } catch (error) {
+            return {
+              slot,
+              message: error instanceof Error ? error.message : "Discovery failed.",
+            };
+          }
+        }),
+    );
+    return results.filter((failure) => failure !== null);
   }
   migrate() {
     const environmentId = this.worker.connection()?.environmentId;
@@ -421,12 +425,12 @@ export class Connections {
       throw new Error("New project work belongs to Tot. External T3 references are retained for existing work only.");
     if (client === this.worker && this.localClient() && !this.localEnabled())
       throw new Error(
-        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Connections.",
+        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Projects → Worker computers.",
       );
     const entry = this.registry().remotes.find((item) => this.remotes.get(item.slot) === client);
     if (entry && !entry.enabled)
       throw new Error(
-        `${entry.label} is turned off for new work. Turn it on in Settings → Connections.`,
+        `${entry.label} is turned off for new work. Turn it on in Settings → Projects → Worker computers.`,
       );
     return client;
   }

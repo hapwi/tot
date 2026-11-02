@@ -159,7 +159,7 @@ export function OutcomeCard({
       role="region"
       aria-label={`${outcome.title}: ${outcome.status}`}
       data-slot="task-outcome"
-      className="group/outcome mt-2 min-w-0 rounded-lg border border-border/60 bg-card/40 px-2 py-1 text-xs"
+      className="tot-card group/outcome mt-2 min-w-0 px-2.5 py-1.5 text-xs"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <CollapsibleTrigger asChild>
@@ -170,8 +170,8 @@ export function OutcomeCard({
             className="flex min-h-7 min-w-40 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             {project ? <ProjectFavicon project={project} className="size-4" /> : <StateMark state={outcome.state} className="size-3.5" />}
-            <span className="min-w-0 text-[0.8125rem] text-foreground/80 [overflow-wrap:anywhere]">
-              {project && <span className="text-muted-foreground">{project.title} · </span>}
+            <span className="min-w-0 text-[0.8125rem] font-medium text-foreground/90 [overflow-wrap:anywhere]">
+              {project && <span className="font-normal text-muted-foreground">{project.title} · </span>}
               {outcome.title}
             </span>
             <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none" />
@@ -179,7 +179,7 @@ export function OutcomeCard({
         </CollapsibleTrigger>
         <span className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
           <span
-            className={cn("max-w-full rounded-md bg-muted px-2 py-0.5 font-medium whitespace-normal [overflow-wrap:anywhere]", tone[outcome.state] ?? "text-muted-foreground")}
+            className={cn("tot-status-chip h-auto min-h-5 py-0.5 whitespace-normal [overflow-wrap:anywhere]", tone[outcome.state] ?? "text-muted-foreground")}
             title={[outcome.status, outcome.shipment].filter(Boolean).join(" · ")}
           >
             {outcome.status}
@@ -196,7 +196,7 @@ export function OutcomeCard({
         </Button>}
       </div>
       <CollapsibleContent forceMount className="tot-outcome-details data-[state=closed]:hidden">
-        <div className="flex min-w-0 flex-col gap-2 border-t border-border/50 px-1 pt-2 pb-1 text-muted-foreground">
+        <div className="mt-1.5 flex min-w-0 flex-col gap-2 border-t px-1 pt-2.5 pb-1 text-muted-foreground">
           {children ?? <>
             {outcome.changed && <p className="[overflow-wrap:anywhere]">{outcome.changed}</p>}
             {outcome.waiting.length > 0 && (
@@ -496,10 +496,10 @@ export function CatchUpPanel({
     <section
       aria-label="While you were away"
       data-slot="catch-up"
-      className="pointer-events-auto flex min-h-0 min-w-0 shrink flex-col rounded-xl border border-border bg-(--tot-composer-surface) p-1 text-xs shadow-xs"
+      className="tot-card pointer-events-auto flex min-h-0 min-w-0 shrink flex-col bg-(--tot-composer-surface) p-1 text-xs shadow-(--tot-shadow-popover)"
     >
       <div className="flex min-w-0 shrink-0 items-center gap-2 py-1 pr-0.5 pl-2.5">
-        <span className="shrink-0 text-ui font-medium text-foreground">While you were away</span>
+        <span className="shrink-0 text-ui font-semibold text-foreground">While you were away</span>
         <span className="min-w-0 truncate text-muted-foreground">{summary}</span>
         <Button
           variant="ghost"
@@ -526,7 +526,7 @@ export function CatchUpPanel({
               <details className="group/catch-up">
                 <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2 py-2 outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                   {/* The project's icon names the work; the corner badge says how it stands. */}
-                  <span className="relative flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
+                  <span className="tot-card-tile relative size-8">
                     {project ? (
                       <ProjectFavicon
                         project={discovered.find((item) => item.id === project.id)}
@@ -548,7 +548,7 @@ export function CatchUpPanel({
                     <span className="mt-0.5 flex min-w-0 items-center gap-1.5 leading-4">
                       {project?.title && <span className="truncate text-muted-foreground">{project.title}</span>}
                       {project?.title && <span aria-hidden className="text-muted-foreground">·</span>}
-                      <span className={cn("shrink-0", tone[outcome.state] ?? "text-muted-foreground")}>
+                      <span className={cn("shrink-0 font-medium", tone[outcome.state] ?? "text-muted-foreground")}>
                         {catchUpStatus(outcome)}
                       </span>
                     </span>

@@ -284,7 +284,9 @@ test("a handoff gets one durable receipt, repeats return it, and it is only read
 test("a handoff is bounded plain text, and proof it cites must be proof already shown for this task", async (t) => {
   const f = fixture(t);
   assert.match((await report(f, "A", { summary: "" })).error!, /summary/i);
-  assert.match((await report(f, "A", { changedFiles: ["a\nb"] })).error!, /one non-empty line/);
+  // Free text is tidied rather than refused, so a long or multi-line report still reaches Tot.
+  assert.ok((await report(f, "A", { changedFiles: ["a\nb"] })).ok);
+  assert.ok((await report(f, "A", { summary: "x".repeat(5000) })).ok);
   assert.match(
     (await report(f, "A", { checks: [{ command: "x", result: "great" }] })).error!,
     /passed, failed or not-run/,

@@ -70,7 +70,7 @@ function TooltipContent({
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         className={cn(
-          "pointer-events-none z-50 inline-flex w-fit max-w-80 items-center gap-1.5 rounded-md border bg-popover px-2 py-1 text-xs leading-snug text-popover-foreground shadow-md/5",
+          "pointer-events-none z-50 inline-flex w-fit max-w-80 items-center gap-1.5 rounded-md border bg-popover px-2 py-1 text-xs leading-snug text-popover-foreground shadow-(--tot-shadow-popover)",
           className,
         )}
         {...props}

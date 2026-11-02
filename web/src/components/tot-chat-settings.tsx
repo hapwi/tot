@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { MessagesSquareIcon } from "@/components/icons";
+import {} from "@/components/icons";
 import { post, type CoordinatorStatus, type TotChatSetup } from "@/lib/api";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
@@ -150,8 +150,7 @@ export function TotChatSettings({
     setBusy(true);
     try {
       await post(`/api/chat/${path}`, { epoch: status?.migration?.epoch });
-      await loadSetting(settingsSources.chat);
-      await refresh();
+      await Promise.all([loadSetting(settingsSources.chat), refresh()]);
     } catch (error) {
       onError(error instanceof Error ? error.message : "Tot Chat setup could not continue.");
     } finally {
@@ -175,7 +174,7 @@ export function TotChatSettings({
   const failure = migration?.error || status?.chat.error;
   if (ownsConversation && !failure && coordinator?.session?.state !== "unverified") return null;
   return (
-    <SettingsSection title="Tot Chat" icon={<MessagesSquareIcon />}>
+    <SettingsSection title="Tot Chat">
       <SettingsRow
         title="Conversation"
         description={

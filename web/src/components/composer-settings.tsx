@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { holdComposerPopup } from "@/lib/composer-overlay";
-import { RefreshCwIcon, SlidersHorizontalIcon } from "@/components/icons";
+import { CheckIcon, RefreshCwIcon, SlidersHorizontalIcon } from "@/components/icons";
+import { ProviderIcon } from "@/components/provider-icon";
 
 import { post, type ModelOption, type ModelOptionValues } from "@/lib/api";
 import { InputGroupButton } from "@/components/ui/input-group";
@@ -210,100 +211,115 @@ export function ComposerSettings({
         side="top"
         collisionPadding={8}
         aria-label="Run settings"
-        className="w-[min(20rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
+        className="w-[min(22rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
       >
+        <header className="flex items-center gap-2.5 border-b px-3.5 py-3">
+          <span className="tot-card-tile size-7 [&_svg]:size-4">
+            {provider ? (
+              <ProviderIcon driverKind={provider.driverKind} />
+            ) : (
+              <SlidersHorizontalIcon className="text-muted-foreground" />
+            )}
+          </span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate text-ui font-semibold">
+              {model?.label ?? model?.id ?? "Run settings"}
+            </span>
+            <span className="truncate text-ui-2xs text-muted-foreground">
+              {provider ? (provider.displayName ?? provider.providerInstanceId) : "For new requests"}
+            </span>
+          </span>
+        </header>
         {locked && (
-          <p className="border-b border-border px-3 py-2 text-ui-xs text-muted-foreground">
+          <p className="border-b bg-muted/50 px-3.5 py-2 text-ui-xs text-muted-foreground">
             {locked}
           </p>
         )}
         {options.length > 0 && (
-          <section aria-label="Model" className="py-2.5">
-            <div className="flex flex-col gap-2 px-3">
-              {options.map((option) => {
-                const id = `composer-option-${option.id}`;
-                return (
-                  <div
-                    key={option.id}
-                    className={cn("flex flex-col gap-1", optionsDisabled && "opacity-60")}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <label htmlFor={id} className="text-ui-xs text-muted-foreground">
-                        {option.label}
-                      </label>
-                      {option.type === "boolean" && (
-                        <Switch
-                          id={id}
-                          checked={values[option.id] === true}
-                          disabled={optionsDisabled}
-                          onCheckedChange={(value) => setOption(option.id, value)}
-                        />
-                      )}
-                    </div>
-                    {option.type === "boolean" ? null : option.options.length <= 5 ? (
-                      <ToggleGroup
+          <section aria-label="Model" className="flex flex-col gap-3 px-3.5 py-3">
+            {options.map((option) => {
+              const id = `composer-option-${option.id}`;
+              return (
+                <div
+                  key={option.id}
+                  className={cn("flex flex-col gap-1.5", optionsDisabled && "opacity-60")}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <label htmlFor={id} className="text-ui-xs font-medium text-foreground/90">
+                      {option.label}
+                    </label>
+                    {option.type === "boolean" && (
+                      <Switch
                         id={id}
-                        type="single"
-                        variant="outline"
-                        size="sm"
-                        value={String(values[option.id] ?? "")}
+                        checked={values[option.id] === true}
                         disabled={optionsDisabled}
-                        aria-label={option.label}
-                        className="w-full *:flex-1 *:data-[state=on]:bg-primary *:data-[state=on]:text-primary-foreground"
-                        onValueChange={(value) => {
-                          if (value) setOption(option.id, value);
-                        }}
-                      >
-                        {option.options.map((choice) => (
-                          <ToggleGroupItem
-                            key={choice.id}
-                            value={choice.id}
-                            title={choice.description ?? undefined}
-                            className="h-7 text-ui-xs"
-                          >
-                            {choice.label}
-                          </ToggleGroupItem>
-                        ))}
-                      </ToggleGroup>
-                    ) : (
-                      <Select
-                        value={String(values[option.id] ?? "")}
-                        disabled={optionsDisabled}
-                        onValueChange={(value) => setOption(option.id, value)}
-                      >
-                        <SelectTrigger id={id} size="sm" aria-label={option.label} className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {option.options.map((choice) => (
-                              <SelectItem
-                                key={choice.id}
-                                value={choice.id}
-                                title={choice.description ?? undefined}
-                              >
-                                {choice.label}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
+                        onCheckedChange={(value) => setOption(option.id, value)}
+                      />
                     )}
                   </div>
-                );
-              })}
-            </div>
+                  {option.type === "boolean" ? null : option.options.length <= 5 ? (
+                    <ToggleGroup
+                      id={id}
+                      type="single"
+                      size="sm"
+                      spacing={0}
+                      value={String(values[option.id] ?? "")}
+                      disabled={optionsDisabled}
+                      aria-label={option.label}
+                      className="w-full gap-0.5 rounded-lg bg-muted p-0.5 ring-1 ring-border ring-inset"
+                      onValueChange={(value) => {
+                        if (value) setOption(option.id, value);
+                      }}
+                    >
+                      {option.options.map((choice) => (
+                        <ToggleGroupItem
+                          key={choice.id}
+                          value={choice.id}
+                          title={choice.description ?? undefined}
+                          className="h-7 flex-1 rounded-md! border-0 text-ui-xs font-medium text-muted-foreground hover:bg-transparent hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs dark:data-[state=on]:bg-accent"
+                        >
+                          {choice.label}
+                        </ToggleGroupItem>
+                      ))}
+                    </ToggleGroup>
+                  ) : (
+                    <Select
+                      value={String(values[option.id] ?? "")}
+                      disabled={optionsDisabled}
+                      onValueChange={(value) => setOption(option.id, value)}
+                    >
+                      <SelectTrigger id={id} size="sm" aria-label={option.label} className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {option.options.map((choice) => (
+                            <SelectItem
+                              key={choice.id}
+                              value={choice.id}
+                              title={choice.description ?? undefined}
+                            >
+                              {choice.label}
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  )}
+                </div>
+              );
+            })}
           </section>
         )}
         {accessModes.length > 0 && (
-          <section aria-label="Access" className={cn("pb-1", options.length > 0 && "border-t border-border")}>
-            <h3 className="px-3 pt-2.5 pb-1 text-ui-xs text-muted-foreground">Access</h3>
+          <section aria-label="Access" className={cn("pb-1.5", options.length > 0 && "border-t")}>
+            <h3 className="px-3.5 pt-3 pb-1.5 text-ui-xs font-medium text-foreground/90">Access</h3>
             <RadioGroupPrimitive.Root
               value={accessValue ?? ""}
               disabled={optionsDisabled}
               onValueChange={setAccess}
               aria-label="Execution access"
-              className="flex flex-col gap-px p-1 pt-0"
+              className="flex flex-col gap-0.5 px-1.5"
             >
               {accessModes.map((mode) => {
                 const config = runtimeModeConfig[mode];
@@ -312,25 +328,25 @@ export function ComposerSettings({
                   <RadioGroupPrimitive.Item
                     key={mode}
                     value={mode}
-                    title={config?.description}
-                    className="group/access flex w-full items-start gap-2.5 rounded-md px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60 data-[state=checked]:bg-accent"
+                    className="group/access flex w-full items-start gap-2.5 rounded-lg px-2 py-2 text-left outline-none transition-colors hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60 data-[state=checked]:bg-accent"
                   >
                     {Icon && (
-                      <Icon className="mt-0.5 size-4 shrink-0 text-muted-foreground group-data-[state=checked]/access:text-primary" />
+                      <span className="tot-card-tile size-7 text-muted-foreground group-data-[state=checked]/access:text-primary [&_svg]:size-3.5">
+                        <Icon />
+                      </span>
                     )}
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="text-ui font-medium">{runtimeModeLabel(mode)}</span>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="text-ui leading-5 font-medium">{runtimeModeLabel(mode)}</span>
                       {config?.description && (
-                        <span className="truncate text-ui-xs text-muted-foreground">
+                        <span className="text-ui-xs leading-snug text-pretty text-muted-foreground">
                           {config.description}
                         </span>
                       )}
                     </span>
-                    <span
-                      aria-hidden
-                      className="mt-1 flex size-3.5 shrink-0 items-center justify-center rounded-full border border-input group-data-[state=checked]/access:border-primary"
-                    >
-                      <RadioGroupPrimitive.Indicator className="size-1.5 rounded-full bg-primary" />
+                    <span aria-hidden className="flex h-5 w-4 shrink-0 items-center justify-center">
+                      <RadioGroupPrimitive.Indicator>
+                        <CheckIcon className="size-4 text-primary" />
+                      </RadioGroupPrimitive.Indicator>
                     </span>
                   </RadioGroupPrimitive.Item>
                 );
@@ -338,16 +354,23 @@ export function ComposerSettings({
             </RadioGroupPrimitive.Root>
           </section>
         )}
-        <section aria-label="Workflow" className="border-t border-border py-1">
+        <section aria-label="Workflow" className="border-t p-1.5">
           <label
             htmlFor="composer-hapstack"
             className={cn(
-              "mx-1 flex items-center gap-2.5 rounded-md px-2 py-1.5 transition-colors hover:bg-accent",
+              "flex items-center gap-2.5 rounded-lg px-2 py-2 transition-colors hover:bg-accent/70",
               busy !== null && "pointer-events-none opacity-60",
             )}
           >
-            <img src="/assets/brands/hapstack.png" alt="" className="size-4 shrink-0 object-contain" />
-            <span className="min-w-0 flex-1 text-ui font-medium">Hapstack</span>
+            <span className="tot-card-tile size-7">
+              <img src="/assets/brands/hapstack.png" alt="" className="size-4 object-contain" />
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span className="text-ui leading-5 font-medium">Hapstack</span>
+              <span className="text-ui-xs leading-snug text-muted-foreground">
+                Engineering workflows for new requests.
+              </span>
+            </span>
             <Switch
               id="composer-hapstack"
               checked={workflow.value}
@@ -357,7 +380,7 @@ export function ComposerSettings({
           </label>
         </section>
         {(saving || canReconcile) && (
-          <div className="flex min-h-9 items-center gap-2 border-t border-border px-3 py-1.5">
+          <div className="flex min-h-10 items-center gap-2 border-t bg-muted/40 px-3.5 py-1.5">
             {saving && (
               <p role="status" className="flex-1 text-ui-xs text-muted-foreground">
                 Saving changes…

@@ -44,7 +44,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   } });
   t.after(() => { hook.deregister(); Reflect.deleteProperty(globalThis, "__totControlledUpdate"); store.close(); rmSync(directory, { recursive: true, force: true }); });
   const { TotChatRuntime } = await import("../src/chat/runtime.ts");
-  const saved = { environmentId: "owned", sourceCommit: "source" } as never;
+  const saved = { environmentId: "owned", sourceCommit: "source" } as Record<string, string> as never;
   let runtime = new TotChatRuntime(store, directory, "unused");
   store.set("provider-input:input", { sessionId: "main", phase: "uncertain" } as never);
   await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /confirm delivery/);
@@ -55,7 +55,7 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   projection.runtimeRequests = [];
   await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /did not confirm its update pause/);
   interrupted = true;
-  const receipt = await runtime.updateBoundary(saved, { pauseActive: true });
+  const receipt = (await runtime.updateBoundary(saved, { pauseActive: true })) as { phase?: string; runs?: unknown };
   assert.equal(receipt.phase, "paused");
   assert.equal(stops, 2);
   assert.deepEqual(receipt.runs, [{ threadId: "thread", runId: "run" }]);
@@ -65,5 +65,5 @@ test("a controlled update seals its exact pause after graceful shutdown and reus
   assert.deepEqual(await runtime.updateBoundary(saved), receipt);
   assert.equal(reads, before, "a stopped backend must not be queried or restarted to validate its sealed pause");
   assert.equal(stops, 2);
-  await assert.rejects(runtime.updateBoundary({ ...saved, environmentId: "foreign" }), /exact Tot Chat source/);
+  await assert.rejects(runtime.updateBoundary({ ...(saved as Record<string, string>), environmentId: "foreign" } as never), /exact Tot Chat source/);
 });

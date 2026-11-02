@@ -120,6 +120,12 @@ const [directory] = await packager({
   appVersion: version,
   appBundleId: bundleId,
   appCategoryType: "public.app-category.developer-tools",
+  // macOS refuses camera access without a usage string; Tot uses it only to scan pairing QR codes.
+  ...(platform === "darwin" && {
+    extendInfo: {
+      NSCameraUsageDescription: "Tot uses the camera to scan a pairing QR code from your Tot host.",
+    },
+  }),
   overwrite: true,
   asar: false,
   derefSymlinks: false,

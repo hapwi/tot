@@ -1019,22 +1019,27 @@ ${request}`;
         c.project_id === WORKSPACE_ID
           ? (await this.source(work).discover()).projects
           : [{ id: c.project_id }];
-      const matches = [];
-      for (const project of projects) {
-        let cursor: number | null = 0;
-        do {
-          const page: T3ToolOutput<"t3_thread_list"> = await this.source(work).call(
-            "t3_thread_list",
-            { projectId: project.id, titleContains: c.title, limit: 100, cursor },
-          );
-          matches.push(
-            ...page.threads
-              .filter((t) => t.title === c.title)
-              .map((t) => ({ ...t, projectId: project.id })),
-          );
-          cursor = page.nextCursor;
-        } while (cursor != null);
-      }
+      // Projects are searched at once; each project's own pages still follow its cursor.
+      const perProject = await Promise.all(
+        projects.map(async (project) => {
+          const found = [];
+          let cursor: number | null = 0;
+          do {
+            const page: T3ToolOutput<"t3_thread_list"> = await this.source(work).call(
+              "t3_thread_list",
+              { projectId: project.id, titleContains: c.title, limit: 100, cursor },
+            );
+            found.push(
+              ...page.threads
+                .filter((t) => t.title === c.title)
+                .map((t) => ({ ...t, projectId: project.id })),
+            );
+            cursor = page.nextCursor;
+          } while (cursor != null);
+          return found;
+        }),
+      );
+      const matches = perProject.flat();
       if (matches.length !== 1)
         throw new Error(
           "Coordinator creation is uncertain. Tot will not launch a duplicate. Inspect T3, then use Reconcile saved work.",

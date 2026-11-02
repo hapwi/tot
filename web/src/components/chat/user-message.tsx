@@ -116,7 +116,7 @@ export const UserMessageRow = memo(function UserMessageRow({
         </BubbleContent>
       </Bubble>
       {visibleText && (
-        <div className="tot-message-actions mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 group-focus-within/message:opacity-100 motion-reduce:transition-none">
+        <div className="mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 group-focus-within/message:opacity-100 motion-reduce:transition-none">
           <CopyButton text={visibleText} className="text-muted-foreground" />
         </div>
       )}

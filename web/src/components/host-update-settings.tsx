@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ServerIcon } from "@/components/icons";
+import {} from "@/components/icons";
 import { getJson, post } from "@/lib/api";
 import {
   completedHostUpdate,
@@ -17,10 +17,13 @@ export function HostUpdateSettings({
   manage,
   active: pageActive,
   onError,
+  onOffer,
 }: {
   manage: boolean;
   active: boolean;
   onError: (message: string) => void;
+  /** The release the host can update to, for a combined "Update everything". */
+  onOffer?: (offer: { version: string; instanceId: string } | null) => void;
 }) {
   const [view, setView] = useState<HostUpdateView | null>(null);
   const [offered, setOffered] = useState<string | null>(null);
@@ -111,9 +114,11 @@ export function HostUpdateSettings({
       clearInterval(timer);
     };
   }, []);
+  // Report what the host can update to, so the page can offer one combined update.
+  useOfferReport(onOffer, offered && view && !view.request?.phase.match(/queued|downloading|installing/) ? { version: offered, instanceId: view.instanceId } : null);
   if (!view)
     return connectionError ? (
-      <SettingsSection title="Hosting computer" icon={<ServerIcon />}>
+      <SettingsSection title="Hosting computer">
         <SettingsRow title="Tot" description={<span role="status">{connectionError}</span>} />
       </SettingsSection>
     ) : null;
@@ -155,7 +160,7 @@ export function HostUpdateSettings({
     }
   };
   return (
-    <SettingsSection title="Hosting computer" icon={<ServerIcon />}>
+    <SettingsSection title="Hosting computer">
       <SettingsRow
         title={hostUpdateVersion(view)}
         description={
@@ -198,4 +203,14 @@ export function HostUpdateSettings({
       />
     </SettingsSection>
   );
+}
+
+function useOfferReport(
+  onOffer: ((offer: { version: string; instanceId: string } | null) => void) | undefined,
+  offer: { version: string; instanceId: string } | null,
+) {
+  const key = offer ? `${offer.version}:${offer.instanceId}` : "";
+  useEffect(() => {
+    onOffer?.(key ? { version: key.split(":")[0], instanceId: key.slice(key.indexOf(":") + 1) } : null);
+  }, [onOffer, key]);
 }

@@ -9,6 +9,8 @@ import { Companion } from "@/components/companion";
 import { CatchUpPanel, OutcomeCard } from "@/components/task-outcome";
 import { Button } from "@/components/ui/button";
 import { WorkerUpdateCard } from "@/components/chat/worker-update";
+import { BackgroundActivityCards } from "@/components/chat/background-activity";
+import { TotStore, TotStoreContext } from "@/state/tot-store";
 import { workerUpdate } from "@/lib/chat/worker-update";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { catchUpEntries, taskOutcome, type OutcomeOutput } from "@/lib/outcomes";
@@ -47,6 +49,36 @@ const base = (
   remaining: [],
   ...input,
 });
+
+// An empty store: the pills read only presentation state from it.
+const activityStore = new TotStore();
+
+// A working project times its run; one waiting on the user keeps its attention dot.
+const activityRows = [
+  {
+    id: "project:acme-web",
+    title: "Tot",
+    driver: "codex",
+    model: null,
+    label: "Working in Tot",
+    spinning: true,
+    attention: false,
+    detail: null,
+    project: { id: "acme-web", title: "Tot" },
+    startedAt: new Date(Date.now() - 3 * 60_000 - 12_000).toISOString(),
+  },
+  {
+    id: "project:billing",
+    title: "Billing",
+    driver: "codex",
+    model: null,
+    label: "Needs you in Billing",
+    spinning: false,
+    attention: true,
+    detail: null,
+    project: { id: "billing", title: "Billing" },
+  },
+] as unknown as Parameters<typeof BackgroundActivityCards>[0]["rows"];
 
 const fixtures: WorkSummaryItem[] = [
   base({
@@ -274,6 +306,17 @@ function Demo() {
           <section aria-label="Worker result cards" className="flex flex-col gap-1">
             <h2 className="font-medium">Worker result cards</h2>
             {workerReports.map((update) => <WorkerUpdateCard key={update.title} update={update} onReply={() => {}} />)}
+          </section>
+          <section aria-label="Activity pills" className="flex flex-col gap-2">
+            <h2 className="font-medium">Activity pills above the composer</h2>
+            <TotStoreContext.Provider value={activityStore}>
+              <BackgroundActivityCards
+                animate={motion}
+                name="Tot"
+                rows={activityRows}
+                onAgentAction={async () => setLog("Would pause or resume this thread")}
+              />
+            </TotStoreContext.Provider>
           </section>
           <section aria-label="Catch-up" className="flex flex-col gap-2">
             <h2 className="font-medium">Catch-up above the composer</h2>

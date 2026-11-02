@@ -172,6 +172,7 @@ type ChatRecord13 = {
   constraints?: Array<string>;
   checkCommands?: Array<string>;
   checksNotApplicable?: string;
+  readOnly?: boolean;
   environmentId?: string;
   projectId?: string;
   targetVersion?: string;
@@ -210,6 +211,7 @@ type ChatRecord15 = {
     reason?: string;
     commands?: Array<string>;
   };
+  readOnly?: true;
 };
 type ChatRecord16 = {
   routeId: string;

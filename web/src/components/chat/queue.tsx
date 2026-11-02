@@ -50,7 +50,7 @@ export function QueueControls({ onError }: { onError: (message: string) => void 
   return (
     <section
       aria-label="Queued messages"
-      className="mb-2 max-h-56 space-y-2 overflow-y-auto rounded-xl border bg-background p-3 text-xs"
+      className="tot-card mb-2 max-h-56 space-y-2 overflow-y-auto p-3 text-xs shadow-(--tot-shadow-popover)"
     >
       <div className="flex items-center justify-between">
         <span className="text-muted-foreground">{runs.length} queued</span>

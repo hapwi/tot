@@ -5,7 +5,6 @@ import { spawn } from "node:child_process";
 import { gzipSync } from "node:zlib";
 import {
   chmod,
-  cp,
   mkdir,
   mkdtemp,
   readFile,

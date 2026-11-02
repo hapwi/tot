@@ -552,35 +552,55 @@ export async function projectTargets(store: WorkbenchStore, t3: T3, projectId: s
       limit: 100,
       cursor,
     });
-    for (const thread of page.threads.filter((thread: { status: string }) =>
+    const active = page.threads.filter((thread: { status: string }) =>
       ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status),
-    )) {
+    );
+    // Each thread's worktree and branch resolve concurrently, a few git processes at a time; the
+    // targets are then kept in thread order, once per worktree, exactly as before.
+    const resolved = await mapLimit(active, 6, async (thread) => {
       try {
         const location = await workspace(store, projectId, { t3, threadId: thread.threadId });
-        if (
-          location.scope !== "thread-worktree" ||
-          targets.some((target) => target.workspace.root === location.root)
-        )
-          continue;
+        if (location.scope !== "thread-worktree") return null;
         const { stdout } = await git(location.root, ["branch", "--show-current"]);
-        targets.push({
-          id: `thread:${thread.threadId}`,
-          kind: "thread",
-          threadId: thread.threadId,
-          title: thread.title,
-          branch: stdout.trim() || "(detached)",
-          baseRef,
-          dirty: null,
-          workspace: location,
-        });
+        return { thread, location, branch: stdout.trim() || "(detached)" };
       } catch {
         /* Unreadable/stale targets are never presented as available. */
+        return null;
       }
+    });
+    for (const entry of resolved) {
+      if (!entry || targets.some((target) => target.workspace.root === entry.location.root))
+        continue;
+      targets.push({
+        id: `thread:${entry.thread.threadId}`,
+        kind: "thread",
+        threadId: entry.thread.threadId,
+        title: entry.thread.title,
+        branch: entry.branch,
+        baseRef,
+        dirty: null,
+        workspace: entry.location,
+      });
     }
     cursor = page.nextCursor;
   } while (cursor != null && cursor < 300);
   return { targets, truncated: cursor != null };
 }
+/** Maps with at most `limit` calls in flight, keeping results in input order. */
+async function mapLimit<T, R>(items: T[], limit: number, map: (item: T) => Promise<R>) {
+  const results: R[] = Array.from({ length: items.length });
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await map(items[index]);
+      }
+    }),
+  );
+  return results;
+}
+
 export async function projectServers(store: WorkbenchStore, projectId: string | null) {
   const location = await projectPath(store, projectId, "");
   const connection = store.get("connection");

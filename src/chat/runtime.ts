@@ -417,7 +417,10 @@ export class TotChatRuntime {
   }
   async updateBoundary(saved: ChatRuntimeRecord | null, { pauseActive = false } = {}) {
     const service = await serviceStatus("tot-local.service");
-    if (service !== "inactive" || !saved || this.store.get("coordinator-backend") !== "tot-t3")
+    // Intake can also exit 130 on a requested stop; accept only that exact interrupted state.
+    const intakeStopped =
+      service === "inactive" || (await serviceStoppedAfterInterrupt("tot-local.service"));
+    if (!intakeStopped || !saved || this.store.get("coordinator-backend") !== "tot-t3")
       throw new Error(
         "An owned Tot Chat update requires Tot intake to be stopped at an idle boundary.",
       );
@@ -460,12 +463,12 @@ export class TotChatRuntime {
         const ids = new Set([session.threadId, ...[...shell.threads, ...shell.archivedThreads]
           .filter(thread => thread.activeRunId || ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
             thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length).map(thread => thread.id)]);
-        const projections = [];
-        for (const threadId of ids) {
+        // Read every active thread at once; the pause waits on the slowest, not on their sum.
+        const projections = await Promise.all([...ids].map(async threadId => {
           const projection = await client.request("orchestration.getThreadProjection", { threadId });
           if (projection.thread.id !== threadId) throw new Error("The update thread identity changed.");
-          projections.push(projection);
-        }
+          return projection;
+        }));
         const runs = updatePauseRuns(this.store, projections, config);
         const receipt = {
           phase: "prepared" as const, fromCommit: saved.sourceCommit, sessionId: session.id,

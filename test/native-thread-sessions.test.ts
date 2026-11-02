@@ -67,7 +67,7 @@ test("a restored conversation paints before the network and starts with its save
   const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
     { subscribe: (_name: string, input: unknown) => { requests.push(input); return { cancel() {}, done: new Promise(() => {}) }; }, close() {} } as never,
     { getItem: () => null, setItem() {}, removeItem() {} }), 6,
-    { load: async () => snapshot, save: async () => {} });
+    { load: async () => snapshot as never, save: async () => {} });
   try {
     const session = pool.get("native", "worker");
     const release = pool.retain("native", "worker");
@@ -145,9 +145,9 @@ test("late display history cannot rewind live content or cross thread and enviro
     live.thread.receive({ kind: "synchronized" } as never);
     const other = pool.get("two", "worker");
     const switched = pool.get("one", "other");
-    loads.get(JSON.stringify(["one", "worker"]))!(snapshot("worker", 7));
-    loads.get(JSON.stringify(["two", "worker"]))!(snapshot("worker", 3));
-    loads.get(JSON.stringify(["one", "other"]))!(snapshot("worker", 91));
+    loads.get(JSON.stringify(["one", "worker"]))!(snapshot("worker", 7) as never);
+    loads.get(JSON.stringify(["two", "worker"]))!(snapshot("worker", 3) as never);
+    loads.get(JSON.stringify(["one", "other"]))!(snapshot("worker", 91) as never);
     await tick();
     assert.equal(live.getState().sequence, 91);
     assert.equal(live.getState().status, "live");

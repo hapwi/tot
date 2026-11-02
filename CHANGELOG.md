@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+- Stop showing finished work as Working. When a worker's final event was lost (for example after a disconnected stream) and its task's own record had already closed, the worker stayed marked running and the task kept spinning in the task list indefinitely. Tot now checks such workers' actual run status in the background and records only a finished status, without waking or delivering anything.
+
+- Run independent background and request work concurrently instead of one call after another: refreshing from T3 discovers the primary and remote computers together; Apps & connections starts provider listings and their flag checks at once; app tool calls, task check verification, task resumption, the update pause, thread-title search across projects and the work area's thread worktrees each read in parallel; and saving a draft prepares images and files together while the QR scanner loads its decoder as the camera starts.
+
+- Update this app and its hosting computer together. On a client computer with chat and control, Settings → Updates offers Update everything when both are behind: the host updates first (pausing and resuming its work), then this app downloads, installs and restarts. The plan continues across the reload a host update causes, stops before changing this app if the host update fails, and is never offered on the hosting computer, whose app update already updates its backend.
+
+- Show Worker computers in Settings → Projects. The settings existed but were never displayed, while messages pointed to them; those messages and the docs now name the current pages (Projects, and Host & devices for pairing).
+
+- Show why the backend installer failed instead of a generic message: a timeout, too much output, or the installer's last output line (with private paths removed) now appears in the update error.
+
+- Accept long worker progress reports and handoffs instead of rejecting them: over-long summaries, notes and lists are shortened to their limits, so a worker no longer spends another turn retrying before Tot hears from it. Check commands, evidence IDs and proof references stay exact.
+
+- Refine controls inside Settings: search settings from the sidebar (Enter opens the first match); choose the theme from Light, Dark and System preview tiles; pair devices with a segmented Access control and a tidier option for a separate web client; see remote projects labelled with their location; find provider maintenance in one card under a standard section header; read Apps & connections errors as an alert; and see the release channel on the app's version row.
+
+- Stop project work from waiting behind a busy checkout, and keep the project checkout free. New writing work now starts in its own worktree branched from committed HEAD (the project's setup script, when defined, prepares it), so nothing parks behind a note that relied on Tot remembering to resume it. Asking for the project checkout itself is still honored, and moves to a worktree if that checkout is busy. Research, review and investigation can be marked read-only: they run in the project checkout beside every writer, need no worktree, and never wait for or block writers. Tot's task list now shows each task's workers with their checkout or worktree branch, so related follow-ups go to the right owner while several worktrees run in parallel. Follow-ups to an existing writer still stay in that writer's checkout.
+
+- Refresh the composer's run settings panel: a header names the model and provider, model options sit under clear labels with a quiet segmented control, access modes show full descriptions with a check on the chosen one, and Hapstack explains what it does.
+
+- Show how long a project has been working on its activity pill above the composer, as a quiet running time (42s, 12m, 1h 5m) in place of the pulsing dot. A pill grouping several threads times from the earliest one still running; a project waiting on you keeps its attention dot.
+
+- Scan the pairing QR code in the iPhone app's welcome and Connection screens, using the system camera scanner; a valid code connects at once, and camera access is requested only when scanning.
+
+- Pair devices with a QR code. Settings → Host & devices → Pair device shows the pairing link as a QR code beside the link, and the pairing screen and Add host form can scan one with the camera (the platform barcode reader where available, otherwise a bundled decoder). A scanned code is checked as a Tot pairing link before it fills the form; the camera stops when the scanner closes. The Mac app declares camera use for this.
+
+- Refresh Tot's interface as one design system. Settings gain a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and onboarding uses one centred layout: the welcome steps (including connect and reconnect), the device pairing screen and saved hosts share the same header and card, with suggestion tiles once Tot is ready. Connection-lost notices in the conversation and in worker threads show a clear Retry or Reconnect button.
+
 ## 0.5.3 - 2026-11-02
 
 Published as [`v0.5.3`](https://github.com/hapwi/tot/releases/tag/v0.5.3) from `abdf8679bb5728bc3a5fc12e04bdf390b6ee4874`.

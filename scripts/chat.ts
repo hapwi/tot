@@ -7,7 +7,7 @@ import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { TotChatHandoff } from "../src/chat/handoff.ts";
-import { serviceStatus } from "../src/host-service.ts";
+import { serviceStatus, serviceStoppedAfterInterrupt } from "../src/host-service.ts";
 
 // Offline app-owned setup. Never edit provider/T3 databases or manufacture a model turn.
 const [command, json = "{}"] = process.argv.slice(2);
@@ -20,7 +20,7 @@ if (
     "Usage: node --env-file-if-exists=.env.local scripts/chat.ts setup|update|status|prepare|acknowledge-idle JSON|activate JSON|cancel JSON. Tot must be stopped.",
   );
 const state = await serviceStatus("tot-local.service");
-if (state !== "inactive")
+if (state !== "inactive" && !(await serviceStoppedAfterInterrupt("tot-local.service")))
   throw new Error("Stop the Tot service at a safe boundary before offline setup.");
 const directory =
   process.env.TOT_DATA_DIR ??

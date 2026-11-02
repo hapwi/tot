@@ -412,7 +412,7 @@ test("a definitive rejection retains no false accepted receipt and permits a cor
   const corrected = fixture.command();
   await fixture.session.send(corrected);
   assert.equal(fixture.session.getState().accepted?.commandId, corrected.commandId);
-  assert.equal((fixture.calls.at(-1)?.input as ChatCommand).commandId, corrected.commandId);
+  assert.equal((fixture.calls.at(-1)!.input as ChatCommand).commandId, corrected.commandId);
   fixture.session.close();
 });
 

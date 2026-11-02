@@ -74,7 +74,7 @@ export class ChatRpc {
       if (this.socket !== socket) return;
       this.probe?.finish(false);
       this.socket = null;
-      for (const pending of [...this.pending.values()])
+      for (const pending of Array.from(this.pending.values()))
         pending.finish(
           pending.mutation ? new ChatAcceptanceUnknown() : new Error("Tot Chat disconnected."),
         );
@@ -252,7 +252,7 @@ export class ChatRpc {
     this.connecting = null;
     const socket = this.socket;
     this.socket = null;
-    for (const pending of [...this.pending.values()])
+    for (const pending of Array.from(this.pending.values()))
       pending.finish(
         pending.mutation
           ? new ChatAcceptanceUnknown()

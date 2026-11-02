@@ -547,7 +547,9 @@ export function DirectComposer({
     const snapshot = { draft, tasks, photoIds: photos.map((photo) => photo.id).sort(), records };
     stashedDraft.current = snapshot;
     const savedPhotos = await attachments.readyPhotos(snapshot.photoIds);
-    const images = await Promise.all(
+    // Images and files are prepared together; neither waits for the other.
+    const [images, files] = await Promise.all([
+      Promise.all(
       savedPhotos
         .filter((photo) => photo.type === "image")
         .map(async (photo) => {
@@ -570,8 +572,8 @@ export function DirectComposer({
             dataUrl,
           };
         }),
-    );
-    const files = await Promise.all(
+      ),
+      Promise.all(
       savedPhotos
         .filter((photo) => photo.type !== "image")
         .map(async (photo) => {
@@ -585,7 +587,8 @@ export function DirectComposer({
             environmentId: session.environmentId,
           };
         }),
-    );
+      ),
+    ]);
     return {
       prompt: attachTaskReferences(draft, tasks),
       attachments: images,
@@ -658,7 +661,7 @@ export function DirectComposer({
       {state.pending?.phase === "unconfirmed" && (
         <div
           role="status"
-          className="mb-2 flex items-center justify-between gap-3 rounded-xl border bg-background p-3 text-xs"
+          className="tot-card mb-2 flex items-center justify-between gap-3 p-3 text-xs shadow-(--tot-shadow-popover)"
         >
           <span>
             Connection interrupted. Your message is saved.

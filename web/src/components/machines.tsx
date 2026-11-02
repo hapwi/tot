@@ -1,6 +1,7 @@
 import { readPairingLink } from "../../../desktop/pairing-link";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { MonitorIcon } from "@/components/icons";
+import { cn } from "@/lib/utils";
 import {
   currentMachine,
   forgetMachine,
@@ -23,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { QrScanButton } from "@/components/qr-scanner";
 
 export function MachineControls({
   onDone,
@@ -35,6 +37,7 @@ export function MachineControls({
   const [link, setLink] = useState(initialLink);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scanned, setScanned] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
   async function revoke(record: Machine) {
@@ -86,10 +89,12 @@ export function MachineControls({
         <Field>
           <FieldTitle>Saved hosts</FieldTitle>
           {savedMachines().map((record) => (
-            <div key={record.deviceId} className="flex flex-col gap-2 rounded-lg border p-3">
-              <div className="text-sm font-medium">
-                {record.label}
-                {record.deviceId === currentMachine()?.deviceId ? " · connected" : ""}
+            <div key={record.deviceId} className="tot-card flex flex-col gap-2 p-3.5">
+              <div className="flex min-w-0 items-center gap-2 text-sm font-medium">
+                <span className="min-w-0 truncate">{record.label}</span>
+                {record.deviceId === currentMachine()?.deviceId && (
+                  <span className={cn("tot-status-chip", "text-(--tot-settled)")}>Connected</span>
+                )}
               </div>
               <div className="break-all text-xs text-muted-foreground">{record.endpoint}</div>
               <div className="flex flex-wrap gap-2">
@@ -129,21 +134,50 @@ export function MachineControls({
       )}
       <form onSubmit={connect} className="flex flex-col gap-4">
         <FieldDescription>
-          On the host or any device with chat and control, open Settings → Connections → Devices →
-          Pair device. Both devices need Tailscale; the link needs no other approval.
+          On the host or any device with chat and control, open Settings → Host & devices →
+          Pair device. Scan its QR code or paste its link. Both devices need Tailscale; the link
+          needs no other approval.
         </FieldDescription>
         <Field>
           <FieldLabel htmlFor="tot-pairing-link">Pairing link</FieldLabel>
-          <Input
-            id="tot-pairing-link"
-            value={link}
-            maxLength={8192}
-            required
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => setLink(event.target.value)}
-            placeholder="Paste the link from your Tot host"
-          />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              id="tot-pairing-link"
+              value={link}
+              maxLength={8192}
+              required
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setLink(event.target.value);
+                setScanned(false);
+              }}
+              placeholder="Paste the link from your Tot host"
+              className="min-w-0 flex-1"
+            />
+            <QrScanButton
+              disabled={busy}
+              title="Scan pairing code"
+              description="On your Tot host, open Settings → Host & devices → Pair device, then point this camera at its QR code."
+              accept={(value) => {
+                try {
+                  readPairingLink(value);
+                } catch (problem) {
+                  return problem instanceof Error
+                    ? problem.message
+                    : "That QR code is not a Tot pairing link.";
+                }
+                setLink(value);
+                setScanned(true);
+                setError(null);
+              }}
+            />
+          </div>
+          {scanned && (
+            <FieldDescription role="status">
+              Pairing code scanned. Check the device name, then connect.
+            </FieldDescription>
+          )}
         </Field>
         <Field>
           <FieldLabel htmlFor="machine-device-name">Device name</FieldLabel>
@@ -218,15 +252,27 @@ export function Machines({ children }: { children: ReactNode }) {
   return (
     <>
       {unpaired ? (
-        <main className="flex min-h-dvh items-center justify-center p-6">
-          <div className="flex w-full max-w-lg flex-col gap-6">
-            <div className="flex flex-col gap-2">
-              <h1 className="text-xl font-semibold">Connect to your Tot host</h1>
-              <p className="text-sm text-muted-foreground">
-                Pair this device once to continue your conversation.
-              </p>
+        <main className="flex min-h-dvh items-center justify-center overflow-y-auto bg-background p-5 sm:p-6">
+          <div className="flex w-full max-w-md flex-col gap-7 sm:max-w-lg">
+            <header className="flex flex-col items-center gap-4 text-center">
+              <img
+                src="/assets/tot-pebble-face.png"
+                alt=""
+                aria-hidden
+                className="size-16 object-contain drop-shadow-sm"
+              />
+              <div className="flex flex-col gap-2">
+                <h1 className="text-2xl font-semibold tracking-tight text-balance">
+                  Connect to your Tot host
+                </h1>
+                <p className="text-[0.95rem] leading-relaxed text-balance text-muted-foreground">
+                  Pair this device once to continue your conversation.
+                </p>
+              </div>
+            </header>
+            <div className="tot-card rounded-2xl p-5">
+              <MachineControls initialLink={initialLink} onDone={finishPairing} />
             </div>
-            <MachineControls initialLink={initialLink} onDone={finishPairing} />
           </div>
         </main>
       ) : (

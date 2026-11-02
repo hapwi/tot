@@ -1141,16 +1141,14 @@ for (const invalid of [
         chat.tool("session", "tot_outcome", { ...args, results: undefined }),
         /ownership transfer/,
       );
-      assert.throws(
-        () =>
-          chat.source({
-            workId: "user",
-            sourceWorkId: "later",
-            coordinatorRunId: "later-run",
-            ...{ reconcileOutcome: true },
-          }),
-        /ownership transfer/,
-      );
+      // An untyped caller may still send reconcileOutcome; the binding must reject it at runtime.
+      const untypedBinding = {
+        workId: "user",
+        sourceWorkId: "later",
+        coordinatorRunId: "later-run",
+        reconcileOutcome: true,
+      };
+      assert.throws(() => chat.source(untypedBinding), /ownership transfer/);
       await chat.tool("session", "tot_outcome", args);
       assert.ok(store.get("provider-outcome:user")?.results?.[0].textHash);
       assert.equal(store.get("provider-outcome:user")?.review, null);
@@ -1171,7 +1169,7 @@ for (const delivery of ["launch", "send"])
     const { prepareDeveloperBrief } = await import("../src/chat/developer-brief.ts");
     const { workSummary } = await import("../src/work-summary.ts");
     const { TaskLifecycle } = await import("../src/task-lifecycle.ts");
-    const { store, chat, session } = fixture(t);
+    const { store, chat } = fixture(t);
     const request = "Change only the README logo and keep the rest paused";
     chat.receiveRun(nativeRun("run", "thread", "running", { userMessageId: "user" }));
     chat.receiveMessage(nativeMessage("user", { ...user, text: request }));

@@ -87,6 +87,7 @@ import {
   PenLineIcon as PenLineIconData,
   PlayIcon as PlayIconData,
   PlusIcon as PlusIconData,
+  QrCodeIcon as QrCodeIconData,
   RefreshCw as RefreshCwData,
   RefreshCwIcon as RefreshCwIconData,
   ReplyIcon as ReplyIconData,
@@ -256,6 +257,7 @@ export const PauseIcon = /* @__PURE__ */ icon(PauseIconData, "PauseIcon");
 export const PenLineIcon = /* @__PURE__ */ icon(PenLineIconData, "PenLineIcon");
 export const PlayIcon = /* @__PURE__ */ icon(PlayIconData, "PlayIcon");
 export const PlusIcon = /* @__PURE__ */ icon(PlusIconData, "PlusIcon");
+export const QrCodeIcon = /* @__PURE__ */ icon(QrCodeIconData, "QrCodeIcon");
 export const RefreshCw = /* @__PURE__ */ icon(RefreshCwData, "RefreshCw");
 export const RefreshCwIcon = /* @__PURE__ */ icon(RefreshCwIconData, "RefreshCwIcon");
 export const ReplyIcon = /* @__PURE__ */ icon(ReplyIconData, "ReplyIcon");

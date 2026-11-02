@@ -9,6 +9,7 @@ import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { TotChatHandoff } from "../src/chat/handoff.ts";
+import { serviceStoppedAfterInterrupt } from "../src/host-service.ts";
 
 // One bounded, exact-epoch installation continuation. No user/model messages or work launches.
 const exec = promisify(execFile);
@@ -81,7 +82,8 @@ try {
   const service = (
     await exec("systemctl", ["--user", "show", "tot-local.service", "-p", "ActiveState", "--value"])
   ).stdout.trim();
-  if (service !== "inactive")
+  // A requested stop can exit 130; accept only that exact interrupted state, never another failure.
+  if (service !== "inactive" && !(await serviceStoppedAfterInterrupt("tot-local.service")))
     throw new Error("Tot must remain stopped until the acknowledged source releases.");
   let activated = false;
   for (let attempt = 0; attempt < 120; attempt++) {

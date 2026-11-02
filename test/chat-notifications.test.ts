@@ -112,6 +112,7 @@ async function dispatchedPromise(t: test.TestContext) {
   t.mock.method(f.coordinator, "recover", () => {});
   f.values.set(`provider-input:${f.input.id}`, null);
   f.coordinator.saveSession({ ...f.coordinator.requireSession(), activeInputId: null, state: "idle" });
+  // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
   const promise = { then: "Open the combined demo preview", sourceWorkId: "work", recordedAt: "2026-10-31" };
   f.values.set("task-then:work", promise);
   await f.coordinator.send(f.coordinator.requireSession(), f.work, [f.event]);
@@ -141,6 +142,7 @@ for (const status of ["failed", "interrupted", "completed"] as const)
 test("a successful earlier turn cannot consume a new promise or a held task", async t => {
   for (const kind of ["new-promise", "hold"]) {
     const f = await dispatchedPromise(t);
+    // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
     const current = kind === "new-promise" ? { ...f.promise, then: "Open the revised preview", recordedAt: "later" } : f.promise;
     f.values.set("task-then:work", current);
     if (kind === "hold") f.values.set("ordered-work", { version: 1, items: [

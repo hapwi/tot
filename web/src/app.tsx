@@ -26,7 +26,6 @@ import {
   type CSSProperties,
   type Dispatch,
   type RefObject,
-  type ReactNode,
 } from "react";
 import { flushSync } from "react-dom";
 import { PanelRightOpenIcon, XIcon } from "@/components/icons";
@@ -1131,7 +1130,7 @@ function ShellStage({
   onOpenWork: (workId: string) => void;
 }) {
   const store = useTotStore();
-  const { showWelcome, stage } = useShellFrame();
+  const { showWelcome } = useShellFrame();
   return (
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div

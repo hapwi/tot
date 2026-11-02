@@ -34,7 +34,6 @@ type AppSidebarProps = {
   conversationShown: boolean;
   onConversation: () => void;
   onOpen: (surface: Surface) => void;
-  onToggle: (surface: Surface) => void;
   /** Shows the latest browser tab, or a new-tab page when none is open. */
   onBrowser: () => void;
   onSettings: () => void;
@@ -46,7 +45,6 @@ export const AppSidebar = memo(function AppSidebar({
   conversationShown,
   onConversation,
   onOpen,
-  onToggle,
   onBrowser,
   onSettings,
 }: AppSidebarProps) {

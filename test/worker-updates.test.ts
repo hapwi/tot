@@ -3068,3 +3068,18 @@ test("a cancelled update source cannot complete or cancel worker ownership befor
   assert.equal(wake.mock.callCount(), 0);
   assert.equal(f.deliveries.length, 0);
 });
+
+test("a closed task's worker left running by a lost final event settles quietly to its real status", async (t) => {
+  const f = fixture(t);
+  // The task's own row closed while the worker record still says running, so no stream tracks it.
+  f.store.put("work", { ...f.store.all("work").find((row) => row.id === "owner")!, status: "completed" });
+  const wakes = () =>
+    f.store.db.prepare("SELECT COUNT(*) AS n FROM worker_wakes").get() as { n: number };
+  const before = wakes().n;
+  await f.stream.settleUntrackedWorkers();
+  assert.equal(f.store.get("workers:owner")![0].status, "running", "a run still running is left alone");
+  f.setStatus("completed");
+  await f.stream.settleUntrackedWorkers();
+  assert.equal(f.store.get("workers:owner")![0].status, "completed");
+  assert.equal(wakes().n, before, "settling a status wakes nothing and delivers nothing");
+});

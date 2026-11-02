@@ -132,7 +132,7 @@ test("an existing install keeps its local worker on with no registry", (t) => {
   const discovery = connections.discovery();
   assert.equal(connections.resolveProject("p-local").environmentId, "local-env");
   assert.equal(discovery?.projectEnvironmentId, "local-env");
-  assert.equal((discovery?.projects[0] as Record<string, unknown>).workspaceRoot, "/home/me/app");
+  assert.equal((discovery!.projects[0] as Record<string, unknown>).workspaceRoot, "/home/me/app");
 });
 
 test("local off stops new work but keeps existing local work reachable", (t) => {
