@@ -27,6 +27,7 @@ Published as [`v0.8.4`](https://github.com/hapwi/tot/releases/tag/v0.8.4) from `
 - Keep provider reconnect attempts and recovered retries out of chat work failures. Reconcile matching stale retry errors on replay, preserve terminal failures, and show stopped retries as stopped. Recovery retains accepted actions without resending messages.
 
 - Restore each desktop instance's local Browser for user actions, Tot and personas, including Mac clients connected to a Linux backend. Keep request-bound device identity, remove the streamed-viewer takeover flow from desktop browsing, and interrupt automation observations when local human input intervenes. Device-scoped tab discovery and authorized closing never fall back to another computer.
+- Retry verified project closeout after partial worktree or branch cleanup failures. Preserve exact ownership, protect unrelated repositories and held work, and start new work in fresh threads. Synchronize the main checkout by guarded fetch and fast-forward, retaining concrete blockers for active, dirty or diverged checkouts.
 
 ## 0.8.3 - 2026-11-02
 

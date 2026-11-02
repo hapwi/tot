@@ -1,6 +1,7 @@
 import type { Store } from "./store.ts";
 import { T3ChatClient } from "./chat/t3-client.ts";
 import type { ManagedWorktreeCleanup } from "./shared/managed-worktree-cleanup.ts";
+import { taskReview, taskCleanups } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
 
 /** An advertised, path-scoped native operation. Never fall back to the old global sweep. */
@@ -21,6 +22,36 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
     if (ownsTarget) {
       const gate = continuationGate(store, work.id);
       if (gate) throw new Error(gate);
+      if (store.get(`task-review:${work.id}`)?.status === "required" || taskReview(store, work.id))
+        throw new Error("Owner still requires task review.");
+      if (
+        store
+          .get("pending-input-records", [])
+          .some(
+            (input) =>
+              ["pending", "unverified"].includes(input.status) &&
+              owners.some(
+                (owner) =>
+                  owner.environmentId === input.environmentId && owner.threadId === input.threadId,
+              ),
+          )
+      )
+        throw new Error("Owner has unresolved input.");
+      if (
+        store
+          .get("release-events", [])
+          .some(
+            (release) =>
+              release.workId === work.id &&
+              store.get(`shipment-cleanup:${release.id}`)?.required &&
+              store.get(`shipment-cleanup:${release.id}`)?.status !== "completed",
+          )
+      )
+        throw new Error("Owner has unresolved shipment closeout.");
+      if (taskCleanups(store, work.id).length)
+        throw new Error("Owner has unresolved delivery closeout.");
+      const handoff = store.db.prepare("SELECT 1 FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.update.kind')='worker-handoff' AND json_extract(value,'$.phase') IN ('pending','dispatching','retry-blocked','uncertain') LIMIT 1").get(work.id);
+      if (handoff) throw new Error("Owner has unresolved result delivery.");
       for (const owner of owners) knownOwners.add(owner.threadId);
     }
   }

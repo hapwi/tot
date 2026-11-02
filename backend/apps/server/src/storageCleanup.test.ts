@@ -13,6 +13,7 @@ import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
+  GitCommandError,
   DEFAULT_SERVER_SETTINGS,
   StorageCleanupReport,
   type WorktreeKeepWhen,
@@ -269,6 +270,7 @@ const cleanupFixture = (
     let projectRoots = [repo];
     let editBeforeRemoval = false;
     let moveRefBeforeDeletion = false;
+    let failBranchOnce = false;
     let openSessionCwd: string | null = null;
     let sessionLive = true;
     let pullRequest: GitManager.GitBranchPullRequest | null = null;
@@ -281,7 +283,18 @@ const cleanupFixture = (
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
         deleteLocalBranch: (input) => Effect.gen(function* () {
-          if (moveRefBeforeDeletion) {
+          if (failBranchOnce) {
+              failBranchOnce = false;
+              return yield* Effect.fail(
+                new GitCommandError({
+                  operation: "test",
+                  command: "git update-ref",
+                  cwd: repo,
+                  detail: "injected branch failure",
+                }),
+              );
+            }
+            if (moveRefBeforeDeletion) {
             const changed = (yield* command(repo, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "concurrent commit"])).stdout.trim();
             yield* command(repo, ["update-ref", `refs/heads/${input.refName}`, changed]);
           }
@@ -337,12 +350,13 @@ const cleanupFixture = (
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamDomainEvents: Stream.suspend(() => events),
-        dispatch: (input: { threadId: ThreadId; expectedWorktreePath: string; expectedBranch: string; expectedIdle: boolean; worktreePath: null; branch: null }) => Effect.sync(() => {
-          const thread = threads.find(thread => thread.id === input.threadId)!;
+        dispatch: (input: { threadId: ThreadId; expectedWorktreePath: string; expectedBranch: string; expectedIdle: boolean; worktreePath: null; branch: null;
+        }) => Effect.sync(() => {
+          const thread = threads.find((thread) => thread.id === input.threadId)!;
           expect(input.expectedIdle).toBe(true);
           expect(thread.worktreePath).toBe(input.expectedWorktreePath);
           expect(thread.branch).toBe(input.expectedBranch);
-          threads = threads.map(thread => thread.id === input.threadId ? { ...thread, worktreePath: null, branch: null } : thread);
+          threads = threads.map((thread) => thread.id === input.threadId ? { ...thread, worktreePath: null, branch: null } : thread);
           return { sequence: 1 };
         }),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
@@ -388,7 +402,10 @@ const cleanupFixture = (
       editBeforeRemoval: () => {
         editBeforeRemoval = true;
       },
-      moveRefBeforeDeletion: () => { moveRefBeforeDeletion = true; },
+      moveRefBeforeDeletion: () => { moveRefBeforeDeletion = true;
+      },
+      failBranchOnce: () => {
+        failBranchOnce = true; },
       setPullRequest: (value: GitManager.GitBranchPullRequest) => { pullRequest = value; },
       setCommitDeliveries: (value: typeof commitDeliveries) => { commitDeliveries = value; },
       fs,
@@ -1853,7 +1870,8 @@ it.live.each(["thread.settled", "stopped", "ready"] as const)(
 );
 
 it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra-commit"] as const)(
-  "intermediate release checkout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
+  "intermediate release checkout (%s)",
+  (scenario) => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
     f.disable();
@@ -1943,7 +1961,7 @@ it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "complet
     const removed = ["archived-handoff", "clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
-    expect(report.entries[0]?.outcome).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");
+    expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");
     expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe(removed ? "" : scenario === "late-ref" ? "feature" : "+ feature");
     if (scenario === "unrelated") expect(yield* f.fs.exists(`${f.worktree}-other`)).toBe(true);
     expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(primaryHead);
@@ -1956,4 +1974,105 @@ it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "complet
     }
     expect(yield* f.fs.exists(f.repo)).toBe(true);
   })),
+);
+
+it.effect.each([
+  "branch-failure",
+  "main-dirty",
+  "main-active",
+  "main-ahead",
+  "fast-forward",
+  "different-repository",
+  "protected-default",
+] as const)("managed closeout recovery and main synchronization (%s)", (scenario) =>
+  runCleanupTest(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const f = yield* cleanupFixture();
+      f.disable();
+      const remote = yield* f.fs.makeTempDirectoryScoped({ prefix: "cleanup-remote-" });
+      yield* f.command(f.repo, ["clone", "--bare", f.repo, remote]);
+      yield* f.command(f.repo, ["remote", "add", "origin", remote]);
+      yield* f.command(f.repo, ["fetch", "origin", "main"]);
+      yield* f.command(f.repo, [
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/main",
+      ]);
+      const head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
+      const owner = shell({
+        branch: "feature",
+        worktreePath: f.worktree,
+        status: "completed",
+        settledAt: at(-10 * DAY_MS),
+      });
+      const owners = [owner];
+      if (scenario === "main-active")
+        owners.push(
+          shell({
+            id: ThreadId.make("root-worker"),
+            branch: "main",
+            worktreePath: null,
+            status: "running",
+            activeRunId: RunId.make("active"),
+          }),
+        );
+      f.setThreads(owners);
+      if (scenario === "branch-failure") f.failBranchOnce();
+      if (scenario === "main-dirty")
+        yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "local edit");
+      if (scenario === "main-ahead")
+        yield* f.command(f.repo, ["commit", "--allow-empty", "-m", "unmerged local"]);
+      let published = head;
+      if (scenario === "fast-forward") {
+        published = (yield* f.command(f.repo, [
+          "commit-tree",
+          "HEAD^{tree}",
+          "-p",
+          "HEAD",
+          "-m",
+          "remote advancement",
+        ])).stdout.trim();
+        yield* f.command(f.repo, ["push", "origin", `${published}:refs/heads/main`]);
+      }
+      const target = {
+        projectId: owner.projectId,
+        path: f.worktree,
+        branch: "feature",
+        expectedHead: head,
+        deliveredCommit: head,
+        threadIds: [owner.id],
+      };
+      if (scenario === "different-repository") {
+        yield* f.fs.remove(`${f.worktree}/.git`);
+        yield* f.command(f.worktree, ["init", "-b", "feature"]);
+      }
+      if (scenario === "protected-default") {
+      yield* f.command(f.repo, ["branch", "-m", "main", "scratch"]);
+      yield* f.command(f.worktree, ["branch", "-m", "main"]);
+      f.setThreads([{ ...owner, branch: "main" }]);
+      target.branch = "main";
+    }
+    const first = yield* f.service.runWorktree(target);
+      expect(first.entries[0]?.outcome).toBe(
+        scenario === "fast-forward" ? "removed" : scenario === "branch-failure" ? "failed" : "kept",
+      );
+      if (scenario === "different-repository" || scenario === "protected-default") {
+        expect(yield* f.fs.exists(f.worktree)).toBe(true);
+        return;
+      }
+      expect(yield* f.fs.exists(f.worktree)).toBe(false);
+      if (scenario === "main-dirty") {
+        expect(yield* f.fs.readFileString(`${f.repo}/tracked.txt`)).toBe("local edit");
+        yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "original\n");
+      }
+      if (scenario === "main-active")
+        f.setThreads([{ ...owner, worktreePath: null, branch: null }]);
+      const second = yield* f.service.runWorktree(target);
+      expect(second.entries[0]?.outcome).toBe(scenario === "main-ahead" ? "kept" : "removed");
+      expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe("");
+      if (scenario !== "main-ahead")
+        expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
+    }),
+  ),
 );

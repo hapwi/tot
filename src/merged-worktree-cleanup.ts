@@ -7,16 +7,33 @@ import type { T3ChatClient } from "./chat/t3-client.ts";
 import { cleanupManagedWorktree } from "./managed-worktree-cleanup.ts";
 import { errorMessage } from "./shared/json.ts";
 
+type Target = import("./shared/managed-worktree-cleanup.ts").ManagedWorktreeCleanup;
+type Pending = { environmentId: string; target: Target };
 type Receipt = { outcome: "removed" | "kept" | "failed"; reason: string; checkedAt: number };
-const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+const sha = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
 const gitRead = async (cwd: string, args: string[]) =>
-  (await execute("git", ["--no-optional-locks", "-C", cwd, ...args], { timeout: 10000, maxBuffer: 65536 })).stdout.trim();
-const inspectCheckout = async (root: string, path: string) => {
+  (
+    await execute("git", ["--no-optional-locks", "-C", cwd, ...args], {
+      timeout: 10000,
+      maxBuffer: 65536,
+    })
+  ).stdout.trim();
+export const inspectCheckout = async (root: string, path: string) => {
   const remotes = (await gitRead(root, ["remote"])).split("\n");
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
   if (!remote) throw new Error("The checkout has no delivery remote.");
-  const defaultRef = await gitRead(root, ["symbolic-ref", `refs/remotes/${remote}/HEAD`]);
+  const defaultRef = await gitRead(root, ["symbolic-ref", `refs/remotes/${remote}/HEAD`]).catch(
+    async () => {
+      const advertised = await gitRead(root, ["ls-remote", "--symref", remote, "HEAD"]);
+      const branch = advertised.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
+      if (!branch) throw new Error("The delivery remote does not advertise its default branch.");
+      return `refs/remotes/${remote}/${branch}`;
+    },
+  );
+  const branch = defaultRef.slice(`refs/remotes/${remote}/`.length);
+  await gitRead(root, ["fetch", "--no-tags", remote, `refs/heads/${branch}:${defaultRef}`]);
   const [expectedHead, deliveredCommit] = await Promise.all([
     gitRead(path, ["rev-parse", "--verify", "HEAD"]),
     gitRead(root, ["rev-parse", "--verify", defaultRef]),
@@ -47,53 +64,162 @@ export class MergedWorktreeCleanup {
 
   reconcile() {
     if (this.closed) return Promise.resolve();
-    return this.pending ??= this.run()
-      .catch(error => this.store.set("merged-worktree-cleanup-error", errorMessage(error)))
-      .finally(() => { this.pending = null; });
+    return (this.pending ??= this.run()
+      .catch((error) => this.store.set("merged-worktree-cleanup-error", errorMessage(error)))
+      .finally(() => {
+        this.pending = null;
+      }));
   }
 
-  close() { this.closed = true; }
+  close() {
+    this.closed = true;
+  }
 
   private async run() {
     const { store } = this;
     const environmentId = store.get("chat-t3-runtime")?.environmentId;
-    if (!environmentId || store.get("connection")?.owner !== "tot" ||
-        store.get("connection")?.environmentId !== environmentId) return;
-    const candidates = store.all("work").flatMap(work =>
-      [...store.get(`workers:${work.id}`, []), ...store.get(`accepted-runs:${work.id}`, [])]
-        .filter(worker => worker.environmentId === environmentId));
-    if (!candidates.length) return;
+    if (
+      !environmentId ||
+      store.get("connection")?.owner !== "tot" ||
+      store.get("connection")?.environmentId !== environmentId
+    )
+      return;
+    const candidates = store
+      .all("work")
+      .flatMap((work) =>
+        [
+          ...store.get(`workers:${work.id}`, []),
+          ...store.get(`accepted-runs:${work.id}`, []),
+        ].filter((worker) => worker.environmentId === environmentId),
+      );
+    const pending = store
+      .get<Pending[]>("managed-closeout-pending", [])
+      .filter((item) => item.environmentId === environmentId);
+    if (!candidates.length && !pending.length) return;
     const snapshot = await this.rpc.shellSnapshot();
     const threads = [...snapshot.threads, ...snapshot.archivedThreads];
     const visited = new Set<string>();
-    for (const worker of candidates) {
-      if (this.closed) break;
-      const thread = threads.find(thread => thread.id === worker.threadId && thread.projectId === worker.projectId);
-      const project = snapshot.projects.find(project => project.id === worker.projectId);
-      if (!thread?.worktreePath || !thread.branch || !project?.workspaceRoot) continue;
-      const path = resolve(thread.worktreePath);
-      const owners = threads.filter(thread => thread.worktreePath && resolve(thread.worktreePath) === path);
-      if (owners.some(thread => thread.status !== "completed" || thread.activeRunId ||
-          thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length)) continue;
-      if (visited.has(path)) continue;
-      visited.add(path);
-      const commits = await this.inspect(project.workspaceRoot, path).catch(() => null);
-      if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) continue;
-      const target = { projectId: thread.projectId, path, branch: thread.branch,
-        ...commits, threadIds: owners.map(thread => thread.id) };
-      const key = `merged-worktree-cleanup:${createHash("sha256").update(JSON.stringify([environmentId, { ...target, deliveredCommit: undefined }, "commit-delivery-v3"])).digest("hex")}`;
+    const attempt = async (requested: Target) => {
+      const target = store.get<Pending[]>("managed-closeout-pending", []).find(item =>
+        item.environmentId === environmentId && item.target.path === requested.path &&
+        item.target.branch === requested.branch && item.target.expectedHead === requested.expectedHead &&
+        item.target.projectId === requested.projectId &&
+        JSON.stringify([...item.target.threadIds].sort()) === JSON.stringify([...requested.threadIds].sort()))?.target ?? requested;
+      const key = `merged-worktree-cleanup:${createHash("sha256")
+        .update(JSON.stringify([environmentId, { ...target, deliveredCommit: undefined }, "commit-delivery-v3"]))
+        .digest("hex")}`;
       const previous = store.get<Receipt>(key);
-      if (previous?.outcome === "removed" || (previous && Date.now() - previous.checkedAt < 300_000)) continue;
+      if (
+        previous?.outcome === "removed" ||
+        (previous && Date.now() - previous.checkedAt < 300_000)
+      )
+        return;
+      const saved = store.get<Pending[]>("managed-closeout-pending", []);
+      if (
+        !saved.some(
+          (item) =>
+            item.environmentId === environmentId &&
+            JSON.stringify(item.target) === JSON.stringify(target),
+        )
+      )
+        store.set("managed-closeout-pending", [...saved, { environmentId, target }]);
       let receipt: Receipt;
       try {
         const result = await cleanupManagedWorktree(store, target);
-        const entry = result.entries.find(entry => entry.path === path) ?? result.entries.find(entry => entry.outcome === "failed");
-        receipt = { outcome: entry?.outcome ?? "failed", reason: entry?.reason ?? "No exact cleanup result was returned.", checkedAt: Date.now() };
+        const entry = result.entries.find((entry) => entry.path === target.path);
+        receipt = {
+          outcome: entry?.outcome ?? "failed",
+          reason: entry?.reason ?? "No exact cleanup result was returned.",
+          checkedAt: Date.now(),
+        };
       } catch (error) {
         receipt = { outcome: "kept", reason: errorMessage(error), checkedAt: Date.now() };
       }
+      if (receipt.outcome === "removed" || /^worktree removed;/i.test(receipt.reason))
+        for (const id of target.threadIds)
+          store.set(`merged-worker-closeout:${environmentId}:${id}`, {
+            target,
+            checkedAt: receipt.checkedAt,
+          });
+      for (const id of target.threadIds)
+        store.set(`managed-closeout-worker-status:${environmentId}:${id}`, { ...receipt, target });
       store.set(key, { ...receipt, target });
-      if (receipt.outcome === "removed") this.notify();
+      store.set(`managed-closeout-status:${environmentId}:${target.path}`, { ...receipt, target });
+      if (receipt.outcome === "removed") {
+        store.set(
+          "managed-closeout-pending",
+          store
+            .get<Pending[]>("managed-closeout-pending", [])
+            .filter(
+              (item) =>
+                item.environmentId !== environmentId ||
+                JSON.stringify(item.target) !== JSON.stringify(target),
+            ),
+        );
+      }
+      this.notify();
+    };
+    // Native verification resumes only a journaled exact closeout after its path vanished.
+    for (const item of pending) {
+      if (this.closed) return;
+      if (
+        !threads.some(
+          (thread) => thread.worktreePath && resolve(thread.worktreePath) === item.target.path,
+        )
+      )
+        await attempt(item.target);
+    }
+    for (const worker of candidates) {
+      if (this.closed) break;
+      const thread = threads.find(
+        (thread) => thread.id === worker.threadId && thread.projectId === worker.projectId,
+      );
+      const project = snapshot.projects.find((project) => project.id === worker.projectId);
+      if (!thread?.worktreePath || !thread.branch || !project?.workspaceRoot) continue;
+      const path = resolve(thread.worktreePath);
+      const owners = threads.filter(
+        (thread) => thread.worktreePath && resolve(thread.worktreePath) === path,
+      );
+      if (
+        owners.some(
+          (thread) =>
+            thread.status !== "completed" ||
+            thread.activeRunId ||
+            thread.pendingRuntimeRequest ||
+            thread.pendingBackgroundTasks?.length,
+        )
+      ) {
+        store.set(`managed-closeout-status:${environmentId}:${path}`, {
+          outcome: "kept",
+          reason: "Owner is active or has pending work.",
+          checkedAt: Date.now(),
+        });
+        continue;
+      }
+      if (visited.has(path)) continue;
+      visited.add(path);
+      const commits = await this.inspect(project.workspaceRoot, path).catch(() => null);
+      if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) {
+        const retained = pending.find(
+          (item) => item.target.path === path && item.target.branch === thread.branch,
+        );
+        if (retained) await attempt(retained.target);
+        else
+          store.set(`managed-closeout-status:${environmentId}:${path}`, {
+            outcome: "kept",
+            reason: "Checkout or default branch inspection unavailable.",
+            checkedAt: Date.now(),
+          });
+        continue;
+      }
+      const target = {
+        projectId: thread.projectId,
+        path,
+        branch: thread.branch,
+        ...commits,
+        threadIds: owners.map((thread) => thread.id),
+      };
+      await attempt(target);
     }
   }
 }
