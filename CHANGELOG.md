@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-## 0.5.1 - Publication pending
+## 0.5.2 - Publication pending
 
 Combined fix candidate. Publication and installation are not yet verified. iPhone retains its independent development build.
+
+- Initialize the backend startup Path service before constructing the safe-update hold. The isolated packaged startup gate catches this failure before publication.
 
 - Show saved read-only history when reopening running Work threads while their live connection attaches. Cache active conversations in bounded batches, keep cache reads off the connection path, and preserve exact thread identity, ordering and connection errors.
 
@@ -23,6 +25,10 @@ Combined fix candidate. Publication and installation are not yet verified. iPhon
 - Restore public persona replies, background summaries and proof-message text to native history, including facts recorded before the host update. Keep persona attribution, chronological replies across steering messages and gap-aware history recovery after reconnect. Replayed facts reuse their original message IDs without creating or dispatching work. Requires the matching host correction; development iPhone build 53 does not update the host.
 - Pause active Tot work durably during host/backend updates, hold execution until activation is verified, and resume the same requests through native restart continuations. Preserve user stops, manual holds, pending decisions and rollback state.
 - Show accepted Play actions immediately while agent inventory refreshes in the background. Resume project threads with an atomic exact-run command, without a preliminary history read or duplicate concurrent sends.
+
+## 0.5.1 - Unpublished candidate
+
+The tagged candidate `29796832832366a6678e6b09cc8727fc0c21e075` built and passed asset verification, but both isolated backend startup checks failed in [workflow 41401807119](https://github.com/hapwi/tot/actions/runs/41401807119). Publication was skipped. Its tag and unpublished draft retain their original identities; the combined fixes continue in 0.5.2.
 
 ## 0.5.0 - 2026-11-02
 
