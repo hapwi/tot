@@ -7,6 +7,7 @@ struct BackendState: Decodable, Sendable {
     let discovery: ComposerConfiguration.Catalog?
     let rev: Int64?
     let instanceId: String
+    let personasRevision: String?
     let messages: [ChatMessage]
     let history: History?
     let preferences: Preferences
@@ -18,7 +19,7 @@ struct BackendState: Decodable, Sendable {
     let agents: Agents?
 
     private enum Key: String, CodingKey {
-        case selection, discovery, rev, instanceId, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents
+        case selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents
     }
 
     init(from decoder: Decoder) throws {
@@ -27,6 +28,7 @@ struct BackendState: Decodable, Sendable {
         discovery = try? container.decodeIfPresent(ComposerConfiguration.Catalog.self, forKey: .discovery)
         rev = try container.decodeIfPresent(Int64.self, forKey: .rev)
         instanceId = try container.decode(String.self, forKey: .instanceId)
+        personasRevision = try? container.decodeIfPresent(String.self, forKey: .personasRevision)
         messages = try container.decode([Lossy<ChatMessage>].self, forKey: .messages).compactMap(\.value)
         preferences = try container.decode(Preferences.self, forKey: .preferences)
         history = try? container.decodeIfPresent(History.self, forKey: .history)

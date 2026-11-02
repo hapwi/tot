@@ -111,6 +111,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   instructionRefresh: Promise<void> | null = null;
   budgeting: Promise<void> | null = null;
   private reportRetryChecks: { key: string; expiresAt: number; values: Map<string, boolean> } | null = null;
+  private publicFactsRead: { key: string; promise: Promise<void> } | null = null;
   synchronized = false;
   subscription = false;
   catalogSubscription = false;
@@ -2374,10 +2375,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       },
     };
   }
-  // A worker fact has no run. Clients that read Tot's own message list instead of the native thread
-  // still show it, tied to its task but never able to acknowledge a model-written report.
+  // Canonical public facts need no model run or worker assignment. Replays reuse their IDs.
   mirrorFact(message: PublicChatMessage, session: ChatProviderSession) {
-    if (!message.id.startsWith("tot-fact:") || message.streaming || !message.text.trim()) return;
+    if (message.threadId !== session.threadId || message.role !== "assistant" ||
+      message.runId || message.streaming || !message.text.trim()) return;
     const row = this.store.db
       .prepare(
         "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.messageId')=?",
@@ -2385,16 +2386,39 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .get(message.id);
     const workId = row ? (JSON.parse(String(row.value)).event?.workId ?? null) : null,
       work = workId ? this.work(workId) : null;
-    if (!work) return;
     const id = `tot-chat-message:${session.environmentId}:${message.id}`;
     this.store.put("messages", {
       id,
-      project_id: work.project_id,
+      project_id: work?.project_id ?? "__workspace__",
       role: "assistant",
       text: message.text,
-      work_id: work.id,
+      work_id: work?.id ?? null,
       created_at: this.store.all("messages", "id=?", id)[0]?.created_at ?? message.createdAt,
     });
+  }
+  async syncPublicFacts() {
+    const session = this.session();
+    if (this.background || !this.active() || !session) return;
+    const identity = (value: ChatProviderSession | null) =>
+      value && JSON.stringify([value.id, value.epoch, value.environmentId, value.threadId]);
+    const key = identity(session)!;
+    if (this.publicFactsRead?.key === key) return this.publicFactsRead.promise;
+    const promise = (async () => {
+      const projection = await this.rpc.request("orchestration.getThreadProjection", { threadId: session.threadId });
+      if (identity(this.session()) !== key || projection.thread.id !== session.threadId)
+        throw new Error("Tot conversation changed while restoring public replies. Retry the read.");
+      this.store.transaction(() => {
+        for (const message of projection.messages) {
+          if (message.role === "assistant" && !message.runId) this.mirrorFact(message, session);
+        }
+      });
+    })();
+    this.publicFactsRead = { key, promise };
+    try { await promise; }
+    catch (error) {
+      if (this.publicFactsRead?.promise === promise) this.publicFactsRead = null;
+      throw error;
+    }
   }
   // Tot's own provider ran out of budget. The reset time comes only from the provider's failure.
   recordBudget(runId: string | null, failure: { resetAt?: string | null }) {

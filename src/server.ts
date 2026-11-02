@@ -1499,6 +1499,7 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/runtime/instructions") return json(res, 200, engine.instructions());
     if (url.pathname === "/api/state") {
+      await chatProvider.syncPublicFacts();
       const snapshot = state(pageLimit(url.searchParams.get("messages")));
       return json(res, 200, nativeView ? nativeStateView(snapshot) : snapshot);
     }
@@ -1513,7 +1514,8 @@ const server = createServer(async (req, res) => {
         nativeView && ("work" in delta || "coordinator" in delta) ? nativeStateView(delta) : delta,
       );
     }
-    if (url.pathname === "/api/messages")
+    if (url.pathname === "/api/messages") {
+      await chatProvider.syncPublicFacts();
       return json(
         res,
         200,
@@ -1522,6 +1524,7 @@ const server = createServer(async (req, res) => {
           url.searchParams.get("before"),
         ),
       );
+    }
     if (url.pathname.startsWith("/api/work/")) {
       const work = engine.work(decodeURIComponent(url.pathname.slice("/api/work/".length)));
       if (!work) return json(res, 404, { error: "This assignment is unavailable." });
