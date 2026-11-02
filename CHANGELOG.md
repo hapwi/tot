@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- Restore each desktop instance's local Browser for user actions, Tot and personas, including Mac clients connected to a Linux backend. Keep request-bound device identity, remove the streamed-viewer takeover flow from desktop browsing, and interrupt automation observations when local human input intervenes. Device-scoped tab discovery and authorized closing never fall back to another computer.
+- Highlight the composer with a dotted drop outline and “Drop file or image here” when dragging files or images into chat.
 - Show uncached Tot worker history through the authenticated bounded HTTP path while its live connection opens, preserving synchronization, paging and reconnect behavior.
 - Clear confirmed answer notices automatically after three seconds. Keep delivery errors and refresh warnings visible, and use compact needs-input option rows with clear multi-select guidance and collapsed question previews.
 - Load routine history with the routine list so opening History needs no extra request. Refresh open outcomes with status, bound failed reads, and retain saved data on errors. Show “Run finished” rather than implying the routine achieved its goal; retain persona outcomes for History and distinguish pending chat delivery and empty replies from success.
+- Keep provider reconnect attempts and recovered retries out of chat work failures. Reconcile matching stale retry errors on replay, preserve terminal failures, and show stopped retries as stopped. Recovery retains accepted actions without resending messages.
+
+- Restore each desktop instance's local Browser for user actions, Tot and personas, including Mac clients connected to a Linux backend. Keep request-bound device identity, remove the streamed-viewer takeover flow from desktop browsing, and interrupt automation observations when local human input intervenes. Device-scoped tab discovery and authorized closing never fall back to another computer.
 
 ## 0.8.3 - 2026-11-02
 
