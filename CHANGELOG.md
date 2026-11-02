@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-## 0.5.2 - Publication pending
+## 0.5.2 - 2026-11-02
 
-Combined fix candidate. Publication and installation are not yet verified. iPhone retains its independent development build.
+Published as [`v0.5.2`](https://github.com/hapwi/tot/releases/tag/v0.5.2) from `6d3f3afb48798cee748b05b129d6ce6a4d70579e`. Installation remains separate. iPhone retains its independent development build.
 
 - Retain an unpublished release candidate's version across failed attempts. Explicit publication can build and verify both platforms before creating the final tag, record each source attempt, and replace only unpublished draft assets. Public tags and published versions remain immutable.
 

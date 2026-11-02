@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The upcoming combined fix candidate is `0.5.2`. The latest published stable release is [`0.5.0`](https://github.com/hapwi/tot/releases/tag/v0.5.0). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050---2026-11-02); installed hosts and apps require a separately authorized update.
+The latest published stable release is [`0.5.2`](https://github.com/hapwi/tot/releases/tag/v0.5.2). Its publication is recorded in [the changelog](../CHANGELOG.md#052---2026-11-02); installed hosts and apps require a separately authorized update.
 
 Releases follow the [stable release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching stable tag as the Latest GitHub release. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
