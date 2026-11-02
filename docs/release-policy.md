@@ -12,6 +12,8 @@ Before selecting a later stable version, inspect the package, changelog, tags, p
 
 The installed alpha updater only recognizes alpha releases. The first stable installation requires the exact 0.1.0 installer or a separately authorized compatibility update; publishing alone cannot change installed updater code. Stable clients use the `latest-linux.yml` feed and update normally inside Tot. Never silently modify an installed app to bridge this transition.
 
+iPhone remains on direct development builds with its own version and build sequence in `apps/native/Config/Base.xcconfig` (or the ignored local development override). Desktop release bumps do not change iPhone metadata or publish an iOS release. Prepare a new signed device build only when native changes require it; preserve the existing installed development build otherwise.
+
 Keep these sources consistent when preparing a candidate:
 
 - `package.json`, the root and root-package versions in `package-lock.json`, and `desktop/package.json`.

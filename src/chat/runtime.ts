@@ -15,7 +15,7 @@ import { snapshotChatBridge, snapshotChatLauncher } from "./bridge-snapshot.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile, writeFile, mkdir, cp, rename, readlink } from "node:fs/promises";
+import { readFile, writeFile, mkdir, cp, rename, readlink, realpath } from "node:fs/promises";
 import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -127,6 +127,8 @@ export class TotChatRuntime {
       throw new Error(
         "Local Tot hosting is supported on Linux x64 and macOS. Other devices can connect to an existing host.",
       );
+    // Match Node's resolved module path so symlink aliases cannot rewrite a live launcher.
+    this.root = await realpath(this.root);
     const artifact = chatRuntimeArtifact(
       await readFile(join(this.root, "out/tot-chat-artifact.json"), "utf8"),
     );

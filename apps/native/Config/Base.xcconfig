@@ -2,8 +2,8 @@
 // Config/Local.xcconfig to choose the numeric bundle metadata and your Apple development team.
 TOT_IOS_BUNDLE_ID = dev.tot.native
 
-TOT_APP_VERSION = 0.1.0
-TOT_BUILD_NUMBER = 53
+TOT_APP_VERSION = 0.6.0
+TOT_BUILD_NUMBER = 52
 TOT_APNS_ENVIRONMENT = development
 
 #include? "Local.xcconfig"
