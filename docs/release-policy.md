@@ -2,13 +2,15 @@
 
 Development and the running installation are separate. Source edits, merges, builds, release tags, publication and downloads never authorize installing or activating a new host or client. Install and activate only when the user explicitly requests it. Preserve the running artifact, conversation and data until that approved update. Development builds must not overwrite paths used by running services or clients.
 
-The user ended the alpha series and selected **0.1.0** as the first stable release. Future releases use stable SemVer `MAJOR.MINOR.PATCH`. Historical alpha versions and unpublished drafts keep their original identities; do not relabel or reuse them.
+The user ended the alpha series and selected **0.1.0** as the first stable release. Future releases use stable SemVer `MAJOR.MINOR.PATCH`. Historical alpha versions, public tags and published releases keep their original identities. An unpublished draft retains its intended version across failed attempts.
 
 ## Version ownership
 
 `package.json` is authoritative. The first alpha release is `0.4.0-alpha.1`; its verified delivery is recorded in `CHANGELOG.md`. The prior `0.4.0` label was an upcoming local review candidate, not a delivered stable release. Repository package history, local and remote tags, and GitHub releases contained no prior alpha counter when this candidate was prepared. The remote default branch reported `0.3.3` at that time.
 
-Before selecting a later stable version, inspect the package, changelog, tags, published releases and drafts. Never reuse a reserved or published version. Reuse an unshipped candidate for continued preparation. Choose patch for fixes, minor for compatible features and major for breaking changes, subject to explicit user choices. The new stable series supersedes the historical alpha series even though 0.1.0 compares numerically below 0.6.0-alpha.37.
+Before selecting a later stable version, inspect the package, changelog, tags, published releases and drafts. Keep the intended version after a failed unpublished attempt. A source merge or failed build does not consume a version. Advance from a published version using patch for fixes, minor for compatible features and major for breaking changes, subject to explicit user choices. The new stable series supersedes the historical alpha series even though 0.1.0 compares numerically below 0.6.0-alpha.37.
+
+Public tags remain immutable even when their release failed. Retry an existing tag only at its exact original commit. If corrected code requires a different commit, stop before changing the tag and report the conflict. Never move or delete a tag to reclaim a version, overwrite published assets, or recycle a previously published release by converting it to a draft. Historical failures remain traceable through their tags, drafts and workflow runs.
 
 The installed alpha updater only recognizes alpha releases. The first stable installation requires the exact 0.1.0 installer or a separately authorized compatibility update; publishing alone cannot change installed updater code. Stable clients use the `latest-linux.yml` feed and update normally inside Tot. Never silently modify an installed app to bridge this transition.
 
@@ -25,7 +27,11 @@ Keep these sources consistent when preparing a candidate:
 
 ## Development and delivery
 
-Release packaging runs only when an authorized `vMAJOR.MINOR.PATCH` tag is pushed or someone explicitly starts a manual validation run. Opening, updating or merging a normal pull request does not run the Linux/Mac release workflow. Manual validation does not publish a release; publication remains restricted to the matching release-tag push. Focused local checks still apply to development changes.
+Release packaging runs when an authorized `vMAJOR.MINOR.PATCH` tag is pushed or someone explicitly starts the release workflow. Opening, updating or merging a normal pull request does not run the Linux/Mac release workflow. A manual run with `releaseTag` blank validates packages without publication. Supplying `releaseTag` explicitly requests publication of that exact version from `main` and requires existing release authorization. Do not combine publication with `verifyMacVersion`. Focused local checks still apply to development changes.
+
+For new authorized releases, use the manual `releaseTag` path so the final tag is created only after both platforms pass packaging, asset verification and isolated startup. Preparation creates or reuses the exact unpublished draft without creating a tag. A corrected-source retry uses the same package version and draft ID, records source commits and workflow attempts in its notes, and clears stale draft assets before rebuilding both platforms. Uploads address the exact draft ID and reject stale source attempts. Release jobs serialize by version across manual and tag-triggered runs. Rerun a transient failure at its original commit, or start a new authorized run from corrected `main` without bumping the candidate. A final tag created immediately before a failed publication pins that source; retry at the same commit.
+
+The historical `v0.5.1` attempt failed packaged startup in workflow run `41401807119`. Its public tag points to `29796832832366a6678e6b09cc8727fc0c21e075`, and draft `431143302` contains only the installer. Preserve those identities. The existing `0.5.2` candidate is unchanged by this retry-policy correction. No retry, publication, installation or activation is authorized by this record.
 
 Keep pending changes under Unreleased without a release date or shipment claim. A version in metadata, a successful build, a private review download or a development Actions artifact is not a shipped release. The development channel continues to identify an exact source commit and workflow run. Its `development` channel value and existing private branch restriction remain unchanged.
 

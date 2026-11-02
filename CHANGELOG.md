@@ -6,6 +6,8 @@
 
 Combined fix candidate. Publication and installation are not yet verified. iPhone retains its independent development build.
 
+- Retain an unpublished release candidate's version across failed attempts. Explicit publication can build and verify both platforms before creating the final tag, record each source attempt, and replace only unpublished draft assets. Public tags and published versions remain immutable.
+
 - Initialize the backend startup Path service before constructing the safe-update hold. The isolated packaged startup gate catches this failure before publication.
 
 - Show saved read-only history when reopening running Work threads while their live connection attaches. Cache active conversations in bounded batches, keep cache reads off the connection path, and preserve exact thread identity, ordering and connection errors.
