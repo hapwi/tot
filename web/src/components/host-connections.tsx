@@ -9,6 +9,7 @@ import { post } from "@/lib/api";
 import { currentMachine, forgetMachine } from "@/lib/machines";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { pairingLink } from "../../../desktop/pairing-link";
+import { QrCode } from "@/components/qr-code";
 import type { PairingInvitation } from "../../../src/shared/pairing";
 import type { PrivateNetworkStatus } from "../../../src/private-network";
 import { MachineControls } from "@/components/machines";
@@ -277,46 +278,58 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
               </CollapsibleContent>
             </Collapsible>
             {invitation ? (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5">
-                  <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
-                    {link}
-                  </code>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    disabled={expired}
-                    onClick={() => void copy(link, "link")}
-                  >
-                    {copied === "link" ? "Copied" : "Copy link"}
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground" role="status">
-                  {expired
-                    ? "Link expired. Create a new one."
-                    : `Open it on the other device or paste it into its Tot app. Works once, over Tailscale, with no other approval; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    disabled={busy || !label.trim()}
-                    onClick={() => void action(invite)}
-                  >
-                    New link
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={busy || expired}
-                    onClick={() =>
-                      void action(async () => {
-                        await post("/api/machines/revoke", { code: invitation.code });
-                        setInvitation(null);
-                      })
-                    }
-                  >
-                    Cancel link
-                  </Button>
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+                {!expired && (
+                  <QrCode
+                    value={link}
+                    label="Pairing QR code. Scan it with the other device's camera."
+                    className="size-44 shrink-0 self-center sm:self-start"
+                  />
+                )}
+                <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+                  <p className="text-sm font-medium">
+                    {expired ? "This pairing code expired" : "Scan or open this on the other device"}
+                  </p>
+                  <div className="flex items-center gap-2 rounded-lg border bg-muted/40 py-1 pr-1 pl-2.5">
+                    <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+                      {link}
+                    </code>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={expired}
+                      onClick={() => void copy(link, "link")}
+                    >
+                      {copied === "link" ? "Copied" : "Copy link"}
+                    </Button>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground" role="status">
+                    {expired
+                      ? "Create a new one to pair a device."
+                      : `Point a phone's camera at the code, use Scan QR code in the other device's Tot app, or paste the link there. Works once, over Tailscale, with no other approval; expires in ${Math.max(1, Math.ceil((invitation.expiresAt - now) / 60000))} min.`}
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      disabled={busy || !label.trim()}
+                      onClick={() => void action(invite)}
+                    >
+                      New code
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy || expired}
+                      onClick={() =>
+                        void action(async () => {
+                          await post("/api/machines/revoke", { code: invitation.code });
+                          setInvitation(null);
+                        })
+                      }
+                    >
+                      Cancel
+                    </Button>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -326,7 +339,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                 disabled={busy || !label.trim()}
                 onClick={() => void action(invite)}
               >
-                Create pairing link
+                Create pairing code
               </Button>
             )}
           </div>

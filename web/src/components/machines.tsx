@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { QrScanButton } from "@/components/qr-scanner";
 
 export function MachineControls({
   onDone,
@@ -36,6 +37,7 @@ export function MachineControls({
   const [link, setLink] = useState(initialLink);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [scanned, setScanned] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision((value) => value + 1);
   async function revoke(record: Machine) {
@@ -133,20 +135,49 @@ export function MachineControls({
       <form onSubmit={connect} className="flex flex-col gap-4">
         <FieldDescription>
           On the host or any device with chat and control, open Settings → Connections → Devices →
-          Pair device. Both devices need Tailscale; the link needs no other approval.
+          Pair device. Scan its QR code or paste its link. Both devices need Tailscale; the link
+          needs no other approval.
         </FieldDescription>
         <Field>
           <FieldLabel htmlFor="tot-pairing-link">Pairing link</FieldLabel>
-          <Input
-            id="tot-pairing-link"
-            value={link}
-            maxLength={8192}
-            required
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => setLink(event.target.value)}
-            placeholder="Paste the link from your Tot host"
-          />
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Input
+              id="tot-pairing-link"
+              value={link}
+              maxLength={8192}
+              required
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(event) => {
+                setLink(event.target.value);
+                setScanned(false);
+              }}
+              placeholder="Paste the link from your Tot host"
+              className="min-w-0 flex-1"
+            />
+            <QrScanButton
+              disabled={busy}
+              title="Scan pairing code"
+              description="On your Tot host, open Settings → Connections → Pair device, then point this camera at its QR code."
+              accept={(value) => {
+                try {
+                  readPairingLink(value);
+                } catch (problem) {
+                  return problem instanceof Error
+                    ? problem.message
+                    : "That QR code is not a Tot pairing link.";
+                }
+                setLink(value);
+                setScanned(true);
+                setError(null);
+              }}
+            />
+          </div>
+          {scanned && (
+            <FieldDescription role="status">
+              Pairing code scanned. Check the device name, then connect.
+            </FieldDescription>
+          )}
         </Field>
         <Field>
           <FieldLabel htmlFor="machine-device-name">Device name</FieldLabel>
