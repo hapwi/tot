@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh the composer's run settings panel: a header names the model and provider, model options sit under clear labels with a quiet segmented control, access modes show full descriptions with a check on the chosen one, and Hapstack explains what it does.
+
 - Show how long a project has been working on its activity pill above the composer, as a quiet running time (42s, 12m, 1h 5m) in place of the pulsing dot. A pill grouping several threads times from the earliest one still running; a project waiting on you keeps its attention dot.
 
 - Pair devices with a QR code. Settings → Connections → Pair device shows the pairing link as a QR code beside the link, and the pairing screen and Add host form can scan one with the camera (the platform barcode reader where available, otherwise a bundled decoder). A scanned code is checked as a Tot pairing link before it fills the form; the camera stops when the scanner closes. The Mac app declares camera use for this.
