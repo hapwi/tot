@@ -186,6 +186,16 @@ const providerMaintenance = new ProviderMaintenance({
 const providerPlugins = new ProviderPlugins({
   config: () => chatProvider.rpc.config(),
   busy: () => providerMaintenance.host.busy(),
+  refreshSession: async instanceId => {
+    const session = chatProvider.session();
+    if (!session || session.selection.providerId !== instanceId)
+      return { status: "unavailable", message: "This provider is not attached to Tot's current conversation. Select it in Providers, then continue the same conversation and retry." };
+    try {
+      return await chatProvider.rpc.request("provider.refreshPlugins", { threadId: session.threadId, instanceId }, { mutation: true, timeoutMs: 25_000 });
+    } catch {
+      return { status: "unavailable", message: "The running backend did not confirm a live tool refresh. It may need matching backend support. Complete setup in the provider, then retry here. No new chat or service access is confirmed." };
+    }
+  },
 });
 // Read every provider's apps once after start, so Settings opens on a ready list.
 setTimeout(() => {
@@ -1069,6 +1079,10 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
       if (url.pathname === "/api/provider-plugins/action")
         return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
+      if (url.pathname === "/api/provider-plugins/refresh-session") {
+        const { instanceId, profileKey } = strings(input, ["instanceId", "profileKey"]);
+        return json(res, 200, await providerPlugins.refreshSession(instanceId, profileKey, hostControls));
+      }
       if (url.pathname.startsWith("/api/app-connections/")) {
         const owner = access.device ? `device:${access.device.deviceId}` : "host";
         const redirect = `${requestOrigin ?? origin}/oauth/apps/callback`;
@@ -1422,7 +1436,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
     if (url.pathname === "/api/provider-plugins/detail")
-      return json(res, 200, await providerPlugins.detail(url.searchParams.get("instanceId") ?? "", url.searchParams.get("id") ?? ""));
+      return json(res, 200, await providerPlugins.detail(url.searchParams.get("instanceId") ?? "", url.searchParams.get("id") ?? "", url.searchParams.get("refresh") === "1"));
     if (url.pathname === "/api/workflows") {
       const instanceId = store.get("chat-selection")?.providerId;
       let connections: { id: string; name?: string; state: string }[] = [];

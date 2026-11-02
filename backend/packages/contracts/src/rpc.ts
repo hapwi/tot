@@ -159,6 +159,8 @@ import {
   ProviderUploadFeedbackError,
   ProviderUploadFeedbackInput,
   ProviderUploadFeedbackResult,
+  ProviderRefreshPluginsInput,
+  ProviderRefreshPluginsResult,
 } from "./provider.ts";
 import { ProviderInstanceId, ProviderInstanceMutation } from "./providerInstance.ts";
 import { PullRequestReviewGuideResult } from "./pullRequestReviewGuide.ts";
@@ -397,6 +399,7 @@ export const WS_METHODS = {
   attachmentsDelete: "attachments.delete",
 
   mcpAppsCallTool: "mcpApps.callTool",
+  providerRefreshPlugins: "provider.refreshPlugins",
   mcpAppsToolInfo: "mcpApps.toolInfo",
   mcpAppsReadResource: "mcpApps.readResource",
   mcpAppsUpdateModelContext: "mcpApps.updateModelContext",
@@ -1324,6 +1327,12 @@ const WsProviderUploadFeedbackRpc = Rpc.make(WS_METHODS.providerUploadFeedback, 
   error: Schema.Union([ProviderUploadFeedbackError, EnvironmentAuthorizationError]),
 });
 
+const WsProviderRefreshPluginsRpc = Rpc.make(WS_METHODS.providerRefreshPlugins, {
+  payload: ProviderRefreshPluginsInput,
+  success: ProviderRefreshPluginsResult,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsSubscribeVcsStatusRpc = Rpc.make(WS_METHODS.subscribeVcsStatus, {
   payload: VcsStatusSubscriptionInput,
   success: VcsStatusStreamEvent,
@@ -1981,6 +1990,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
   WsProviderUploadFeedbackRpc,
+  WsProviderRefreshPluginsRpc,
   WsSubscribeVcsStatusRpc,
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,

@@ -66,6 +66,7 @@ const writes: Record<string, string> = {
   "/api/providers/create": "settings:write",
   "/api/providers/remove": "settings:write",
   "/api/provider-plugins/action": "settings:write",
+  "/api/provider-plugins/refresh-session": "settings:write",
   "/api/app-connections/create": "settings:write",
   "/api/app-connections/connect": "settings:write",
   "/api/app-connections/disconnect": "settings:write",

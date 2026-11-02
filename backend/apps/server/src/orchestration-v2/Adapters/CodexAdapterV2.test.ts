@@ -1815,11 +1815,27 @@ describe("CodexAdapterV2 session initialize", () => {
             runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
           }),
         initializeRequests: () => initializeRequests,
+        refreshPlugins: () => runtime.refreshPlugins!(),
       };
     });
 
   const replayPreamble = (nativeThreadId: string) =>
     codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" });
+
+  it.effect("queues plugin refresh in the existing Codex process without creating a thread or turn", () =>
+    Effect.gen(function* () {
+      const session = yield* openReplaySession(makeCodexReplayTranscript({
+        scenario: "plugin-refresh",
+        entries: [
+          ...replayPreamble("unused").slice(0, 3),
+          { type: "expect_outbound", label: "refresh", frame: { id: 2, method: "config/mcpServer/reload" } },
+          { type: "emit_inbound", label: "refresh", frame: { id: 2, result: {} } },
+        ],
+      }));
+      yield* session.refreshPlugins();
+      assert.equal(session.initializeRequests(), 1);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+  );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
     Effect.gen(function* () {

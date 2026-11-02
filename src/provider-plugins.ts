@@ -6,6 +6,7 @@ import {
   inlineSiteIcon,
 } from "./provider-plugin-metadata.ts";
 import { codexCatalog, codexPluginDetail, type CodexCatalog } from "./codex-app-server.ts";
+import { pluginSetup, SESSION_PLUGIN_NOTICE } from "./plugin-setup.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
@@ -23,6 +24,8 @@ import type {
   ExtensionScope,
   PluginManagerView,
   ProviderExtension,
+  PluginDetail,
+  PluginSessionRefresh,
 } from "./shared/provider-plugins.ts";
 
 const exec = promisify(execFile);
@@ -36,6 +39,7 @@ export type PluginHost = {
   run?: CommandRunner;
   home?: string;
   env?: NodeJS.ProcessEnv;
+  refreshSession?: (instanceId: string) => Promise<PluginSessionRefresh>;
 };
 type Profile = {
   provider: NativeProvider;
@@ -108,7 +112,7 @@ const PLUGIN_ACTIONS: Record<string, ExtensionAction[]> = {
   opencode: ["install", "remove"],
 };
 const NOTICE =
-  "Changes apply to this host's provider profile and can affect other apps using it. Existing sessions may need a new session or provider reconnect. Tot does not restart them. MCP registration is not an authenticated connection. Complete sign-in and tool approval manually in the native provider.";
+  "Changes apply to this host's provider profile and can affect other apps using it. Complete configuration, sign-in and tool approvals in the provider. Use Refresh conversation tools to request a supported native refresh in the existing conversation. Tot does not restart sessions. MCP registration and a queued refresh do not confirm authenticated access.";
 
 /** Native output is deliberately kept off HTTP responses and logs, including errors and MCP headers. */
 export const runNative: CommandRunner = async ({ binary, args, cwd, env }) => {
@@ -338,21 +342,47 @@ export class ProviderPlugins {
   }
   private codexCatalogs = new Map<string, CodexCatalog>();
   // A plugin's page changes rarely; reopening it should not wait on Codex again.
-  private details = new Map<string, Promise<Awaited<ReturnType<ProviderPlugins["readDetail"]>>>>();
-  detail(instanceId: string, id: string) {
-    const key = `${instanceId}\u0000${id}`;
+  private details = new Map<string, Promise<PluginDetail>>();
+  async detail(instanceId: string, id: string, fresh = false) {
+    const p = await this.profile(instanceId);
+    const key = `${this.profileKey(p)}\u0000${id}`;
+    if (fresh) {
+      this.details.delete(key);
+      this.codexCatalogs.delete(this.profileKey(p));
+    }
     let pending = this.details.get(key);
     if (!pending) {
-      pending = this.readDetail(instanceId, id);
-      pending.catch(() => this.details.delete(key));
+      pending = this.readDetail(p, id);
+      pending.then(value => {
+        if (value.warning && this.details.get(key) === pending) this.details.delete(key);
+      }, () => { if (this.details.get(key) === pending) this.details.delete(key); });
       this.details.set(key, pending);
     }
     return pending;
   }
   /** One plugin's full page: description, starter prompts, the apps and skills it brings, links. */
-  private async readDetail(instanceId: string, id: string) {
-    const p = await this.profile(instanceId);
-    if (p.provider.driver !== "codex") fail(400, "Plugin details come from Codex's catalog.");
+  private async readDetail(p: Profile, id: string): Promise<PluginDetail> {
+    if (p.provider.driver !== "codex") {
+      const view = await this.view(p, false, false);
+      const entry = view.entries.find(entry => entry.kind === "plugin" && entry.id === id);
+      if (!entry) fail(404, "That plugin is not in the provider's list. Refresh and try again.");
+      return {
+        id, name: entry.name ?? id, description: entry.description ?? null,
+        longDescription: null, developer: entry.developer ?? null, category: entry.category ?? null,
+        capabilities: [], prompts: [], icon: entry.icon ?? null, brandColor: null,
+        website: null, privacy: null, terms: null, version: entry.version,
+        installed: entry.state !== "available", apps: [], skills: [], mcpServers: [], warning: null,
+        setup: {
+          state: "unverified",
+          detail: "Installation and service access are separate. Complete required configuration, sign-in and tool approvals in this provider's native interface on the Tot host, using the profile shown under About apps.",
+          links: [{ label: "Provider setup guide", url: DOCS[p.provider.driver] ?? DOCS.acpRegistry! }],
+          instructions: p.provider.driver === "claudeAgent"
+            ? ["Open Claude Code with this provider's profile. Use /mcp for service authentication and /reload-plugins after configuration changes. Native approvals still apply."]
+            : ["Open the provider's plugin settings with this profile. Complete its required fields and permissions there. Keep credentials in the provider, never in chat."],
+          sessionNotice: SESSION_PLUGIN_NOTICE,
+        },
+      };
+    }
     const catalog = this.codexCatalogs.get(this.profileKey(p)) ?? (await codexCatalog(p));
     this.codexCatalogs.set(this.profileKey(p), catalog);
     const plugin = catalog.plugins.find((entry) => entry.id === id);
@@ -378,6 +408,8 @@ export class ProviderPlugins {
       apps: detail?.apps.map((app) => ({ name: app.name, description: app.description ?? null })) ?? [],
       skills: detail?.skills.map((skill) => ({ name: skill.name, description: skill.shortDescription ?? skill.description ?? null })) ?? [],
       mcpServers: detail?.mcpServers ?? [],
+      setup: pluginSetup({ id, installed: plugin!.installed, authPolicy: plugin!.authPolicy, apps: detail?.apps ?? [], unavailable: !detail }),
+      warning: detail ? null : "The provider's setup details did not load. Retry to check configuration and sign-in requirements.",
     };
   }
   // The last listing per provider and mode. Settings open on it at once and refresh quietly.
@@ -408,7 +440,7 @@ export class ProviderPlugins {
     }
     return cached?.pending ?? refresh();
   }
-  async view(p: Profile, discover = false): Promise<PluginManagerView> {
+  async view(p: Profile, discover = false, presentation = true): Promise<PluginManagerView> {
     const entries: ProviderExtension[] = [];
     const capabilities = this.capabilities(p);
     let notice = NOTICE;
@@ -430,11 +462,11 @@ export class ProviderPlugins {
       if (["codex", "claudeAgent", "grok", "muse", "antigravity"].includes(driver)) {
         try {
           try {
-            entries.push(...(await this.plugins(p, discover)));
+            entries.push(...(await this.plugins(p, discover, presentation)));
           } catch (error) {
             if (!discover) throw error;
             // Catalog failure must not hide installed packages or disable their supported controls.
-            entries.push(...(await this.plugins(p, false)));
+            entries.push(...(await this.plugins(p, false, presentation)));
             notice = `Marketplace discovery is unavailable. Installed extensions are still listed. ${NOTICE}`;
           }
         } catch (error) {
@@ -624,7 +656,7 @@ export class ProviderPlugins {
     }
     return result;
   }
-  async plugins(p: Profile, discover: boolean): Promise<ProviderExtension[]> {
+  async plugins(p: Profile, discover: boolean, presentation = true): Promise<ProviderExtension[]> {
     const driver = p.provider.driver;
     if (driver === "grok") return this.grokPlugins(p, discover);
     const root = driver === "muse" ? "plugins" : "plugin";
@@ -692,6 +724,7 @@ export class ProviderPlugins {
         scope: nativeScope,
         state: error ? "error" : enabled === false ? "disabled" : "installed",
         version: str(row.version) || null,
+        ...(row.authPolicy === "ON_INSTALL" ? { setupRequired: true } : {}),
         actions: availableActions,
         ...pluginPresentation(row),
         ...(driver === "muse" ? pluginPresentation(wrapper.plugin) : {}),
@@ -717,7 +750,7 @@ export class ProviderPlugins {
         ...pluginPresentation(row),
       });
     }
-    if (["codex", "claudeAgent"].includes(driver)) {
+    if (presentation && ["codex", "claudeAgent"].includes(driver)) {
       try {
         await this.help(p, [root, "marketplace", "list"], ["--json"]);
         const listing = parse(await this.command(p, [root, "marketplace", "list", "--json"]));
@@ -752,7 +785,7 @@ export class ProviderPlugins {
     }
     // Codex's own app server knows each plugin's real name, logo and category, including remote
     // plugins the CLI lists only by id; use it the way the Codex app does.
-    if (driver === "codex") {
+    if (presentation && driver === "codex") {
       try {
         const catalog = await codexCatalog(p);
         this.codexCatalogs.set(this.profileKey(p), catalog);
@@ -764,6 +797,7 @@ export class ProviderPlugins {
             (value): value is string => typeof value === "string" && value.startsWith("https:"),
           );
           const presentation = {
+            ...(plugin.authPolicy === "ON_INSTALL" ? { setupRequired: true } : {}),
             ...(ui.displayName ? { name: ui.displayName } : {}),
             ...(ui.shortDescription ? { description: ui.shortDescription } : {}),
             ...(ui.category ? { category: ui.category } : {}),
@@ -788,7 +822,7 @@ export class ProviderPlugins {
         /* The CLI listing stands on its own when the app server is unavailable. */
       }
     }
-    if (driver === "codex")
+    if (presentation && driver === "codex")
       await Promise.all(
         result
           // The native listing often repeats the id as the name; only a cached manifest names it.
@@ -854,10 +888,18 @@ export class ProviderPlugins {
       await unlink(temp).catch(() => {});
     }
   }
+  async refreshSession(instanceId: string, profileKey: string, local: boolean): Promise<PluginSessionRefresh> {
+    if (!local) fail(403, "Refresh provider tools from Tot on its host computer.");
+    const p = await this.profile(instanceId);
+    if (this.profileKey(p) !== profileKey) fail(409, "The provider profile changed. Refresh its list first.");
+    if (this.host.busy()) return { status: "unavailable", message: "Wait for Tot's current work and provider decisions to finish, then refresh conversation tools." };
+    return this.host.refreshSession?.(instanceId) ?? { status: "unsupported", message: "This Tot backend cannot refresh live provider tools. Complete native setup and retry a read-only request here. No service access is confirmed." };
+  }
   async change(input: ExtensionRequest, local: boolean): Promise<ExtensionResult> {
     // An install or removal changes what both listings and the plugin's page show.
     this.listings.clear();
     this.details.clear();
+    this.codexCatalogs.clear();
     if (!local)
       fail(
         403,
@@ -911,7 +953,11 @@ export class ProviderPlugins {
         fail(409, "Tot started work while reading the profile. Wait for it to finish.");
       await this.apply(p, input, before);
       try {
-        const after = await this.view(p);
+        // Confirm the native installation without waiting for optional catalog artwork and metadata.
+        const after = await this.view(p, false, false);
+        this.listings.clear();
+        this.details.clear();
+        this.codexCatalogs.clear();
         const entry = after.entries.find(
           (e) =>
             e.kind === input.kind &&

@@ -19,6 +19,7 @@ export type ProviderExtension = {
   developer?: string;
   /** The provider's catalog lists it as featured. */
   featured?: boolean;
+  setupRequired?: boolean;
   kind: ExtensionKind;
   scope: ExtensionScope;
   state: ExtensionState;
@@ -50,4 +51,39 @@ export type ExtensionResult = {
   outcome: "confirmed" | "unconfirmed";
   message: string;
   view: PluginManagerView | null;
+};
+
+export type PluginSetup = {
+  state: "required" | "unverified" | "unavailable";
+  detail: string;
+  links: { label: string; url: string }[];
+  instructions: string[];
+  sessionNotice: string;
+};
+export type PluginSessionRefresh = {
+  status: "queued" | "unsupported" | "unavailable";
+  message: string;
+};
+
+export type PluginDetail = {
+  id: string;
+  name: string;
+  description: string | null;
+  longDescription: string | null;
+  developer: string | null;
+  category: string | null;
+  capabilities: string[];
+  prompts: string[];
+  icon: string | null;
+  brandColor: string | null;
+  website: string | null;
+  privacy: string | null;
+  terms: string | null;
+  version: string | null;
+  installed: boolean;
+  apps: { name: string; description: string | null }[];
+  skills: { name: string; description: string | null }[];
+  mcpServers: string[];
+  setup: PluginSetup;
+  warning: string | null;
 };
