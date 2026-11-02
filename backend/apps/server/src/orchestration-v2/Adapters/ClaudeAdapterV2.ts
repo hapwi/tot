@@ -143,7 +143,10 @@ import {
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { T3_CODE_ORCHESTRATION_INSTRUCTIONS } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isTotCoordinatorRuntime,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -1055,6 +1058,17 @@ function claudeLiveSelectionFlagSettings(
   };
 }
 
+/**
+ * Tot's coordinator runs as its own harness: no user, project or local settings (so no CLAUDE.md,
+ * plugins, hooks or permission rules), no discovered skills and only the MCP servers Tot passes.
+ * Login is unaffected; project threads keep the user's full Claude setup.
+ */
+export const TOT_COORDINATOR_CLAUDE_ISOLATION = {
+  settingSources: [],
+  strictMcpConfig: true,
+  skills: [],
+} as const;
+
 export function makeClaudeQueryOptions(input: {
   readonly threadId?: string;
   readonly modelSelection: ModelSelection;
@@ -1102,13 +1116,15 @@ export function makeClaudeQueryOptions(input: {
       : typeof input.sdkSettings === "object" && input.sdkSettings !== null
         ? ({ ...input.sdkSettings, ...selectionSettings } as ClaudeSdkSettings)
         : selectionSettings;
-  const effectiveQuerySettings =
+  const compactedQuerySettings =
     input.settings?.autoCompactWindow === undefined || input.settings.autoCompactWindow.length === 0
       ? querySettings
       : ({
           ...(typeof querySettings === "object" && querySettings !== null ? querySettings : {}),
           autoCompactWindow: Number(input.settings.autoCompactWindow),
         } as ClaudeSdkSettings);
+  const effectiveQuerySettings = compactedQuerySettings;
+  const coordinator = isTotCoordinatorRuntime(input.cwd, input.threadId);
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
@@ -1166,6 +1182,13 @@ export function makeClaudeQueryOptions(input: {
         (input.mcpServers === undefined ? "" : T3_CODE_ORCHESTRATION_INSTRUCTIONS),
     },
     ...(Object.keys(extraArgs).length === 0 ? {} : { extraArgs }),
+    ...(coordinator
+      ? {
+          settingSources: [...TOT_COORDINATOR_CLAUDE_ISOLATION.settingSources],
+          strictMcpConfig: TOT_COORDINATOR_CLAUDE_ISOLATION.strictMcpConfig,
+          skills: [...TOT_COORDINATOR_CLAUDE_ISOLATION.skills],
+        }
+      : {}),
   };
   const additionalDirectories = [
     ...(input.cwd === null ? [] : [input.cwd]),

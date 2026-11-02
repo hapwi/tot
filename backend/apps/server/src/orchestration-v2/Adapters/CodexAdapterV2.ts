@@ -150,6 +150,11 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  isTotCoordinatorRuntime,
+  totCoordinatorCodexHome,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import { prepareCodexCoordinatorHome } from "../../provider/Drivers/CodexCoordinatorHome.ts";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
@@ -1711,13 +1716,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+        const sessionSettings = resolvedRuntime?.config ?? adapterOptions.settings;
+        const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
+        // Tot's coordinator runs as its own harness: its own Codex home, without the user's
+        // global AGENTS.md, config, skills or plugins. Project threads keep the user's home.
+        const coordinatorHome = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId)
+          ? yield* Effect.try({
+              try: () =>
+                prepareCodexCoordinatorHome({
+                  coordinatorHome: totCoordinatorCodexHome(),
+                  sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME,
+                }),
+              catch: (cause) =>
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: CODEX_PROVIDER,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
+            })
+          : undefined;
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
-          settings: resolvedRuntime?.config ?? adapterOptions.settings,
-          environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+          settings:
+            coordinatorHome === undefined
+              ? sessionSettings
+              : { ...sessionSettings, homePath: coordinatorHome },
+          environment:
+            coordinatorHome === undefined
+              ? sessionEnvironment
+              : { ...sessionEnvironment, CODEX_HOME: coordinatorHome },
         });
         const additionalContextByThread = yield* Ref.make(
           new Map<

@@ -19,6 +19,22 @@ export function isTotConversationThread(threadId: string, workspace?: string | n
     : isTotConversationWorkspace(workspace);
 }
 
+/**
+ * Tot's own coordinator conversation (not its project threads or execution workers). It runs on
+ * Tot's policy alone, so a user's personal coding-agent instruction files are not loaded into it.
+ */
+export function isTotCoordinatorRuntime(workspace?: string | null, threadId?: string): boolean {
+  if (!process.env.TOT_CHAT_GATEWAY_URL || !workspace || !isTotConversationWorkspace(workspace)) return false;
+  return threadId === undefined || /^(tot-chat|tot-background):/.test(threadId);
+}
+
+/** Tot's own Codex home for its coordinator, beside its bounded instructions file. */
+export function totCoordinatorCodexHome(): string {
+  const file = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+  if (!file) throw new Error("Tot Chat requires its bounded identity instructions.");
+  return resolve(dirname(file), "codex-home");
+}
+
 const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
 When the t3-code MCP server exposes link_pull_request, you must use it to register every pull request you create or work on for this thread. Call link_pull_request with the full PR URL immediately after creating a PR or starting work on an existing PR. For a stack, call it for every layer, not just the current branch or the top PR. This applies when creating or updating PRs through gh, gh stack, another CLI, or the host API: those operations do not register the PRs with this thread. Linking an already-linked PR is safe. Before finishing PR work, call list_thread_pull_requests and link any PR from your work that is missing. Do not link unrelated PRs mentioned only as background. If a linking call fails, report that failure instead of claiming the PR is linked. When asked to monitor, watch, or babysit a PR and watch_pull_request is available, call it and end your turn: T3 Code wakes you when checks finish, someone else comments, or the branch conflicts, so do not poll or run your own watcher. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.
 </pull_request_linking>`;
