@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.5.0
+## 0.5.0 - 2026-11-02
+
+Published [v0.5.0](https://github.com/hapwi/tot/releases/tag/v0.5.0) from `7b01400ab876f0d7150941c0c7b67d0ce1267d9e` through release preparation PR #299, including PRs #296, #297 and #298. Publication at `2026-11-02T04:28:06Z` is verified by [release workflow 41388252014](https://github.com/hapwi/tot/actions/runs/41388252014), with the release marked Latest. Linux x64 and Apple Silicon Mac packages passed asset verification and isolated host/backend startup. Uploaded metadata, source identities, archive/AppImage/blockmap digest records, checksums and the stable Linux feed were verified after publication. Installation remains separate. iPhone keeps its independent development version and build sequence. iCloud authentication and real plugin service access were not verified.
 
 - Let Tot and Act As personas list and close Tot Desktop browser tabs on the requesting computer, including each other's tabs, on an explicit user request. Use expiring tab references, omit page and account contents, and preserve active user input, busy automation, beforeunload protection and browser sign-ins. Web host tabs remain outside this device-only capability.
 
