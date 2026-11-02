@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recover Tot's coordinator connection when Orchestrator V2 turns a late follow-up into its own run. Retain the same request and task references instead of rejecting the valid transition, disconnecting replay and blocking task actions or new project workers.
+- Stop Settings from reporting that an already paired device is unapproved when it reads Projects. Apply the same existing read permission to task details, result previews and plugin details for both paired app and browser clients.
+
 ## 0.8.0 - 2026-11-02
 
 Published as [`v0.8.0`](https://github.com/hapwi/tot/releases/tag/v0.8.0) from `e0ee784b32baa3dd61d5eab6fcaec579c62f2c64` by [release workflow run 41429780684](https://github.com/hapwi/tot/actions/runs/41429780684). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
