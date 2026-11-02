@@ -81,7 +81,7 @@ export class MergedWorktreeCleanup {
       if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) continue;
       const target = { projectId: thread.projectId, path, branch: thread.branch,
         ...commits, threadIds: owners.map(thread => thread.id) };
-      const key = `merged-worktree-cleanup:${createHash("sha256").update(JSON.stringify([environmentId, target, "commit-delivery-v2"])).digest("hex")}`;
+      const key = `merged-worktree-cleanup:${createHash("sha256").update(JSON.stringify([environmentId, { ...target, deliveredCommit: undefined }, "commit-delivery-v3"])).digest("hex")}`;
       const previous = store.get<Receipt>(key);
       if (previous?.outcome === "removed" || (previous && Date.now() - previous.checkedAt < 300_000)) continue;
       let receipt: Receipt;

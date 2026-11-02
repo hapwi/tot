@@ -1887,7 +1887,7 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
   })),
 );
 
-it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(
+it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1911,6 +1911,13 @@ it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "
     let head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
     if (scenario === "dirty") yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "keep this edit\n");
     if (scenario === "ignored") yield* f.fs.writeFileString(`${f.worktree}/.env`, "keep audit material\n");
+    if (scenario === "archived-handoff" || scenario === "metadata-with-user-file") {
+      yield* f.command(f.repo, ["config", "core.excludesFile", `${f.repo}/.git/info/exclude`]);
+      yield* f.fs.writeFileString(`${f.repo}/.git/info/exclude`, ".tot/\n");
+      yield* f.fs.makeDirectory(`${f.worktree}/.tot/handoffs`, { recursive: true });
+      yield* f.fs.writeFileString(`${f.worktree}/.tot/handoffs/result.json`, JSON.stringify({ kind: "handoff-ready", summary: "Unique evidence" }));
+      if (scenario === "metadata-with-user-file") yield* f.fs.writeFileString(`${f.worktree}/.tot/unique.txt`, "keep unique work");
+    }
     const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"].includes(scenario);
     if (newWork) {
       yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "unmerged\n");
@@ -1933,13 +1940,20 @@ it.effect.each(["clean", "completed-unsettled", "idle-session", "shared-idle", "
       path: scenario === "other-path" ? `${f.worktree}-unrelated` : f.worktree,
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
       deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) : [root.id] });
-    const removed = ["clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
+    const removed = ["archived-handoff", "clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
     expect(report.entries[0]?.outcome).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");
     expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe(removed ? "" : scenario === "late-ref" ? "feature" : "+ feature");
     if (scenario === "unrelated") expect(yield* f.fs.exists(`${f.worktree}-other`)).toBe(true);
     expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(primaryHead);
+    if (scenario === "archived-handoff") {
+      const archives = yield* f.fs.readDirectory(`${f.config.stateDir}/cleanup-handoffs`);
+      expect(archives.length).toBe(1);
+      const files = yield* f.fs.readDirectory(`${f.config.stateDir}/cleanup-handoffs/${archives[0]}`);
+      const file = files.find(file => !file.endsWith(".manifest.json"))!;
+      expect(JSON.parse(yield* f.fs.readFileString(`${f.config.stateDir}/cleanup-handoffs/${archives[0]}/${file}`)).summary).toBe("Unique evidence");
+    }
     expect(yield* f.fs.exists(f.repo)).toBe(true);
   })),
 );

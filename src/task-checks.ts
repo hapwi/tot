@@ -4,6 +4,7 @@ import { isRecord } from "./shared/json.ts";
 import { taskEvidenceSubjects } from "./task-evidence.ts";
 import {
   handoffForRun,
+  saveHandoff,
   handoffVerification,
   checkVerificationKey,
   type HandoffReceipt,
@@ -27,7 +28,7 @@ function sameCommand(recorded: string, command: string) {
   const shell = /^(?:(?:\/usr)?\/bin\/)?(?:sh|bash|zsh) -(?:l?c) (.+)$/s.exec(recorded.trim());
   if (!shell) return false;
   const single = "'" + command.replaceAll("'", "'\\''") + "'";
-  const double = '"' + command.replace(/[\\"$`]/g, value => "\\" + value) + '"';
+  const double = '"' + command.replace(/[\\"$`]/g, (value) => "\\" + value) + '"';
   return shell[1] === single || shell[1] === double;
 }
 
@@ -39,6 +40,7 @@ export function recordCheckedHandoff(
   projection: CheckProjection,
   sourceIdentity?: string,
   workerStatus?: string,
+  persist = true,
 ): CheckVerification {
   const run = projection.runs.find((run) => run.id === receipt.runId);
   const bound =
@@ -90,8 +92,8 @@ export function recordCheckedHandoff(
     ...(sourceIdentity ? { sourceIdentity } : {}),
     ...(workerStatus ? { workerStatus } : {}),
   };
-  store.set(checkVerificationKey(receipt.receiptId), verification);
-  if (bound) {
+  if (persist) store.set(checkVerificationKey(receipt.receiptId), verification);
+  if (bound && persist) {
     const attempts = new Map(
       (projection.attempts ?? []).map((attempt) => [attempt.id, attempt.runId]),
     );
@@ -131,10 +133,17 @@ export class TaskCheckVerifier {
     const connection = this.store.get("connection");
     const runtime = this.store.get("chat-t3-runtime");
     const owned = connection?.owner === "tot" && connection.environmentId === environmentId;
-    const auth = owned ? this.store.get("chat-t3-auth")
+    const auth = owned
+      ? this.store.get("chat-t3-auth")
       : this.store.get(slot ? `worker-stream-auth:${slot}` : "worker-stream-auth");
-    return hash(JSON.stringify(["command-evidence-v3", environmentId, auth,
-      ...(owned ? [connection, runtime] : [])]));
+    return hash(
+      JSON.stringify([
+        "command-evidence-v3",
+        environmentId,
+        auth,
+        ...(owned ? [connection, runtime] : []),
+      ]),
+    );
   }
   async verifyHandoff(receipt: HandoffReceipt, projectId: string, workerStatus: string) {
     const identity = this.sourceIdentity(receipt.environmentId);
@@ -197,6 +206,154 @@ export class TaskCheckVerifier {
         return this.verifyHandoff(handoff, worker.projectId, worker.status);
       }),
     );
+  }
+  async inspectChecks(workId: string, threadId: string, runId: string, assertCurrent: () => void) {
+    const { root, workers } = taskEvidenceSubjects(this.store, workId, [{ threadId, runId }]);
+    const subject = [...workers.values()].find(
+      (entry) => entry.worker.threadId === threadId && entry.worker.runId === runId,
+    );
+    if (!subject?.worker.environmentId || !subject.worker.projectId)
+      throw new Error("Choose an exact accepted worker run.");
+    const worker = subject.worker;
+    const identity = this.sourceIdentity(worker.environmentId!);
+    const projection = await this.read(threadId, worker.environmentId!);
+    assertCurrent();
+    if (
+      identity !== this.sourceIdentity(worker.environmentId!) ||
+      projection.thread.id !== threadId ||
+      projection.thread.projectId !== worker.projectId
+    )
+      throw new Error("The accepted command evidence changed.");
+    const ref = { workId: root, environmentId: worker.environmentId!, threadId, runId };
+    const handoff =
+      handoffForRun(this.store, ref) ??
+      handoffForRun(this.store, { ...ref, workId: subject.workId });
+    const commands = projection.turnItems
+      .filter(isRecord)
+      .filter(
+        (item) =>
+          item.type === "command_execution" && item.threadId === threadId && item.runId === runId,
+      );
+    return {
+      threadId,
+      runId,
+      runStatus: projection.runs.find((run) => run.id === runId)?.status ?? null,
+      receiptId: handoff?.receiptId,
+      checks: handoff?.handoff.checks,
+      commands: commands
+        .slice(-100)
+        .map((item) => ({
+          itemId: item.id,
+          command: typeof item.input === "string" ? item.input.slice(0, 1000) : null,
+          commandTruncated: typeof item.input === "string" && item.input.length > 1000,
+          status: item.status,
+          exitCode: item.exitCode ?? null,
+        })),
+      omittedCommands: Math.max(0, commands.length - 100),
+    };
+  }
+  async reconcileChecks(
+    workId: string,
+    threadId: string,
+    runId: string,
+    itemIds: string[],
+    assertCurrent: () => void,
+  ) {
+    const { root, workers } = taskEvidenceSubjects(this.store, workId, [{ threadId, runId }]);
+    const subject = [...workers.values()].find(
+      (entry) => entry.worker.threadId === threadId && entry.worker.runId === runId,
+    );
+    if (!subject?.worker.environmentId || !subject.worker.projectId)
+      throw new Error("Choose an exact accepted worker run.");
+    const worker = subject.worker;
+    const ref = { workId: root, environmentId: worker.environmentId!, threadId, runId };
+    const receipt =
+      handoffForRun(this.store, ref) ??
+      handoffForRun(this.store, { ...ref, workId: subject.workId });
+    if (!receipt || itemIds.length !== receipt.handoff.checks.length || !itemIds.length)
+      throw new Error(
+        "Reconcile every reported check in order; do not drop failed or missing checks.",
+      );
+    const identity = this.sourceIdentity(ref.environmentId);
+    const projection = await this.read(threadId, ref.environmentId);
+    assertCurrent();
+    if (
+      identity !== this.sourceIdentity(ref.environmentId) ||
+      projection.thread.id !== threadId ||
+      projection.thread.projectId !== worker.projectId ||
+      !projection.runs.some((run) => run.id === runId && run.status === "completed")
+    )
+      throw new Error("The accepted command evidence changed or is not completed.");
+    if (new Set(itemIds).size !== itemIds.length)
+      throw new Error("Select a distinct native result for every reported check.");
+    const checks = itemIds.map((id) => {
+      const item = projection.turnItems.filter(isRecord).find((item) => item.id === id);
+      if (
+        !item ||
+        item.type !== "command_execution" ||
+        item.threadId !== threadId ||
+        item.runId !== runId ||
+        typeof item.input !== "string" ||
+        !item.input.trim() ||
+        item.input.length > 16000 ||
+        !["completed", "failed"].includes(String(item.status)) ||
+        typeof item.exitCode !== "number"
+      )
+        throw new Error(
+          "Use complete native command items from this exact run, including their actual exits.",
+        );
+      return {
+        command: item.input,
+        evidenceItemId: id,
+        result:
+          item.exitCode === 0 && item.status === "completed" && item.outputIndicatesFailure !== true
+            ? ("passed" as const)
+            : ("failed" as const),
+      };
+    });
+    const candidate = { ...receipt, handoff: { ...receipt.handoff, checks } };
+    const verified = recordCheckedHandoff(
+      this.store,
+      candidate,
+      worker.projectId!,
+      projection,
+      identity,
+      worker.status,
+      false,
+    );
+    // A native ID cannot cherry-pick a pass before a later failure of the same command.
+    if (verified.checks.some((check) => check.result === "unverified"))
+      throw new Error("Use the latest native result for each exact command.");
+    const current = handoffForRun(this.store, { ...ref, workId: receipt.workId });
+    if (current?.receiptId !== receipt.receiptId)
+      throw new Error("The saved handoff changed during reconciliation.");
+    assertCurrent();
+    const reconciled = saveHandoff(
+      this.store,
+      { ...ref, workId: receipt.workId },
+      candidate.handoff,
+    );
+    const verification = recordCheckedHandoff(
+      this.store,
+      reconciled,
+      worker.projectId!,
+      projection,
+      identity,
+      worker.status,
+    );
+    if (reconciled.receiptId !== receipt.receiptId)
+      this.store.set(`handoff-reconciliation:${reconciled.receiptId}`, {
+        previousReceiptId: receipt.receiptId,
+        receiptId: reconciled.receiptId,
+        threadId, runId, itemIds, recordedAt: new Date().toISOString(),
+      });
+    return {
+      receiptId: reconciled.receiptId,
+      previousReceiptId: receipt.receiptId,
+      verification,
+      restrictions:
+        "Original handoff retained. Evidence reconciliation grants no approval, lifts no stop and completes no task.",
+    };
   }
   retryUnavailable() {
     for (const row of this.store.db

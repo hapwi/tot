@@ -327,12 +327,13 @@ const tools = [
   {
     name: "tot_cleanup",
     description:
-      "Tot owns routine cleanup of its recorded project worktrees after merge; do not send it to a coding worker or request approval again. Pass target to remove ONE clean delivered managed checkout, release completed idle bindings and delete its unchanged local branch through the native lifecycle. Inspect its exact path/branch/HEAD, delivered commit and all bound thread IDs first. Evidence is optional context, not a current-message authorization gate; a later question does not revoke prior scope. The native operation verifies merge and files; Tot verifies recorded ownership and holds. Unique files, active work, stops and terminals are retained. No force or remote-ref deletion. Alternatively pass releaseId to queue shipment closeout; queued is unfinished. Never substitute a global sweep or filesystem deletion.",
+      "Tot owns routine cleanup of its recorded project worktrees after merge; do not send it to a coding worker or request approval again. Pass target to remove ONE clean delivered managed checkout, release completed idle bindings and delete its unchanged local branch through the native lifecycle. Inspect its exact path/branch/HEAD, delivered commit and all bound thread IDs first. Evidence is optional context, not a current-message authorization gate; a later question does not revoke prior scope. The native operation verifies merge and files; Tot verifies recorded ownership and holds. Unique files, active work, stops and terminals are retained. Remote cleanup is opt-in through cleanupRemoteBranch with explicit user evidence. It requires an exact merged same-repository PR, no open dependents, no remaining local branch or checkout, and an atomic expected-head lease. Alternatively pass releaseId to queue shipment closeout; queued is unfinished. Never substitute a global sweep or filesystem deletion.",
     inputSchema: schema(
       {
         releaseId: string,
         workId: string,
         evidence: string,
+        cleanupRemoteBranch: { type: "boolean", description: "Explicitly authorized remote cleanup after native local removal. Requires current user evidence on first request; never enabled by automatic cleanup." },
         target: schema({ projectId: string, path: string, branch: string,
           expectedHead: { type: "string", pattern: "^[a-f0-9]{40}$" },
           deliveredCommit: { type: "string", pattern: "^[a-f0-9]{40}$" },
@@ -570,6 +571,13 @@ const tools = [
         "next",
       ],
     ),
+  },
+  {
+    name: "tot_reconcile_checks",
+    description: "Read native command IDs, inputs and actual exits for an accepted run. With itemIds, correct a saved handoff's check references using inspected native command item IDs in the original check order. Reads actual commands and exits from the exact accepted completed run, retains the original handoff and never executes checks. Include every check. Missing items remain a blocker; never invent IDs or substitute an unrelated command. Does not complete tasks, erase history, resume stops or grant approval.",
+    inputSchema: schema({ workId: string, threadId: string, runId: string,
+      itemIds: { type: "array", minItems: 1, maxItems: 20, items: string } },
+      ["workId", "threadId", "runId"]),
   },
   {
     name: "tot_worker_activity",

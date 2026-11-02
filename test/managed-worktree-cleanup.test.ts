@@ -105,3 +105,18 @@ for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "exter
     if (shouldCall) assert.deepEqual(f.calls[0], ["server.runStorageCleanup", { worktree: f.target }, { mutation: true, timeoutMs: 300000 }]);
   });
 }
+
+test("advancing main does not bypass the bounded retry for unchanged blocked worktrees", async t => {
+  const f = fixture(t);
+  f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "unique files" } as never;
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
+    status: "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  let delivery = f.target.deliveredCommit;
+  const service = new MergedWorktreeCleanup(f.store, { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) } as never, () => {},
+    async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: delivery }));
+  await service.reconcile();
+  delivery = "c".repeat(40);
+  await service.reconcile();
+  assert.equal(f.calls.length, 1);
+});

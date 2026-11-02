@@ -1,5 +1,7 @@
+import { cleanupRemoteBranch } from "../remote-branch-cleanup.ts";
 import { specialistCommand } from "../specialists.ts";
-import { cleanupManagedWorktree } from "../managed-worktree-cleanup.ts";
+import { T3ChatClient } from "../chat/t3-client.ts";
+import { cleanupManagedWorktree, assertManagedCleanupOwners } from "../managed-worktree-cleanup.ts";
 import type { ActAs } from "../act-as.ts";
 import { taskRunReceipt } from "../task-run-receipt.ts";
 import { workerResultRead } from "../worker-result-read.ts";
@@ -588,7 +590,33 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();
-        return cleanupManagedWorktree(this.store, args.target);
+        if (!args.cleanupRemoteBranch) return cleanupManagedWorktree(this.store, args.target);
+        const target = args.target;
+        const receiptKey = `remote-cleanup:${hash([this.worker.connection()?.environmentId, target])}`;
+        const previous = this.store.get<{ authorized?: boolean; localRemoved?: boolean }>(receiptKey);
+        if (!previous?.authorized && (typeof args.evidence !== "string" || !args.evidence.trim() ||
+            !work.request.includes(args.evidence) || this.store.get(`work-kind:${work.id}`)?.endsWith("control")))
+          throw new Error("Remote branch cleanup needs the explicit user's cleanup authorization.");
+        assertManagedCleanupOwners(this.store, target);
+        this.store.set(receiptKey, { ...previous, authorized: true });
+        if (!previous?.localRemoved) {
+          const result = await cleanupManagedWorktree(this.store, target);
+          if (!result.entries.some(entry => entry.path === target.path && entry.outcome === "removed")) return result;
+          this.store.set(receiptKey, { authorized: true, localRemoved: true });
+        }
+        const project = this.worker.catalog()?.projects.find(project => project.id === target.projectId);
+        if (!project?.workspaceRoot) throw new Error("The project root is unavailable; remote branch retained.");
+        const client = new T3ChatClient(this.store);
+        try {
+          const shell = await client.shellSnapshot();
+          if ([...shell.threads, ...shell.archivedThreads].some(thread => thread.projectId === target.projectId &&
+              (thread.branch === target.branch || thread.worktreePath === target.path)))
+            throw new Error("A native thread still uses this branch or checkout; remote branch retained.");
+          return await cleanupRemoteBranch(project.workspaceRoot, target.branch, target.expectedHead, () => {
+            authority.assertCurrent();
+            assertManagedCleanupOwners(this.store, target);
+          });
+        } finally { client.close(); }
       }
       const release = closeoutSubjects(this.store).find((release) => release.id === args.releaseId);
       if (!release || !this.shipmentCleanup)
@@ -832,6 +860,20 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       // Settlement of this task's own releases runs from its durable due receipt, not this response.
       if (args.status === "completed") this.shipmentSettlement?.scheduleTask(assessed.id);
       return { recorded: true, status: args.status };
+    }
+    if (name === "tot_reconcile_checks") {
+      const access = workerResultRead(this.store, binding, args, input);
+      if (!this.checkVerifier) throw new Error("Native command verification is unavailable.");
+      const authority = this.source({ ...binding, workId: binding.sourceWorkId ?? binding.workId });
+      if (!args.itemIds) return this.checkVerifier.inspectChecks(args.workId, args.threadId, args.runId, () => {
+        authority.assertCurrent();
+        access.assertCurrent();
+      });
+      await authority.verify();
+      return this.checkVerifier.reconcileChecks(args.workId, args.threadId, args.runId, args.itemIds, () => {
+        authority.assertCurrent();
+        access.assertCurrent();
+      });
     }
     if (name === "tot_worker_activity") {
       const access = workerResultRead(this.store, binding, args, input);

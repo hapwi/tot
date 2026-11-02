@@ -1,3 +1,4 @@
+import { archiveCleanupHandoffs } from "./cleanupHandoffs.ts";
 import {
   GitCommandError,
   OrchestrationV2AppThreadJson,
@@ -500,6 +501,7 @@ const make = Effect.gen(function* () {
   const localChangesReason = Effect.fn("StorageCleanup.localChangesReason")(function* (
     cwd: string,
     rules: WorktreeCleanupRules,
+    preserveHandoffs = false,
   ) {
     const status = yield* git.execute({
       operation: "StorageCleanup.localChanges",
@@ -531,9 +533,11 @@ const make = Effect.gen(function* () {
       maxOutputBytes: 64 * 1024,
     });
     if (ignored.stdoutTruncated) return "ignored files exceed the inspection limit";
+    const handoffsArchived = preserveHandoffs && ignored.stdout.split("\0").includes(".tot/") &&
+      (yield* Effect.promise(() => archiveCleanupHandoffs(cwd, path.join(config.stateDir, "cleanup-handoffs"))));
     const file = ignored.stdout
       .split("\0")
-      .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
+      .find((entry) => entry !== "" && !(entry === ".tot/" && handoffsArchived) && !/(^|\/)node_modules\/$/.test(entry));
     return file === undefined ? null : `has ignored files (${file})`;
   });
 
@@ -656,7 +660,7 @@ const make = Effect.gen(function* () {
           return keep("not a linked worktree");
         if (yield* branchChanged(worktreePath, thread.branch))
           return keep("repository or branch changed");
-        const changes = yield* localChangesReason(worktreePath, settings);
+        const changes = yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (changes !== null) return keep(changes);
         if (
           !deleted &&
@@ -880,7 +884,7 @@ const make = Effect.gen(function* () {
           head.commitSha
         )
           return keep("commit changed since check");
-        const finalChanges = yield* localChangesReason(worktreePath, settings);
+        const finalChanges = yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (finalChanges !== null) return keep(finalChanges);
         const current = resolveWorktreeCleanup(
           yield* settingsService.getSettings,
