@@ -233,3 +233,50 @@ test("persona settings stop loading on failure, retry, retain saved data and res
   catalog.reset();
   assert.deepEqual(catalog.getStatus(), { items: [], loaded: false, loading: false, error: null });
 });
+
+test("routine completion retains the exact outcome and retries chat delivery without reexecution", async (t) => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-outcome-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store);
+  actAs.save(persona);
+  actAs.bindThread("fantasy", "persona-thread");
+  store.set("act-as-pending:fantasy", [{ threadId: "persona-thread", messageId: "scheduled-message", at: new Date().toISOString() }]);
+  store.set("act-as-routine:scheduled-run", "scheduled-message");
+  let delivered = false, text = "", reply = "The review is blocked. No account changes were made.";
+  let status = "completed", dispatches = 0;
+  const main = {
+    store,
+    active: () => true,
+    session: () => ({}),
+    rpc: { request: async () => ({ runs: [{ id: "native-run", userMessageId: "scheduled-message", status }], turnItems: [{ type: "assistant_message", runId: "native-run", text: reply, streaming: false }] }) },
+    recordFact: async (fact: { messageId: string; text: string }) => {
+      text = fact.text;
+      assert.equal(fact.messageId, "act-as-reply:native-run");
+      return delivered ? { messageId: fact.messageId } : null;
+    },
+    command: async () => { dispatches++; },
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const check = () => (threads as unknown as { check: () => Promise<void> }).check();
+  const run = { id: "scheduled-run" } as import("../src/routines.ts").RoutineRun;
+  await check();
+  assert.equal(threads.routineRunner().inspect(run).status, "unconfirmed");
+  assert.equal(threads.routineRunner().inspect(run).outcome?.delivered, false);
+  assert.equal(threads.working("fantasy"), true);
+  delivered = true;
+  await check();
+  assert.equal(threads.routineRunner().inspect(run).status, "succeeded");
+  assert.equal(threads.routineRunner().inspect(run).outcome?.text, reply);
+  assert.equal(threads.routineRunner().inspect(run).outcome?.delivered, true);
+  assert.equal(text, `[[act-as:fantasy]]\n\n${reply}`);
+  assert.equal(threads.working("fantasy"), false);
+  for (const terminal of ["failed", "interrupted", "cancelled", "completed"]) {
+    store.set("act-as-pending:fantasy", [{ threadId: "persona-thread", messageId: "scheduled-message", at: new Date().toISOString() }]);
+    status = terminal;
+    reply = "";
+    await check();
+    assert.equal(threads.routineRunner().inspect(run).status, "failed", terminal);
+  }
+  assert.equal(dispatches, 0);
+});

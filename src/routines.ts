@@ -23,6 +23,7 @@ export type RoutineRun = {
   scheduledFor: string;
   status: RunStatus;
   error: string | null;
+  outcome?: { text: string; runId: string; messageId: string; delivered: boolean };
   /** The Act As persona whose thread runs this occurrence. */
   actAs?: string;
 };
@@ -45,7 +46,7 @@ export type Routine = {
 export type RoutineRunner = {
   ready: () => boolean;
   start: (run: RoutineRun) => Promise<void>;
-  inspect: (run: RoutineRun) => Pick<RoutineRun, "status" | "error">;
+  inspect: (run: RoutineRun) => Pick<RoutineRun, "status" | "error" | "outcome">;
 };
 export const isT3RoutineTool = (name: string) => /scheduled_tasks?|^schedule_task$/.test(name);
 const terminal = (status: string) =>
@@ -222,7 +223,11 @@ export class RoutineScheduler {
           : "SELECT value FROM tot_routine_runs ORDER BY scheduled_for DESC LIMIT 20",
       )
       .all(...(id ? [id] : []))
-      .map((row) => JSON.parse(String(row.value)));
+      .map((row) => {
+        const run: RoutineRun = JSON.parse(String(row.value));
+        if (terminal(run.status)) return run;
+        return { ...run, ...this.runnerOf(run).inspect(run) };
+      });
   }
   private saveRun(run: RoutineRun) {
     this.store
@@ -259,12 +264,20 @@ export class RoutineScheduler {
     routine.lastRunStatus = "cancelled";
     routine.lastError = null;
   }
-  view() {
+  view(includeHistory = false) {
+    const routines = this.list();
+    const histories = includeHistory
+      ? Object.fromEntries(routines.map((routine) => [routine.id, this.history(routine.id)]))
+      : undefined;
     return {
       owner: "tot" as const,
       checkedAt: new Date(this.clock()).toISOString(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      routines: this.list().map(({ sourceWorkId: _sourceWorkId, deletedAt: _deleted, ...routine }) => routine),
+      histories,
+      routines: routines.map(({ sourceWorkId: _sourceWorkId, deletedAt: _deleted, ...routine }) => {
+        const latest = histories?.[routine.id]?.[0];
+        return latest ? { ...routine, lastRunStatus: latest.status, lastError: latest.error } : routine;
+      }),
     };
   }
   command(args: Record<string, unknown>, sourceWorkId: string) {
