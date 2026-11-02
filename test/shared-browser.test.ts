@@ -123,6 +123,7 @@ test("browser opening is one native mutation and discovers the accepted shared t
   assert.deepEqual(f.calls.find((call) => call.name === "preview.open")?.args, {
     threadId: "parent",
     runtime: "server",
+    profileId: "default",
     reveal: true,
     url: "http://127.0.0.1:3000",
   });
@@ -146,4 +147,63 @@ test("web browser lists and events do not import another desktop's tabs", async 
     f.store.getState().tabs.map((t) => t.tabId),
     ["host"],
   );
+});
+
+
+test("a disconnected subscription cannot resurrect a closed tab with a late list", async (t) => {
+  let end!: () => void;
+  let reply!: (value: unknown) => void;
+  const rpc = {
+    request: () => new Promise((resolve) => { reply = resolve; }),
+    subscribe: () => ({ cancel() {}, done: new Promise<void>((resolve) => { end = resolve; }) }),
+  } as unknown as ChatRpc;
+  const store = new SharedBrowsers("host", "parent", rpc);
+  t.after(() => store.stop());
+  store.start();
+  end();
+  await tick();
+  reply({ sessions: [tab()], serverEpoch: "one", revision: 0 });
+  await tick();
+  assert.equal(store.getState().connected, false);
+  assert.deepEqual(store.getState().tabs, []);
+});
+
+test("host and remote clients share exact tabs and reconcile closure after reconnect without opening replacements", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let sessions = [tab("parent", "shared")];
+  let revision = 1;
+  const streams: { event: (event: BrowserEvent) => void; end: () => void }[] = [];
+  const mutations: string[] = [];
+  const rpc = {
+    request: async (name: string) => {
+      if (name !== "preview.list") mutations.push(name);
+      return { sessions, revision, serverEpoch: "one" };
+    },
+    subscribe: (_name: string, _args: unknown, event: (event: BrowserEvent) => void) => ({
+      cancel() {},
+      done: new Promise<void>((end) => streams.push({ event, end })),
+    }),
+  } as unknown as ChatRpc;
+  const host = new SharedBrowsers("host", "parent", rpc);
+  const remote = new SharedBrowsers("host", "parent", rpc);
+  t.after(() => { host.stop(); remote.stop(); });
+  host.start();
+  remote.start();
+  await tick();
+  assert.deepEqual(host.getState().tabs, [tab("parent", "shared")]);
+  assert.deepEqual(remote.getState().tabs, host.getState().tabs);
+  assert.equal(host.key(host.getState().tabs[0]), remote.key(remote.getState().tabs[0]));
+  streams[1].end();
+  await tick();
+  sessions = [];
+  revision++;
+  const closed = { type: "closed", threadId: "parent", tabId: "shared", serverEpoch: "one", revision, createdAt: "now" } as BrowserEvent;
+  streams[0].event(closed);
+  t.mock.timers.tick(1500);
+  await tick();
+  assert.equal(remote.getState().connected, true);
+  assert.deepEqual(remote.getState().tabs, []);
+  streams[1].event(event(tab("parent", "retired"), 100));
+  assert.deepEqual(remote.getState().tabs, host.getState().tabs);
+  assert.deepEqual(mutations, []);
 });

@@ -114,20 +114,21 @@ export class SharedBrowsers {
     this.generation++;
     const connect = () => {
       if (this.stopped) return;
-      const generation = this.generation;
+      const generation = ++this.generation;
       const stream = this.rpc.subscribe("subscribePreviewEvents", {}, (event) => {
         if (generation === this.generation) this.receive(event);
       });
       this.stream = stream;
       void Promise.all([...this.threads].map((id) => this.refresh(id))).catch((error) =>
-        this.failed(error),
+        generation === this.generation ? this.failed(error) : undefined,
       );
       void stream.done
         .catch((error) => {
-          if (!this.stopped) this.failed(error);
+          if (!this.stopped && generation === this.generation) this.failed(error);
         })
         .finally(() => {
           if (this.stopped || this.stream !== stream) return;
+          this.generation++;
           this.set({ connected: false });
           this.timer = setTimeout(connect, 1500);
         });
@@ -140,6 +141,7 @@ export class SharedBrowsers {
     clearTimeout(this.timer);
     this.stream?.cancel();
     this.stream = undefined;
+    this.set({ connected: false });
   }
   async open(url?: string) {
     const tab = await this.rpc.request(
