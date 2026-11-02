@@ -35,11 +35,14 @@ test("project gateway preserves native tools and enforces signed environment, pr
     runtimeProviderSessionId: "provider-session",
     kind: "project-apps",
   };
+  let enabled = true,
+    availability = "available";
   let driver = "codex",
     runStatus = "running",
     runtimeSession = "provider-session",
     nativeValid = true,
     externalCalls = 0;
+  let duringCall = () => {};
   const nativeCalls: string[] = [];
   const native = {
     rpc: async (method: string) => {
@@ -54,7 +57,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     rpc: {
       runtime: () => ({ environmentId: "host", secretFile }),
       config: async () => ({
-        providers: [{ instanceId: "codex-one", driver, enabled: true, installed: true }],
+        providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }],
       }),
       request: async () => ({
         thread: { id: "project", activeProviderThreadId: "provider-thread" },
@@ -74,6 +77,8 @@ test("project gateway preserves native tools and enforces signed environment, pr
   const apps = {
     tools: () => [{ name: "app_fixture_lookup" }],
     call: async (_identity: unknown, _name: string, _args: unknown, guard: () => Promise<void>) => {
+      await guard();
+      duringCall();
       await guard();
       externalCalls++;
       return { content: [{ type: "text", text: "app result" }] };
@@ -122,12 +127,12 @@ test("project gateway preserves native tools and enforces signed environment, pr
     403,
   );
   runtimeSession = "replacement";
-  assert.equal((await request("tools/call", "app_fixture_lookup")).status, 403);
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   runtimeSession = "provider-session";
   runStatus = "completed";
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   runStatus = "running";
-  driver = "pi";
+  driver = "unknown";
   assert.deepEqual(
     (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
     ["native_tool"],
@@ -137,6 +142,43 @@ test("project gateway preserves native tools and enforces signed environment, pr
   nativeValid = false;
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   assert.equal(externalCalls, 1);
+  nativeValid = true;
+  for (const supported of [
+    "codex",
+    "claudeAgent",
+    "opencode",
+    "cursor",
+    "pi",
+    "muse",
+    "grok",
+    "antigravity",
+    "acpRegistry",
+  ]) {
+    driver = supported;
+    assert.equal((await request("tools/list")).result.tools.length, 2, supported);
+    assert.equal(
+      (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
+      "app result",
+      supported,
+    );
+  }
+  const count = externalCalls;
+  enabled = false;
+  assert.equal((await request("tools/list")).result.tools.length, 1);
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  enabled = true;
+  availability = "unavailable";
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  availability = "available";
+  duringCall = () => {
+    enabled = false;
+  };
+  assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
+  assert.equal(externalCalls, count);
+  enabled = true;
+  runtimeSession = "replacement";
+  assert.equal((await request("tools/list")).result.isError, true);
+  assert.equal(externalCalls, count);
   assert.ok(nativeCalls.includes("ping"));
 });
 
@@ -161,7 +203,7 @@ test("session choices exclude private coordination and children and label unsupp
       config: async () => ({
         providers: [
           { instanceId: "codex-one", driver: "codex", enabled: true, installed: true },
-          { instanceId: "pi", driver: "pi", enabled: true, installed: true },
+          { instanceId: "pi", driver: "unknown", enabled: true, installed: true },
         ],
       }),
     },
@@ -176,7 +218,7 @@ test("session choices exclude private coordination and children and label unsupp
   );
   assert.match(sessions[1]!.reason, /does not have a verified/);
   assert.equal(supportsAppConnections("unknown"), false);
-  assert.equal(supportsAppConnections("cursor"), false);
+  assert.equal(supportsAppConnections("cursor"), true);
 });
 
 test("paired remote lifecycle routes retain exact device identity, settings scope and revocation checks", async () => {
@@ -339,7 +381,12 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
   assert.equal(saved.nativeAuthorizationHeader, config.authorizationHeader);
   layer.set(saved, "runtime-session", "/project");
   assert.equal(saved.nativeAuthorizationHeader, config.authorizationHeader);
-  assert.equal(JSON.parse(Buffer.from(saved.authorizationHeader.slice(7).split(".")[0], "base64url").toString()).nativeAuthorizationHeader, config.authorizationHeader);
+  assert.equal(
+    JSON.parse(
+      Buffer.from(saved.authorizationHeader.slice(7).split(".")[0], "base64url").toString(),
+    ).nativeAuthorizationHeader,
+    config.authorizationHeader,
+  );
   layer.set(config, "runtime-session", join(directory, "workspace"));
   assert.equal(saved.endpoint, "http://127.0.0.1:4317/chat/mcp");
   delete process.env.TOT_CHAT_GATEWAY_URL;

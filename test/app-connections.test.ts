@@ -421,3 +421,21 @@ test("HTTPS rules reject private, local, credentialed and ambiguous addresses", 
   assert.equal(appHttpsUrl("https://service.test/mcp").href, "https://service.test/mcp");
   assert.notEqual(sessionKey(identity), sessionKey({ ...identity, threadId: "other" }));
 });
+
+test("reconnection invalidates old grants and tool names require a fresh explicit grant", async () => {
+  const f = fixture();
+  const connection = f.create();
+  await f.connect(connection.id);
+  await f.apps.grant(connection.id, identity, true);
+  const name = f.apps.tools(identity)[0]!.name;
+  await f.connect(connection.id);
+  assert.deepEqual(f.apps.tools(identity), []);
+  await assert.rejects(
+    f.apps.call(identity, name, {}, () => {}),
+    /not granted/,
+  );
+  assert.equal(f.calls(), 0);
+  await f.apps.grant(connection.id, identity, true);
+  await f.apps.call(identity, name, {}, () => {});
+  assert.equal(f.calls(), 1);
+});
