@@ -892,7 +892,9 @@ async function start() {
           throw new Error(
             "The Tot update no longer matches this app and host. Review the update before retrying.",
           );
-        const result = await setupLocalHost();
+        const result = await setupLocalHost((reason) =>
+          updates.setHostUpdate({ phase: "waiting", version: app.getVersion(), reason }),
+        );
         if (!result.deferred && result.version !== app.getVersion())
           throw new Error("The Tot update did not finish. Retry the update before continuing.");
         return result;

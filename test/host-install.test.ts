@@ -194,7 +194,9 @@ test("failed Mac host activation restores both databases and services, including
   wrongVersion = false;
   reconnectDuringInstall = true;
   fetches = 0;
-  const installed = await installHost(bundle);
+  const stages: string[] = [];
+  const installed = await installHost(bundle, (stage) => stages.push(stage));
+  assert.deepEqual(stages, ["preparing", "stopping", "backend", "host", "ready"]);
   assert.equal(installed.version, newHost.version);
   assert.deepEqual(runningHost, newHost, "the running process must use the reloaded unit");
 });

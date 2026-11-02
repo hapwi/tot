@@ -1,5 +1,6 @@
 /** Main chat keeps actionable notices; project chats own inline work history. */
-export function mainConversationNotice(item: { type: string; status?: string }) {
+export function mainConversationNotice(item: { type: string; status?: string; retry?: unknown }) {
+  if (item.type === "error" && item.retry && item.status === "completed") return false;
   return ["approval_request", "user_input_request", "error"].includes(item.type);
 }
 

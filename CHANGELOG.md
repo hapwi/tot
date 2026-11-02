@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep coordinated client updates behind the exact host update completion receipt and reject changed desktop offers. Show backend installation, readiness and restoration progress on the hosting desktop.
+- Remove recovered provider retry notices from main chat while retaining active retries and genuine failures. Reconnecting never replays uncertain commands.
+
 ## 0.9.0 - 2026-11-02
 
 Published as [`v0.9.0`](https://github.com/hapwi/tot/releases/tag/v0.9.0) from `de26d25efaa4c2949192b17ef07346a5cb4ef846` by [release workflow run 41524767684](https://github.com/hapwi/tot/actions/runs/41524767684). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.

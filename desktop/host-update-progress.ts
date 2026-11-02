@@ -1,3 +1,4 @@
+import { hostInstallStages, type HostInstallStage } from "../src/shared/host-update.ts";
 import type { HostUpdateView } from "./host-update-client.ts";
 import type { UpdateState } from "./updates.ts";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -78,4 +79,19 @@ export function hostInstallerError(error: unknown): Error {
     reason ? hidePaths(reason).slice(0, 300) : "The backend installer failed. Check the hosting app before retrying.",
     { cause: error },
   );
+}
+
+/** Only known installer stage records become user-facing progress. */
+export function installerProgress(emit: (reason: string) => void) {
+  let pending = "";
+  return (chunk: string) => {
+    const lines = (pending + chunk).split("\n");
+    pending = lines.pop()!.slice(-256);
+    for (const line of lines) {
+      if (!line.startsWith("tot-host-stage:")) continue;
+      const stage = line.slice("tot-host-stage:".length);
+      if (Object.hasOwn(hostInstallStages, stage))
+        emit(hostInstallStages[stage as HostInstallStage]);
+    }
+  };
 }
