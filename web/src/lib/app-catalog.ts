@@ -145,6 +145,7 @@ export type CatalogApp = {
 };
 
 const kindNoun: Record<ExtensionKind, string> = {
+  app: "Connected app",
   plugin: "Plugin",
   mcp: "MCP server",
   skill: "Skill",

@@ -107,6 +107,8 @@ export class ProviderMaintenance {
   checking: Promise<void> | null = null;
   reading: Promise<Config> | null = null;
   readAt = 0;
+  private refreshingSnapshot: Promise<void> | null = null;
+  private snapshotError: string | undefined;
   settingsChanging = 0;
   async installedSnapshot() {
     if (this.reading) return this.reading;
@@ -143,9 +145,12 @@ export class ProviderMaintenance {
         }
       }
       if (this.now() - this.readAt >= MANUAL_CHECK_MS) {
-        await this.host.rpc.request("server.refreshProviders", { fresh: false });
         this.readAt = this.now();
-        config = await this.host.rpc.config();
+        this.snapshotError = undefined;
+        this.refreshingSnapshot ??= this.host.rpc.request("server.refreshProviders", { fresh: false })
+          .then(() => { this.host.notify(["providers"]); })
+          .catch(() => { this.snapshotError = "Provider status could not be refreshed. Saved status is shown. Retry from Providers."; })
+          .finally(() => { this.refreshingSnapshot = null; });
       }
       return config;
     })().finally(() => {
@@ -246,6 +251,8 @@ export class ProviderMaintenance {
     }
     return {
       available: true,
+      refreshing: Boolean(this.refreshingSnapshot),
+      ...(this.snapshotError ? { refreshError: this.snapshotError } : {}),
       host: {
         name: this.host.hostName,
         environmentId: config.environment?.environmentId ?? "",

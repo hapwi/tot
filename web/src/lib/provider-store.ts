@@ -84,7 +84,7 @@ function accept(next: ProviderMaintenanceView, epoch: number) {
 }
 
 function active() {
-  return state.requested.length > 0 || Boolean(view()?.providers.some(updateActive));
+  return state.requested.length > 0 || Boolean(view()?.refreshing || view()?.providers.some(updateActive));
 }
 function schedulePoll() {
   if (polling || !active()) return;
@@ -98,7 +98,7 @@ function schedulePoll() {
 export function refreshProviders() {
   if (loading) return loading;
   const epoch = machineEpoch();
-  loading = getJson<ProviderMaintenanceView>("/api/providers")
+  loading = getJson<ProviderMaintenanceView>("/api/providers", { signal: AbortSignal.timeout(15_000) })
     .then(
       (next) => accept(next, epoch),
       (error) => {

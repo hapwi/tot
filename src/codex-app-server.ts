@@ -208,3 +208,28 @@ export async function codexPluginDetail(
     };
   });
 }
+
+export type CodexInstalledApp = {
+  id: string;
+  runtimeName: string | null;
+  enabled: boolean;
+  callable: boolean;
+};
+
+/** Read Codex's committed tool snapshot, using the selected profile's existing account. */
+export async function codexInstalledApps(
+  launch: Parameters<typeof withCodexAppServer>[0],
+): Promise<CodexInstalledApp[]> {
+  return withCodexAppServer(launch, async (call) => {
+    const result = await call("app/installed", { forceRefresh: false }) as { apps?: unknown[] };
+    if (!Array.isArray(result?.apps)) throw new Error("Codex returned an unsupported installed-app snapshot.");
+    return result.apps.map(value => {
+      const app = value as Partial<CodexInstalledApp> | null;
+      if (!app || typeof app.id !== "string" || !app.id ||
+        typeof app.enabled !== "boolean" || typeof app.callable !== "boolean" ||
+        (app.runtimeName !== null && typeof app.runtimeName !== "string"))
+        throw new Error("Codex returned an unsupported installed-app entry.");
+      return { id: app.id, runtimeName: app.runtimeName, enabled: app.enabled, callable: app.callable };
+    });
+  }, 5000);
+}

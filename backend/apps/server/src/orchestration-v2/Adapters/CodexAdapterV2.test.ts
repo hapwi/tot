@@ -2155,30 +2155,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         const transcript = makeCodexReplayTranscript({
           scenario: "public-generated-image",
           entries: [
-            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }).map((entry) =>
-              entry.type === "expect_outbound" &&
-              Predicate.isObject(entry.frame) &&
-              entry.frame.method === "turn/start" &&
-              Predicate.isObject(entry.frame.params)
-                ? {
-                    ...entry,
-                    frame: {
-                      ...entry.frame,
-                      params: {
-                        ...entry.frame.params,
-                        collaborationMode: {
-                          mode: "default",
-                          settings: {
-                            model: "gpt-5.4",
-                            reasoning_effort: "medium",
-                            developer_instructions: instructions,
-                          },
-                        },
-                      },
-                    },
-                  }
-                : entry,
-            ),
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
             {
               type: "emit_inbound",
               label: "public-image",
@@ -4283,14 +4260,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   };
 
   for (const prefix of ["tot-chat:", "tot-background:", "project:", "thread:delegated-task:"]) {
-    it.effect(`publishes one acknowledgement for ${prefix} with commentary scoped to native workers`, () =>
+    it.effect(`streams preparation acknowledgement for ${prefix} before dispatch finishes`, () =>
       Effect.scoped(
         Effect.gen(function* () {
           const transcript = finalAnswerTranscript(`tot-single-reply-${prefix.replaceAll(":", "-")}`, [
-            { id: "kickoff", text: "I will check the worktrees.", phase: "commentary", streamed: true },
-            { id: "reply", text: "The cleanup is underway.", streamed: true },
+            { id: "kickoff", text: "I will check the worktrees.", phase: "commentary", streamed: true, completionDelayMs: 150 },
+            { id: "reply", text: "The worker accepted the request.", completionDelayMs: 500 },
           ]);
-          const harness = yield* makeCodexReplayHarness(transcript, undefined, undefined, undefined, `${prefix}fixture`);
+          const start = DateTime.toEpochMillis(yield* DateTime.now);
+          const observed: { text: string; streaming: boolean; elapsedMs: number }[] = [];
+          const harness = yield* makeCodexReplayHarness(transcript, event => Effect.gen(function* () {
+            if (event.type === "turn_item.updated" && event.turnItem.type === "assistant_message")
+              observed.push({ text: event.turnItem.text, streaming: event.turnItem.streaming,
+                elapsedMs: DateTime.toEpochMillis(yield* DateTime.now) - start });
+          }), undefined, undefined, `${prefix}fixture`);
           yield* harness.runtime.startTurn(makeCodexTestTurnInput({
             threadId: harness.threadId,
             providerThread: harness.providerThread,
@@ -4298,15 +4281,25 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             attemptId: RunAttemptId.make(`attempt-${prefix}single-reply`),
             text: "Reply with the requested recovery marker.",
           }));
-          yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
-          const coordinator = prefix === "tot-chat:" || prefix === "tot-background:";
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust("50 millis");
+          yield* awaitUntil(() => observed.some(item => item.streaming && item.text === "I will check the worktrees."), "streamed preparation acknowledgement");
+          assert.equal(harness.terminalEvents().length, 0);
+          assert.equal(assistantMessages(harness.events).length, 0, "streaming precedes message completion");
+          yield* TestClock.adjust("100 millis");
+          yield* awaitUntil(() => assistantMessages(harness.events).length === 1, "preparation acknowledgement");
+          assert.equal(harness.terminalEvents().length, 0, "acknowledgement cannot finish the turn");
           assert.deepEqual(assistantMessages(harness.events).map(event => event.message.text),
-            coordinator ? ["The cleanup is underway."] : ["I will check the worktrees.", "The cleanup is underway."]);
-          if (coordinator) {
-            assert.isFalse(harness.events.some(event => event.type === "turn_item.updated" &&
-              event.turnItem.type === "assistant_message" && event.turnItem.text.includes("I will check")),
-            "commentary must never flash in the streaming chat");
-          }
+            ["I will check the worktrees."]);
+          yield* TestClock.adjust("500 millis");
+          yield* awaitUntil(() => harness.terminalEvents().length === 1, "root turn terminal");
+          assert.deepEqual(assistantMessages(harness.events).map(event => event.message.text),
+            ["I will check the worktrees.", "The worker accepted the request."]);
+          assert.equal(observed.find(item => item.text === "I will check the worktrees.")?.elapsedMs, 50);
+          assert.equal(observed.find(item => item.text === "The worker accepted the request.")?.elapsedMs, 650);
+          assert.isTrue(harness.events.some(event => event.type === "turn_item.updated" &&
+            event.turnItem.type === "assistant_message" && event.turnItem.text.includes("I will check")),
+          "preparation acknowledgement must reach streaming chat");
         }).pipe(Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
       ),
     );

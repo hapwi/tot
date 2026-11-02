@@ -198,12 +198,11 @@ const providerPlugins = new ProviderPlugins({
     }
   },
 });
-// Read every provider's apps once after start, so Settings opens on a ready list.
+// Warm installed entries only; marketplace discovery waits until Browse opens.
 setTimeout(() => {
   for (const provider of store.get("chat-catalog")?.providers ?? [])
     if (provider.enabled && provider.installed)
-      for (const discover of [false, true])
-        void providerPlugins.list(provider.instanceId, discover).catch(() => {});
+      void providerPlugins.list(provider.instanceId).catch(() => {});
 }, 15_000).unref();
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;

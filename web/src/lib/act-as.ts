@@ -7,9 +7,19 @@ import { createPersonaCatalog } from "./persona-catalog";
 export type PersonaSummary = Persona & { threadId?: string | null; working?: boolean };
 
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
-const catalog = createPersonaCatalog(async () =>
-  (await getJson<{ personas: PersonaSummary[] }>("/api/act-as")).personas,
-);
+const catalog = createPersonaCatalog(async () => {
+  try {
+    const result = await getJson<{ personas: PersonaSummary[] }>("/api/act-as", {
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!Array.isArray(result.personas)) throw new Error("The host returned an unreadable persona list. Retry to reconnect.");
+    return result.personas;
+  } catch (error) {
+    if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
+      throw new Error("Personas did not load in time. Retry to reconnect.");
+    throw error;
+  }
+});
 export function refreshPersonas() {
   return catalog.refresh().finally(syncPoll);
 }
@@ -40,6 +50,9 @@ const subscribe = (listener: () => void) => {
   if (catalog.subscriberCount === 1) void refreshPersonas();
   return () => { stop(); syncPoll(); };
 };
+export function usePersonaSettings() {
+  return useSyncExternalStore(subscribe, catalog.getStatus, catalog.getStatus);
+}
 export function usePersonas() {
   return useSyncExternalStore(subscribe, catalog.getSnapshot, catalog.getSnapshot);
 }

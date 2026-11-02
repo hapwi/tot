@@ -57,6 +57,8 @@ export type ProviderMaintenanceView =
   | { available: false; reason: string }
   | {
       available: true;
+      refreshing?: boolean;
+      refreshError?: string;
       host: { name: string; environmentId: string };
       updateChecks: boolean;
       lastCheckedAt: string | null;

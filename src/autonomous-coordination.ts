@@ -142,11 +142,14 @@ const sameCheckout = (a: WorkspaceBinding, b: WorkspaceBinding) =>
         (a.type === "existing_worktree" &&
           b.type === "existing_worktree" &&
           a.worktreePath === b.worktreePath));
+const ownerKey = (owner: AcceptedOwner) => digest([owner.environmentId, owner.threadId, owner.runId]);
+const trackedWriter = ["preparing", "queued", "starting", "running", "waiting"];
 export function reserveFocusedScope(
   store: Store,
   input: Omit<Reservation, "recordedAt">,
   idleReceipts: Set<string> = new Set(),
   retiredReceipts: Set<string> = new Set(),
+  availableOwners: Set<string> = new Set(),
 ): void {
   const scope = {
       ...focusedScope(input.scope, input.workId),
@@ -273,14 +276,16 @@ export function reserveFocusedScope(
           worker.environmentId === input.environmentId &&
           worker.projectId === input.projectId &&
           !worker.delegatedFrom &&
-          ["preparing", "queued", "starting", "running", "waiting"].includes(worker.status) &&
+          trackedWriter.includes(worker.status) &&
+          !availableOwners.has(ownerKey(worker)) &&
           !records.some(
             (reservation) =>
               store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === worker.threadId,
           )
         )
-          throw new Error(
+          throw new WriterBusyError(
             "An existing writer has no verified isolated scope. Sequence its checkout before launching another writer.",
+            work.id,
           );
       }
   store.set(`focused-scope:${digest(input.receiptKey)}`, {
@@ -322,10 +327,10 @@ async function nativeWriter(
       (Number.isSafeInteger(from.ordinal) &&
         Number.isSafeInteger(to.ordinal) &&
         from.ordinal < to.ordinal));
-  const unknown = { idle: false, worktreePath: page.thread?.worktreePath };
+  if (page.thread.threadId !== owner.threadId || page.thread.projectId !== owner.projectId)
+    return { idle: false };
+  const unknown = { idle: false, worktreePath: page.thread.worktreePath };
   if (
-    page.thread.threadId !== owner.threadId ||
-    page.thread.projectId !== owner.projectId ||
     page.thread.activeRunId ||
     page.thread.pendingRequestCount !== 0 ||
     !latest ||
@@ -370,37 +375,56 @@ export async function reserveAvailableScope(
   );
   const idle = new Set<string>();
   const retired = new Set<string>();
-  for (const row of store.db
+  const availableOwners = new Set<string>();
+  const owners = store
+    .all("work")
+    .flatMap(work => store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []);
+  const reservations = store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
-    .all()) {
-    const reservation = objectJson(String(row.value)) as unknown as Reservation;
+    .all()
+    .map(row => objectJson(String(row.value)) as unknown as Reservation);
+  for (const reservation of reservations) {
     if (
       reservation.environmentId !== input.environmentId ||
       reservation.projectId !== input.projectId ||
       !reservation.workspace ||
-      !sameCheckout(reservation.workspace, input.workspace)
+      (!sameCheckout(reservation.workspace, input.workspace) &&
+        canonicalTaskId(store, reservation.workId) !== canonicalTaskId(store, input.workId))
     )
       continue;
     const receipt = store.get<Receipt>(reservation.receiptKey);
     if (receipt?.phase !== "accepted" || !receipt.accepted?.threadId) continue;
-    const owners = store
-      .all("work")
-      .flatMap((work) => store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? [])
-      .filter(
-        (owner) =>
-          owner.environmentId === input.environmentId &&
-          owner.threadId === receipt.accepted!.threadId,
-      );
+    const acceptedOwners = owners.filter(
+      (owner) =>
+        owner.environmentId === input.environmentId &&
+        owner.threadId === receipt.accepted!.threadId,
+    );
     if (
-      !owners.length ||
-      !owners[0].runId ||
-      owners.some((owner) => owner.projectId !== input.projectId || owner.runId !== owners[0].runId)
+      !acceptedOwners.length ||
+      acceptedOwners.some((owner) => owner.projectId !== input.projectId || !owner.runId)
     )
       continue;
-    const status = await nativeWriter(t3, owners[0], receipt.accepted.runId ?? owners[0].runId);
-    if (status.idle) idle.add(reservation.receiptKey);
-    if (status.retired) retired.add(reservation.receiptKey);
+    const statuses = await Promise.all(
+      acceptedOwners.map(owner => nativeWriter(t3, owner, receipt.accepted!.runId ?? owner.runId)),
+    );
+    if (statuses.every(status => status.idle)) idle.add(reservation.receiptKey);
+    if (statuses.every(status => status.retired)) retired.add(reservation.receiptKey);
   }
+  if (input.workspace.type === "root")
+    for (const owner of owners) {
+      if (
+        owner.environmentId !== input.environmentId ||
+        owner.projectId !== input.projectId ||
+        owner.delegatedFrom ||
+        !trackedWriter.includes(owner.status) ||
+        reservations.some(reservation =>
+          reservation.environmentId === input.environmentId &&
+          store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === owner.threadId)
+      )
+        continue;
+      const status = await nativeWriter(t3, owner);
+      if (status.idle || status.worktreePath) availableOwners.add(ownerKey(owner));
+    }
   if (
     t3.connection()?.environmentId !== input.environmentId ||
     before !==
@@ -413,7 +437,7 @@ export async function reserveAvailableScope(
       )
   )
     throw new Error("Checkout ownership changed during native completion verification.");
-  reserveFocusedScope(store, input, idle, retired);
+  reserveFocusedScope(store, input, idle, retired, availableOwners);
 }
 
 export async function assertWriterAvailable(

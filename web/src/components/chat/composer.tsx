@@ -615,7 +615,7 @@ export function DirectComposer({
   function restoreStash(entry: StashedPrompt) {
     if (session.getState().pending)
       throw new Error("Wait for your previous message's acceptance before restoring a saved prompt.");
-    if (draft.trim() || photos.length || records.length)
+    if (draft.trim() || tasks.length || photos.length || readingFiles || records.length)
       throw new Error("Save or clear your current draft before restoring another prompt.");
     const value = taskMessage(entry.prompt);
     update(value.text);
@@ -624,6 +624,7 @@ export function DirectComposer({
     setAttachments(
       nativeDraftPhotos(entry, session.environmentId).map((photo) => ({ ...photo, photo })),
     );
+    flushDraft();
     editorRef.current?.focus();
   }
   async function stop() {

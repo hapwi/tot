@@ -7,39 +7,41 @@ export function clipboardImages(clipboard: Pick<DataTransfer, "items" | "files">
     .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
     .map((item) => item.getAsFile())
     .filter((file): file is File => Boolean(file));
-  return [
-    ...items,
-    ...Array.from(clipboard.files ?? [])
-      .map(normalizeImage)
-      .filter((file) => file.type.startsWith("image/")),
-  ].map(normalizeImage);
+  const files = Array.from(clipboard.files ?? [])
+    .map(normalizeImage)
+    .filter((file) => file.type.startsWith("image/"));
+  return (files.length ? files : items).map(normalizeImage);
 }
 
-// One clipboard image can be represented by distinct Files, even with different names.
-// Dedupe only this paste/drop, never deliberate attachments in later interactions.
-async function imageDigest(file: File) {
-  // Oversized sources will be retained with a preparation error; don't allocate
-  // their full contents merely to dedupe a rejected file.
-  if (file.size > MAX_PHOTO_SOURCE_BYTES)
-    return `oversized:${file.name}:${file.size}:${file.lastModified}`;
-  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", await file.arrayBuffer()));
-  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+// Compare only equal-sized candidates within this interaction. Ordinary single-image pastes
+// need no byte reads or secure-context-only Web Crypto API.
+async function sameImage(a: File, b: File): Promise<boolean> {
+  if (a === b) return true;
+  if (a.size !== b.size || a.size > MAX_PHOTO_SOURCE_BYTES) return false;
+  try {
+    for (let offset = 0; offset < a.size; offset += 256 * 1024) {
+      const end = offset + 256 * 1024;
+      const [left, right] = await Promise.all([
+        a.slice(offset, end).arrayBuffer(), b.slice(offset, end).arrayBuffer(),
+      ]);
+      const rightBytes = new Uint8Array(right);
+      if (!new Uint8Array(left).every((value, index) => value === rightBytes[index])) return false;
+    }
+    return true;
+  } catch {
+    // An uncertain comparison must not drop an original. Its upload reports any read failure.
+    return false;
+  }
 }
 
 export async function distinctImages(files: File[]): Promise<File[]> {
-  const seen = new Set<string>();
   const unique: File[] = [];
-  for (let index = 0; index < files.length; index += 4) {
-    const batch = await Promise.all(
-      files
-        .slice(index, index + 4)
-        .map(async (file) => ({ file, digest: await imageDigest(file) })),
-    );
-    for (const { file, digest } of batch) {
-      if (seen.has(digest)) continue;
-      seen.add(digest);
-      unique.push(file);
+  for (const file of files) {
+    let duplicate = false;
+    for (const prior of unique) {
+      if (await sameImage(file, prior)) { duplicate = true; break; }
     }
+    if (!duplicate) unique.push(file);
   }
   return unique;
 }

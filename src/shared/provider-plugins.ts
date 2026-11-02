@@ -1,4 +1,4 @@
-export type ExtensionKind = "plugin" | "mcp" | "skill";
+export type ExtensionKind = "app" | "plugin" | "mcp" | "skill";
 export type ExtensionAction = "install" | "remove" | "enable" | "disable" | "update";
 export type ExtensionScope = "user" | "project" | "local" | "managed" | "session" | "unknown";
 export type ExtensionState = "available" | "installed" | "configured" | "disabled" | "error";
@@ -20,6 +20,8 @@ export type ProviderExtension = {
   /** The provider's catalog lists it as featured. */
   featured?: boolean;
   setupRequired?: boolean;
+  /** Observed in Codex’s committed tool snapshot, not a claim about this conversation. */
+  runtimeCallable?: boolean;
   kind: ExtensionKind;
   scope: ExtensionScope;
   state: ExtensionState;
@@ -36,6 +38,7 @@ export type PluginManagerView = {
   capabilities: ExtensionCapability[];
   entries: ProviderExtension[];
   notice: string;
+  warnings?: string[];
   discovery: boolean;
 };
 export type ExtensionRequest = {

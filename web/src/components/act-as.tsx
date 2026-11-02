@@ -1,5 +1,5 @@
 // Act As personas: Tot-only skills invoked with /<command>. Chat can create and edit them; so can this page.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ImageIcon,
   MaskTheaterIcon,
@@ -9,8 +9,8 @@ import {
   SearchIcon,
   Trash2Icon,
 } from "@/components/icons";
-import { getJson, post } from "@/lib/api";
-import { refreshPersonas } from "@/lib/act-as";
+import { post } from "@/lib/api";
+import { refreshPersonas, usePersonaSettings } from "@/lib/act-as";
 import { PersonaGlyph, personaGlyphs, personaSwatches, personaTiles } from "@/lib/act-as-icons";
 import { cn } from "@/lib/utils";
 import {
@@ -455,26 +455,16 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: Persona; onEdit: (
 }
 
 export function ActAsSettings() {
-  const [personas, setPersonas] = useState<Persona[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { items: personas, loaded, loading, error } = usePersonaSettings();
   const [editing, setEditing] = useState<{ draft: Draft; persona: Persona | null } | null>(null);
-  const load = useCallback(async () => {
-    try {
-      setPersonas((await getJson<{ personas: Persona[] }>("/api/act-as")).personas);
-      void refreshPersonas();
-      setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Act As personas could not be loaded.");
-    }
-  }, []);
-  useEffect(() => void load(), [load]);
+  const load = refreshPersonas;
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex min-h-7 items-center justify-between gap-4 px-1">
         <h3 className="flex min-w-0 items-center gap-2 text-sm text-foreground/70 [&_svg]:size-4 [&_svg]:shrink-0">
           <MaskTheaterIcon />
-          <span className="truncate">Act As</span>
+          <span className="truncate">Personas</span>
         </h3>
         <div className="flex items-center gap-1">
           <Button size="sm" variant="ghost" onClick={() => compose("/actas ")}>
@@ -493,7 +483,10 @@ export function ActAsSettings() {
       </p>
       {error && (
         <Alert variant="destructive">
-          <AlertDescription>{error}</AlertDescription>
+          <AlertDescription>
+            {error}
+            <Button size="sm" variant="outline" disabled={loading} onClick={() => void load()}>Retry</Button>
+          </AlertDescription>
         </Alert>
       )}
       {editing && (
@@ -507,11 +500,13 @@ export function ActAsSettings() {
           }}
         />
       )}
-      {personas === null ? (
-        <div className="flex flex-col gap-2">
+      {!loaded ? (
+        !error && (
+        <div role="status" aria-label="Loading personas" className="flex flex-col gap-2">
           <Skeleton className="h-24 rounded-2xl" />
           <Skeleton className="h-24 rounded-2xl" />
         </div>
+        )
       ) : personas.length ? (
         <ul className="flex flex-col gap-2">
           {personas.map((persona) =>

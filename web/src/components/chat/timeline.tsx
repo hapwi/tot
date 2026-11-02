@@ -650,7 +650,7 @@ export function DirectTimeline({
         />
       ) : (
         <p role="status" className="m-auto text-sm text-muted-foreground">
-          Connecting to Tot…
+          {surface === "work-area" ? "Loading thread history…" : "Connecting to Tot…"}
         </p>
       )}
       {showJump && (
