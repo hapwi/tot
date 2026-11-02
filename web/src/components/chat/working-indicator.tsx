@@ -50,7 +50,7 @@ export function WorkingCard({
       className="tot-working-card grid shrink-0"
       aria-hidden={!visible || undefined}
     >
-      <div className="min-w-0 overflow-hidden">
+      <div className="flex min-w-0 overflow-hidden">
         <div
           role={visible ? "status" : undefined}
           aria-label={visible ? `${name}: ${label}` : undefined}

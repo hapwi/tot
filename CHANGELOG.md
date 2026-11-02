@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align Tot's working pill with project activity pills above the composer at the same visual height, preserving their labels, indicators and controls.
+
 - Show provider-owned plugin setup and recovery in Apps & connections, including iCloud Calendar's Apple app-specific-password requirements. Queue Codex tool refresh in the existing conversation for its next turn, with explicit unsupported-provider and backend errors. Keep installation separate from verified service access and bound loading with retry. End the Add action after native installation confirmation instead of waiting for optional catalog metadata. Withhold native app-server errors that may contain credentials.
 
 ## 0.1.0 - 2026-11-02
