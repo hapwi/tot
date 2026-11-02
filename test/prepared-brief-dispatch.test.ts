@@ -584,6 +584,9 @@ for (const strategy of [undefined, { type: "root" }])
     const f = fixture(t, true);
     f.launch.workspaceStrategy = strategy;
     await f.dispatch();
+    const first = (f.calls[0] as { arguments: Record<string, unknown> }).arguments.workspaceStrategy as Record<string, unknown>;
+    if (strategy) assert.deepEqual(first, strategy, "an explicit project checkout is honored");
+    else assert.equal(first.type, "worktree", "new writers start in their own worktree by default");
     const second = prepareDeveloperBrief(f.store, f.chat.work("B"), {
       feedbackIds: ["B"], projectId: "project", intendedBehavior: "Apply the second change.",
       context: "Keep both changes together for review.", acceptanceCriteria: ["Both changes are visible."],

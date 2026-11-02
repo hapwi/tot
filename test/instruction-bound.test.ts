@@ -93,7 +93,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /New messages never cancel unrelated work/,
     /Each independent request has its own canonical task and owner/,
     /Coordinated parallel tracks use focused ordinary threads/,
-    /Tot starts new independent work at once in its own worktree branched from committed HEAD; nothing waits in a queue/,
+    /New writing work starts in its own worktree branched from committed HEAD, so the project checkout stays free and nothing waits in a queue/,
     /readOnly true: they run in the project checkout beside every writer, need no worktree and never wait/,
     /tot_tasks lists each task's workers with their checkout/,
     /tot_task_activity with workerThreadId associates contributors without transferring ownership/,

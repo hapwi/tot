@@ -830,9 +830,14 @@ export class WorkerMcp {
               integrationOwnerWorkId: requestWorkId,
             },
           });
-        const requested = workspaceBinding(args.workspaceStrategy ?? { type: "root" });
+        // New writers start in their own worktree so the project checkout stays free; the project
+        // checkout itself is an explicit choice.
+        const requested = args.workspaceStrategy
+          ? workspaceBinding(args.workspaceStrategy)
+          : isolatedWorkspace(requestWorkId);
         try {
           await reserve(requested);
+          args.workspaceStrategy = requested;
         } catch (error) {
           // New work never waits for another writer: it starts now in its own worktree.
           if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested)) throw error;

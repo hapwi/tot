@@ -952,7 +952,9 @@ export class ProjectRouter {
             );
         }
       }
-      // Working in the project's own checkout is the normal case; isolation is the explicit choice.
+      // New writers start in their own worktree so the project checkout stays free; the project
+      // checkout itself is an explicit choice. The request keeps its original shape for hashing.
+      const requestedWorkspace = input.workspaceStrategy;
       input.workspaceStrategy ??= { type: "root" };
       if (
         !input.title?.trim() ||
@@ -966,7 +968,9 @@ export class ProjectRouter {
         throw new Error("The title and route marker together must fit 160 characters.");
       launch = {
         projectId,
-        workspaceStrategy: workspaceBinding(input.workspaceStrategy),
+        workspaceStrategy: requestedWorkspace
+          ? workspaceBinding(input.workspaceStrategy)
+          : isolatedWorkspace(workId),
         title: `${title} [tot:${routeId}]`,
         message: workerMessage,
         ...(input.modelSelection
@@ -1125,7 +1129,9 @@ export class ProjectRouter {
             integrationOwnerWorkId: workId,
           },
         });
-      const requested = workspaceBinding(input.workspaceStrategy ?? { type: "root" });
+      const requested = workspaceBinding(
+        launch?.workspaceStrategy ?? input.workspaceStrategy ?? { type: "root" },
+      );
       try {
         await reserve(requested);
       } catch (error) {
