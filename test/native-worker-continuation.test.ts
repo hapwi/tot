@@ -126,7 +126,7 @@ for (const invalid of ["no-request", "pending", "approval", "wrong-turn", "wrong
     const f = answerFixture(t);
     if (invalid === "no-request") f.projection.runtimeRequests = [];
     if (invalid === "pending") f.projection.runtimeRequests[0].status = "pending";
-    if (invalid === "approval") f.projection.runtimeRequests[0].kind = "approval";
+    if (invalid === "approval") f.projection.runtimeRequests[0].kind = "approval" as never;
     if (invalid === "wrong-turn") f.projection.runtimeRequests[0].providerTurnId = "unrelated";
     if (invalid === "wrong-attempt") f.projection.providerTurns[0].runAttemptId = "unrelated";
     if (invalid === "wrong-root") f.projection.providerTurns[0].nodeId = "unrelated";

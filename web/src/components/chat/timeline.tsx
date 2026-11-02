@@ -336,7 +336,7 @@ const MessageItem = memo(function MessageItem({
       {visibleText && (
         <div
           className={cn(
-            "tot-message-actions mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
+            "mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
             streaming
               ? "pointer-events-none"
               : "group-hover/message:opacity-100 group-focus-within/message:opacity-100",

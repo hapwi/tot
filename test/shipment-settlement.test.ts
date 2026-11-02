@@ -209,8 +209,8 @@ test("an already settled cleanup acknowledgement does not invalidate the earlier
   f.thread.settled = true;
   f.thread.latestRunId = "cleanup-ack";
   const call = f.t3.call.bind(f.t3);
-  t.mock.method(f.t3, "call", async (name, input) => {
-    const page = await call(name, input);
+  t.mock.method(f.t3, "call", async (name: string, input: unknown) => {
+    const page = (await call(name as never, input as never)) as Record<string, unknown>;
     return name === "t3_thread_read" ? { ...page, recentRuns: [
       { runId: "shipped-run", ordinal: 2, status: "completed" },
       { runId: "cleanup-ack", ordinal: 3, status: "completed" },
@@ -232,7 +232,7 @@ test("registered delivery verification recovers on startup without another worke
   f.store.set("release-source:release", null);
   f.store.put("work", { ...f.store.all("work")[0], status: "waiting_for_workers" });
   let verified = 0;
-  t.mock.method(f.settlement, "recordDelivery", async (store, _t3, input) => {
+  t.mock.method(f.settlement, "recordDelivery", async (store: Parameters<typeof f.settlement.recordDelivery>[0], _t3: unknown, input: unknown) => {
     assert.deepEqual(input, {
       workId: "owner", projectId: "project", threadId: "worker", runId: "shipped-run",
       itemId: "result", repository: "owner/repo", commit: f.release.commit,
@@ -271,9 +271,9 @@ test("an unchanged delivery failure parks without a reconciliation loop or inven
   f.store.set("release-events", []);
   f.store.set("release-source:release", null);
   let attempts = 0;
-  t.mock.method(f.settlement, "recordDelivery", async (store) => {
+  t.mock.method(f.settlement, "recordDelivery", async (store: Parameters<typeof f.settlement.recordDelivery>[0]) => {
     assert.ok(++attempts < 4, "a saved error must not keep waking its own retry");
-    store.set("shipment-closeouts", store.get("shipment-closeouts", []).map(entry =>
+    store.set("shipment-closeouts", store.get<Record<string, unknown>[]>("shipment-closeouts", []).map((entry: Record<string, unknown>) =>
       ({ ...entry, error: "Verification unavailable" })));
     throw new Error("Verification unavailable");
   });

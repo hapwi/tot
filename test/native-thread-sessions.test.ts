@@ -66,7 +66,7 @@ test("a restored conversation paints before the network and starts with its save
   const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
     { subscribe: (_name: string, input: unknown) => { requests.push(input); return { cancel() {}, done: new Promise(() => {}) }; }, close() {} } as never,
     { getItem: () => null, setItem() {}, removeItem() {} }), 6,
-    { load: async () => snapshot, save: async () => {} });
+    { load: async () => snapshot as never, save: async () => {} });
   try {
     const session = pool.get("native", "worker");
     const release = pool.retain("native", "worker");

@@ -603,7 +603,7 @@ test("tab management closes Tot and persona tabs across owners through the authe
       if (command.type === "manage-tabs") send({ command });
       return true;
     },
-    destroy() { this.destroyed = true; this.emit("close"); },
+    destroy(this: EventEmitter & { destroyed: boolean }) { this.destroyed = true; this.emit("close"); },
   });
   const runtime = sink(), channel = sink();
   browsers.attachRuntime(runtime as never);

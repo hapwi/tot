@@ -162,7 +162,7 @@ test("tab management references require the same device, connection, request and
   tabRef = await list();
   const replacement = Object.assign(new EventEmitter(), {
     destroyed: false, writableLength: 0, writeHead() {}, write() { return true; },
-    destroy() { this.destroyed = true; this.emit("close"); },
+    destroy(this: EventEmitter & { destroyed: boolean }) { this.destroyed = true; this.emit("close"); },
   });
   browsers.attachClient(mac.clientId, mac.auth, replacement as never);
   t.after(() => replacement.destroy());

@@ -145,7 +145,7 @@ test("a page creation rejection reports its real error without resetting the bro
   const bridge = fixture();
   bridge.connection = new AbortController();
   const sent: Record<string, unknown>[] = [];
-  t.mock.method(bridge, "send", event => { sent.push(event); });
+  t.mock.method(bridge, "send", (event: Record<string, unknown>) => { sent.push(event); });
   t.mock.method(bridge, "create", async () => { throw new Error("Protected browser storage is unavailable."); });
   await bridge.command({ type: "open", threadId: "thread", tabId: "tab", url: "http://127.0.0.1:4462" });
   assert.deepEqual(sent, [{ type: "error", threadId: "thread", tabId: "tab", message: "Protected browser storage is unavailable." }]);
