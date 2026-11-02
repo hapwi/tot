@@ -110,6 +110,11 @@ struct ResponseView: View {
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)
                         } else if !text.isEmpty {
+                            if let persona = message.personaReply {
+                                Text("Response from \(store.personaName(persona.id))")
+                                    .font(.caption).foregroundStyle(TotPalette.mutedForeground)
+                                    .accessibilityIdentifier("tot.persona.\(persona.id)")
+                            }
                             MarkdownView(text: text).foregroundStyle(TotPalette.foreground.opacity(0.9))
                                 .contextMenu {
                                     Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }

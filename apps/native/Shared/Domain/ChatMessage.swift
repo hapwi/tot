@@ -15,7 +15,11 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     var localEcho: Bool? = nil
 
     /// The text without a trailing task reference, as the web timeline shows it.
-    var visibleText: String { TaskReference.strip(text) }
+    var visibleText: String { TaskReference.strip(personaReply?.text ?? text) }
+    var personaReply: (id: String, text: String)? {
+        guard role == "assistant", let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }
+        return (String(match.1), String(text[match.range.upperBound...]))
+    }
     var taskReference: TaskReference? { TaskReference.split(text).reference }
 
     var sourceID: String {

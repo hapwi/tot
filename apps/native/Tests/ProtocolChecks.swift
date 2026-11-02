@@ -10,7 +10,7 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
-        if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); return }
+        if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
         if CommandLine.arguments.contains("--completion-state") { try completionState(); return }
         if CommandLine.arguments.contains("--completion-cards") { try threadCards(); try completionRows(); return }

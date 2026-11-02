@@ -2,6 +2,67 @@ import XCTest
 
 @MainActor
 final class PhoneViewportTests: XCTestCase {
+    func testPairedHostIdentity() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["TOT_TEST_HOST_ENDPOINT"], let instance = env["TOT_TEST_HOST_INSTANCE"] else {
+            throw XCTSkip("Supply only the expected nonsecret host endpoint and instance")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let composer = app.textViews["tot.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        let draft = composer.value as? String
+        app.buttons["tot.settings"].tap()
+        let connection = app.buttons["Connection & access"]
+        for _ in 0..<3 where !connection.isHittable { app.swipeUp() }
+        XCTAssertTrue(connection.isHittable)
+        connection.tap()
+        let address = app.staticTexts["tot.connection.endpoint"]
+        let host = app.staticTexts["tot.connection.instance"]
+        XCTAssertTrue(address.waitForExistence(timeout: 5))
+        XCTAssertEqual(address.label, endpoint)
+        XCTAssertEqual(host.label, instance)
+        print("TOT_PHONE_HOST_VERIFIED endpoint=\(address.label) instance=\(host.label)")
+        capture("phone53-existing-host-identity")
+        app.buttons["Retry connection"].tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        XCTAssertEqual(composer.value as? String, draft)
+    }
+
+    func testPersonaHistoryReconnect() throws {
+        guard let sourceID = ProcessInfo.processInfo.environment["TOT_TEST_PERSONA_MESSAGE_ID"], sourceID.hasPrefix("act-as-reply:") else {
+            throw XCTSkip("Supply the exact existing persona reply; this test never sends a message")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let composer = app.textViews["tot.composer"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 40))
+        let draft = composer.value as? String
+        for restored in [false, true] {
+            if restored {
+                XCUIDevice.shared.press(.home)
+                app.activate()
+                app.terminate(); app.launch()
+                XCTAssertTrue(composer.waitForExistence(timeout: 40))
+            }
+            scrollToLatest(app)
+            let reply = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.' AND identifier ENDSWITH %@", sourceID)).firstMatch
+            for _ in 0..<12 {
+                if reply.exists && reply.isHittable { break }
+                app.collectionViews.firstMatch.swipeDown(velocity: .slow)
+            }
+            XCTAssertTrue(reply.exists && reply.isHittable, "The exact desktop persona reply must reach the existing native conversation")
+            XCTAssertTrue(reply.staticTexts["Response from Fantasy Manager"].exists)
+            XCTAssertFalse(reply.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "[[act-as:")).firstMatch.exists)
+            XCTAssertEqual(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", reply.identifier)).count, 1)
+            XCTAssertEqual(composer.value as? String, draft)
+            capture(restored ? "phone53-persona-restored" : "phone53-persona-current")
+        }
+    }
+
     func testPairedViewportAndLifecycle() {
         continueAfterFailure = false
         let app = XCUIApplication()

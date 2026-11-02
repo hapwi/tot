@@ -126,6 +126,13 @@ extension ProtocolChecks {
         check(rows.firstIndex { $0.contains(message: user.id) }! < rows.firstIndex { $0.contains(message: latest.id) }!, "A reply after a steering message must stay after that message")
         let persona = ChatMessage(id: "tot-chat-message:native:act-as-reply:run", role: "assistant", text: "[[act-as:fantasy]]\n\nTeam review", work_id: nil, run_id: nil, created_at: "2026-11-02T05:04:57Z", photos: nil)
         check(persona.visibleText == "Team review", "Persona attribution must not leak its wire marker into the answer")
+        let history = ConversationHistory.reconcile(previous: [first, user], recent: [latest], older: [], cursor: "before-first", recentCursor: "before-latest")
+        check(history.cursor == "before-latest", "Reconnect must bridge a missed window rather than page before the old one")
+        check(Set(history.older.map(\.id)) == ["first", "steer"])
+        let overlap = ConversationHistory.reconcile(previous: [first, user], recent: [user, latest], older: [first], cursor: "already-loaded", recentCursor: "before-user")
+        check(overlap.cursor == "already-loaded", "Overlapping refresh preserves already paged history")
+        check(overlap.older.count == 1, "Retained history never duplicates a message")
+        check(persona.personaReply?.id == "fantasy")
         print("Public native messages: chronological steering replies and persona content passed")
     }
 

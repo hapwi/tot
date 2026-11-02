@@ -1284,3 +1284,22 @@ test("public conversation facts exclude private threads and partial facts", (t) 
   f.chat.receiveMessage(nativeMessage("partial", { threadId: "thread", runId: null, role: "assistant", text: "Partial fact", streaming: true }));
   assert.equal(f.store.all("messages").length, 0);
 });
+
+
+test("public conversation facts backfill after upgrade and retry without dispatching work", async (t) => {
+  const f = fixture(t);
+  let reads = 0;
+  const persona = nativeMessage("act-as-reply:existing", { threadId: "thread", runId: null, role: "assistant", streaming: false, text: "[[act-as:fantasy]]\n\nExisting team review" });
+  t.mock.method(f.chat.rpc, "request", async (method) => {
+    assert.equal(method, "orchestration.getThreadProjection", "Backfill must never dispatch or replay work");
+    reads++;
+    if (reads === 1) throw new Error("Temporary read failure");
+    return nativeProjection({ messages: [persona] });
+  });
+  await assert.rejects(f.chat.syncPublicFacts(), /Temporary read failure/);
+  await Promise.all([f.chat.syncPublicFacts(), f.chat.syncPublicFacts()]);
+  await f.chat.syncPublicFacts();
+  assert.equal(reads, 2, "Reads coalesce and successful backfill is once per session identity");
+  assert.equal(f.store.all("messages", "id=?", "tot-chat-message:native:act-as-reply:existing")[0]?.text, persona.text);
+  assert.equal(f.store.all("work").length, 1);
+});
