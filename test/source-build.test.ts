@@ -84,7 +84,27 @@ test("desktop packages include the shared browser transport inside their app roo
     join(directory, "src/shared/browser-transport.ts"),
     await readFile(new URL("../src/shared/browser-transport.ts", import.meta.url), "utf8"),
   );
+  await writeFile(
+    join(directory, "src/shared/browser-duplex.ts"),
+    await readFile(new URL("../src/shared/browser-duplex.ts", import.meta.url), "utf8"),
+  );
   await stageDesktopSource(source, output);
   const module = await import(pathToFileURL(join(output, "device-browser.js")).href);
   assert.equal(module.key, '["thread","tab"]');
+});
+
+test("desktop packages retain host update stage progress without the source checkout", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-host-progress-package-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "desktop"), output = join(directory, "output");
+  await mkdir(source);
+  await mkdir(join(directory, "src/shared"), { recursive: true });
+  await writeFile(join(source, "package.json"), '{"type":"module","main":"host-update-progress.js"}');
+  for (const file of ["desktop/host-update-progress.ts", "src/shared/host-update.ts"])
+    await writeFile(join(directory, file), await readFile(new URL(`../${file}`, import.meta.url), "utf8"));
+  await stageDesktopSource(source, output);
+  const { installerProgress } = await import(pathToFileURL(join(output, "host-update-progress.js")).href);
+  const progress: string[] = [];
+  installerProgress((line: string) => progress.push(line))("tot-host-stage:backend\n");
+  assert.deepEqual(progress, ["Installing and waiting for the matching Tot backend to become ready."]);
 });

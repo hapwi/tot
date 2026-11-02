@@ -24,7 +24,8 @@ export async function stageDesktopSource(source: string, output: string): Promis
       runtimeSource(
         (await readFile(join(source, name), "utf8"))
           .replaceAll("../src/shared/browser-transport.ts", "./browser-transport.ts")
-          .replaceAll("../src/shared/browser-duplex.ts", "./browser-duplex.ts"),
+          .replaceAll("../src/shared/browser-duplex.ts", "./browser-duplex.ts")
+          .replaceAll("../src/shared/host-update.ts", "./host-update.ts"),
       ),
     );
   }
@@ -36,6 +37,12 @@ export async function stageDesktopSource(source: string, output: string): Promis
     await writeFile(
       join(output, "browser-duplex.js"),
       runtimeSource(await readFile(join(source, "../src/shared/browser-duplex.ts"), "utf8")),
+    );
+  }
+  if ((await readdir(source)).includes("host-update-progress.ts")) {
+    await writeFile(
+      join(output, "host-update.js"),
+      runtimeSource(await readFile(join(source, "../src/shared/host-update.ts"), "utf8")),
     );
   }
   execFileSync(
