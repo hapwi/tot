@@ -334,16 +334,20 @@ function ActivityCard({
                   {members.length}
                 </span>
               )}
-              {row.project && (row.attention || members.some((member) => member.spinning)) && (
-                <span
-                  aria-hidden
-                  className={cn(
-                    "size-1.5 shrink-0 rounded-full",
-                    row.attention ? "bg-(--tot-waiting)" : "bg-primary",
-                    !row.attention && animate && "animate-pulse motion-reduce:animate-none",
-                  )}
-                />
-              )}
+              {row.project &&
+                (row.attention || members.some((member) => member.spinning)) &&
+                (!row.attention && workingSince(members) ? (
+                  <ElapsedTime since={workingSince(members)!} />
+                ) : (
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      row.attention ? "bg-(--tot-waiting)" : "bg-primary",
+                      !row.attention && animate && "animate-pulse motion-reduce:animate-none",
+                    )}
+                  />
+                ))}
             </button>
           </PopoverTrigger>
           {(row.project || row.agent) && (
@@ -415,5 +419,45 @@ function ActivityCard({
         </p>
       )}
     </li>
+  );
+}
+
+/** When the earliest still-running thread in a pill started, so a group times its whole run. */
+function workingSince(members: BackgroundActivityItem[]) {
+  const starts = members
+    .filter((member) => member.spinning && member.startedAt)
+    .map((member) => Date.parse(member.startedAt!))
+    .filter(Number.isFinite);
+  return starts.length ? Math.min(...starts) : null;
+}
+
+function elapsedLabel(since: number) {
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+/** A quiet running clock. It writes its own text each second, so the pill never re-renders for it. */
+function ElapsedTime({ since }: { since: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const update = () => {
+      if (ref.current) ref.current.textContent = elapsedLabel(since);
+    };
+    update();
+    const timer = setInterval(update, 1000);
+    return () => clearInterval(timer);
+  }, [since]);
+  return (
+    <span
+      ref={ref}
+      aria-hidden
+      title="Time working"
+      className="shrink-0 text-ui-2xs text-muted-foreground/80 tabular-nums"
+    >
+      {elapsedLabel(since)}
+    </span>
   );
 }
