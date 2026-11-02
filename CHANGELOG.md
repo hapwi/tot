@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh Tot's interface as one design system. Settings gain grouped navigation (Tot, Work, System), a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and the welcome screen centres its onboarding moment with suggestion tiles.
+
 ## 0.5.0 - 2026-11-02
 
 Published [v0.5.0](https://github.com/hapwi/tot/releases/tag/v0.5.0) from `7b01400ab876f0d7150941c0c7b67d0ce1267d9e` through release preparation PR #299, including PRs #296, #297 and #298. Publication at `2026-11-02T04:28:06Z` is verified by [release workflow 41388252014](https://github.com/hapwi/tot/actions/runs/41388252014), with the release marked Latest. Linux x64 and Apple Silicon Mac packages passed asset verification and isolated host/backend startup. Uploaded metadata, source identities, archive/AppImage/blockmap digest records, checksums and the stable Linux feed were verified after publication. Installation remains separate. iPhone keeps its independent development version and build sequence. iCloud authentication and real plugin service access were not verified.

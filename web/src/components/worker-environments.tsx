@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ComputerIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
+import { PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { ApiError, getJson, post } from "@/lib/api";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";
@@ -247,7 +247,7 @@ export function WorkerEnvironments({
 
   if (unsupported)
     return (
-      <SettingsSection title="Worker computers" icon={<ComputerIcon />}>
+      <SettingsSection title="Worker computers">
         <SettingsRow
           title="Not supported by this host"
           description="Update Tot on the host computer to run work on other computers."
@@ -265,7 +265,6 @@ export function WorkerEnvironments({
   return (
     <SettingsSection
       title="Worker computers"
-      icon={<ComputerIcon />}
       action={
         <div className="flex items-center gap-1">
           <Button

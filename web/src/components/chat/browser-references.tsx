@@ -161,7 +161,7 @@ function BrowserReferenceCard({
       data-slot="composer-browser-reference"
       title={tooltip}
       className={cn(
-        "flex h-12 w-72 max-w-full shrink-0 items-center gap-2 overflow-hidden rounded-xl border border-border/80 bg-muted/40 pr-1 pl-1",
+        "flex h-12 w-72 max-w-full shrink-0 items-center gap-2 overflow-hidden tot-card tot-card-interactive pr-1 pl-1",
         failed && "border-destructive/50 bg-destructive/5",
       )}
     >

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronDownIcon, GlobeIcon } from "@/components/icons";
+import { ChevronDownIcon } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
 import { Button } from "@/components/ui/button";
@@ -123,7 +123,7 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
   const result = progress && "result" in progress ? progress.result : null;
   const frozen = busy || loading;
   return (
-    <SettingsSection title="Browser sessions" icon={<GlobeIcon />}>
+    <SettingsSection title="Browser sessions">
       {!bridge ? (
         <SettingsRow
           title="Open Tot Desktop"

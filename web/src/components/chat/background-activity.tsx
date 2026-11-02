@@ -277,7 +277,7 @@ function ActivityCard({
     );
   return (
     <li className="flex shrink-0 list-none flex-col items-start gap-1">
-      <div className="inline-flex h-7 min-w-0 items-center rounded-lg border border-border bg-card">
+      <div className="inline-flex h-7 min-w-0 items-center tot-card rounded-lg">
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <button

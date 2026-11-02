@@ -70,10 +70,7 @@ export function WorkNotice({ work, name, onError, onOpen }: WorkNoticeProps) {
   }
 
   return (
-    <div
-      role="status"
-      className="flex items-center gap-2 rounded-xl border bg-card/80 py-1.5 pr-1.5 pl-3 text-sm"
-    >
+    <div role="status" className="flex items-center gap-2 tot-card py-1.5 pr-1.5 pl-3 text-sm">
       {waiting ? (
         <HandIcon className="size-4 shrink-0 text-primary" />
       ) : (

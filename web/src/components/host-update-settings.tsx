@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ServerIcon } from "@/components/icons";
+import {} from "@/components/icons";
 import { getJson, post } from "@/lib/api";
 import {
   completedHostUpdate,
@@ -113,7 +113,7 @@ export function HostUpdateSettings({
   }, []);
   if (!view)
     return connectionError ? (
-      <SettingsSection title="Hosting computer" icon={<ServerIcon />}>
+      <SettingsSection title="Hosting computer">
         <SettingsRow title="Tot" description={<span role="status">{connectionError}</span>} />
       </SettingsSection>
     ) : null;
@@ -155,7 +155,7 @@ export function HostUpdateSettings({
     }
   };
   return (
-    <SettingsSection title="Hosting computer" icon={<ServerIcon />}>
+    <SettingsSection title="Hosting computer">
       <SettingsRow
         title={hostUpdateVersion(view)}
         description={

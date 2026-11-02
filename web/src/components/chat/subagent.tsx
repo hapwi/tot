@@ -72,7 +72,7 @@ export function SubagentActivity({
     }
   };
   return (
-    <details className="group my-2 min-w-0 overflow-hidden rounded-xl border border-border/60 bg-muted/20 text-xs transition-colors hover:border-border motion-reduce:transition-none">
+    <details className="group my-2 min-w-0 overflow-hidden tot-card tot-card-interactive text-xs motion-reduce:transition-none">
       <summary className="flex cursor-pointer list-none items-center gap-2.5 px-3 py-2 focus-ring [&::-webkit-details-marker]:hidden">
         <ProviderIcon driverKind={driver} className="size-4 shrink-0" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2">

@@ -657,7 +657,7 @@ export function DirectComposer({
       {state.pending?.phase === "unconfirmed" && (
         <div
           role="status"
-          className="mb-2 flex items-center justify-between gap-3 rounded-xl border bg-background p-3 text-xs"
+          className="tot-card mb-2 flex items-center justify-between gap-3 p-3 text-xs shadow-(--tot-shadow-popover)"
         >
           <span>
             Connection interrupted. Your message is saved.

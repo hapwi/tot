@@ -21,6 +21,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { SettingsEmpty, SettingsSectionHeader } from "@/components/settings-layout";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
@@ -268,7 +269,7 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
     />
   );
   return (
-    <div className="flex flex-col rounded-2xl border border-border bg-card shadow-xs">
+    <div className="tot-card flex flex-col">
       <div className="flex flex-col gap-5 p-5">
         <div className="flex items-start gap-4">
           <Popover>
@@ -370,7 +371,7 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: Persona; onEdit: (
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   return (
-    <li className="group/persona flex flex-col gap-3 rounded-2xl border border-border/70 bg-card p-4 transition-colors hover:border-border">
+    <li className="group/persona flex flex-col gap-3 tot-card p-4">
       <div className="flex items-start gap-3.5">
         <PersonaIcon persona={persona} className="size-11" />
         <div className="min-w-0 flex-1">
@@ -471,26 +472,21 @@ export function ActAsSettings() {
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex min-h-7 items-center justify-between gap-4 px-1">
-        <h3 className="flex min-w-0 items-center gap-2 text-sm text-foreground/70 [&_svg]:size-4 [&_svg]:shrink-0">
-          <MaskTheaterIcon />
-          <span className="truncate">Act As</span>
-        </h3>
-        <div className="flex items-center gap-1">
-          <Button size="sm" variant="ghost" onClick={() => compose("/actas ")}>
-            <MessageCircleIcon data-icon="inline-start" />
-            Create with Tot
-          </Button>
-          <Button size="sm" variant="outline" disabled={Boolean(editing)} onClick={() => setEditing({ draft: blank, persona: null })}>
-            <PlusIcon data-icon="inline-start" />
-            New
-          </Button>
-        </div>
-      </div>
-      <p className="px-1 text-xs leading-relaxed text-muted-foreground">
-        Personas are bots inside Tot, each with one job. Call one with its <code>/command</code> or by name, and Tot runs it in its
-        own private thread and relays what it says. Only Tot uses them.
-      </p>
+      <SettingsSectionHeader
+        title="Your personas"
+        action={
+          <>
+            <Button size="sm" variant="ghost" onClick={() => compose("/actas ")}>
+              <MessageCircleIcon data-icon="inline-start" />
+              Create with Tot
+            </Button>
+            <Button size="sm" variant="outline" disabled={Boolean(editing)} onClick={() => setEditing({ draft: blank, persona: null })}>
+              <PlusIcon data-icon="inline-start" />
+              New
+            </Button>
+          </>
+        }
+      />
       {error && (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -509,8 +505,8 @@ export function ActAsSettings() {
       )}
       {personas === null ? (
         <div className="flex flex-col gap-2">
-          <Skeleton className="h-24 rounded-2xl" />
-          <Skeleton className="h-24 rounded-2xl" />
+          <Skeleton className="h-24 rounded-xl" />
+          <Skeleton className="h-24 rounded-xl" />
         </div>
       ) : personas.length ? (
         <ul className="flex flex-col gap-2">
@@ -541,28 +537,25 @@ export function ActAsSettings() {
         </ul>
       ) : (
         !editing && (
-          <div className="flex flex-col items-center gap-4 rounded-2xl border border-dashed border-border px-4 py-8 text-center">
-            <span className="flex size-12 items-center justify-center rounded-2xl bg-violet-500/15 text-violet-600 dark:text-violet-400">
-              <MaskTheaterIcon className="size-6" />
-            </span>
-            <div className="flex flex-col gap-1">
-              <p className="text-sm font-medium">Make your first persona</p>
-              <p className="text-xs text-muted-foreground">Type /actas in chat and Tot walks you through it, or start from one of these.</p>
-            </div>
+          <SettingsEmpty
+            icon={<MaskTheaterIcon />}
+            title="Make your first persona"
+            description="Type /actas in chat and Tot walks you through it, or start from one of these."
+          >
             <div className="grid w-full gap-2 sm:grid-cols-3">
               {IDEAS.map((idea) => (
                 <button
                   key={idea.title}
                   type="button"
                   onClick={() => compose(idea.prompt)}
-                  className="flex items-center gap-2.5 rounded-xl border border-border/60 bg-card px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent"
+                  className="tot-card tot-card-interactive focus-ring flex items-center gap-2.5 px-3 py-2.5 text-left text-sm hover:bg-accent"
                 >
                   <PersonaIcon persona={{ id: idea.title, icon: idea.icon, color: idea.color, updatedAt: "" }} className="size-8 rounded-lg" />
                   <span className="font-medium">{idea.title}</span>
                 </button>
               ))}
             </div>
-          </div>
+          </SettingsEmpty>
         )
       )}
     </div>

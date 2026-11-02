@@ -175,8 +175,8 @@ function ProviderItem({
   return (
     <li
       className={cn(
-        "min-w-0 rounded-xl border border-border/60 transition-colors",
-        row.enabled ? "bg-card/50" : "bg-transparent",
+        "min-w-0 rounded-xl border transition-colors",
+        row.enabled ? "tot-card" : "border-dashed bg-transparent",
       )}
     >
       <div className="flex min-w-0 items-center gap-3.5 p-4">
@@ -448,7 +448,7 @@ export function ProviderSettings({
   if (snapshot.phase === "loading") return null;
   if (snapshot.phase !== "ready")
     return (
-      <SettingsSection title="Providers" icon={<ServerCogIcon />}>
+      <SettingsSection title="Providers">
         <SettingsRow
           title={
             snapshot.phase === "unsupported" ? "Update this Tot host" : "Providers unavailable"
@@ -523,7 +523,7 @@ export function ProviderSettings({
         />
       ))}
       </ul>
-      <div className="rounded-xl border border-border/60 bg-card/40">
+      <div className="tot-card">
         <SettingsRow
           title={<label htmlFor="provider-update-checks">Check for updates automatically</label>}
           description={
@@ -546,7 +546,7 @@ export function ProviderSettings({
         />
       </div>
       {local && view.drivers.length > 0 && (
-        <div className="rounded-xl border border-border/60 bg-card/40">
+        <div className="tot-card">
           <AddProvider drivers={view.drivers} report={onError} />
         </div>
       )}

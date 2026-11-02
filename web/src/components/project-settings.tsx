@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FolderIcon, PlusIcon, TriangleAlertIcon } from "@/components/icons";
+import { PlusIcon, TriangleAlertIcon } from "@/components/icons";
 import { post, type Project } from "@/lib/api";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { Button } from "@/components/ui/button";
@@ -44,8 +44,7 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
   }, [hasProjects, home]);
   return (
     <SettingsSection
-      title="Projects"
-      icon={<FolderIcon />}
+      title="Your projects"
       action={
         <Button size="sm" variant="outline" disabled={busy || !view?.ready} onClick={() => setAdding(true)}>
           <PlusIcon /> Add project
@@ -91,26 +90,26 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
           description={<span className="font-mono text-xs">{shortPath(project.workspaceRoot ?? "", home)}</span>}
         />
       ))}
-      <details className="px-4 py-3 text-sm">
-        <summary className="cursor-pointer text-muted-foreground">Import from T3 Code</summary>
-        <p className="mt-2 text-xs text-muted-foreground">
-          Add previously connected repository folders. Code and existing threads stay in place.
-        </p>
-        <Button
-          className="mt-3"
-          variant="outline"
-          size="sm"
-          disabled={busy || !view?.ready}
-          onClick={() =>
-            void action(async () => {
-              await post("/api/projects/import", {});
-            })
-          }
-        >
-          Import projects
-        </Button>
+      <SettingsRow
+        title="Import from T3 Code"
+        description="Add previously connected repository folders. Code and existing threads stay in place."
+        control={
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || !view?.ready}
+            onClick={() =>
+              void action(async () => {
+                await post("/api/projects/import", {});
+              })
+            }
+          >
+            Import
+          </Button>
+        }
+      >
         {view?.importResult && (
-          <div className="mt-3 space-y-1 text-xs text-muted-foreground" role="status">
+          <div className="space-y-1 text-xs text-muted-foreground" role="status">
             <p>{view.importResult.imported.length} projects imported.</p>
             {view.importResult.unavailable.map((row) => (
               <p key={row.title}>
@@ -119,7 +118,7 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
             ))}
           </div>
         )}
-      </details>
+      </SettingsRow>
     </SettingsSection>
   );
 }

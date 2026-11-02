@@ -1,7 +1,7 @@
 import { ChevronDownIcon, ExternalLinkIcon, GitPullRequestIcon } from "@/components/icons";
 import type { PullRequest } from "@/lib/api";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
 function prTitle(pr: PullRequest) {
   return pr.title ?? `${pr.repository} #${pr.number}`;
@@ -10,6 +10,12 @@ function prTitle(pr: PullRequest) {
 function stateLabel(pr: PullRequest) {
   const state = pr.state ?? "State unknown";
   return pr.isDraft && pr.state === "open" ? `${state} · draft` : state;
+}
+
+function stateTone(pr: PullRequest) {
+  if (pr.state === "merged") return "text-(--tot-settled)";
+  if (pr.state === "open" && !pr.isDraft) return "text-primary";
+  return "text-muted-foreground";
 }
 
 function sourceLabel(pr: PullRequest) {
@@ -54,12 +60,11 @@ function PullRequestChecks({ pr }: { pr: PullRequest }) {
 // T3 ThreadPullRequestsMiniList identity/state presentation, expanded for chat.
 export function PullRequestCard({ pr }: { pr: PullRequest }) {
   return (
-    <article
-      aria-label={`Pull request ${pr.repository} #${pr.number}`}
-      className="rounded-xl border bg-card/40 p-3"
-    >
-      <div className="flex items-start gap-2.5">
-        <GitPullRequestIcon aria-hidden className="mt-0.5 size-4 shrink-0" />
+    <article aria-label={`Pull request ${pr.repository} #${pr.number}`} className="tot-card p-3.5">
+      <div className="flex items-start gap-3">
+        <span aria-hidden className={cn("tot-card-tile size-8", stateTone(pr))}>
+          <GitPullRequestIcon className="size-4" />
+        </span>
         <div className="min-w-0 flex-1">
           <a
             href={pr.url}
@@ -74,7 +79,9 @@ export function PullRequestCard({ pr }: { pr: PullRequest }) {
             {pr.host} · {pr.repository} #{pr.number}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            <Badge variant="secondary">{stateLabel(pr)}</Badge>
+            <span className={cn("tot-status-chip capitalize", stateTone(pr))}>
+              {stateLabel(pr)}
+            </span>
             <span className="text-muted-foreground">{sourceLabel(pr)}</span>
           </div>
           <PullRequestBranches pr={pr} />

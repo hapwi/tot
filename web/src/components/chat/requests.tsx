@@ -45,7 +45,7 @@ export function ChatApprovals({ onError }: { onError: (message: string) => void 
       <section
         key={request.id}
         aria-label="Approval request"
-        className="pointer-events-auto mb-2 space-y-2 rounded-xl border bg-background p-3 text-sm"
+        className="tot-card pointer-events-auto mb-2 space-y-2 p-3 text-sm shadow-(--tot-shadow-popover)"
       >
         <p>{item?.title || `Tot needs approval for ${request.kind.replaceAll("_", " ")}.`}</p>
         {item?.type === "approval_request" && item.prompt && (

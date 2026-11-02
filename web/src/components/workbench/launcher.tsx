@@ -78,7 +78,7 @@ function OptionPopover({
 }
 
 const tileClass = cn(
-  "flex min-h-20 w-full flex-col items-start gap-1 rounded-xl border border-border/70 bg-card/60 p-3 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card/60 motion-reduce:transition-none data-[state=open]:bg-accent [&_svg]:size-4",
+  "tot-card tot-card-interactive flex min-h-20 w-full flex-col items-start gap-1 p-3 text-left hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card motion-reduce:transition-none data-[state=open]:bg-accent [&_svg]:size-4",
   focusRing,
 );
 

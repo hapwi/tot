@@ -2,24 +2,18 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   BlocksIcon,
   CalendarClockIcon,
-  ChevronDownIcon,
   CpuIcon,
   DownloadIcon,
   FolderIcon,
   GlobeIcon,
-  LaptopIcon,
   LayoutGridIcon,
-  MessageSquareTextIcon,
   MonitorIcon,
   MoonIcon,
   NetworkIcon,
   PaletteIcon,
-  ScrollTextIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
   MaskTheaterIcon,
   SunIcon,
-  SunMoonIcon,
 } from "@/components/icons";
 
 import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
@@ -49,7 +43,6 @@ import { AppsConnections } from "@/components/apps-connections";
 import { ProviderSettings } from "@/components/provider-settings";
 import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
@@ -71,22 +64,111 @@ export type SettingsTab =
   | "actas"
   | "updates";
 
-const settingsPages = [
-  { tab: "instructions", label: "General", icon: SlidersHorizontalIcon },
-  { tab: "tot", label: "Appearance", icon: PaletteIcon },
-  { tab: "providers", label: "Providers", icon: CpuIcon },
-  { tab: "apps", label: "Apps & connections", icon: LayoutGridIcon },
-  { tab: "workers", label: "Projects", icon: FolderIcon },
-  { tab: "hapstack", label: "Hapstack", icon: BlocksIcon },
-  { tab: "connection", label: "Connections", icon: NetworkIcon },
-  { tab: "routines", label: "Routines", icon: CalendarClockIcon },
-  { tab: "actas", label: "Act As", icon: MaskTheaterIcon },
-  { tab: "browser", label: "Browser", icon: GlobeIcon },
-  { tab: "updates", label: "Updates", icon: DownloadIcon },
-] as const;
+type SettingsPage = {
+  tab: SettingsTab;
+  label: string;
+  icon: typeof SunIcon;
+  description: ReactNode;
+};
 
-const settingsNavigationClass =
-  "mx-4 mb-3 h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 sm:w-full sm:max-w-none justify-start overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:flex-col sm:items-stretch sm:justify-start sm:gap-0.5 sm:overflow-visible sm:rounded-none sm:bg-transparent sm:px-3 [&>button]:shrink-0 sm:[&>button]:h-8 sm:[&>button]:w-full sm:[&>button]:flex-none sm:[&>button]:justify-start sm:[&>button]:gap-2.5 sm:[&>button]:px-2.5";
+/** Grouped by what each page is about, so the list reads as three short sets instead of eleven rows. */
+const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
+  {
+    label: "Tot",
+    pages: [
+      {
+        tab: "instructions",
+        label: "General",
+        icon: SlidersHorizontalIcon,
+        description: "How Tot talks with you and what it should always keep in mind.",
+      },
+      {
+        tab: "tot",
+        label: "Appearance",
+        icon: PaletteIcon,
+        description: "Your companion's name and look, and the app theme.",
+      },
+      {
+        tab: "actas",
+        label: "Act As",
+        icon: MaskTheaterIcon,
+        description: (
+          <>
+            Personas are bots inside Tot, each with one job. Call one with its{" "}
+            <code className="rounded bg-muted px-1 py-px font-mono text-[0.85em]">/command</code> or
+            by name, and Tot runs it in its own private thread and relays what it says.
+          </>
+        ),
+      },
+      {
+        tab: "routines",
+        label: "Routines",
+        icon: CalendarClockIcon,
+        description: "Scheduled work Tot runs on time and reports back on in your conversation.",
+      },
+    ],
+  },
+  {
+    label: "Work",
+    pages: [
+      {
+        tab: "providers",
+        label: "Providers",
+        icon: CpuIcon,
+        description: "The model that leads Tot and the providers its project threads can use.",
+      },
+      {
+        tab: "workers",
+        label: "Projects",
+        icon: FolderIcon,
+        description: "Repository folders Tot works in and the computers that run the work.",
+      },
+      {
+        tab: "apps",
+        label: "Apps & connections",
+        icon: LayoutGridIcon,
+        description: "Apps, tools and skills Tot can use through your providers.",
+      },
+      {
+        tab: "hapstack",
+        label: "Hapstack",
+        icon: BlocksIcon,
+        description: "Engineering workflows Tot applies to new requests.",
+      },
+    ],
+  },
+  {
+    label: "System",
+    pages: [
+      {
+        tab: "connection",
+        label: "Connections",
+        icon: NetworkIcon,
+        description: "This Tot host, your paired devices and other hosts you can reach.",
+      },
+      {
+        tab: "browser",
+        label: "Browser",
+        icon: GlobeIcon,
+        description: "Sign-ins the Tot browser can reuse on this computer.",
+      },
+      {
+        tab: "updates",
+        label: "Updates",
+        icon: DownloadIcon,
+        description: "Versions of this app and of the computer hosting Tot.",
+      },
+    ],
+  },
+];
+
+const settingsPages = settingsGroups.flatMap((group) => group.pages);
+
+const navTriggerClass =
+  "h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-[0.8125rem] font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:opacity-80 data-active:[&_svg]:opacity-100";
+
+const mobileTriggerClass =
+  "h-8 flex-none rounded-full border px-3 text-[0.8125rem] font-normal text-muted-foreground shadow-none data-active:border-foreground/15 data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-foreground/15 dark:data-active:bg-accent";
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
@@ -158,19 +240,33 @@ export function SettingsDialog({
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
   const [appsProvider, setAppsProvider] = useState<string | null>(null);
+  const visiblePages = settingsPages.filter((page) => !mobile || page.tab !== "browser");
   // Every page stays mounted while the dialog is open, so switching tabs never refetches or re-lays out.
-  const page = (value: SettingsTab, children: ReactNode) => (
-    <TabsContent
-      value={value}
-      forceMount
-      className="min-h-0 min-w-0 flex-1 overflow-y-auto data-[state=inactive]:hidden"
-    >
-      <div className="flex flex-col gap-7 px-6 pt-1 pb-6 sm:px-8 sm:pt-6">{children}</div>
-    </TabsContent>
-  );
+  const page = (value: SettingsTab, children: ReactNode) => {
+    const info = settingsPages.find((entry) => entry.tab === value)!;
+    return (
+      <TabsContent
+        value={value}
+        forceMount
+        className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background data-[state=inactive]:hidden"
+      >
+        <header className="sticky top-0 z-10 border-b bg-background/90 px-5 pt-4 pb-3.5 backdrop-blur-md sm:px-8 sm:pt-6 sm:pb-5">
+          <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
+            <h2 className="text-lg font-semibold tracking-tight">{info.label}</h2>
+            <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
+              {info.description}
+            </p>
+          </div>
+        </header>
+        <div className="flex w-full max-w-[46rem] flex-col gap-8 px-5 pt-5 pb-10 sm:px-8 sm:pt-7">
+          {children}
+        </div>
+      </TabsContent>
+    );
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(42rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[52rem]">
+      <DialogContent className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20">
         <DialogDescription className="sr-only">
           Preferences, appearance, models, connections and updates.
         </DialogDescription>
@@ -180,29 +276,46 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-w-0 max-w-full shrink-0 flex-col bg-muted/30 sm:w-52 sm:border-r">
-            <DialogTitle className="px-6 pt-5 pb-3 text-base sm:px-5 sm:pt-6 sm:pb-4">
+          <nav className="flex min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
+            <DialogTitle className="px-5 pt-4 pb-3 text-[0.9375rem] font-semibold tracking-tight sm:px-5 sm:pt-5 sm:pb-4">
               Settings
             </DialogTitle>
-            <TabsList className={settingsNavigationClass} aria-label="Settings pages">
-              {settingsPages
-                .filter((page) => (!wide || page.tab !== "updates") && (!mobile || page.tab !== "browser"))
-                .map(({ tab: value, label, icon: Icon }) => (
-                  <TabsTrigger key={value} value={value}>
-                    <Icon className="hidden sm:block" />
+            {wide ? (
+              <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-3">
+                {settingsGroups.map((group) => (
+                  <div key={group.label} className="flex flex-col gap-1">
+                    <p className="px-2.5 pb-0.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground/70 uppercase">
+                      {group.label}
+                    </p>
+                    <TabsList
+                      aria-label={group.label}
+                      className="h-auto w-full items-stretch gap-0.5 bg-transparent p-0"
+                    >
+                      {group.pages
+                        .filter((page) => visiblePages.includes(page))
+                        .map(({ tab: value, label, icon: Icon }) => (
+                          <TabsTrigger key={value} value={value} className={navTriggerClass}>
+                            <Icon />
+                            {label}
+                          </TabsTrigger>
+                        ))}
+                    </TabsList>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <TabsList
+                aria-label="Settings pages"
+                className="h-auto w-full justify-start gap-1.5 overflow-x-auto bg-transparent px-4 pt-0 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {visiblePages.map(({ tab: value, label }) => (
+                  <TabsTrigger key={value} value={value} className={mobileTriggerClass}>
                     {label}
                   </TabsTrigger>
                 ))}
-            </TabsList>
-            {wide && (
-              <TabsList className={settingsNavigationClass} aria-label="Updates">
-                <TabsTrigger value="updates">
-                  <DownloadIcon />
-                  Updates
-                </TabsTrigger>
               </TabsList>
             )}
-            <div className="hidden px-3 pt-3 pb-4 sm:mt-auto sm:block">
+            <div className="hidden border-t px-3 py-3 sm:block">
               <VersionLine
                 app={client.version}
                 appLabel={client.label}
@@ -240,7 +353,12 @@ export function SettingsDialog({
             />,
           )}
           {page("connection", <HostConnections onError={onError} />)}
-          {page("routines", open && tab === "routines" ? <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} /> : null)}
+          {page(
+            "routines",
+            open && tab === "routines" ? (
+              <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} />
+            ) : null,
+          )}
           {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
           {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
           {page("workers", <ProjectSettings onError={onError} />)}
@@ -298,7 +416,7 @@ function GeneralPage({
   const { prefs, saved } = usePreferences();
   return (
     <>
-      <SettingsSection title="Conversation" icon={<MessageSquareTextIcon />}>
+      <SettingsSection title="Conversation">
         <SettingsRow
           title={<label htmlFor="detailed-replies">Detailed replies</label>}
           description="More explanation and context."
@@ -324,7 +442,7 @@ function GeneralPage({
         <PushSettings />
       </SettingsSection>
       <InstructionsSection open={open} saved={saved.customInstructions} save={save} />
-      <SettingsSection title="Automation" icon={<CalendarClockIcon />} className="sm:hidden">
+      <SettingsSection title="Automation" className="sm:hidden">
         <SettingsRow
           title="Routines"
           description="Scheduled work Tot runs for you."
@@ -350,8 +468,8 @@ function UpdatesPage({ active, onError }: { active: boolean; onError: (message: 
         manage={machines?.host.canManageDevices ?? false}
         onError={onError}
       />
-      <SettingsSection title="Release channel" icon={<DownloadIcon />}>
-        <SettingsRow title="Alpha" description="Tot only publishes alpha releases right now." />
+      <SettingsSection title="Release channel">
+        <SettingsRow title="Stable" description="Tot publishes stable releases." />
       </SettingsSection>
     </>
   );
@@ -378,7 +496,7 @@ function AppUpdateSection({ active }: { active: boolean }) {
   }, [active, supported, state, run]);
   if (!supported || !state)
     return (
-      <SettingsSection title="This app" icon={<LaptopIcon />}>
+      <SettingsSection title="This app">
         <SettingsRow
           title={
             <span className="inline-flex items-baseline gap-2">
@@ -419,7 +537,7 @@ function AppUpdateSection({ active }: { active: boolean }) {
     check: state.phase === "error" ? "Try again" : "Check for updates",
   }[step ?? "check"];
   return (
-    <SettingsSection title="This app" icon={<LaptopIcon />}>
+    <SettingsSection title="This app">
       <SettingsRow
         title={
           <span className="inline-flex items-baseline gap-2">
@@ -475,7 +593,6 @@ function InstructionsSection({
   return (
     <SettingsSection
       title="Instructions"
-      icon={<ScrollTextIcon />}
       action={
         <span className="text-xs text-muted-foreground" aria-live="polite">
           {text !== saved
@@ -544,14 +661,14 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
   ];
   return (
     <>
-      <div className="flex items-center gap-4 rounded-xl border border-border/60 bg-card/40 px-5 py-4">
+      <div className="flex items-center gap-4 tot-card px-5 py-4">
         <Companion
           className="size-16"
           color={prefs.color}
           shadow
           label={`Preview of ${name || "Tot"}`}
         />
-        <div className="flex min-w-0 flex-col gap-1">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <label htmlFor="nickname" className="text-xs text-muted-foreground">
             Name
           </label>
@@ -565,7 +682,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
             onKeyDown={(event) => {
               if (event.key === "Enter") event.currentTarget.blur();
             }}
-            className="h-9 w-56 text-base font-semibold"
+            className="h-9 w-full max-w-64 text-base font-semibold"
           />
           {devLook && (
             <p className="text-xs text-muted-foreground">
@@ -576,7 +693,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
         </div>
       </div>
 
-      <SettingsSection title="Companion" icon={<SparklesIcon />}>
+      <SettingsSection title="Companion">
         <div className="p-3">
           <ToggleGroup
             type="single"
@@ -653,7 +770,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
         />
       </SettingsSection>
 
-      <SettingsSection title="Theme" icon={<SunMoonIcon />}>
+      <SettingsSection title="Theme">
         <SettingsRow
           title="Mode"
           control={
@@ -696,7 +813,7 @@ function ProvidersPage({
   const activeWork = useHasActiveWork();
   return (
     <>
-      <SettingsSection title="Model" icon={<CpuIcon />}>
+      <SettingsSection title="Model">
         <SettingsRow
           title={<label htmlFor="settings-model">Lead model</label>}
           description={activeWork ? "Locked while work is running." : "Leads new requests."}
@@ -756,7 +873,7 @@ function HapstackPage({
     }
   }
   return (
-    <SettingsSection title="Hapstack" icon={<BlocksIcon />}>
+    <SettingsSection title="Workflow bundle">
       <SettingsRow
         title={<label htmlFor="hapstack">Use Hapstack</label>}
         description="Engineering workflows for new requests, kept up to date by Tot."

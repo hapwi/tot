@@ -47,6 +47,60 @@
   color: var(--foreground);
 }
 
+@layer components {
+  /* Conversation cards: every result, report, request and status card in a thread uses this one
+     surface, so threads read as one family. Interactive cards lift their border on hover. */
+  .tot-card {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    background-color: var(--card);
+    color: var(--card-foreground);
+    box-shadow: var(--tot-shadow-card);
+  }
+  .tot-card-interactive {
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease;
+  }
+  .tot-card-interactive:hover {
+    border-color: var(--tot-card-border-hover);
+  }
+  /* The square that carries a card's project or kind icon. */
+  .tot-card-tile {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background-color: var(--muted);
+  }
+  /* A compact status chip tinted from its own text color, so any tone class colours both. */
+  .tot-status-chip {
+    display: inline-flex;
+    height: 1.25rem;
+    max-width: 100%;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 0.3125rem;
+    border-radius: calc(var(--radius) * 0.7);
+    padding-inline: 0.4375rem;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    background-color: color-mix(in oklab, currentColor 12%, transparent);
+  }
+  .tot-status-chip::before {
+    content: "";
+    width: 0.375rem;
+    height: 0.375rem;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background-color: currentColor;
+  }
+}
+
 /* T3 ComposerSurface/ChatComposer proportions (MIT, vendor/t3/LICENSE).
    Opaque surfaces intentionally replace native glass: images/text outside the rounded
    silhouette must never be covered by a rectangular blur or fade. */
@@ -169,7 +223,7 @@
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.5rem;
+  --radius: 0.625rem;
   --sidebar: #fafafa;
   --sidebar-foreground: #18181b;
   --sidebar-primary: var(--tot-accent);
@@ -182,6 +236,11 @@
   --tot-bench: #ffffff;
   --tot-waiting: #b45309;
   --tot-settled: #047857;
+  /* Elevation: cards rest on a faint shadow; menus and popovers float; dialogs float highest. */
+  --tot-shadow-card: 0 1px 2px rgb(0 0 0 / 4%), 0 1px 1px rgb(0 0 0 / 2%);
+  --tot-card-border-hover: #d4d4d8;
+  --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px -6px rgb(0 0 0 / 12%);
+  --tot-shadow-dialog: 0 2px 6px rgb(0 0 0 / 4%), 0 24px 64px -12px rgb(0 0 0 / 22%);
 }
 
 :root[data-tot-color="sky"] {
@@ -260,6 +319,10 @@
   --tot-bench: #0a0a0a;
   --tot-waiting: #fbbf24;
   --tot-settled: #34d399;
+  --tot-shadow-card: inset 0 1px 0 rgb(255 255 255 / 3.5%);
+  --tot-card-border-hover: rgb(255 255 255 / 14%);
+  --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 50%), 0 12px 32px -8px rgb(0 0 0 / 70%);
+  --tot-shadow-dialog: 0 2px 8px rgb(0 0 0 / 50%), 0 32px 80px -16px rgb(0 0 0 / 85%);
 }
 
 @layer base {

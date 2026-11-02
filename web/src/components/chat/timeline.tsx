@@ -600,7 +600,7 @@ export function DirectTimeline({
       {state.error && (
         <p
           role="status"
-          className="absolute top-20 right-4 left-4 z-10 mx-auto max-w-sm rounded-lg border bg-background px-3 py-2 text-xs text-muted-foreground shadow-sm"
+          className="tot-card absolute top-20 right-4 left-4 z-10 mx-auto max-w-sm px-3 py-2 text-xs text-muted-foreground shadow-(--tot-shadow-popover)"
         >
           <strong className="block font-medium text-foreground">{connectionRecovery(state.error).title}</strong>
           <span className="mt-1 block">{connectionRecovery(state.error).detail}</span>

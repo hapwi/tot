@@ -2,11 +2,8 @@ import { useEffect, useState } from "react";
 import {
   CheckIcon,
   CopyIcon,
-  MonitorIcon,
   PlusIcon,
   RefreshCwIcon,
-  ServerIcon,
-  SmartphoneIcon,
 } from "@/components/icons";
 import { post } from "@/lib/api";
 import { currentMachine, forgetMachine } from "@/lib/machines";
@@ -133,7 +130,6 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
     <div className="flex flex-col gap-6">
       <SettingsSection
         title="Tot host"
-        icon={<ServerIcon />}
         action={
           <Button
             size="icon-sm"
@@ -218,7 +214,6 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
 
       <SettingsSection
         title="Devices"
-        icon={<SmartphoneIcon />}
         action={
           manage && (
             <Button size="sm" variant="outline" onClick={() => setPairing((value) => !value)}>
@@ -410,7 +405,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
       </SettingsSection>
 
 
-      <SettingsSection title="Other Tot hosts" icon={<MonitorIcon />}>
+      <SettingsSection title="Other Tot hosts">
         <Collapsible>
           <SettingsRow
             title="Connect to another host"
