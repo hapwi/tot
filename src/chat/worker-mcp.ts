@@ -736,7 +736,7 @@ export class WorkerMcp {
       // Preparing a first correction can precede its canonical goal association. Bind the report
       // capability to the accepted owner, not that temporary source identity.
       const reportToken = content.match(
-        /Report to Tot\. Send short typed reports while you work, with your own threadId and capability (totcap_[\w-]+)/,
+        /Report to Tot\. Send short typed reports while you work(?:, with your own threadId and| with) capability (totcap_[\w-]+)/,
       )?.[1];
       if (selectedBrief && reportToken) {
         const token = mintWorkerCapability(store, {

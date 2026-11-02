@@ -741,3 +741,26 @@ test("mobile feedback without nativeClient prepares a brief from its exact accep
     f.store.set("work-source:A",source);f.store.set("provider-input:A",{...receipt,nativeClient:undefined});
   }
 });
+
+test("a prepared correction rebinds its reporting capability to the existing assignment", async t => {
+  const f = fixture(t, true);
+  f.store.set("worker-gateway-seen", { at: "2026-10-20" });
+  f.launch.message = f.prepare().message;
+  await f.dispatch();
+  t.mock.method(f.chat.worker, "call", async (name: string) => name === "t3_project_read"
+    ? { id: "project", workspaceRoot: "/project" }
+    : { thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run", status: "running", parentThreadId: null } });
+  t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+    feedbackIds: ["B"], projectId: "project", intendedBehavior: "Correct the accepted change.",
+    context: "Same assignment.", acceptanceCriteria: ["Keep reporting bound to the accepted owner."],
+  });
+  await f.bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" }, "t3_thread_send", {
+    threadId: "worker-A", briefId: preparedBriefId(brief),
+  }, f.projection);
+  const message = (f.calls[1] as { arguments: { message: string } }).arguments.message;
+  const token = message.match(/capability (totcap_[\w-]+)/)![1];
+  assert.equal(workerForCapability(f.store, "tot", token).workId, "A");
+  f.store.set("stop:A", true);
+  assert.throws(() => workerForCapability(f.store, "tot", token), /stopped/);
+});
