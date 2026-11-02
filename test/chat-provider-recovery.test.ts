@@ -46,3 +46,15 @@ test("stopped retries do not become failures or affect a different run", (t) => 
   receive("failed", { retry: undefined });
   assert.equal(chat.work("work").error, failure.message);
 });
+
+test("a recovered historical retry cannot clear a failed run or arm a budget wait", (t) => {
+  const { chat, receive } = fixture(t);
+  const budget = t.mock.method(chat, "recordBudget", () => {});
+  chat.update("work", { error: failure.message, status: "failed" });
+  receive("completed");
+  assert.equal(chat.work("work").error, failure.message);
+  receive("running", { failure: { ...failure, class: "usage_limit" } });
+  assert.equal(budget.mock.callCount(), 0);
+  receive("failed", { failure: { ...failure, class: "usage_limit" } });
+  assert.equal(budget.mock.callCount(), 1);
+});
