@@ -92,7 +92,7 @@ const settingsGroups = [
 ] as const;
 
 const settingsNavigationClass =
-  "mx-4 mb-3 h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 items-start justify-start gap-4 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:w-full sm:max-w-none sm:flex-col sm:items-stretch sm:gap-3 sm:overflow-visible sm:px-3";
+  "mx-4 mb-3 h-auto group-data-horizontal/tabs:h-auto w-auto min-w-0 max-w-[calc(100%-2rem)] shrink-0 items-start justify-start gap-4 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:mx-0 sm:mb-0 sm:w-full sm:max-w-none sm:flex-col sm:items-stretch sm:gap-3 sm:overflow-visible sm:px-3";
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },

@@ -457,7 +457,7 @@ export function DirectTimeline({
   const session = useDirectChat()!;
   const state = useDirectChatState();
   const hydratingShell = useStoreSelector(
-    (shell) => Boolean(shell.meta?.harnessPending) && !shell.error,
+    (shell) => surface === "chat" && Boolean(shell.meta?.harnessPending) && !shell.error,
   );
   const [loading, setLoading] = useState(false);
   const [positioned, setPositioned] = useState(false);
