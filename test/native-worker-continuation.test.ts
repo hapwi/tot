@@ -148,14 +148,13 @@ for (const invalid of [null, "stop", "hold", "forged-message", "unlinked", "wron
   f.wake.userMessageId = `message:restart-continuation:${f.original.id}`;
   f.projection.turnItems = [{ ...f.notification,
     id: `turn-item:message:${encodeURIComponent(f.wake.userMessageId)}`,
-    type: "user_message", createdBy: "user", creationSource: "server",
-    startedAt: f.wake.requestedAt,
+    type: "notification", source: { kind: "system" },
   } as typeof f.notification];
   if (invalid === "stop") f.store.set("stopped-run:run-4", true);
   if (invalid === "hold") f.store.set("ordered-work", { items: [{ workId: "task", gate: "deferred" }] } as never);
   if (invalid === "forged-message") f.wake.userMessageId = "arbitrary";
   if (invalid === "unlinked") f.wake.restartContinuationOfRunId = null;
-  if (invalid === "wrong-source") f.projection.turnItems[0].creationSource = "web";
+  if (invalid === "wrong-source") f.projection.turnItems[0] = { ...f.notification, source: { kind: "command" } } as typeof f.notification;
   if (invalid === "interrupted") f.original.status = "interrupted";
   if (invalid) {
     assert.equal(await continuedOwner(f.store, f.worker, f.work as never, f.owner, f.data), null);

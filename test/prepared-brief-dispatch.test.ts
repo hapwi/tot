@@ -824,8 +824,8 @@ test("a post-update follow-up reconciles native restart evidence before the stop
   const resumed = nativeRun("after-update", "worker-A", "running", { ordinal: 2, providerThreadId: "provider",
     restartContinuationOfRunId: original.id, userMessageId: `message:restart-continuation:${original.id}`, rootNodeId: "restart-root" });
   const projection = nativeProjection({ runs: [original, resumed], turnItems: [{
-    id: `turn-item:message:${encodeURIComponent(resumed.userMessageId)}`, type: "user_message",
-    createdBy: "user", creationSource: "server", startedAt: resumed.requestedAt,
+    id: `turn-item:message:${encodeURIComponent(resumed.userMessageId)}`, type: "notification",
+    source: { kind: "system" },
     threadId: "worker-A", runId: resumed.id, nodeId: resumed.rootNodeId, providerThreadId: "provider",
   } as never] });
   projection.thread.id = "worker-A";

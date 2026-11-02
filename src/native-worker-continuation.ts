@@ -97,8 +97,8 @@ export async function nativeWorkerContinuation(
     const restart = previous.status === "cancelled" &&
       run.restartContinuationOfRunId === previous.id &&
       run.userMessageId === `message:restart-continuation:${previous.id}` &&
-      input.type === "user_message" && input.createdBy === "user" &&
-      input.creationSource === "server" && input.startedAt === run.requestedAt;
+      input.type === "notification" &&
+      (input.source as { kind?: unknown } | null)?.kind === "system";
     if ((!restart && stopped.has(previous.status)) || (!notification && !answer && !restart)) return null;
     links.push({ from: previous.id, to: run.id, itemId: String(input.id) });
   }
