@@ -618,10 +618,10 @@ async function command(input: DesktopCommand) {
       break;
     }
     case "close": {
-      hide(tab);
+      if (!wc.isDestroyed()) hide(tab);
       window?.contentView.removeChildView(tab.view);
       tabs.delete(tab.state.id);
-      wc.close();
+      if (!wc.isDestroyed()) wc.close();
       if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
       break;
     }

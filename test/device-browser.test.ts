@@ -120,6 +120,59 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
   assert.equal(requests.filter((r) => r.name === "preview.open").length, 1);
 });
 
+test("tab management references require the same device, connection, request and explicit authorization", async (t) => {
+  const { browsers, connect, requests } = fixture(t);
+  const mac = connect("mac"), linux = connect("linux");
+  const original = mac.res.write.bind(mac.res);
+  const commands: Record<string, unknown>[] = [];
+  t.mock.method(mac.res, "write", ((line: string) => {
+    original(line);
+    const command = JSON.parse(line);
+    if (command.type === "manage-tabs") {
+      commands.push(command);
+      queueMicrotask(() => void browsers.event(mac.clientId, mac.auth, {
+        type: "managed-tabs", requestId: command.requestId,
+        result: command.operation === "list"
+          ? { tabs: [{ localTabId: "persona-page", url: "https://login:password@sleeper.com/private?account=secret" }] }
+          : { status: "closed" },
+      }));
+    }
+    return true;
+  }) as typeof mac.res.write);
+  const list = async () => {
+    const value = await browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request-one");
+    assert.doesNotMatch(JSON.stringify(value), /password|private|secret|login/);
+    const tabs = (value.structuredContent as { tabs: { tabRef: string; site: string }[] }).tabs;
+    assert.equal(tabs[0]!.site, "https://sleeper.com");
+    return tabs[0]!.tabRef;
+  };
+  let tabRef = await list();
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef }, () => {}, "request-one"), /authorization/);
+  await assert.rejects(browsers.manage(linux.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  await assert.rejects(browsers.manage(mac.clientId, "persona", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-two"), /stale/);
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => { throw Error("Stopped"); }, "request-one"), /Stopped/);
+  assert.equal(commands.length, 1, "rejected operations never reach the device");
+  const old = tabRef;
+  tabRef = await list();
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef: old, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.mock.timers.tick(60001);
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  tabRef = await list();
+  const replacement = Object.assign(new EventEmitter(), {
+    destroyed: false, writableLength: 0, writeHead() {}, write() { return true; },
+    destroy() { this.destroyed = true; this.emit("close"); },
+  });
+  browsers.attachClient(mac.clientId, mac.auth, replacement as never);
+  t.after(() => replacement.destroy());
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  replacement.destroy();
+  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request-one"), /disconnected/);
+  await assert.rejects(browsers.manage(null, "tot", "preview_list", {}, () => {}, "request-one"), /require Tot Desktop/);
+  assert.equal(requests.length, 0, "management never borrows another browser or opens a replacement");
+});
+
 test("a compound browser target preserves a completed action but rejects observation after disconnect", async (t) => {
   const { browsers, requests, connect } = fixture(t);
   const mac = connect("mac");

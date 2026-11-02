@@ -14,7 +14,7 @@ import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
-import { browserOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
+import { browserOperation, isBrowserManagementOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
 import {
   BROWSER_ACT,
   browserActionTool,
@@ -200,6 +200,8 @@ export class NativeMcp {
     if (name === BROWSER_ACT)
       return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
     const operation = browserOperation(name) ?? name;
+    if (isBrowserManagementOperation(operation))
+      return (await this.tools(claims)).some((tool) => tool.name === "preview_open") ? operation : null;
     return (await this.tools(claims)).some((tool) => tool.name === operation) ? operation : null;
   }
   /** Children retain their native credential and can never borrow Tot's persistent head-developer tools. */
@@ -412,6 +414,9 @@ export class NativeMcp {
     assertCurrent();
     if (!browserOperation(operation)) return invoke(operation, args);
     if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+    if (isBrowserManagementOperation(operation))
+      return this.browsers.manage(browserId, projection.thread.id, operation, args, assertCurrent,
+        JSON.stringify(projection.runs.filter((run) => ["preparing", "queued", "starting", "running", "waiting"].includes(run.status)).map((run) => run.id).sort()));
     return totBrowserResult(
       browserId
         ? await this.browsers.call(browserId, projection.thread.id, operation, args, invoke)
@@ -712,6 +717,9 @@ export class NativeMcp {
     }
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
+    if (isBrowserManagementOperation(operation))
+      return this.browsers!.manage(browserId, sessionThread, operation, forwarded, assertCurrent,
+        JSON.stringify([binding.workId, binding.coordinatorRunId]));
     const result = !browserOperation(operation)
       ? await invoke(operation, forwarded)
       : totBrowserResult(
