@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Update this app and its hosting computer together. On a client computer with chat and control, Settings → Updates offers Update everything when both are behind: the host updates first (pausing and resuming its work), then this app downloads, installs and restarts. The plan continues across the reload a host update causes, stops before changing this app if the host update fails, and is never offered on the hosting computer, whose app update already updates its backend.
+
 - Fix host updates rolling back at the backend pause check. systemd records a deliberately stopped backend that exits with status 130 as failed, and the updater required exactly inactive, so it treated a completed pause as unsuccessful and restored the previous installation. Deliberate stops now clear that failed marker, and every stopped-service check accepts inactive or failed.
 - Show Worker computers in Settings → Projects. The settings existed but were never displayed, while messages pointed to them; those messages and the docs now name the current pages (Projects, and Host & devices for pairing).
 

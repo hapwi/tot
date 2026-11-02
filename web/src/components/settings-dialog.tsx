@@ -24,6 +24,13 @@ import { resolveCompanionChoices, type CompanionChoices } from "../../../src/sha
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
 import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
+import {
+  planStatus,
+  startUpdateEverything,
+  usePlanStep,
+  useUpdatePlan,
+} from "@/hooks/use-update-everything";
+import { hostedHere, savePlan } from "@/lib/update-everything";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { useHasActiveWork, useMeta, useDiscoveryProjects } from "@/state/selectors";
 import { Routines } from "@/components/routines";
@@ -521,15 +528,79 @@ function GeneralPage({
 /** This app and the hosting computer update separately, so each keeps its own status and action. */
 function UpdatesPage({ active, onError }: { active: boolean; onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
+  const manage = machines?.host.canManageDevices ?? false;
+  const [hostOffer, setHostOffer] = useState<{ version: string; instanceId: string } | null>(null);
   return (
     <>
+      {manage && <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />}
       <AppUpdateSection active={active} />
-      <HostUpdateSettings
-        active={active}
-        manage={machines?.host.canManageDevices ?? false}
-        onError={onError}
-      />
+      <HostUpdateSettings active={active} manage={manage} onError={onError} onOffer={setHostOffer} />
     </>
+  );
+}
+
+/**
+ * One step for a client computer and its host: the host updates first, then this app. Shown only
+ * on a client, because the hosting desktop's own app update already updates its backend.
+ */
+function UpdateEverythingSection({
+  hostOffer,
+  onError,
+}: {
+  hostOffer: { version: string; instanceId: string } | null;
+  onError: (message: string) => void;
+}) {
+  const { supported, state } = useDesktopUpdates();
+  const plan = useUpdatePlan();
+  const step = usePlanStep();
+  const [starting, setStarting] = useState(false);
+  if (!supported || hostedHere()) return null;
+  const status = planStatus(plan, step);
+  const appBehind = Boolean(hostOffer && state && state.currentVersion !== hostOffer.version);
+  if (!plan && !(hostOffer && appBehind)) return null;
+  const failed = step?.kind === "host-failed";
+  return (
+    <SettingsSection title="All computers">
+      <SettingsRow
+        title={plan ? `Updating to v${plan.version}` : `Update this app and the host to v${hostOffer!.version}`}
+        description={
+          status ? (
+            <span role="status" className={cn(failed && "text-destructive")}>
+              {status}
+            </span>
+          ) : (
+            "The hosting computer updates first, then this app installs and restarts. Active work pauses and resumes."
+          )
+        }
+        control={
+          plan ? (
+            failed ? (
+              <Button size="sm" variant="outline" onClick={() => savePlan(null)}>
+                Dismiss
+              </Button>
+            ) : (
+              <Spinner aria-label="Update in progress" />
+            )
+          ) : (
+            <Button
+              size="sm"
+              disabled={starting}
+              onClick={() => {
+                setStarting(true);
+                void startUpdateEverything(hostOffer!.version, hostOffer!.instanceId)
+                  .catch((error) =>
+                    onError(error instanceof Error ? error.message : "The update did not start."),
+                  )
+                  .finally(() => setStarting(false));
+              }}
+            >
+              {starting && <Spinner data-icon="inline-start" />}
+              Update everything
+            </Button>
+          )
+        }
+      />
+    </SettingsSection>
   );
 }
 
