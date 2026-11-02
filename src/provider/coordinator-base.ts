@@ -432,6 +432,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           activity: item.activity,
           result: item.result?.slice(0, 800) ?? null,
           userAcceptedAt: item.userAcceptedAt ?? null,
+          dismissedAt: item.dismissedAt ?? null,
           remaining: item.remaining,
           pullRequests: item.pullRequests.slice(0, 8),
           morePullRequests: item.pullRequests.length > 8,

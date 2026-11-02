@@ -6,6 +6,7 @@ Candidate: 0.7.0
 
 - Keep trusted devices paired until explicitly revoked. Valid existing pairings retain their credentials and permissions when the host upgrades; expired or revoked access stays rejected. Show trust status instead of an Until date, and present Unpair device with a clear confirmation dialog.
 
+- Let Tot clear old tasks when you ask it to clean up the Tasks bar. Stopped, held and unresolved tasks are dismissed from the bar without being marked complete; their workers, holds and results are kept, running work is never hidden, and new work on a dismissed task brings it back.
 - Show a task as Stopped when its worker run was cancelled or interrupted, instead of leaving it on "Checking result" for a result that never comes.
 - Tell Tot that repository limits on subagents never block its own project threads, so a requested change starts a project thread instead of being refused.
 - Tell Tot that global, workspace and repository instruction files guide its project workers, not Tot itself, so a personal "only use subagents when asked" rule no longer makes it ask permission before starting a project thread.
