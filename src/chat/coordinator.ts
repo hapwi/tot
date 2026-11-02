@@ -3153,6 +3153,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const childProjection = child
         ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
         : undefined;
+      const registeredPersona = () => Boolean(child && this.actAs?.list().some(
+        (persona) => this.actAs!.threadOf(persona.id) === claims.threadId,
+      ));
       assertInvocation();
       if (body.id == null) return reply(202);
       let result;
@@ -3164,14 +3167,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         };
       else if (body.method === "ping") result = {};
       else if (body.method === "tools/list") {
-        let appTools = child ? [] : this.appConnections?.tools({
+        let appTools = child && !registeredPersona() ? [] : this.appConnections?.tools({
           environmentId: session.environmentId,
-          threadId: session.threadId,
+          threadId: claims.threadId,
           providerInstanceId: String(claims.providerInstanceId),
         }) ?? [];
         if (appTools.length) {
-          const instance = (await this.rpc.config()).providers.find((provider) => provider.instanceId === claims.providerInstanceId);
-          if (!appProviderAvailable(instance)) appTools = [];
+          const [config, projection] = await Promise.all([
+            this.rpc.config(), childProjection ?? this.rpc.request("orchestration.getThreadProjection", { threadId: claims.threadId }),
+          ]);
+          const instance = config.providers.find((provider) => provider.instanceId === claims.providerInstanceId);
+          const source = projection.providerThreads.find((provider) => provider.providerInstanceId === claims.providerInstanceId && provider.providerSessionId === claims.runtimeProviderSessionId);
+          if (!appProviderAvailable(instance) || !source || source.driver !== instance?.driver ||
+            (projection.thread.activeProviderThreadId && projection.thread.activeProviderThreadId !== source.id)) appTools = [];
         }
         result = {
           tools: [
@@ -3199,6 +3207,35 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
+        if (child && registeredPersona() && params.name!.startsWith("app_") && this.appConnections) {
+          const source = childProjection!.providerThreads.find((provider) =>
+            provider.providerInstanceId === claims.providerInstanceId &&
+            provider.providerSessionId === claims.runtimeProviderSessionId);
+          const run = childProjection!.runs.find((run) => run.providerThreadId === source?.id && !terminal.has(run.status));
+          if (!source || !run) throw new Error("The persona provider session is not active.");
+          const guard = async () => {
+            assertInvocation();
+            if (!registeredPersona() || this.store.get(`stopped-run:${run.id}`))
+              throw new Error("The persona access was removed or stopped.");
+            const [current, config] = await Promise.all([
+              this.nativeMcp.childScope(claims, true), this.rpc.config(),
+              this.nativeMcp.client(claims).rpc("ping", {}),
+            ]);
+            const instance = config.providers.find((provider) => provider.instanceId === claims.providerInstanceId);
+            if (!appProviderAvailable(instance) || instance?.driver !== source.driver ||
+              !current.runs.some((value) => value.id === run.id && value.providerThreadId === source.id && !terminal.has(value.status)) ||
+              (current.thread.activeProviderThreadId && current.thread.activeProviderThreadId !== source.id))
+              throw new Error("The persona provider session changed.");
+            assertInvocation();
+            if (!registeredPersona() || this.store.get(`stopped-run:${run.id}`))
+              throw new Error("The persona access was removed or stopped.");
+          };
+          result = await this.appConnections.call(
+            { environmentId: session.environmentId, threadId: claims.threadId, providerInstanceId: String(claims.providerInstanceId) },
+            params.name!, (params.arguments ?? {}) as Record<string, unknown>, guard,
+          );
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         if (child) {
           result = await this.nativeMcp.childCall(claims, params.name!, (params.arguments ?? {}) as Record<string, unknown>, {
             claims,

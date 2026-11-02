@@ -514,6 +514,49 @@ test("child gateways expose native tools only and enforce exact descendant/sessi
   assert.equal(f.nativeCalls.length, before);
 });
 
+test("shared connections reach only registered personas with exact grants and a live provider run", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "apps", name: "Apps persona", instructions: "Use authorized services." });
+  const threadId = "tot-persona:apps";
+  actAs.bindThread("apps", threadId);
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "scratch", createdBy: "user", creationSource: "server" }),
+    runs: [nativeRun("persona-run", threadId, "running", { providerThreadId: "persona-provider" })],
+    providerThreads: [{ id: "persona-provider", driver: "cursor", providerInstanceId: "cursor", providerSessionId: "persona-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set(threadId, projection);
+  let allowed = true, enabled = true, calls = 0;
+  const identity = { environmentId: "native", threadId, providerInstanceId: "cursor" };
+  const claims = { threadId, providerInstanceId: "cursor", runtimeProviderSessionId: "persona-session" };
+  t.mock.method(f.chat.rpc, "config", async () => ({ providers: [{ instanceId: "cursor", driver: "cursor", enabled, installed: true }] }) as never);
+  f.chat.appConnections = {
+    tools: (source: ConnectionIdentity) => allowed && JSON.stringify(source) === JSON.stringify(identity) ? [{ name: "app_fixture_lookup", inputSchema: { type: "object" } }] : [],
+    call: async (source: ConnectionIdentity, _name: string, _args: unknown, guard: () => Promise<void>) => {
+      assert.deepEqual(source, identity);
+      if (!allowed) throw new Error("No persona grant.");
+      await guard(); calls++;
+      return { content: [{ type: "text", text: "persona service result" }] };
+    },
+  } as unknown as AppConnections;
+  assert.ok((await f.invoke(undefined, {}, claims)).result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"));
+  assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.content[0].text, "persona service result");
+  enabled = false;
+  assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.isError, true);
+  enabled = true;
+  allowed = false;
+  assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.isError, true);
+  allowed = true;
+  f.store.set("stopped-run:persona-run", { requestedAt: "now" });
+  assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.isError, true);
+  f.store.set("stopped-run:persona-run", null);
+  projection.runs[0]!.status = "completed";
+  assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.isError, true);
+  actAs.delete("apps");
+  assert.equal((await f.invoke("app_fixture_lookup", {}, claims)).result.isError, true);
+  assert.equal(calls, 1);
+});
+
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
   const f = fixture(t);
   const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
