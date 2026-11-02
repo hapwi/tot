@@ -9,7 +9,7 @@ import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import { WorkerGateway } from "../src/worker-gateway.ts";
 import { WorkerTransport } from "../src/worker-transport.ts";
-import { mintWorkerCapability } from "../src/worker-capability.ts";
+import { mintWorkerCapability, workerReportingInstructions } from "../src/worker-capability.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-transport-"));
@@ -204,4 +204,50 @@ test("the browser-facing service has no worker control route, and browsers are n
     "worker-handoff:",
   ])
     assert.equal(exposed.includes(key), false, `${key} is not published to browsers`);
+});
+
+
+test("HTTP-only worker guidance supplies a valid handoff shape and exact evidence rules", async (t) => {
+  const f = fixture(t);
+  await f.transport.start();
+  const port = f.transport.address()!.port!;
+  const instructions = workerReportingInstructions(f.token, { mcp: false, url: f.transport.address()!.reportUrl });
+  assert.match(instructions, /result must be "passed", "failed" or "not-run"/);
+  assert.match(instructions, /posted.*tot_proof/);
+  assert.match(instructions, /proof: \[\]/);
+  assert.match(instructions, /native command item.id/);
+  const example = instructions.match(/Handoff JSON shape: (\{[^\n]+\})/);
+  assert.ok(example, "HTTP workers need a copyable JSON shape without MCP discovery");
+  const body = JSON.parse(example[1]);
+  const accepted = await send(port, "/report", body);
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.state, "handoff-ready");
+  assert.equal((await send(port, "/report", body)).body.receiptId, accepted.body.receiptId);
+  assert.equal(f.store.get("task-lifecycle:A"), null, "a handoff cannot complete a task");
+});
+
+test("HTTP handoffs trace check-result and proof-reference 422s without losing accepted evidence", async (t) => {
+  const f = fixture(t);
+  await f.transport.start();
+  const port = f.transport.address()!.port!;
+  const report = { capability: f.token, kind: "handoff-ready", summary: "Investigation complete." };
+  assert.equal((await send(port, "/report", { ...report, kind: "progress" })).status, 200);
+  const badCheck = await send(port, "/report", { ...report, checks: [{ command: "node --test", result: "pass" }] });
+  assert.equal(badCheck.status, 422);
+  assert.equal(badCheck.body.error, "Each check result is passed, failed or not-run.");
+  const badProof = await send(port, "/report", { ...report, proof: ["screenshot.png"] });
+  assert.equal(badProof.status, 422);
+  assert.equal(badProof.body.error, "Proof references must be proof you already showed for this task.");
+  const proof = "tot-proof:already-posted";
+  f.store.set(`proof-attachment:${proof}`, { taskId: "A", phase: "posted" });
+  const checks = [{ command: "node --test", result: "passed", evidenceItemId: "native-command-item" }];
+  const good = await send(port, "/report", { ...report, checks, proof: [proof] });
+  assert.equal(good.status, 200);
+  const saved = f.store.get(`worker-handoff:${good.body.receiptId}`);
+  assert.deepEqual(saved?.handoff.checks, checks);
+  assert.deepEqual(saved?.handoff.proof, [proof]);
+  f.store.set(`proof-attachment:${proof}`, { taskId: "B", phase: "posted" });
+  assert.equal((await send(port, "/report", { ...report, proof: [proof] })).status, 422);
+  assert.deepEqual(f.store.get(`worker-handoff:${good.body.receiptId}`), saved);
+  assert.equal(f.store.get("task-lifecycle:A"), null);
 });
