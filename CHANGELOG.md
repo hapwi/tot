@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0 - Pending publication
+
 - Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
 
 - Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.
