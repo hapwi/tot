@@ -534,6 +534,10 @@ test("registered personas have native browser tools with exact per-request devic
   const tools = listed.result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_remember"));
+  projection.thread.createdBy = "system";
+  const systemTools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(systemTools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  projection.thread.createdBy = "user";
   assert.notEqual((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
   assert.deepEqual(routed[0], ["device-one", threadId, "preview_open", { url: "https://sleeper.com" }]);
   // A queued request from another computer must not redirect the currently running persona.
