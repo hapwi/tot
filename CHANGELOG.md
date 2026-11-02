@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restore Tot browser tools for saved personas whose threads are recorded as user-created by the backend. Verify ownership through the host’s exact persona registration while preserving project, provider-session and device checks.
+
 - Make Act As persona onboarding visually distinct, with setup replies and a saved-persona action. Publish persona changes to connected pickers immediately, preserve refreshes that arrive during a fetch and clear cached personas when switching hosts. Keep one continuing thread per persona, let Tot read and ask follow-up questions there, and suggest focused personas for recurring jobs after user opt-in. Give persona threads their own browser tools and tabs on the requesting device, preserving sign-ins, per-request device identity and existing approval boundaries.
 
 - Add and manage provider apps directly from Apps & connections without an extra review form or checkbox. Show progress on the selected app, keep its details open, refresh observed installation state and surface catalog errors. Refresh reads fresh provider state. Provider sign-in and native permissions still apply.
