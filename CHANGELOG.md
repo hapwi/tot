@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replace clipped mobile Settings tabs with a grouped section picker. Keep navigation and Close visible while content scrolls, respect safe areas and the keyboard viewport, and retain the desktop sidebar.
+
 ## 0.8.4 - 2026-11-02
 
 Published as [`v0.8.4`](https://github.com/hapwi/tot/releases/tag/v0.8.4) from `c754d99a939016589e391d7bd31c37e1ddb07745` by [release workflow run 41504333945](https://github.com/hapwi/tot/actions/runs/41504333945). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
