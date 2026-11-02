@@ -450,7 +450,7 @@ export function acknowledgeAnsweredResult(
   if (
     !report ||
     ["delivered", "dismissed"].includes(report.phase) ||
-    report.event.update.kind !== "completed"
+    !["completed", "failed"].includes(report.event.update.kind)
   )
     return false;
   store.set(key, {

@@ -160,7 +160,7 @@ export class BackgroundWork {
         // A worker can finish without changing the task's gate (for example, pushing an
         // existing PR). Tot's answer still belongs in chat after the card, even while the
         // separate assessment record is pending. This never marks the task completed.
-        const exactFinishedRun = report?.event.update.kind === "completed" &&
+        const exactFinishedRun = (report?.event.update.kind === "completed" || report?.event.update.kind === "failed") &&
           report.event.workId === control?.workId &&
           report.event.environmentId === control?.environmentId &&
           report.event.threadId === control?.threadId && report.event.runId === control?.runId;
@@ -191,7 +191,10 @@ export class BackgroundWork {
         const visible = summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary;
         const text = finishedRunReport ? visible : `**Update** · ${subjects.join("; ")}\n\n${visible}`;
         const recorded = await this.main.recordFact({ ...result, text, attempt: 1 });
-        if (recorded) this.main.store.transaction(() => {
+        if (recorded && this.main.session()?.id === scope.parentSessionId &&
+          this.main.session()?.epoch === scope.parentEpoch &&
+          !automationPaused(this.main.store, this.main.session()) &&
+          !scope.workIds.some(id => this.main.store.get(`stop:${id}`))) this.main.store.transaction(() => {
           for (const id of changed) this.main.store.set(visibleKey(id), deliveredOutcome(id)!);
           if (resultVisibleKey && changed.includes(report!.event.workId))
             this.main.store.set(resultVisibleKey, reportKey!);

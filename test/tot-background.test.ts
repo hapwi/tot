@@ -1,4 +1,5 @@
 import test from "node:test";
+import { nativeMessage, nativeRun } from "./fixtures/native-projection.ts";
 import type { WorkRow } from "../src/shared/records.ts";
 import assert from "node:assert/strict";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
@@ -396,4 +397,93 @@ test("creating a background coordinator does not reset an active foreground sess
   t.after(() => second.coordinator.close());
   assert.equal(f.main.session()?.state, "running");
   assert.equal(f.main.session()?.activeRunId, "user-run");
+});
+
+for (const kind of ["completed", "failed"] as const)
+  test(`an unchanged ${kind} result is answered once while independent chat stays active`, async t => {
+    const f = await fixture(t);
+    f.background.coordinator.bindControl(f.control);
+    f.main.saveSession({ ...f.session, state: "running", activeRunId: "settings-run", activeInputId: "settings" });
+    const reportKey = `worker-report:unchanged-${kind}` as const;
+    f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
+    f.store.set(reportKey, { phase: "pending", event: { workId: "task", environmentId: "tot",
+      threadId: "project-thread", runId: "project-run", update: { kind } },
+      fact: { phase: "visible", messageId: "worker-card" } } as never);
+    const facts: string[] = [];
+    t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
+    const answer = kind === "failed" ? "The release failed; nothing was published. The existing owner retains the next step." : "Release is held; nothing was published. The approval gate still applies.";
+    f.background.coordinator.onBackgroundResult!("control", answer, "assessment");
+    await f.background.flush();
+    await f.background.flush();
+    assert.deepEqual(facts, [answer]);
+    assert.equal(f.store.get(reportKey)?.acknowledgement?.kind, "answered-result");
+    assert.equal(f.main.session()?.activeRunId, "settings-run");
+    assert.equal(f.store.get("provider-outcome:task"), null);
+  });
+
+test("a stop arriving during reply delivery retains the undelivered assessment", async t => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  f.store.put("work", { ...f.original, status: "blocked", error: "Needs approval" });
+  t.mock.method(f.main, "recordFact", async (fact: any) => {
+    f.store.set("stop:task", true);
+    return { messageId: fact.messageId };
+  });
+  f.background.coordinator.onBackgroundResult!("control", "Needs approval; publication remains held.", "assessment");
+  await f.background.flush();
+  assert.notEqual(f.store.get("chat-background-result:control")?.delivered, true);
+});
+
+test("nested private completion retains scope and waits for its contextual final answer", async t => {
+  const f = await fixture(t);
+  const chat = f.background.coordinator;
+  chat.bindControl(f.control);
+  const session = chat.requireSession();
+  const run = nativeRun("private-parent", session.threadId, "completed", {
+    userMessageId: "parent-message",
+    delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: {
+      messageId: "child-completion", generation: 1, taskIds: ["child-task"],
+      runId: "private-final", state: "queued" } },
+  });
+  f.store.set(`chat-message-work:${session.id}:parent-message`, "control");
+  f.store.set(`chat-message-input:${session.id}:parent-message`, "parent-input");
+  f.store.set("provider-input:parent-input", { id: "parent-input", workId: "control",
+    sessionId: session.id, messageId: "parent-message", kind: "tool-result", phase: "accepted",
+    runId: run.id, createdAt: "2026-11-02" });
+  t.mock.method(chat, "recover", () => {});
+  chat.update("control", { result: "Still inspecting the nested verification." });
+  chat.receiveRun(run);
+  assert.equal(f.store.get("chat-background-result:control"), null, "a yielded turn is not a final assessment");
+  const notification = nativeMessage("child-completion", {
+    threadId: session.threadId, role: "user", createdBy: "agent", creationSource: "server",
+    runId: "private-final", text: "Nested verification finished",
+    delegatedCompletion: { parentRunId: run.id, generation: 1, taskIds: ["child-task"] },
+  });
+  for (const key of ["stop:task", "stopped-run:private-parent"] as const) {
+    f.store.set(key, true);
+    chat.adoptNativeCompletion(notification);
+    assert.equal(chat.work(notification.id), undefined, "stopped work is not adopted");
+    f.store.set(key, null);
+  }
+  chat.adoptNativeCompletion(notification);
+  chat.adoptNativeCompletion(notification);
+  const completion = chat.work("child-completion")!;
+  assert.ok(chat.owns(completion));
+  assert.deepEqual(chat.backgroundScope(completion.id)?.workIds, ["task"]);
+  assert.equal(f.store.all("work", "id=?", completion.id).length, 1);
+  assert.equal(f.store.get("worker-control:child-completion")?.workId, "task");
+  chat.receiveRun(nativeRun("private-final", session.threadId, "running", { userMessageId: completion.id }));
+  f.store.set("workers:task", [{ environmentId: "tot", threadId: "project-thread", runId: "project-run", status: "completed" }]);
+  chat.synchronized = true;
+  assert.doesNotThrow(() => chat.source({ workId: "task", sourceWorkId: completion.id, coordinatorRunId: "private-final" }));
+  chat.receiveMessage(nativeMessage("final-answer", { threadId: session.threadId, role: "assistant",
+    runId: "private-final", text: "Verification finished. Publication remains held." }));
+  chat.receiveRun(nativeRun("private-final", session.threadId, "completed", { userMessageId: completion.id }));
+  const facts: string[] = [];
+  f.store.put("work", { ...f.original, status: "blocked", error: "Approval needed" });
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  await f.background.flush();
+  await f.background.flush();
+  assert.equal(facts.length, 1);
+  assert.match(facts[0]!, /Verification finished. Publication remains held./);
 });
