@@ -37,11 +37,13 @@ const GUIDANCE =
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const runKey = (ref: ReportRef) =>
   hash([ref.workId, ref.environmentId, ref.threadId, ref.runId]).slice(0, 40);
+// Over-long text is shortened, not refused: a rejected report costs the worker another turn
+// before Tot hears anything. Only missing text is an error.
 const text = (value: unknown, max: number, what: string, required = true) => {
   if (value === undefined && !required) return "";
-  if (typeof value !== "string" || !value.trim() || value.length > max)
-    throw new Error(`${what} must be text of at most ${max} characters.`);
-  return value.replace(/\s+/g, " ").trim();
+  if (typeof value !== "string" || !value.trim()) throw new Error(`${what} must be text.`);
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 };
 type Counts = Record<ReportKind, number>;
 const countsKey = (ref: ReportRef) => `worker-signal-count:${runKey(ref)}` as const;
