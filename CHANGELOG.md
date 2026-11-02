@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep coordinated client updates behind the exact host update completion receipt and reject changed desktop offers. Show backend installation, readiness and restoration progress on the hosting desktop.
+- Remove recovered provider retry notices from main chat while retaining active retries and genuine failures. Reconnecting never replays uncertain commands.
+
 - Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
 
 - Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.

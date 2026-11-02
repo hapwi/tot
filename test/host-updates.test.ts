@@ -118,3 +118,17 @@ test("an installed host stays in progress until the updated interface finishes, 
     if (fails) assert.equal((statuses[0] as any)?.reason, "Reload failed");
   }
 });
+
+test("installer stage progress survives chunk boundaries and ignores arbitrary stderr", async () => {
+  const { installerProgress } = await import("../desktop/host-update-progress.ts");
+  const messages: string[] = [];
+  const receive = installerProgress((reason) => messages.push(reason));
+  receive("untrusted error text\ntot-host-sta");
+  receive("ge:backend\ntot-host-stage:unknown\ntot-host-stage:host\n");
+  receive("tot-host-stage:restoring\n");
+  assert.deepEqual(messages, [
+    "Installing and waiting for the matching Tot backend to become ready.",
+    "Starting the Tot host and verifying its version and conversation identity.",
+    "The update did not finish. Restoring the previous host.",
+  ]);
+});

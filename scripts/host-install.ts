@@ -18,7 +18,7 @@ import { DatabaseSync, backup } from "node:sqlite";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
-import { HostUpdateBusyError, type HostInstallResult } from "../src/shared/host-update.ts";
+import { HostUpdateBusyError, type HostInstallResult, type HostInstallStage } from "../src/shared/host-update.ts";
 import { newerVersion } from "../src/desktop-releases.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { prepareDesktopService } from "./desktop-service.ts";
@@ -74,7 +74,10 @@ export function sameHostIdentity(
 }
 
 /** Explicit host-role setup. Program versions and private state always have different locations. */
-export async function installHost(bundle = resolve(import.meta.dirname, "..")): Promise<
+export async function installHost(
+  bundle = resolve(import.meta.dirname, ".."),
+  progress: (stage: HostInstallStage) => void = () => {},
+): Promise<
   HostInstallResult & {
     reusedState?: boolean;
     instanceId?: string;
@@ -97,6 +100,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
     metadata.arch !== process.arch
   )
     throw new Error("The bundled host does not match its release identity.");
+  progress("preparing");
   const home = homedir();
   const base =
     process.platform === "darwin"
@@ -373,6 +377,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
   try {
     if ((await optional(unitPath)) !== originalUnit)
       throw new Error("The host service changed during preparation.");
+    progress("stopping");
     if (originalUnit || currentState === "active" || process.platform === "darwin")
       await serviceStop("tot-local.service");
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
@@ -401,6 +406,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
     await writeFile(config, envText, { mode: 0o600 });
     // Existing conversation and provider settings are retained by the guarded native installer.
     runtimeAttempted = true;
+    progress("backend");
     await runtime.install({ update: store.get("coordinator-backend") === "tot-t3" });
     store.db.close();
     store = null;
@@ -414,6 +420,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
     // A reconnecting older client may have started the previous unit during preparation.
     // Stop it after reloading the replacement so any competing start uses the new program.
     await serviceStop("tot-local.service");
+    progress("host");
     await serviceStart("tot-local.service");
     let state: Record<string, unknown> | null = null;
     for (let attempt = 0; attempt < 40; attempt++) {
@@ -484,6 +491,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       { mode: 0o600 },
     );
     if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
+    progress("ready");
     return {
       origin,
       version: metadata.version,
@@ -492,6 +500,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       backups,
     };
   } catch (error) {
+    progress("restoring");
     store?.db.close();
     try {
       if (switched) await serviceStop("tot-local.service");
@@ -540,6 +549,8 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
   }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = await installHost();
+  const result = await installHost(undefined, (stage) => {
+    process.stderr.write(`tot-host-stage:${stage}\n`);
+  });
   console.log(JSON.stringify(result));
 }
