@@ -203,12 +203,12 @@ backgroundWork.coordinator.processes = chatProvider.processes;
 const actAs = new ActAs(dataDir, store);
 nativeProvider.actAs = chatProvider.actAs = backgroundWork.coordinator.actAs = actAs;
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
-const personaThreads = new PersonaThreads(chatProvider, actAs, notify);
+const personaThreads = new PersonaThreads(chatProvider, actAs);
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
 chatProvider.onActAsInvoke = (id, text, messageId) =>
-  void personaThreads.send(id, text, messageId).catch((error) => console.error("Act As delivery failed:", error));
+  void personaThreads.send(id, text, messageId, messageId).catch((error) => console.error("Act As delivery failed:", error));
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
@@ -686,6 +686,7 @@ const server = createServer(async (req, res) => {
         const messageId = typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId) ? input.messageId : null;
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
+        workArea.bind(messageId, input.clientToken, access);
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll("<", "\\u003c");
         const recorded = await chatProvider.recordFact({
           messageId,
@@ -694,7 +695,7 @@ const server = createServer(async (req, res) => {
           role: "user",
         });
         if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
-        return json(res, 200, await personaThreads.send(persona.id, text, messageId));
+        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId));
       }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))

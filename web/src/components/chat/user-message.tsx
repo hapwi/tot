@@ -16,15 +16,17 @@ import { PersonaIcon } from "@/components/act-as";
 import { MaskTheaterIcon } from "@/components/icons";
 import { AgentMessageRow } from "./agent-message";
 import { isAgentMessage } from "@/lib/chat/agent-message";
+import { PersonaSetupStart } from "./persona-setup";
 
 const noSubscription = () => () => {};
 
-/** A quiet marker above a message that called a persona, or started making one. */
+/** Creation gets a setup card; persona invocations retain their compact byline. */
 function ActAsMarker({ text }: { text: string }) {
   const note = actAsNote(text);
   const personas = usePersonas();
   if (!note) return null;
-  const persona = "invoke" in note ? personas.find((item) => item.id === note.invoke) : null;
+  if ("create" in note) return <PersonaSetupStart />;
+  const persona = personas.find((item) => item.id === note.invoke);
   return (
     <span className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
       {persona ? (
@@ -32,13 +34,9 @@ function ActAsMarker({ text }: { text: string }) {
       ) : (
         <MaskTheaterIcon className="size-3.5" />
       )}
-      {"invoke" in note ? (
-        <span>
-          To <span className="font-medium text-foreground/80">{persona?.name ?? note.name}</span>
-        </span>
-      ) : (
-        <span>Creating a persona</span>
-      )}
+      <span>
+        To <span className="font-medium text-foreground/80">{persona?.name ?? note.name}</span>
+      </span>
     </span>
   );
 }

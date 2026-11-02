@@ -20,15 +20,19 @@ const FINISHED = ["completed", "failed", "interrupted", "cancelled"];
 export class PersonaThreads {
   private readonly main: T3ChatCoordinator;
   private readonly actAs: ActAs;
-  private readonly notify: (topics?: string[]) => void;
   private timer: ReturnType<typeof setInterval> | null = null;
   private checking = false;
+  private creating = new Map<string, Promise<string>>();
 
-  constructor(main: T3ChatCoordinator, actAs: ActAs, notify: (topics?: string[]) => void) {
+  constructor(main: T3ChatCoordinator, actAs: ActAs) {
     this.main = main;
     this.actAs = actAs;
-    this.notify = notify;
     if (this.pendingIds().length) this.watch();
+  }
+
+  close() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
   }
 
   // Several messages can wait on one persona (a reply to it and a routine, say); each is relayed.
@@ -73,6 +77,17 @@ export class PersonaThreads {
   private async thread(id: string) {
     const existing = this.actAs.threadOf(id);
     if (existing) return existing;
+    let pending = this.creating.get(id);
+    if (!pending) {
+      pending = this.createThread(id).finally(() => this.creating.delete(id));
+      this.creating.set(id, pending);
+    }
+    return pending;
+  }
+
+  private async createThread(id: string) {
+    const existing = this.actAs.threadOf(id);
+    if (existing) return existing;
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
     const threadId = `tot-persona:${randomBytes(16).toString("hex")}`;
@@ -96,7 +111,7 @@ export class PersonaThreads {
   }
 
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
-  async send(id: string, text: string, sourceMessageId?: string) {
+  async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string) {
     if (sourceMessageId) {
       const key = `act-as-delivered:${sourceMessageId}`;
       if (this.main.store.get(key)) return { delivered: true, duplicate: true };
@@ -113,6 +128,7 @@ export class PersonaThreads {
     const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
     const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
     const messageId = randomUUID();
+    this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
     await this.main.command({
       type: "message.dispatch",
       commandId: `act-as:${messageId}`,
@@ -130,7 +146,7 @@ export class PersonaThreads {
       ...this.pending(id),
       { threadId, messageId, at: new Date().toISOString() } satisfies Pending,
     ]);
-    this.notify(["act-as"]);
+    this.actAs.changed();
     this.watch();
     return {
       delivered: true,
@@ -204,7 +220,7 @@ export class PersonaThreads {
               this.pending(id).filter((item) => item.messageId !== pending.messageId),
             );
           });
-          this.notify(["act-as"]);
+          this.actAs.changed();
         }
       }
     } finally {

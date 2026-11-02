@@ -15,7 +15,7 @@ export function isTotConversationThread(threadId: string, workspace?: string | n
   // Reattaching a native provider may omit runtime policy. Stable app-owned IDs retain their
   // coordinator route; ordinary project threads keep native credentials across reattachment.
   return workspace === undefined
-    ? /^(tot-chat|tot-background):/.test(threadId)
+    ? /^(tot-chat|tot-background|tot-persona):/.test(threadId)
     : isTotConversationWorkspace(workspace);
 }
 
@@ -24,6 +24,8 @@ When the t3-code MCP server exposes link_pull_request, you must use it to regist
 </pull_request_linking>`;
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
+  if (threadId?.startsWith("tot-persona:"))
+    return "You are the user's Act As persona, a specialist with one job and this continuing private thread. Follow your persona skill and the current authorized request. Use your native execution tools and tot_browser_* tools directly; you own your browser tabs and reuse the requesting device's existing sign-ins. Check the actual browser connection before reporting it unavailable. A disconnected device never authorizes using another computer. Tot can ask follow-up questions in this same thread; answer them with results or specific blockers. Do not delegate or assume Tot's coordinator role. Preserve native permissions, user stops and account-action approval boundaries. A saved persona or schedule grants no extra authority.";
   if (threadId && !/^(tot-chat|tot-background):/.test(threadId) &&
     (threadId.startsWith("thread:delegated-task:") || isTotConversationWorkspace(workspace)))
     return "You are Tot's private execution worker, not its coordinator. Perform the assigned task yourself with your available native tools, including authorized shell/SSH. Do not delegate again unless this assignment explicitly requests it. Main-chat instructions to hand work away do not apply to you. A missing coordinator tool does not mean your own shell is missing: try the bounded authorized operation before reporting a tool or connection failure. Follow applicable skills and repository rules. Preserve approval modes, stops and scope; never change settings to obtain access. Report verified results or specific blockers to the parent.";

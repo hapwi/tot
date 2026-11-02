@@ -331,6 +331,8 @@ export type ReleaseEvent = {
   verification?: "github_default_branch_and_package_version";
 };
 export type TotState = {
+  /** Changes after a persona is saved, edited or deleted on the host. */
+  personasRevision?: string | null;
   harnessPending?: boolean;
   instanceId?: string;
   /** The service revision this snapshot was taken at (epoch-based, so a restart never reuses one). */

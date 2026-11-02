@@ -35,6 +35,12 @@ test("the backend preserves separate conversation and project-worker roles", asy
   );
   assert.equal(helper.isTotConversationThread("tot-chat:conversation", undefined), true);
   assert.equal(helper.isTotConversationThread("tot-background:coordination", undefined), true);
+  assert.equal(helper.isTotConversationThread("tot-persona:fantasy", undefined), true);
+  const persona = helper.totChatApplicationInstructions(join(own, "workspace"), "tot-persona:fantasy");
+  assert.match(persona, /Act As persona/);
+  assert.match(persona, /tot_browser_\*/);
+  assert.match(persona, /continuing private thread/);
+  assert.doesNotMatch(persona, /Private Tot conversation identity|private execution worker/);
   assert.match(
     helper.totChatApplicationInstructions(join(own, "workspace")),
     /Private Tot conversation identity/,
