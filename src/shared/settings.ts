@@ -627,6 +627,7 @@ export interface Settings {
     id: string;
     userMessageId: string;
     status: string;
+    ordinal?: number;
     delegatedCompletion?: import("../chat/contracts.ts").ChatRun["delegatedCompletion"];
   };
   [key: `chat-native-completion:${string}`]: {

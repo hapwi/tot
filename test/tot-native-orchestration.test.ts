@@ -1198,6 +1198,34 @@ test("a launch keeps its entry owner when its projection imports a later steerin
   assert.equal(f.chat.requireSession().activeInputId, "steer");
 });
 
+test("a waiting earlier run does not take the live source from a newer turn", async (t) => {
+  const f = fixture(t);
+  const waiting = nativeRun("run", "thread", "waiting", {
+    userMessageId: "input", providerThreadId: "provider-thread", ordinal: 1,
+  });
+  f.parent.runs.splice(0, 1, waiting);
+  f.chat.receiveRun(waiting);
+  f.chat.adoptNativeMessage(nativeMessage("follow-up", {
+    runId: "run2", text: "Open a PR for this change", createdAt: "2026-10-21T00:00:00Z",
+  }));
+  const live = nativeRun("run2", "thread", "running", {
+    userMessageId: "follow-up", providerThreadId: "provider-thread", ordinal: 2,
+  });
+  f.parent.runs.push(live);
+  f.chat.receiveRun(live);
+  // A later update for the parked run, such as its delegated work progressing.
+  f.chat.receiveRun({ ...waiting, delegatedCompletion: null });
+  const session = f.chat.requireSession();
+  assert.equal(session.activeRunId, "run2");
+  assert.equal(session.activeInputId, "follow-up");
+  assert.equal(session.state, "running");
+  assert.doesNotThrow(() =>
+    f.chat.source({ workId: "follow-up", coordinatorRunId: "run2" }).assertCurrent());
+  const result = await f.invoke("worker_t3_thread_launch", { projectId: "project", message: "Open the PR" });
+  assert.notEqual(result.result?.isError, true, JSON.stringify(result));
+  assert.equal(f.workerCalls.length, 1);
+});
+
 async function researchReturn(t: test.TestContext) {
   const { observeRequest } = await import("../src/chat/requests.ts");
   const f = fixture(t);

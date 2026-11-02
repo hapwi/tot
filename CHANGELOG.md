@@ -4,6 +4,8 @@
 
 Candidate: 0.7.0
 
+- Keep Tot's project tools working when you send a follow-up while an earlier reply is still waiting on delegated work. Updates for the earlier reply no longer take the conversation away from the new one, so starting project work, opening a PR or resuming a build is no longer refused with "The Tot Chat source is no longer the exact active environment/thread/run."
+
 - Explicitly close out a selected task from chat: remove its task records and task-owned reports, delete its idle exclusively owned Tot worker threads, and start later work in a fresh task and thread. Closing abandoned work does not record delivery, acceptance or shipment. Active work, stops, holds, pending decisions, shared threads, external workers and outstanding shipment cleanup prevent closure. Shared conversation, files, worktrees and shipment facts remain. Native event journals and provider transcripts are retained; close-out is not secure erasure.
 
 - Show accepted project work above the composer without waiting for the agent inventory refresh or a run ID. Worker dispatch and activity updates now reach the card subscription directly. Elapsed time uses the reported run start, never card appearance or dispatch time, and other projects keep their own cards.

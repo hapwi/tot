@@ -1311,6 +1311,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             id: run.id,
             userMessageId: run.userMessageId,
             status: run.status,
+            ordinal: run.ordinal,
             delegatedCompletion: run.delegatedCompletion,
           });
         for (const run of [...(item.projection.runs ?? [])].sort((a, b) => a.ordinal - b.ordinal))
@@ -1408,6 +1409,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         state: session.activeRunId ? "running" : session.activeInputId ? "sending" : "idle",
       });
   }
+  /**
+   * A new message can start a fresh run while an earlier run is still parked in "waiting"
+   * (post-turn drain for delegated work). Updates for that older run must not take the
+   * conversation's live source away from the newer run, or every tool call in the newer
+   * turn is refused as no longer the exact active environment/thread/run.
+   */
+  private supersededRun(session: ChatProviderSession, run: ChatRun) {
+    if (!session.activeRunId || session.activeRunId === run.id) return false;
+    const active = this.store.get(`chat-run:${session.id}:${session.activeRunId}`);
+    if (!active || terminal.has(active.status)) return false;
+    if (typeof active.ordinal === "number" && typeof run.ordinal === "number")
+      return active.ordinal > run.ordinal;
+    return run.status === "waiting" && active.status !== "waiting";
+  }
   receiveRun(run: ChatRun) {
     const current = this.requireSession();
     if (run.threadId === current.threadId)
@@ -1430,6 +1445,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       id: run.id,
       userMessageId: run.userMessageId,
       status: run.status,
+      ordinal: run.ordinal,
       delegatedCompletion: run.delegatedCompletion,
     });
     if (!work) return;
@@ -1578,7 +1594,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.notify(["connection"]);
         });
       queueMicrotask(() => this.recover());
-    } else {
+    } else if (!this.supersededRun(session, run)) {
       const currentInput = session.activeInputId
         ? this.store.get(`provider-input:${session.activeInputId}`)
         : null;
@@ -3143,6 +3159,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               id: current.id,
               userMessageId: current.userMessageId,
               status: current.status,
+              ordinal: current.ordinal,
               delegatedCompletion: current.delegatedCompletion,
             });
           for (const message of projection.messages ?? []) this.adoptNativeMessage(message);
