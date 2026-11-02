@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show coded Node installer errors and timeout causes instead of the Node version footer. Retain failed backend installer output in private desktop diagnostics for investigation across retries and restarts.
+
 - Replace clipped mobile Settings tabs with a grouped section picker. Keep navigation and Close visible while content scrolls, respect safe areas and the keyboard viewport, and retain the desktop sidebar.
 
 ## 0.8.4 - 2026-11-02
