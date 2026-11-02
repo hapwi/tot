@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use Tot’s styled, accessible select for grouped mobile settings navigation.
+
 ## 0.9.1 - pending publication
 
 - Keep independent project requests attached to their selected owner during overlapping messages. Retain prepared assignments before dispatch so failed launches and later turns can continue without losing the request.

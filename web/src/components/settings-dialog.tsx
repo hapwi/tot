@@ -54,6 +54,15 @@ import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -90,7 +99,8 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "instructions",
         label: "General",
-        keywords: "conversation detailed replies progress updates notifications instructions custom",
+        keywords:
+          "conversation detailed replies progress updates notifications instructions custom",
         icon: SlidersHorizontalIcon,
         description: "How Tot talks with you and what it should always keep in mind.",
       },
@@ -318,21 +328,22 @@ export function SettingsDialog({
               <div className="px-3 pb-4">
                 {/* The icon is centred on the input alone, not on the padded wrapper. */}
                 <div className="relative">
-                <SearchIcon
-                  aria-hidden
-                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                />
-                <Input
-                  type="search"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && visiblePages[0]) onTabChange(visiblePages[0].tab);
-                  }}
-                  placeholder="Search settings"
-                  aria-label="Search settings"
-                  className="h-8 bg-background pl-8 text-ui"
-                />
+                  <SearchIcon
+                    aria-hidden
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  />
+                  <Input
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && visiblePages[0])
+                        onTabChange(visiblePages[0].tab);
+                    }}
+                    placeholder="Search settings"
+                    aria-label="Search settings"
+                    className="h-8 bg-background pl-8 text-ui"
+                  />
                 </div>
               </div>
             )}
@@ -344,49 +355,58 @@ export function SettingsDialog({
                 {settingsGroups
                   .filter((group) => group.pages.some((page) => visiblePages.includes(page)))
                   .map((group) => (
-                  <div key={group.label} className="flex flex-col gap-1">
-                    <p className="px-2.5 pb-0.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground/70 uppercase">
-                      {group.label}
-                    </p>
-                    <TabsList
-                      aria-label={group.label}
-                      className="h-auto w-full items-stretch gap-0.5 bg-transparent p-0"
-                    >
-                      {group.pages
-                        .filter((page) => visiblePages.includes(page))
-                        .map(({ tab: value, label, icon: Icon }) => (
-                          <TabsTrigger key={value} value={value} className={navTriggerClass}>
-                            <Icon />
-                            {label}
-                          </TabsTrigger>
-                        ))}
-                    </TabsList>
-                  </div>
-                ))}
+                    <div key={group.label} className="flex flex-col gap-1">
+                      <p className="px-2.5 pb-0.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground/70 uppercase">
+                        {group.label}
+                      </p>
+                      <TabsList
+                        aria-label={group.label}
+                        className="h-auto w-full items-stretch gap-0.5 bg-transparent p-0"
+                      >
+                        {group.pages
+                          .filter((page) => visiblePages.includes(page))
+                          .map(({ tab: value, label, icon: Icon }) => (
+                            <TabsTrigger key={value} value={value} className={navTriggerClass}>
+                              <Icon />
+                              {label}
+                            </TabsTrigger>
+                          ))}
+                      </TabsList>
+                    </div>
+                  ))}
               </div>
             ) : (
               <div className="px-4 pb-3">
                 <label htmlFor="settings-section" className="sr-only">
                   Settings section
                 </label>
-                <select
-                  id="settings-section"
-                  value={tab}
-                  onChange={(event) => onTabChange(event.target.value as SettingsTab)}
-                  className="h-11 w-full min-w-0 rounded-lg border border-input bg-background px-3 text-base text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  {settingsGroups.map((group) => (
-                    <optgroup key={group.label} label={group.label}>
-                      {group.pages
-                        .filter((page) => !mobile || page.tab !== "browser")
-                        .map(({ tab: value, label }) => (
-                          <option key={value} value={value}>
-                            {label}
-                          </option>
-                        ))}
-                    </optgroup>
-                  ))}
-                </select>
+                <Select value={tab} onValueChange={(value) => onTabChange(value as SettingsTab)}>
+                  <SelectTrigger
+                    id="settings-section"
+                    className="w-full min-w-0 data-[size=default]:h-11"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent
+                    position="popper"
+                    align="start"
+                    collisionPadding={16}
+                    className="w-(--radix-select-trigger-width) max-w-[calc(100vw-2rem)]"
+                  >
+                    {settingsGroups.map((group) => (
+                      <SelectGroup key={group.label}>
+                        <SelectLabel>{group.label}</SelectLabel>
+                        {group.pages
+                          .filter((page) => !mobile || page.tab !== "browser")
+                          .map(({ tab: value, label }) => (
+                            <SelectItem key={value} value={value} className="min-h-11">
+                              {label}
+                            </SelectItem>
+                          ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             )}
             <div className="hidden border-t px-3 py-3 sm:block">
@@ -551,7 +571,12 @@ function UpdatesPage({ active, onError }: { active: boolean; onError: (message: 
     <>
       {manage && <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />}
       <AppUpdateSection active={active} />
-      <HostUpdateSettings active={active} manage={manage} onError={onError} onOffer={setHostOffer} />
+      <HostUpdateSettings
+        active={active}
+        manage={manage}
+        onError={onError}
+        onOffer={setHostOffer}
+      />
     </>
   );
 }
@@ -579,7 +604,11 @@ function UpdateEverythingSection({
   return (
     <SettingsSection title="All computers">
       <SettingsRow
-        title={plan ? `Updating to v${plan.version}` : `Update this app and the host to v${hostOffer!.version}`}
+        title={
+          plan
+            ? `Updating to v${plan.version}`
+            : `Update this app and the host to v${hostOffer!.version}`
+        }
         description={
           status ? (
             <span role="status" className={cn(failed && "text-destructive")}>
@@ -959,9 +988,7 @@ function ThemePreview({ theme }: { theme: Theme }) {
       )}
     >
       <span className={cn("h-1.5 w-3/5 rounded-full", dark ? "bg-white/25" : "bg-black/15")} />
-      <span
-        className={cn("ml-auto h-3 w-2/5 rounded-md", dark ? "bg-white/15" : "bg-black/10")}
-      />
+      <span className={cn("ml-auto h-3 w-2/5 rounded-md", dark ? "bg-white/15" : "bg-black/10")} />
       <span
         className={cn(
           "h-4 rounded-md border",
