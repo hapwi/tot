@@ -72,7 +72,7 @@ export function PendingInputPanel({
     setSeen({ signature, requests });
     if (message) setNotice(message);
   }
-  const open = requests.filter((request) => request.requestId);
+  const open = requests.filter((request) => request.requestId && !acknowledged.current.has(request.key));
   const current = open.find((request) => request.key === selected) ?? open[0];
   const position = current ? open.findIndex((request) => request.key === current.key) : -1;
 
@@ -154,9 +154,14 @@ export function PendingInputPanel({
             acknowledged.current.add(current.key);
             setNotice(
               status === "answered"
-                ? null
+                ? "Answer sent."
                 : "This question has already been resolved. Your draft is saved on this device.",
             );
+            void onChanged().catch(() => setNotice(
+              status === "answered"
+                ? "Answer sent. Could not refresh other questions."
+                : "This question was resolved. Could not refresh other questions. Your draft is saved.",
+            ));
           }}
         />
       )}
@@ -179,6 +184,7 @@ function QuestionCard({
   const [index, setIndex] = useState(0);
   const [collapsed, setCollapsed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const question = request.questions[Math.min(index, request.questions.length - 1)];
@@ -196,6 +202,7 @@ function QuestionCard({
         "Your answer could not be saved on this device. Keep this page open until it is sent.",
       );
     }
+    return next;
   };
   const check = async () => {
     setChecking(true);
@@ -209,23 +216,34 @@ function QuestionCard({
       setChecking(false);
     }
   };
-  const submit = async () => {
-    if (!complete || blocked || !request.schemaHash) return;
+  const submit = async (values = drafts) => {
+    const answers = buildAnswers(request.questions, values);
+    if (!answers || blocked || inFlight.current || !request.schemaHash) return;
+    inFlight.current = true;
     setSubmitting(true);
     setError(null);
     try {
       const result = await post<{ status: string }>("/api/pending-input/answer", {
         key: request.key,
         schemaHash: request.schemaHash,
-        answers: complete,
+        answers,
       });
+      if (result.status !== "answered" && result.status !== "resolved")
+        throw new Error("Answer not confirmed. Your draft is kept.");
       onAnswered(result.status);
-      await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Answer not confirmed. Your draft is kept.");
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
+  };
+  const select = (value: NonNullable<typeof answer>) => {
+    if (blocked || inFlight.current || !question) return;
+    const next = change(value);
+    if (question.multiSelect || resolveAnswer(question, value) === null) return;
+    if (index < request.questions.length - 1) setIndex(index + 1);
+    else void submit(next);
   };
   // The card is bounded by the visible viewport (keyboard included): header and actions stay put and
   // only the question body scrolls, so Send answer is never pushed out of view.
@@ -233,6 +251,7 @@ function QuestionCard({
     <div
       data-question-card
       role="group"
+      aria-busy={submitting}
       tabIndex={-1}
       aria-label={`Question: ${request.title}`}
       className="flex max-h-[min(32rem,calc(var(--tot-viewport-height,100dvh)*0.65))] min-h-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset md:max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))]"
@@ -257,6 +276,7 @@ function QuestionCard({
           complete={complete}
           onCheck={() => void check()}
           onChange={change}
+          onSelect={select}
           onBack={() => setIndex(index - 1)}
           onAdvance={() => {
             if (index < request.questions.length - 1) setIndex(index + 1);
@@ -323,6 +343,7 @@ function QuestionBody({
   complete,
   onCheck,
   onChange,
+  onSelect,
   onBack,
   onAdvance,
 }: {
@@ -337,6 +358,7 @@ function QuestionBody({
   complete: ReturnType<typeof buildAnswers>;
   onCheck: () => void;
   onChange: (value: NonNullable<typeof answer>) => void;
+  onSelect: (value: NonNullable<typeof answer>) => void;
   onBack: () => void;
   onAdvance: () => void;
 }) {
@@ -379,6 +401,8 @@ function QuestionBody({
       complete={Boolean(complete)}
       notices={notices}
       onChange={onChange}
+      onSelect={onSelect}
+      retry={Boolean(error)}
       onBack={onBack}
       onAdvance={onAdvance}
     />
@@ -394,6 +418,7 @@ function revealQuestionControl(scroller: HTMLElement, target: Element) {
 }
 
 function QuestionForm({
+  retry,
   request,
   question,
   answer,
@@ -403,9 +428,11 @@ function QuestionForm({
   complete,
   notices,
   onChange,
+  onSelect,
   onBack,
   onAdvance,
 }: {
+  retry: boolean;
   request: PendingInput;
   question: PendingInput["questions"][number];
   answer: QuestionDrafts[string] | undefined;
@@ -415,10 +442,12 @@ function QuestionForm({
   complete: boolean;
   notices: ReactNode;
   onChange: (value: NonNullable<QuestionDrafts[string]>) => void;
+  onSelect: (value: NonNullable<QuestionDrafts[string]>) => void;
   onBack: () => void;
   onAdvance: () => void;
 }) {
   const last = index >= request.questions.length - 1;
+  const showSubmit = question.multiSelect || !question.options.length || Boolean(answer?.customAnswer?.trim()) || question.initialAnswer != null || retry;
   const body = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLLegendElement>(null);
   const previousIndex = useRef(index);
@@ -458,7 +487,7 @@ function QuestionForm({
         const option = question.options[Number(event.key) - 1];
         if (!/^[1-9]$/.test(event.key) || !option) return;
         event.preventDefault();
-        onChange(pickOption(question, answer, option.value ?? option.label));
+        onSelect(pickOption(question, answer, option.value ?? option.label));
       }}
       onSubmit={(event) => {
         event.preventDefault();
@@ -494,7 +523,7 @@ function QuestionForm({
             request={request}
             question={question}
             answer={answer}
-            onChange={onChange}
+            onChange={onSelect}
           />
         </fieldset>
       </div>
@@ -517,7 +546,7 @@ function QuestionForm({
         ) : (
           <span className="flex-1" />
         )}
-        <Button
+        {showSubmit ? <Button
           type="submit"
           size="sm"
           className="min-h-11 shrink-0 rounded-full px-4 md:min-h-9"
@@ -528,8 +557,10 @@ function QuestionForm({
           }
         >
           {submitting && <LoaderCircleIcon className="animate-spin" />}
-          {last ? (submitting ? "Sending…" : "Send") : "Continue"}
-        </Button>
+          {last ? (submitting ? "Sending…" : retry ? "Retry" : "Send") : "Continue"}
+        </Button> : <span role="status" className="self-center text-xs text-muted-foreground">
+          {submitting ? "Sending…" : last ? "Choose an option to send." : "Choose an option to continue."}
+        </span>}
       </div>
     </form>
   );
@@ -631,6 +662,9 @@ function QuestionOptions({
               value={value}
               checked={checked}
               onChange={() => onChange(pickOption(question, answer, value))}
+              onClick={() => {
+                if (!question.multiSelect && checked) onChange(pickOption(question, answer, value));
+              }}
               className="sr-only"
             />
             <span

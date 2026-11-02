@@ -5,7 +5,7 @@ import {
   cachedPluginPresentation,
   inlineSiteIcon,
 } from "./provider-plugin-metadata.ts";
-import { codexCatalog, codexPluginDetail, type CodexCatalog } from "./codex-app-server.ts";
+import { codexCatalog, codexPluginDetail, codexInstalledApps, type CodexInstalledApp, type CodexCatalog } from "./codex-app-server.ts";
 import { pluginSetup, SESSION_PLUGIN_NOTICE } from "./plugin-setup.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -37,6 +37,7 @@ export type PluginHost = {
   config: () => Promise<Config>;
   busy: () => boolean;
   run?: CommandRunner;
+  codexApps?: (launch: NativeCommand) => Promise<CodexInstalledApp[]>;
   home?: string;
   env?: NodeJS.ProcessEnv;
   refreshSession?: (instanceId: string) => Promise<PluginSessionRefresh>;
@@ -444,6 +445,7 @@ export class ProviderPlugins {
     const entries: ProviderExtension[] = [];
     const capabilities = this.capabilities(p);
     let notice = NOTICE;
+    const warnings: string[] = [];
     if (
       !p.provider.installed ||
       !p.provider.enabled ||
@@ -459,10 +461,27 @@ export class ProviderPlugins {
       notice = `${!p.provider.installed || !p.provider.enabled ? "Install and enable this provider first." : p.launchBlocked ? "Custom launch arguments, auth-overlay homes or remote/inline config cannot be reproduced safely here. Use native management." : "This version is outside Tot's supported runtime contract. Use native management."} ${NOTICE}`;
     } else {
       const driver = p.provider.driver;
+      if (driver === "codex" && !discover) {
+        try {
+          const apps = await (this.host.codexApps ?? codexInstalledApps)({ ...p, args: [] });
+          entries.push(...apps.map(app => ({
+            id: app.id, name: app.runtimeName ?? app.id,
+            description: app.callable
+              ? "Available in Codex’s saved tool snapshot. Reuse this connection; access is checked when used."
+              : "Reported by Codex. Its current configuration does not expose callable tools.",
+            kind: "app" as const, scope: "user" as const,
+            state: app.enabled ? "configured" as const : "disabled" as const,
+            runtimeCallable: app.callable, version: null, actions: [],
+          })));
+        } catch {
+          warnings.push("Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged.");
+          notice = `Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged. ${NOTICE}`;
+        }
+      }
       if (["codex", "claudeAgent", "grok", "muse", "antigravity"].includes(driver)) {
         try {
           try {
-            entries.push(...(await this.plugins(p, discover, presentation)));
+            entries.push(...(await this.plugins(p, discover, presentation && (driver !== "codex" || discover))));
           } catch (error) {
             if (!discover) throw error;
             // Catalog failure must not hide installed packages or disable their supported controls.
@@ -470,6 +489,7 @@ export class ProviderPlugins {
             notice = `Marketplace discovery is unavailable. Installed extensions are still listed. ${NOTICE}`;
           }
         } catch (error) {
+          warnings.push("Installed plugins could not be read. Refresh to retry; the displayed list may be incomplete.");
           capabilities[0] = {
             ...capabilities[0]!,
             support: "manual",
@@ -539,6 +559,7 @@ export class ProviderPlugins {
               });
           }
         } catch (error) {
+          warnings.push("Configured MCP servers could not be read. Refresh to retry; the displayed list may be incomplete.");
           capabilities[1] = {
             ...capabilities[1]!,
             support: "manual",
@@ -571,6 +592,7 @@ export class ProviderPlugins {
       capabilities,
       entries,
       notice,
+      ...(warnings.length ? { warnings } : {}),
       discovery: ["codex", "claudeAgent", "grok", "muse"].includes(p.provider.driver),
     };
   }

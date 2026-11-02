@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 import VisionKit
 
-/// Opens the camera to read a pairing QR code shown in Tot → Settings → Connections → Pair device.
+/// Opens the camera to read a pairing QR code shown in Tot → Settings → Host & devices → Pair device.
 /// A code that is not a valid pairing link shows its problem and scanning continues, so a wrong
 /// code never closes the scanner. `onScan` receives only a link that `PairingLink` accepts.
 struct ScanPairingCodeButton: View {
@@ -84,7 +84,7 @@ private struct PairingScannerSheet: View {
                                 .background(.red.opacity(0.85), in: .capsule)
                                 .transition(.opacity)
                         }
-                        Text("On your Tot host, open Settings → Connections → Pair device, then point the camera at its code.")
+                        Text("On your Tot host, open Settings → Host & devices → Pair device, then point the camera at its code.")
                             .font(.callout)
                             .foregroundStyle(.white.opacity(0.9))
                             .multilineTextAlignment(.center)

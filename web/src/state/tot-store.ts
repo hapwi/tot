@@ -3,6 +3,7 @@ import { createContext, useContext } from "react";
 import {
   ApiError,
   getJson,
+  post,
   isConnected,
   type Agent,
   type AgentsResponse,
@@ -34,6 +35,7 @@ import {
 import { openNativeConversation } from "@/lib/native-bootstrap";
 import { watchForeground } from "@/lib/chat/foreground";
 import { arrayElementsEqual, share, shallowEqual, shareKeyed } from "@/state/share";
+import { resumeProjectAgent, type ResumeReceipt } from "@/lib/agent-resume";
 
 export type EntityTable<T extends { id: string }> = {
   readonly ids: readonly string[];
@@ -204,6 +206,8 @@ export class TotStore {
   private deltaUnsupported = false;
   private expiry: ReturnType<typeof setTimeout> | undefined;
   private agentsInflight: Promise<void> | null = null;
+  private agentResumeRevision = 0;
+  private agentResumes = new Map<string, { before: Agent; after: Agent; revision: number }>();
   private agentsAgain = false;
   private agentsEnabled = false;
   private startupGeneration = 0;
@@ -862,8 +866,9 @@ export class TotStore {
         do {
           this.agentsAgain = false;
           // eslint-disable-next-line react-doctor/async-await-in-loop -- one agents read runs at a time and repeats while newer requests arrived
+          const resumeRevision = this.agentResumeRevision;
           const data = await getJson<AgentsResponse>("/api/agents");
-          this.applyAgents(data);
+          this.applyAgents(data, resumeRevision);
         } while (this.agentsAgain);
       } catch (e) {
         const message = e instanceof Error ? e.message : "T3 agents could not be refreshed.";
@@ -875,11 +880,33 @@ export class TotStore {
     return this.agentsInflight;
   };
 
-  private applyAgents(data: AgentsResponse) {
+  resumeAgent = (agent: Agent) => resumeProjectAgent(agent, {
+    send: input => post<ResumeReceipt>("/api/agent/resume", input),
+    accepted: (before, receipt) => {
+      const after = { ...before, runId: receipt.runId, status: receipt.status, resumable: false, stoppedByUser: false, startedAt: null, completedAt: null };
+      this.agentResumes.set(JSON.stringify([before.environmentId, agentKey(before)]), { before, after, revision: ++this.agentResumeRevision });
+      this.applyAgents({ ...(this.state.agents ?? { agents: [], paused: [], errors: [] }), checkedAt: "" }, -1);
+    },
+    refresh: () => Promise.all([this.loadAgents(), this.refresh()]),
+  });
+
+  private applyAgents(data: AgentsResponse, resumeRevision = -1) {
+    let active = data.agents ?? [], paused = data.paused ?? [];
+    for (const [key, receipt] of this.agentResumes) {
+      const sameThread = (agent: Agent) => agent.threadId === receipt.before.threadId && agent.environmentId === receipt.before.environmentId;
+      const rows = [...active, ...paused].filter(sameThread);
+      if (rows.some(agent => agent.runId === receipt.after.runId) ||
+        (resumeRevision >= receipt.revision && !rows.some(agent => agent.runId === receipt.before.runId))) {
+        this.agentResumes.delete(key);
+        continue;
+      }
+      active = [...active.filter(agent => !sameThread(agent)), receipt.after];
+      paused = paused.filter(agent => !sameThread(agent));
+    }
     const previous = this.state.agents;
     const next: AgentsData = {
-      agents: shareKeyed(previous?.agents, data.agents ?? [], agentKey),
-      paused: shareKeyed(previous?.paused, data.paused ?? [], agentKey),
+      agents: shareKeyed(previous?.agents, active, agentKey),
+      paused: shareKeyed(previous?.paused, paused, agentKey),
       errors: share(previous?.errors, data.errors ?? []),
       projectActivity: share(previous?.projectActivity, data.projectActivity),
     };
@@ -895,6 +922,7 @@ export class TotStore {
   }
 
   clearAgents() {
+    this.agentResumes.clear();
     if (this.state.agents || this.state.agentsError) this.set({ agents: null, agentsError: null });
   }
 }

@@ -10,6 +10,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { holdTotUpdateWorker } from "./cloud/totUpdateHold.ts";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
@@ -431,6 +432,7 @@ export function runOrderedV2StartupPhases<
 const make = (options?: StartupOptions) =>
   Effect.gen(function* () {
     const serverConfig = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
     const keybindings = yield* Keybindings.Keybindings;
     const legacyV1ThreadImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
     const providerRuntimeRecovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
@@ -538,7 +540,7 @@ const make = (options?: StartupOptions) =>
         startEffectWorker: runStartupPhase(
           "orchestration-v2.effect-worker.start",
           startEffectWorkerWithRelay({
-            runWorker: EffectWorker.runDaemon,
+            runWorker: holdTotUpdateWorker(EffectWorker.runDaemon, path.join(serverConfig.baseDir, "runtime", "tot-update-hold.json")),
             startRelay: agentAwarenessRelay.start(),
             workerFiberRef: effectWorkerFiber,
           }),

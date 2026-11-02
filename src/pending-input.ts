@@ -275,6 +275,14 @@ export class PendingInputs {
     // Includes terminal runs: message-mode questions can outlive the provider turn.
     for (const target of this.targets()) {
       if (this.environment() !== environmentId) return;
+      const observed = this.records().filter(record =>
+        record.environmentId === environmentId && record.threadId === target.threadId);
+      const save = (record: PendingInputRecord) => {
+        const previous = observed.find(row => row.key === record.key);
+        const current = this.records().find(row => row.key === record.key);
+        if (this.responding.has(record.key) || digest(current ?? null) !== digest(previous ?? null)) return;
+        this.save(record);
+      };
       const key = `${environmentId}:${target.threadId}`;
       const open = this.records().some(
         (record) =>
@@ -302,8 +310,8 @@ export class PendingInputs {
         for (const requestId of requestIds) {
           if (!origin) throw new Error("The pending question origin is unavailable.");
           const key = digest([environmentId, target.threadId, requestId]);
-          const old = this.records().find((r: { key: string }) => r.key === key);
-          if (old?.status === "answered") continue;
+          const old = observed.find(record => record.key === key);
+          if (old?.status === "answered" || this.responding.has(key)) continue;
           try {
             const questions = checkedQuestions(
               // eslint-disable-next-line react-doctor/async-await-in-loop -- pending-input records are updated one request at a time
@@ -314,7 +322,7 @@ export class PendingInputs {
               requestId,
             );
             if (this.environment() !== environmentId) return;
-            this.save({
+            save({
               ...old,
               key,
               environmentId,
@@ -329,7 +337,7 @@ export class PendingInputs {
             });
           } catch (error) {
             if (this.environment() !== environmentId) return;
-            this.save({
+            save({
               ...old,
               key,
               environmentId,
@@ -353,7 +361,7 @@ export class PendingInputs {
             openStatus.has(r.status),
         ))
           if (!requestIdSet.has(old.requestId ?? ""))
-            this.save({ ...old, status: "resolved", error: null, resolvedAt: stamp() });
+            save({ ...old, status: "resolved", error: null, resolvedAt: stamp() });
       } catch (error) {
         if (this.environment() !== environmentId) return;
         // A failed list is not a question. T3 only has pending input when list returns request ids.
@@ -365,7 +373,7 @@ export class PendingInputs {
             ["pending", "unverified"].includes(r.status),
         );
         for (const record of existing)
-          this.save({ ...record, status: "unverified", error: errorMessage(error) });
+          save({ ...record, status: "unverified", error: errorMessage(error) });
       }
     }
     this.verified = true;
@@ -386,7 +394,6 @@ export class PendingInputs {
     return promise;
   }
   async send({ key, schemaHash, answers }: PendingAnswerInput) {
-    if (this.polling) await this.polling;
     const record = this.records().find((r) => r.key === key);
     const environmentId = this.environment();
     const target = record && this.targets().find((t) => t.threadId === record.threadId);

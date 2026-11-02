@@ -1,5 +1,5 @@
 import { EverydayWorkflows } from "@/components/everyday-workflows";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -14,7 +14,7 @@ import { AppIcon } from "@/components/app-icon";
 import { PluginDetailDialog, prefetchPluginDetail } from "@/components/plugin-detail-dialog";
 import { ProviderIcon } from "@/components/provider-icon";
 import { Button } from "@/components/ui/button";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   DropdownMenu,
@@ -51,6 +51,7 @@ import type {
 /** What the provider has installed, then its full catalog; each shows as soon as it arrives. */
 type Listing = { installed?: PluginManagerView; catalog?: PluginManagerView; error?: string };
 const kindSections: { kind: ExtensionKind; title: string }[] = [
+  { kind: "app", title: "Connected Codex apps" },
   { kind: "plugin", title: "Apps & plugins" },
   { kind: "mcp", title: "MCP servers" },
   { kind: "skill", title: "Skills" },
@@ -62,7 +63,7 @@ const labels: Record<ExtensionAction, string> = {
   disable: "Disable",
   update: "Update",
 };
-const kindLabel = { plugin: "Plugins", mcp: "MCP servers", skill: "Skills" };
+const kindLabel = { app: "Connected apps", plugin: "Plugins", mcp: "MCP servers", skill: "Skills" };
 const RENDER_LIMIT = 120;
 const progressLabels: Record<ExtensionAction, string> = {
   install: "Adding",
@@ -76,6 +77,8 @@ type ActionMessage = { text: string; error: boolean };
 
 function RowStatus({ app }: { app: CatalogApp }) {
   const { entry } = app;
+  if (entry.kind === "app")
+    return <span className="text-xs text-muted-foreground">{entry.state === "disabled" ? "Disabled in Codex" : entry.runtimeCallable ? "Available in Codex" : "Not available to tools"}</span>;
   if (entry.kind === "skill")
     return <span className="text-xs text-muted-foreground">Available</span>;
   if (entry.state === "disabled")
@@ -246,6 +249,12 @@ export function AppsConnections({
     }
   }, [active, selectedId, states]);
 
+  useEffect(() => {
+    if (active && tab === "browse" && selectedId && states[selectedId] &&
+      !states[selectedId].catalog && !states[selectedId].error && !refreshing)
+      void loadAll(selectedId);
+  }, [active, tab, selectedId, states, refreshing]);
+
   async function load(target: string, discover: boolean, refresh = false) {
     const started = machineEpoch();
     try {
@@ -256,7 +265,7 @@ export function AppsConnections({
       if (started === machineEpoch())
         setStates((current) => ({
           ...current,
-          [target]: { ...current[target], [discover ? "catalog" : "installed"]: view, error: undefined },
+          [target]: { ...current[target], [discover ? "catalog" : "installed"]: view },
         }));
     } catch (error) {
       if (started === machineEpoch())
@@ -271,19 +280,22 @@ export function AppsConnections({
         }));
     }
   }
-  // Installed first: it is small and shows at once. The catalog follows for Browse.
+  // Browse can be large and is fetched only when the user opens it.
   async function loadAll(target: string, refresh = false) {
     const started = machineEpoch();
     setRefreshing(true);
+    setStates(current => ({ ...current, [target]: { ...current[target], error: undefined } }));
     try {
-      await load(target, false, refresh);
-      if (started === machineEpoch()) await load(target, true, refresh);
+      if (refresh || !states[target]?.installed) await load(target, false, refresh);
+      if (started === machineEpoch() && tab === "browse") await load(target, true, refresh);
     } finally {
       if (started === machineEpoch()) setRefreshing(false);
     }
   }
   const listing = selectedId ? states[selectedId] : undefined;
-  const view = listing?.catalog ?? listing?.installed ?? null;
+  const view = tab === "browse"
+    ? listing?.catalog ?? listing?.installed ?? null
+    : listing?.installed ?? listing?.catalog ?? null;
 
   function choose(action: ExtensionAction, entryKind: ExtensionKind, entryId: string) {
     if (!view || !local || actionLock.current) return;
@@ -367,12 +379,12 @@ export function AppsConnections({
     }
   }
 
-  const installedApps = (listing?.installed?.entries ?? view?.entries ?? [])
+  const installedApps = useMemo(() => (listing?.installed?.entries ?? view?.entries ?? [])
     .filter(isAdded)
-    .map(describeApp);
+    .map(describeApp), [listing?.installed, view]);
   // Some catalogs list apps only by an opaque id; with no name there is nothing to choose from.
   const opaque = (app: CatalogApp) => /^app-[0-9a-f]{16,}$/i.test(app.name);
-  const fullCatalog = (listing?.catalog?.entries ?? []).map(describeApp);
+  const fullCatalog = useMemo(() => (listing?.catalog?.entries ?? []).map(describeApp), [listing?.catalog]);
   const catalogApps = fullCatalog.filter((app) => !opaque(app));
   const unnamed = fullCatalog.length - catalogApps.length;
   const browsing = tab === "browse";
@@ -403,11 +415,10 @@ export function AppsConnections({
     <div className="@container flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          {selected && (
-            <p className="text-[0.8125rem] text-muted-foreground">
-              Showing apps for <span className="font-medium text-foreground">{selected.name}</span>.
-            </p>
-          )}
+          <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
+            Use apps already connected to {providerName}, or browse plugins to add capabilities.
+            Connections belong to this host’s provider profile and account. Other profiles may need their own setup.
+          </p>
         </div>
         {providers.length > 1 && (
           <RadioGroupPrimitive.Root
@@ -431,6 +442,9 @@ export function AppsConnections({
         )}
       </div>
 
+      {snapshot.phase === "loading" && <p role="status" className="text-sm text-muted-foreground">Loading providers…</p>}
+      {snapshot.phase === "ready" && snapshot.view.refreshError && <p role="alert" className="text-sm text-destructive">{snapshot.view.refreshError}</p>}
+      {snapshot.phase === "ready" && snapshot.view.refreshing && <p role="status" className="text-xs text-muted-foreground">Checking provider status…</p>}
       {snapshot.phase === "ready" && providers.length === 0 && (
         <div className="tot-card flex flex-col items-start gap-3 p-4 text-sm">
           <p>No provider is ready. Install and enable one to manage its apps.</p>
@@ -440,9 +454,10 @@ export function AppsConnections({
         </div>
       )}
       {snapshot.phase !== "ready" && snapshot.phase !== "loading" && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Providers are unavailable on this Tot host, so apps cannot be listed.
-        </p>
+        <div role="alert" className="space-y-2 text-sm text-muted-foreground">
+          <p>{snapshot.phase === "error" ? snapshot.message : snapshot.phase === "unavailable" ? snapshot.reason : "Provider management is unavailable on this host."}</p>
+          <Button size="sm" variant="outline" onClick={() => void refreshProviders()}>Retry</Button>
+        </div>
       )}
 
       {selectedId && (
@@ -578,8 +593,19 @@ export function AppsConnections({
               <TriangleAlertIcon />
               <AlertTitle>Apps could not be listed</AlertTitle>
               <AlertDescription>{listing.error}</AlertDescription>
+              <AlertAction>
+                <Button size="xs" variant="outline" disabled={refreshing} onClick={() => selectedId && void loadAll(selectedId, true)}>
+                  Retry
+                </Button>
+              </AlertAction>
             </Alert>
           )}
+          {view?.warnings?.length ? (
+            <div role="alert" className="space-y-2 text-sm text-destructive">
+              {view.warnings.map(warning => <p key={warning}>{warning}</p>)}
+              <Button size="sm" variant="outline" disabled={refreshing} onClick={() => selectedId && void loadAll(selectedId, true)}>Retry</Button>
+            </div>
+          ) : null}
           {view && !local && (
             <p className="text-xs text-muted-foreground">View only. Make changes from Tot on the host computer.</p>
           )}
@@ -596,7 +622,7 @@ export function AppsConnections({
           )}
           {view && (
             <div className="flex flex-col gap-6" aria-label={browsing ? "Catalog" : "Installed"}>
-              {browsing && !listing?.catalog && (
+              {browsing && !listing?.catalog && !listing?.error && (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Spinner className="size-3" />
                   Loading {providerName}'s catalog…

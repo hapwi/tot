@@ -152,6 +152,7 @@ function fixture(t: test.TestContext) {
   return {
     store,
     pending,
+    t3,
     calls,
     setOpen: (value: string[]) => {
       open = value;
@@ -290,6 +291,75 @@ test("read/list failures retain unverified questions; failed answer and retry pr
   f.setOpen([]);
   assert.equal((await f.pending.respond(input)).status, "resolved");
 });
+test("answer delivery does not wait for an unrelated thread poll", async t => {
+  const f = fixture(t);
+  await f.pending.refresh();
+  f.store.put("work", { ...f.store.all("work")[0], status: "running" });
+  const request = current(f);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<{ requestIds: string[] }>();
+  const original = f.t3.call.bind(f.t3);
+  t.mock.method(f.t3, "call", async (name: string, input: Record<string, unknown>) => {
+    if (name === "t3_pending_request_list" && input.threadId === "conversation") {
+      entered.resolve();
+      return release.promise;
+    }
+    return original(name as never, input as never);
+  });
+  const polling = f.pending.refresh();
+  await entered.promise;
+  let answered = false;
+  const response = f.pending.respond({ key: request.key, schemaHash: request.schemaHash, answers })
+    .then(result => { answered = true; return result; });
+  await new Promise(resolve => setImmediate(resolve));
+  try {
+    assert.equal(answered, true, "unrelated background polling must not delay native answer acknowledgement");
+    assert.equal(f.calls.filter(call => call.name === "t3_pending_request_respond").length, 1);
+  } finally {
+    release.resolve({ requestIds: [] });
+    await polling;
+    await response;
+  }
+});
+
+for (const outcome of ["answered", "unconfirmed"] as const) {
+  test(`a stale poll cannot overwrite an ${outcome} answer`, async t => {
+    const f = fixture(t);
+    await f.pending.refresh();
+    const request = current(f);
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const original = f.t3.call.bind(f.t3);
+    let held = false;
+    t.mock.method(f.t3, "call", async (name: string, input: Record<string, unknown>) => {
+      if (name === "t3_pending_request_read" && !held) {
+        held = true;
+        entered.resolve();
+        await release.promise;
+      }
+      return original(name as never, input as never);
+    });
+    const polling = f.pending.refresh();
+    await entered.promise;
+    if (outcome === "unconfirmed") f.setFailure("Lost acknowledgement");
+    const response = f.pending.respond({ key: request.key, schemaHash: request.schemaHash, answers });
+    const settled = response.catch(() => null);
+    await new Promise(resolve => setImmediate(resolve));
+    const expected = outcome === "answered" ? "answered" : "unverified";
+    try {
+      assert.equal(f.store.get("pending-input-records")?.find(row => row.key === request.key)?.status, expected);
+    } finally {
+      release.resolve();
+      await polling;
+      await settled;
+    }
+    const record = f.store.get("pending-input-records")?.find(row => row.key === request.key);
+    assert.equal(record?.status, expected);
+    if (outcome === "unconfirmed") assert.match(record?.error ?? "", /Answer not confirmed/);
+    assert.equal(f.calls.filter(call => call.name === "t3_pending_request_respond").length, 1);
+  });
+}
+
 test("concurrent retries send once and reject different answers while acknowledgement is pending", async (t) => {
   const f = fixture(t);
   await f.pending.refresh();

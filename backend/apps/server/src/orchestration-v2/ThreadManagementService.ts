@@ -119,6 +119,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
 >;
 
 export interface ThreadManagementSendInput {
+  readonly resumeRunId?: RunId;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -761,7 +762,9 @@ const make = Effect.gen(function* () {
         OrchestrationV2Command,
         { readonly type: "message.dispatch" }
       >["dispatchMode"];
-      if (input.mode === "steer" || input.mode === "restart") {
+      if (input.resumeRunId !== undefined) {
+        dispatchMode = { type: "start_immediately" };
+      } else if (input.mode === "steer" || input.mode === "restart") {
         if (steerableRun === undefined) {
           return yield* new ThreadManagementNoSteerableRunError({
             threadId: input.threadId,
@@ -785,6 +788,7 @@ const make = Effect.gen(function* () {
         commandId: input.commandId,
         threadId: input.threadId,
         messageId: input.messageId,
+        ...(input.resumeRunId === undefined ? {} : { manualContinuationOfRunId: input.resumeRunId }),
         ...(input.scheduledTaskId === undefined ? {} : { scheduledTaskId: input.scheduledTaskId }),
         ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
         text: input.text,

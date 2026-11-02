@@ -20,7 +20,11 @@ struct ConnectionView: View {
             }
             if let connection = store.connection {
                 Section("Connected backend") {
-                    LabeledContent("Address") { Text(connection.endpoint).textSelection(.enabled) }
+                    LabeledContent("Address") { Text(connection.endpoint).textSelection(.enabled).accessibilityIdentifier("tot.connection.endpoint") }
+                    LabeledContent("Host instance") {
+                        Text(connection.instanceId).font(.caption.monospaced()).textSelection(.enabled)
+                            .accessibilityIdentifier("tot.connection.instance")
+                    }
                     LabeledContent("Status", value: store.restoredSnapshot ? "Saved conversation · reconnecting" : store.phase)
                     if let synced = store.lastSynced {
                         LabeledContent("Last synchronized") { Text(synced, style: .relative) }

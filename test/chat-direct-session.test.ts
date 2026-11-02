@@ -1,5 +1,5 @@
 import test from "node:test";
-import { awaitAttachments, localAttachment, attachmentRecovery } from "../web/src/lib/chat/attachment-draft.ts";
+import { awaitAttachments, localAttachment, attachmentRecovery, completeAttachment } from "../web/src/lib/chat/attachment-draft.ts";
 import assert from "node:assert/strict";
 import { ChatSession, chatMessageCommand, chatWorking, type MessageCommand } from "../web/src/lib/chat/session.ts";
 import { ChatAcceptanceUnknown, type ChatRpc } from "../web/src/lib/chat/rpc.ts";
@@ -674,4 +674,18 @@ test("a late older acknowledgement cannot clear a newer follow-up receipt", asyn
   assert.equal(f.session.getState().pending, null);
   assert.equal(f.session.getState().accepted?.commandId, next.commandId);
   f.session.close();
+});
+
+
+test("upload completion preserves the pasted preview and draft id while persisting server content", () => {
+  const file = new File(["original screenshot bytes"], "Screenshot.png", { type: "image/png" });
+  const item = { id: "local", name: file.name, url: "blob:local-preview", file, uploading: true };
+  const photo = { id: "host-upload", name: file.name, url: "/api/photo?id=host-upload", type: "image" as const, mimeType: file.type, sizeBytes: file.size };
+  const completed = completeAttachment(item, photo);
+  assert.equal(completed.id, "local");
+  assert.equal(completed.url, "blob:local-preview");
+  assert.equal(completed.file, file);
+  assert.equal(completed.uploading, false);
+  assert.equal(completed.photo, photo);
+  assert.deepEqual(attachmentRecovery(completed), photo, "reload keeps the host upload, never a dead blob URL");
 });

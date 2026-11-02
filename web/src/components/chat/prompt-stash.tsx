@@ -180,6 +180,7 @@ export function PromptStash({
   const restore = (entry: StashedPrompt) => {
     try {
       onRestore(entry);
+      remove(entry.id);
       changeOpen(false);
     } catch (error) {
       // The composer refuses to overwrite an unsent draft; say so where the user is looking.

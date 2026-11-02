@@ -506,3 +506,19 @@ test("reporting instructions keep internal thread discovery away from the user",
   assert.match(text,/Do not .*ask the user for internal IDs/);
   assert.doesNotMatch(text,/t3_thread_list/);
 });
+
+test("reporting follows verified update and explicit Play receipts while unrelated later runs remain refused", async t => {
+  const f = fixture(t), owner = f.store.get("workers:A", [])[0];
+  const { adoptRestartedRun } = await import("../src/chat/restart-ownership.ts");
+  adoptRestartedRun(f.store, "regular", { id: "updated-A", threadId: "thread-A", userMessageId: "message:restart-continuation:run-A", restartContinuationOfRunId: "run-A", status: "running" } as never);
+  assert.equal(workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId, "updated-A");
+  f.store.set("workers:A", [{ ...f.store.get("workers:A", [])[0], runId: "played-A" }]);
+  assert.throws(() => workerForCapability(f.store, "regular", f.capability.A, "thread-A"), /earlier brief/);
+  f.store.set("resume-run:updated-A", { environmentId: "regular", threadId: "thread-A", runId: "updated-A", clientRequestId: "resume", accepted: { threadId: "thread-A", runId: "played-A" } } as never);
+  assert.equal(workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId, "played-A");
+  adoptRestartedRun(f.store, "regular", { id: "updated-again", threadId: "thread-A", userMessageId: "message:restart-continuation:played-A", restartContinuationOfRunId: "played-A", status: "running" } as never);
+  assert.equal(workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId, "updated-again");
+  f.store.set("stop:A", { completed: true } as never);
+  assert.throws(() => workerForCapability(f.store, "regular", f.capability.A, "thread-A"), /stopped/);
+  assert.equal(owner.runId, "run-A");
+});

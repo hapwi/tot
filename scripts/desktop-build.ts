@@ -1,6 +1,7 @@
 import { stageDesktopSource } from "./source-build.ts";
 import { stageDesktopClient } from "./desktop-client.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
+import { assertReleaseSource } from "./release-source.ts";
 import { stageHostBundle, restoreSymlinks } from "./host-bundle.ts";
 import { packager } from "@electron/packager";
 import { mkdir, mkdtemp, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
@@ -55,14 +56,14 @@ if (release) {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
   const sourceCommit = git("rev-parse", "HEAD");
+  assertReleaseSource(`v${version}`, sourceCommit);
   if (
     !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) ||
     process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
-    process.env.GITHUB_REF !== `refs/tags/v${version}` ||
     process.env.GITHUB_SHA !== sourceCommit ||
     git("status", "--porcelain", "--untracked-files=normal")
   )
-    throw new Error("Release packaging requires the exact clean release-tagged GitHub source.");
+    throw new Error("Release packaging requires the exact clean GitHub source.");
   buildIdentity = {
     channel: "release",
     sourceRepository: "hapwi/tot",

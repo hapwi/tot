@@ -134,7 +134,7 @@ export function MachineControls({
       )}
       <form onSubmit={connect} className="flex flex-col gap-4">
         <FieldDescription>
-          On the host or any device with chat and control, open Settings → Connections → Devices →
+          On the host or any device with chat and control, open Settings → Host & devices →
           Pair device. Scan its QR code or paste its link. Both devices need Tailscale; the link
           needs no other approval.
         </FieldDescription>
@@ -158,7 +158,7 @@ export function MachineControls({
             <QrScanButton
               disabled={busy}
               title="Scan pairing code"
-              description="On your Tot host, open Settings → Connections → Pair device, then point this camera at its QR code."
+              description="On your Tot host, open Settings → Host & devices → Pair device, then point this camera at its QR code."
               accept={(value) => {
                 try {
                   readPairingLink(value);

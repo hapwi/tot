@@ -36,7 +36,7 @@ import { ComposerFile, ComposerImage, type DraftPhoto } from "@/components/compo
 import { clipboardImages, distinctImages } from "@/lib/clipboard-images";
 import { normalizeImage, prepareImage } from "@/lib/image-preparation";
 import { uploadAttachment } from "@/lib/attachment-upload";
-import { awaitAttachments, attachmentRecovery } from "@/lib/chat/attachment-draft";
+import { awaitAttachments, attachmentRecovery, completeAttachment } from "@/lib/chat/attachment-draft";
 import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "../../../src/photo-limits.ts";
 import {
   matchesOutgoingMessage,
@@ -432,17 +432,14 @@ export function useAttachmentDraft(
   });
   const photoRef = useRef(photos);
   const attachmentListeners = useRef(new Set<() => void>());
-  const retainedUrls = useRef(new Map<string, string>());
   const processing = useRef(false);
   const transfers = useRef(new Map<string, () => void>());
   const [readingFiles, setReadingFiles] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   function setAttachments(next: DraftPhoto[]) {
-    for (const [id, url] of retainedUrls.current)
-      if (!next.some(item => item.id === id)) {
-        URL.revokeObjectURL(url);
-        retainedUrls.current.delete(id);
-      }
+    for (const item of photoRef.current)
+      if (item.url.startsWith("blob:") && !next.some(nextItem => nextItem.url === item.url))
+        URL.revokeObjectURL(item.url);
     photoRef.current = next;
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
     setPhotos(next);
@@ -455,7 +452,6 @@ export function useAttachmentDraft(
   function removePhoto(id: string) {
     const item = photoRef.current.find((item) => item.id === id);
     transfers.current.get(id)?.();
-    if (item?.url.startsWith("blob:")) URL.revokeObjectURL(item.url);
     if (item?.photo?.url.startsWith("/api/photo?"))
       void post("/api/photo/discard", { id: item.photo.id }).catch((error) =>
         onError(
@@ -467,7 +463,6 @@ export function useAttachmentDraft(
   useEffect(
     () => () => {
       for (const abort of transfers.current.values()) abort();
-      for (const url of retainedUrls.current.values()) URL.revokeObjectURL(url);
       for (const item of photoRef.current)
         if (item.url.startsWith("blob:")) URL.revokeObjectURL(item.url);
     },
@@ -531,24 +526,12 @@ export function useAttachmentDraft(
             setAttachments(
               photoRef.current.map((item) =>
                 item.id === current.id
-                  ? {
-                      id: current.id,
-                      name: photo.name,
-                      url: photo.url,
-                      photo,
-                      file: current.file,
-                      prepared,
-                    }
+                  ? completeAttachment({ ...current, prepared }, photo)
                   : item,
               ),
             );
           } else {
             void post("/api/photo/discard", { id: photo.id }).catch(() => {});
-          }
-          if (current.url.startsWith("blob:")) {
-            if (retainQueued && photoRef.current.some(item => item.id === current.id))
-              retainedUrls.current.set(current.id, current.url);
-            else URL.revokeObjectURL(current.url);
           }
         } catch (error) {
           if (!photoRef.current.some((item) => item.id === current.id)) continue;

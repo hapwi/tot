@@ -4,6 +4,10 @@ run-name: Tot ${{ github.ref_name }} · Linux and Mac
 on:
   workflow_dispatch:
     inputs:
+      releaseTag:
+        description: 'Explicitly publish this version from main after all gates pass (for example v0.5.2). Leave blank for validation only.'
+        required: false
+        type: string
       verifyMacVersion:
         description: Only verify update staging for this exact published release version
         required: false
@@ -15,14 +19,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.releaseTag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     outputs:
       release_id: ${{ steps.draft.outputs.release_id }}
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.releaseTag != '')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -39,11 +43,19 @@ jobs:
         id: draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/release-draft.ts prepare "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          TOT_RELEASE_TAG: ${{ inputs.releaseTag || github.ref_name }}
+          VERIFY_MAC_VERSION: ${{ inputs.verifyMacVersion }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { assertReleaseSource } from './scripts/release-source.ts';
+          if (process.env.VERIFY_MAC_VERSION) throw new Error('Choose publication or published Mac verification, not both.');
+          assertReleaseSource(process.env.TOT_RELEASE_TAG, process.env.GITHUB_SHA);
+          NODE
+          node scripts/release-draft.ts prepare "$TOT_RELEASE_TAG" "$GITHUB_SHA"
 
   package:
     needs: prepare
-    if: always() && github.repository == 'hapwi/tot' && (needs.prepare.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.verifyMacVersion))
+    if: always() && github.repository == 'hapwi/tot' && (needs.prepare.result == 'success' || (github.event_name == 'workflow_dispatch' && !inputs.releaseTag && !inputs.verifyMacVersion))
     permissions:
       contents: write
     strategy:
@@ -58,6 +70,8 @@ jobs:
     timeout-minutes: 30
     env:
       NODE_OPTIONS: --max-old-space-size=4096
+      TOT_RELEASE_TAG: ${{ needs.prepare.result == 'success' && (inputs.releaseTag || github.ref_name) || '' }}
+      TOT_BUILD_CHANNEL: ${{ needs.prepare.result == 'success' && 'release' || 'validation' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -75,7 +89,7 @@ jobs:
           const version = JSON.parse(fs.readFileSync('package.json')).version;
           if (!/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) || (process.env.GITHUB_REF.startsWith('refs/tags/') && process.env.GITHUB_REF !== `refs/tags/v${version}`)) throw new Error('Tag and package version must match.');
           NODE
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then git merge-base --is-ancestor "$GITHUB_SHA" origin/main; fi
+          if [[ -n "$TOT_RELEASE_TAG" ]]; then git merge-base --is-ancestor "$GITHUB_SHA" origin/main; fi
       - name: Install locked dependencies without lifecycle scripts
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -98,7 +112,6 @@ jobs:
       - name: Package exact release client
         env:
           TARGET: ${{ matrix.target }}
-          TOT_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'validation' }}
         run: node scripts/desktop-build.ts "$TARGET"
       - name: Package the Linux updater
         if: matrix.target == 'linux-x64'
@@ -112,7 +125,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: node scripts/release-smoke.ts "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag
         with:
           name: release-${{ github.sha }}-${{ matrix.target }}
           path: out/install/${{ matrix.target }}/Tot-*
@@ -120,22 +133,22 @@ jobs:
           retention-days: 2
           compression-level: 0
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.event_name == 'workflow_dispatch' && matrix.target == 'linux-x64'
+        if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag && matrix.target == 'linux-x64'
         with:
           name: release-${{ github.sha }}-feed
           path: out/install/linux-x64/*-linux.yml
           if-no-files-found: error
           retention-days: 2
       - name: Upload verified packages into the unpublished release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: needs.prepare.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ matrix.target }}
           TOT_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-        run: node scripts/release-draft.ts upload "$GITHUB_REF_NAME" "$GITHUB_SHA" "$TARGET"
+        run: node scripts/release-draft.ts upload "$TOT_RELEASE_TAG" "$GITHUB_SHA" "$TARGET"
 
   verify-published-mac:
-    if: github.event_name == 'workflow_dispatch' && inputs.verifyMacVersion != ''
+    if: github.event_name == 'workflow_dispatch' && inputs.verifyMacVersion != '' && !inputs.releaseTag
     strategy:
       fail-fast: false
       matrix:
@@ -166,7 +179,7 @@ jobs:
 
   publish:
     needs: [prepare, package]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: needs.prepare.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -180,12 +193,14 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Verify complete draft and publish prerelease
+      - name: Verify complete draft, create the immutable tag and publish stable release
         env:
           GH_TOKEN: ${{ github.token }}
           TOT_RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
-        run: node scripts/release-draft.ts publish "$GITHUB_REF_NAME" "$GITHUB_SHA"
+          TOT_RELEASE_TAG: ${{ inputs.releaseTag || github.ref_name }}
+        run: node scripts/release-draft.ts publish "$TOT_RELEASE_TAG" "$GITHUB_SHA"
       - name: Remove temporary packages after verified publication
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-cleanup.ts "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_REF_NAME"

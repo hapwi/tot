@@ -3037,3 +3037,34 @@ test("visible-result failures park without dropping evidence or waking the model
   );
   assert.equal(after.fact.attempts, attempts);
 });
+
+test("an update snapshot follows its native restart edge before observing the cancelled source run", t => {
+  const f = fixture(t);
+  t.mock.method(f.stream, "wake", async () => {});
+  const target = [...f.stream.targets().values()][0];
+  f.stream.receive(target, {
+    kind: "snapshot", snapshotSequence: 10,
+    projection: nativeProjection({ thread: nativeThread("worker"), runs: [
+      nativeRun("run1", "worker", "cancelled"),
+      nativeRun("resumed", "worker", "starting", { ordinal: 2, userMessageId: "message:restart-continuation:run1", restartContinuationOfRunId: "run1" }),
+    ] }),
+  });
+  const worker = f.store.get("workers:owner", [])[0];
+  assert.equal(worker.runId, "resumed");
+  assert.equal(worker.status, "starting");
+  assert.deepEqual(worker.continuations?.map(link => [link.from, link.to]), [["run1", "resumed"]]);
+  assert.equal(f.deliveries.length, 0);
+  assert.equal(f.store.all("work", "id=?", "owner")[0].status, "waiting_for_workers");
+});
+
+test("a cancelled update source cannot complete or cancel worker ownership before its native successor arrives", t => {
+  const f = fixture(t);
+  const wake = t.mock.method(f.stream, "wake", async () => {});
+  const target = [...f.stream.targets().values()][0];
+  f.store.set("chat-update-pause", { environmentId: "regular", runs: [{ threadId: "worker", runId: "run1" }] } as never);
+  f.stream.receive(target, { kind: "event", sequence: 1, event: { type: "run.updated", payload: nativeRun("run1", "worker", "cancelled") } } as never);
+  assert.equal(f.store.get("workers:owner", [])[0].runId, "run1");
+  assert.equal(f.store.get("workers:owner", [])[0].status, "running");
+  assert.equal(wake.mock.callCount(), 0);
+  assert.equal(f.deliveries.length, 0);
+});

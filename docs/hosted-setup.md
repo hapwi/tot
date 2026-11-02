@@ -6,13 +6,13 @@ Tot's Vercel project serves static React assets. Your running Tot service owns m
 
 On first host setup, paste your regular T3 Code instance’s MCP URL and approve access in T3. This connection is saved on the Tot host and reused by every paired device. A local URL such as `http://127.0.0.1:3773/mcp` works when T3 runs on the Tot host; an HTTPS address explicitly approved on the host can point to another reachable T3 instance.
 
-On the host computer, open **Settings → Connections** and enable **Tailscale access**. Tot uses Tailscale Serve for private HTTPS while its service stays on loopback. Port 8443 is the default so it does not replace T3’s listener; an occupied port is refused. Both devices must already be signed in to the same authorized Tailscale network. Tot never enables Funnel.
+On the host computer, open **Settings → Host & devices** and enable **Tailscale access**. Tot uses Tailscale Serve for private HTTPS while its service stays on loopback. Port 8443 is the default so it does not replace T3’s listener; an occupied port is refused. Both devices must already be signed in to the same authorized Tailscale network. Tot never enables Funnel.
 
 Existing installations using `TOT_PUBLIC_ORIGIN` retain that configured address and manage their listener outside Tot. They can still create pairing links in Settings. No public backend, domain purchase or T3 Connect relay is required.
 
 ## Pair a device
 
-1. On the host, choose **Settings → Connections → Pair a device**.
+1. On the host, choose **Settings → Host & devices → Pair device**.
 2. Name the device, choose its access, and create a pairing link.
 3. Open the link in a browser on the other device, or paste it into the Tot desktop connection window. Confirm the device name and connect.
 

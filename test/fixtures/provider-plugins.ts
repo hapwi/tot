@@ -111,6 +111,7 @@ export async function pluginFixture(driver = "claudeAgent") {
       XDG_DATA_HOME: join(home, "data"),
     },
     run,
+    codexApps: async () => [],
   });
   async function request(
     action: ExtensionAction = "install",

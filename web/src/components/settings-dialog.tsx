@@ -33,6 +33,7 @@ import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
 import { HostConnections } from "@/components/host-connections";
 import { ProjectSettings } from "@/components/project-settings";
+import { WorkerEnvironments } from "@/components/worker-environments";
 import { HostUpdateSettings } from "@/components/host-update-settings";
 import { ModelPicker } from "@/components/model-picker";
 import { usePreferences } from "@/components/preferences";
@@ -77,7 +78,7 @@ type SettingsPage = {
 /** Grouped by what each page is about, so the list reads as three short sets instead of eleven rows. */
 const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
   {
-    label: "Tot",
+    label: "Personal",
     pages: [
       {
         tab: "instructions",
@@ -93,9 +94,21 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         icon: PaletteIcon,
         description: "Your companion's name and look, and the app theme.",
       },
+    ],
+  },
+  {
+    label: "Workspace",
+    pages: [
+      {
+        tab: "workers",
+        label: "Projects",
+        keywords: "repositories repos folders import worker computers environments",
+        icon: FolderIcon,
+        description: "Repository folders Tot works in and the computers that run the work.",
+      },
       {
         tab: "actas",
-        label: "Act As",
+        label: "Personas",
         keywords: "personas bots commands",
         icon: MaskTheaterIcon,
         description: (
@@ -113,32 +126,6 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         icon: CalendarClockIcon,
         description: "Scheduled work Tot runs on time and reports back on in your conversation.",
       },
-    ],
-  },
-  {
-    label: "Work",
-    pages: [
-      {
-        tab: "providers",
-        label: "Providers",
-        keywords: "models lead model codex claude gemini update sign in",
-        icon: CpuIcon,
-        description: "The model that leads Tot and the providers its project threads can use.",
-      },
-      {
-        tab: "workers",
-        label: "Projects",
-        keywords: "repositories repos folders import worker computers environments",
-        icon: FolderIcon,
-        description: "Repository folders Tot works in and the computers that run the work.",
-      },
-      {
-        tab: "apps",
-        label: "Apps & connections",
-        keywords: "plugins tools skills mcp integrations",
-        icon: LayoutGridIcon,
-        description: "Apps, tools and skills Tot can use through your providers.",
-      },
       {
         tab: "hapstack",
         label: "Hapstack",
@@ -149,14 +136,21 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
     ],
   },
   {
-    label: "System",
+    label: "Integrations",
     pages: [
       {
-        tab: "connection",
-        label: "Connections",
-        keywords: "devices pairing pair qr code tailscale host phone",
-        icon: NetworkIcon,
-        description: "This Tot host, your paired devices and other hosts you can reach.",
+        tab: "providers",
+        label: "Providers",
+        keywords: "models lead model codex claude gemini update sign in",
+        icon: CpuIcon,
+        description: "The model that leads Tot and the providers its project threads can use.",
+      },
+      {
+        tab: "apps",
+        label: "Apps & connections",
+        keywords: "plugins tools skills mcp integrations",
+        icon: LayoutGridIcon,
+        description: "Apps, tools and skills Tot can use through your providers.",
       },
       {
         tab: "browser",
@@ -164,6 +158,18 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         keywords: "sign-ins sign in cookies sessions",
         icon: GlobeIcon,
         description: "Sign-ins the Tot browser can reuse on this computer.",
+      },
+    ],
+  },
+  {
+    label: "System",
+    pages: [
+      {
+        tab: "connection",
+        label: "Host & devices",
+        keywords: "devices pairing pair qr code tailscale host phone",
+        icon: NetworkIcon,
+        description: "This Tot host, your paired devices and other hosts you can reach.",
       },
       {
         tab: "updates",
@@ -301,7 +307,7 @@ export function SettingsDialog({
               Settings
             </DialogTitle>
             {wide && (
-              <div className="relative px-3 pb-3">
+              <div className="relative px-3 pb-4">
                 <SearchIcon
                   aria-hidden
                   className="pointer-events-none absolute top-1/2 left-5.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -405,7 +411,7 @@ export function SettingsDialog({
           )}
           {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
           {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
-          {page("workers", <ProjectSettings onError={onError} />)}
+          {page("workers", <ProjectsPage onError={onError} />)}
           {page(
             "hapstack",
             <HapstackPage hapstack={state.hapstack} save={save} onError={onError} />,
@@ -414,6 +420,17 @@ export function SettingsDialog({
         </Tabs>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Repository folders, then the computers that run their work. */
+function ProjectsPage({ onError }: { onError: (message: string) => void }) {
+  const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
+  return (
+    <>
+      <ProjectSettings onError={onError} />
+      <WorkerEnvironments manage={machines?.host.canManageDevices ?? false} onError={onError} />
+    </>
   );
 }
 

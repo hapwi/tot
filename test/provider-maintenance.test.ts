@@ -437,3 +437,36 @@ test("implicit bootstrap migration waits for idle and changes only the launcher"
     false,
   );
 });
+
+
+test("settings return saved provider status while a readiness probe is pending", async () => {
+  const { maintenance, calls } = fixture();
+  const original = maintenance.host.rpc.request;
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  maintenance.host.rpc.request = async (...args) => {
+    if (args[0] === "server.refreshProviders") await pending;
+    return original(...args);
+  };
+  const view = await maintenance.view();
+  assert.equal(ready(view).providers[0]!.instanceId, "claudeAgent");
+  assert.equal(ready(view).refreshing, true);
+  assert.equal(calls.length, 0, "readiness probe has not completed");
+  finish();
+  await pending;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ready(await maintenance.view()).refreshing, false);
+  assert.equal(calls.length, 1);
+});
+
+
+test("a failed background status probe reports that the visible provider status is saved", async () => {
+  const { maintenance } = fixture();
+  maintenance.host.rpc.request = async () => { throw new Error("private native failure"); };
+  assert.equal(ready(await maintenance.view()).providers[0]!.instanceId, "claudeAgent");
+  await new Promise(resolve => setImmediate(resolve));
+  const view = ready(await maintenance.view());
+  assert.equal(view.refreshing, false);
+  assert.match(view.refreshError!, /Saved status is shown/);
+  assert.doesNotMatch(view.refreshError!, /private native failure/);
+});

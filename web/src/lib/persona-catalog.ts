@@ -2,6 +2,7 @@
 export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
   let items: T[] = [];
   let generation = 0;
+  let status = { items, loaded: false, loading: false, error: null as string | null };
   let flight: { again: boolean; promise: Promise<void> } | null = null;
   const listeners = new Set<() => void>();
   const emit = () => {
@@ -9,6 +10,7 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
   };
   return {
     getSnapshot: () => items,
+    getStatus: () => status,
     get subscriberCount() {
       return listeners.size;
     },
@@ -22,6 +24,7 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
       generation++;
       flight = null;
       items = [];
+      status = { items, loaded: false, loading: false, error: null };
       emit();
     },
     refresh(): Promise<void> {
@@ -32,6 +35,7 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
       const started = generation;
       const request = { again: false, promise: Promise.resolve() };
       flight = request;
+      status = { ...status, loading: true, error: null };
       request.promise = (async () => {
         do {
           request.again = false;
@@ -39,14 +43,22 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
             const result = await read();
             if (generation !== started) return;
             items = result;
+            status = { items, loaded: true, loading: true, error: null };
             emit();
-          } catch {
-            // Keep the last good list; opening the picker or a later event retries.
+          } catch (error) {
+            if (generation !== started) return;
+            status = { ...status, error: error instanceof Error ? error.message : "Personas could not be loaded." };
+            emit();
           }
         } while (generation === started && request.again);
       })().finally(() => {
-        if (flight === request) flight = null;
+        if (flight === request) {
+          flight = null;
+          status = { ...status, loading: false };
+          emit();
+        }
       });
+      emit();
       return request.promise;
     },
   };

@@ -519,3 +519,37 @@ test("Muse discovery retains installed packages beside available marketplace ent
   assert.equal(view.entries.find((e) => e.id === "sample")?.state, "installed");
   assert.equal(view.entries.find((e) => e.id === "another@fixture")?.state, "available");
 });
+
+
+test("existing Codex account apps are listed read-only without install or login", async (t) => {
+  const f = await pluginFixture("codex");
+  t.after(f.cleanup);
+  f.manager.host.codexApps = async launch => {
+    assert.equal(launch.env.CODEX_HOME, join(f.home, "profile"));
+    return [
+      { id: "connector_drive", runtimeName: "Google Drive", enabled: true, callable: true },
+      { id: "connector_disabled", runtimeName: "Disabled app", enabled: false, callable: false },
+    ];
+  };
+  const view = await f.manager.list("fixture");
+  assert.deepEqual(view.entries.filter(entry => entry.kind === "app").map(entry => ({
+    id: entry.id, state: entry.state, callable: entry.runtimeCallable, actions: entry.actions,
+  })), [
+    { id: "connector_drive", state: "configured", callable: true, actions: [] },
+    { id: "connector_disabled", state: "disabled", callable: false, actions: [] },
+  ]);
+  assert.ok(f.calls.every(call => call.args[1] === "list"), "discovery runs no account mutations");
+  assert.ok(!f.calls.some(call => call.args.includes("marketplace")), "installed view skips optional catalog decoration");
+});
+
+test("unavailable Codex account discovery preserves plugins and reports the failure", async (t) => {
+  const f = await pluginFixture("codex");
+  t.after(f.cleanup);
+  f.setInstalled(true);
+  f.manager.host.codexApps = async () => { throw new Error("private native error"); };
+  const view = await f.manager.list("fixture");
+  assert.ok(view.entries.some(entry => entry.id === "sample@fixture" && entry.state === "installed"));
+  assert.match(view.notice, /Connected Codex apps could not be read/);
+  assert.ok(view.warnings?.some(warning => warning.includes("Connected Codex apps could not be read")));
+  assert.doesNotMatch(JSON.stringify(view), /private native error/);
+});

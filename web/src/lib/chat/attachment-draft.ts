@@ -19,6 +19,20 @@ export function localAttachment(item: AttachmentDraft): Photo {
   };
 }
 
+/** Upload completion keeps the draft identity and local preview until the draft releases it. */
+export function completeAttachment<T extends AttachmentDraft>(item: T, photo: Photo) {
+  return {
+    ...item,
+    name: photo.name,
+    url: item.url.startsWith("blob:") ? item.url : photo.url,
+    photo,
+    uploading: false,
+    phase: undefined,
+    progress: undefined,
+    error: undefined,
+  };
+}
+
 /** Browser File handles do not survive reload; retain an explicit recovery record until uploaded. */
 export function attachmentRecovery(item: AttachmentDraft): Photo & { needsReattach?: boolean } {
   return item.photo ?? { ...localAttachment(item), url: "", needsReattach: true };

@@ -1,4 +1,5 @@
 import { traceHandoff } from "../handoff-timing.ts";
+import { adoptRestartedRun, pendingUpdateRun } from "../chat/restart-ownership.ts";
 import { retryFailure, retryExhaustedMessage } from "../retry-policy.ts";
 import { automationPaused } from "../chat/automation-pause.ts";
 import type { SQLInputValue } from "node:sqlite";
@@ -457,6 +458,7 @@ export class WorkerStream {
       for (const owner of this.targets().get(target.key)?.runs ?? []) {
         const run = owner.runId ? runs.get(owner.runId) : undefined;
         if (!workerStatuses.has(run?.status ?? "")) continue;
+        if (run?.status === "cancelled" && target.environmentId && pendingUpdateRun(this.store, target.environmentId, target.threadId, owner.runId)) continue;
         const workers = this.store.get(`workers:${owner.workId}`, []);
         this.store.set(
           `workers:${owner.workId}`,
@@ -613,7 +615,7 @@ export class WorkerStream {
       throw new Error("Worker snapshot identity mismatch.");
     const event = item.kind === "event" ? coordinatorEvent(item.event) : null;
     const runValue =
-      event?.type === "run.updated"
+      event?.type === "run.updated" || event?.type === "run.created"
         ? "run" in event.payload && isRecord(event.payload.run)
           ? (event.payload.run as ChatRun)
           : event.payload
@@ -627,11 +629,15 @@ export class WorkerStream {
         : null;
     let queued = false;
     this.store.transaction(() => {
+      for (const run of [...changes].sort((a, b) => a.ordinal - b.ordinal))
+        if (run.threadId === target.threadId && target.environmentId)
+          adoptRestartedRun(this.store, target.environmentId, run);
       for (const run of changes)
         for (const owner of this.targets().get(target.key)?.runs ?? [])
           if (run?.threadId === target.threadId && run.id === owner.runId) {
             const status = run.status;
             if (!workerStatuses.has(status)) continue;
+            if (status === "cancelled" && target.environmentId && pendingUpdateRun(this.store, target.environmentId, target.threadId, run.id)) continue;
             const workers = this.store.get(`workers:${owner.workId}`, []);
             const previous = workers.find(
               (worker) =>

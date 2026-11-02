@@ -1258,3 +1258,49 @@ for (const gate of ["foreign", "addressed", "stopped", "hold", "session"] as con
     assert.equal(f.store.get("chat-request-focus:completion"), null);
   });
 }
+
+
+test("public conversation facts reach native history once without a worker assignment", (t) => {
+  const f = fixture(t);
+  for (const [id, text] of [
+    ["act-as-reply:fantasy-run", "[[act-as:fantasy]]\n\nYour latest team review."],
+    ["background-result:run", "The requested phone check is finished."],
+    ["tot-proof:proof", "**Proof** · Phone checks\n\n- screenshot.png"],
+  ]) {
+    const message = nativeMessage(id, { threadId: "thread", runId: null, role: "assistant", text, streaming: false });
+    f.chat.receiveMessage(message);
+    f.chat.receiveMessage(message);
+    const rows = f.store.all("messages", "id=?", `tot-chat-message:native:${id}`);
+    assert.equal(rows.length, 1, `${id} must exist once in native history`);
+    assert.equal(rows[0]?.text, text);
+    assert.equal(rows[0]?.work_id, null);
+    assert.equal(rows[0]?.created_at, message.createdAt);
+  }
+  assert.equal(f.store.all("work").length, 1, "Public facts never create execution work");
+});
+
+test("public conversation facts exclude private threads and partial facts", (t) => {
+  const f = fixture(t);
+  f.chat.receiveMessage(nativeMessage("private", { threadId: "private-child", runId: null, role: "assistant", text: "Private worker internals", streaming: false }));
+  f.chat.receiveMessage(nativeMessage("partial", { threadId: "thread", runId: null, role: "assistant", text: "Partial fact", streaming: true }));
+  assert.equal(f.store.all("messages").length, 0);
+});
+
+
+test("public conversation facts backfill after upgrade and retry without dispatching work", async (t) => {
+  const f = fixture(t);
+  let reads = 0;
+  const persona = nativeMessage("act-as-reply:existing", { threadId: "thread", runId: null, role: "assistant", streaming: false, text: "[[act-as:fantasy]]\n\nExisting team review" });
+  t.mock.method(f.chat.rpc, "request", async (method: string) => {
+    assert.equal(method, "orchestration.getThreadProjection", "Backfill must never dispatch or replay work");
+    reads++;
+    if (reads === 1) throw new Error("Temporary read failure");
+    return nativeProjection({ messages: [persona] });
+  });
+  await assert.rejects(f.chat.syncPublicFacts(), /Temporary read failure/);
+  await Promise.all([f.chat.syncPublicFacts(), f.chat.syncPublicFacts()]);
+  await f.chat.syncPublicFacts();
+  assert.equal(reads, 2, "Reads coalesce and successful backfill is once per session identity");
+  assert.equal(f.store.all("messages", "id=?", "tot-chat-message:native:act-as-reply:existing")[0]?.text, persona.text);
+  assert.equal(f.store.all("work").length, 1);
+});

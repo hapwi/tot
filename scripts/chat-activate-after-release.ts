@@ -81,7 +81,8 @@ try {
   const service = (
     await exec("systemctl", ["--user", "show", "tot-local.service", "-p", "ActiveState", "--value"])
   ).stdout.trim();
-  if (service !== "inactive")
+  // A deliberate stop can leave systemd's "failed" marker after a non-zero exit; it is still stopped.
+  if (service !== "inactive" && service !== "failed")
     throw new Error("Tot must remain stopped until the acknowledged source releases.");
   let activated = false;
   for (let attempt = 0; attempt < 120; attempt++) {

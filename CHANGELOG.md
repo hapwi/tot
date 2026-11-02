@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix host updates rolling back at the backend pause check. systemd records a deliberately stopped backend that exits with status 130 as failed, and the updater required exactly inactive, so it treated a completed pause as unsuccessful and restored the previous installation. Deliberate stops now clear that failed marker, and every stopped-service check accepts inactive or failed.
+- Show Worker computers in Settings → Projects. The settings existed but were never displayed, while messages pointed to them; those messages and the docs now name the current pages (Projects, and Host & devices for pairing).
+
 - Show why the backend installer failed instead of a generic message: a timeout, too much output, or the installer's last output line (with private paths removed) now appears in the update error.
 
 - Accept long worker progress reports and handoffs instead of rejecting them: over-long summaries, notes and lists are shortened to their limits, so a worker no longer spends another turn retrying before Tot hears from it. Check commands, evidence IDs and proof references stay exact.
@@ -16,9 +19,39 @@
 
 - Scan the pairing QR code in the iPhone app's welcome and Connection screens, using the system camera scanner; a valid code connects at once, and camera access is requested only when scanning.
 
-- Pair devices with a QR code. Settings → Connections → Pair device shows the pairing link as a QR code beside the link, and the pairing screen and Add host form can scan one with the camera (the platform barcode reader where available, otherwise a bundled decoder). A scanned code is checked as a Tot pairing link before it fills the form; the camera stops when the scanner closes. The Mac app declares camera use for this.
+- Pair devices with a QR code. Settings → Host & devices → Pair device shows the pairing link as a QR code beside the link, and the pairing screen and Add host form can scan one with the camera (the platform barcode reader where available, otherwise a bundled decoder). A scanned code is checked as a Tot pairing link before it fills the form; the camera stops when the scanner closes. The Mac app declares camera use for this.
 
-- Refresh Tot's interface as one design system. Settings gain grouped navigation (Tot, Work, System), a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and onboarding uses one centred layout: the welcome steps (including connect and reconnect), the device pairing screen and saved hosts share the same header and card, with suggestion tiles once Tot is ready. Connection-lost notices in the conversation and in worker threads show a clear Retry or Reconnect button.
+- Refresh Tot's interface as one design system. Settings gain a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and onboarding uses one centred layout: the welcome steps (including connect and reconnect), the device pairing screen and saved hosts share the same header and card, with suggestion tiles once Tot is ready. Connection-lost notices in the conversation and in worker threads show a clear Retry or Reconnect button.
+
+## 0.5.2 - 2026-11-02
+
+Published as [`v0.5.2`](https://github.com/hapwi/tot/releases/tag/v0.5.2) from `6d3f3afb48798cee748b05b129d6ce6a4d70579e`. Installation remains separate. iPhone retains its independent development build.
+
+- Retain an unpublished release candidate's version across failed attempts. Explicit publication can build and verify both platforms before creating the final tag, record each source attempt, and replace only unpublished draft assets. Public tags and published versions remain immutable.
+
+- Initialize the backend startup Path service before constructing the safe-update hold. The isolated packaged startup gate catches this failure before publication.
+
+- Show saved read-only history when reopening running Work threads while their live connection attaches. Cache active conversations in bounded batches, keep cache reads off the connection path, and preserve exact thread identity, ordering and connection errors.
+
+- Recheck native checkout ownership before queueing project work. Release idle workers with historical run references or missing reservations, and verify retired owners across replacement worktrees. Preserve active writers, pending input, holds and existing work history.
+
+- Remove a saved prompt after successfully placing it in the composer. Persist restored text before removal, retain the saved entry on failure, and protect existing task context and files still being read. Saving the draft again adds it back to the shared list.
+
+- Load saved provider settings without waiting for native readiness probes, fetch the app catalog only when Browse opens, and show retryable persona loading errors. List Codex’s already-connected runtime apps from the selected profile without re-adding them or copying credentials.
+- Keep pasted-image previews local through upload, accept image paste without Web Crypto, and avoid reading image bytes for ordinary single-image pastes. Preserve original uploads and retry behavior.
+- Rename the Settings page to Personas and group navigation under Personal, Workspace, Integrations and System, preserving existing page identifiers and forwarding tab orientation for keyboard navigation.
+
+- Send a single-select question immediately when its option is chosen, advancing through multi-question flows without a separate Send step. Keep explicit submission for multi-select and typed answers. Send question-card answers without waiting for unrelated question polling. Show confirmation as soon as the native answer receipt arrives, refresh other questions in the background, and retain drafts and delivery safeguards on errors or uncertain responses.
+
+- Restore Tot's natural acknowledgement before worker dispatch and worktree preparation. Stream and retain Codex commentary while keeping worker delivery receipts, failure reporting and duplicate-final suppression separate from preparation intent.
+
+- Restore public persona replies, background summaries and proof-message text to native history, including facts recorded before the host update. Keep persona attribution, chronological replies across steering messages and gap-aware history recovery after reconnect. Replayed facts reuse their original message IDs without creating or dispatching work. Requires the matching host correction; development iPhone build 53 does not update the host.
+- Pause active Tot work durably during host/backend updates, hold execution until activation is verified, and resume the same requests through native restart continuations. Preserve user stops, manual holds, pending decisions and rollback state.
+- Show accepted Play actions immediately while agent inventory refreshes in the background. Resume project threads with an atomic exact-run command, without a preliminary history read or duplicate concurrent sends.
+
+## 0.5.1 - Unpublished candidate
+
+The tagged candidate `29796832832366a6678e6b09cc8727fc0c21e075` built and passed asset verification, but both isolated backend startup checks failed in [workflow 41401807119](https://github.com/hapwi/tot/actions/runs/41401807119). Publication was skipped. Its tag and unpublished draft retain their original identities; the combined fixes continue in 0.5.2.
 
 ## 0.5.0 - 2026-11-02
 

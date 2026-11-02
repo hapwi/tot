@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The latest stable release is [`0.5.0`](https://github.com/hapwi/tot/releases/tag/v0.5.0). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050---2026-11-02); installed hosts and apps require a separately authorized update.
+The latest published stable release is [`0.5.2`](https://github.com/hapwi/tot/releases/tag/v0.5.2). Its publication is recorded in [the changelog](../CHANGELOG.md#052---2026-11-02); installed hosts and apps require a separately authorized update.
 
 Releases follow the [stable release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching stable tag as the Latest GitHub release. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
@@ -22,7 +22,7 @@ sh "$HOME/Downloads/tot-development-install.sh" --version 0.6.0-alpha.37 \
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json`, currently `0.5.0`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json`, currently `0.5.2`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code but runs no app tests, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
@@ -72,7 +72,7 @@ When a newer published alpha exists, a download icon appears at the top right of
 
 The Tot backend runs as a separate background service on the host computer. Closing a desktop client window does not stop that host service; remote clients still require the host computer and service to stay running. The hosting desktop must be open to carry out a remote coordinated update.
 
-On the hosting computer, an explicit app update also authorizes its matching backend update across relaunch. Tot waits for active work, preserves rollback protection, and verifies the matching pair. Opening Tot alone never authorizes an update. A full-control connected client can request the same operation from Settings → Connections while the hosting desktop is open. Hosts predating coordinated updates need one initial update on the hosting computer.
+On the hosting computer, an explicit app update also authorizes its matching backend update across relaunch. Tot waits for active work, preserves rollback protection, and verifies the matching pair. Opening Tot alone never authorizes an update. A full-control connected client can request the same operation from Settings → Host & devices while the hosting desktop is open. Hosts predating coordinated updates need one initial update on the hosting computer.
 
 App files download directly from GitHub on each computer. For private releases, the selected host authorizes short-lived download URLs without relaying the app files. Linux uses the exact-version AppImage feed and differential downloads when available. Mac reuses a verified ZIP/block-map cache for changed ranges, falling back to a direct full ZIP when reuse is unavailable. The first update from an older app still uses that app's existing downloader. Verification and unpacking have separate status labels.
 
@@ -91,7 +91,7 @@ Limits. The in-app update never signs, notarizes, removes quarantine or other at
 
 On first launch on Linux or Mac, choose **Host on this computer** or **Connect to existing Tot**. Hosting installs clean program files into a versioned application directory and keeps private state separately. A Mac can host Tot without a Linux machine. Provider installation and supported authentication stay explicit on the selected host. New-host setup asks for the regular T3 Code MCP address and authorization before model selection.
 
-To reuse an existing host, create a one-time pairing link on that host in Settings → Connections → Pair a device and paste it in the other app. The client must be on the authorized private network. The pairing link verifies the existing instance and grants revocable access; the client starts no replacement server and receives no provider credentials or conversation database. Connection settings and the device credential stay outside app files, so later app updates reconnect without repeating onboarding.
+To reuse an existing host, create a one-time pairing link on that host in Settings → Host & devices → Pair device and paste it in the other app. The client must be on the authorized private network. The pairing link verifies the existing instance and grants revocable access; the client starts no replacement server and receives no provider credentials or conversation database. Connection settings and the device credential stay outside app files, so later app updates reconnect without repeating onboarding.
 
 Existing Linux desktop users choose **Host on this computer** once in Connection settings to adopt the existing development service. Existing Linux hosting is adopted only after verifying its exact managed service, taking a private database/configuration backup, reaching the native idle boundary and confirming the same instance and conversation after activation. Custom services are preserved. The released service runs from its versioned installation, so development checkout builds no longer change the private web address. New hosts bind loopback by default; remote access must be explicitly configured over a private HTTPS network and each remote device approved. No public listener or Tailscale Funnel is enabled.
 
@@ -109,7 +109,7 @@ A connection failure offers Retry, Change connection, and Close Tot after bounde
 
 ### Worker computers
 
-One Tot host owns the conversation. In **Settings → Connections → Worker computers** on that host, add another computer's exact T3 HTTPS address and approve its T3 connection. Finish live updates with that computer's supported orchestration-read pairing code so results can return to the same Tot conversation. Pairing a phone or desktop as a Tot client only grants access to the conversation; it does not make that device a worker computer.
+One Tot host owns the conversation. In **Settings → Projects → Worker computers** on that host, add another computer's exact T3 HTTPS address and approve its T3 connection. Finish live updates with that computer's supported orchestration-read pairing code so results can return to the same Tot conversation. Pairing a phone or desktop as a Tot client only grants access to the conversation; it does not make that device a worker computer.
 
 Turn **Local environment** off to send new project work only to enabled remote computers. Tot Chat keeps running, and existing runs remain attached to their original computer. Turning a worker computer off blocks new work without discarding its history. Each assignment uses one worker environment; a second environment is refused before dispatch. A remote project with an ambiguous ID requires its environment ID. The host never treats a remote checkout path as its own local files, Git checkout or changelog.
 
@@ -132,8 +132,8 @@ Use GitHub CLI's existing login for an account with access to the private `hapwi
 For a published version, download its installer first and run it:
 
 ```sh
-gh release download v0.5.0 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.5.0
+gh release download v0.5.2 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.5.2
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.
@@ -148,7 +148,7 @@ npm run desktop:build
 npm run desktop:install
 ```
 
-The legacy source-built Linux shell uses its existing Tot loopback service and managed per-user systemd setup. That source installation requires the complete checkout and Node 24+; official AppImage releases include clean host program files and Node. The installer preserves that conversation service and the current desktop process. Its Tot Chat backend is a pinned T3 fork with isolated provider sessions and streaming; normal T3 remains the separate worker environment. Settings → Connections shows the Linux host, remote address and scoped paired clients. The earlier dedicated T3 foundation service is preserved rather than activated as an ordinary coordinator thread. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for exact provider setup, separate worker event pairing and acknowledged cutover.
+The legacy source-built Linux shell uses its existing Tot loopback service and managed per-user systemd setup. That source installation requires the complete checkout and Node 24+; official AppImage releases include clean host program files and Node. The installer preserves that conversation service and the current desktop process. Its Tot Chat backend is a pinned T3 fork with isolated provider sessions and streaming; normal T3 remains the separate worker environment. Settings → Host & devices shows the Linux host, remote address and scoped paired clients. The earlier dedicated T3 foundation service is preserved rather than activated as an ordinary coordinator thread. Existing conversation data, settings, and profiles remain in their existing locations. See [managed runtime setup](managed-runtime.md) for exact provider setup, separate worker event pairing and acknowledged cutover.
 
 The current GitHub installer supports Linux x64 without a development checkout or separately installed Node: it validates the ZIP and AppImage and uses the clean bundled installer runtime. Installing the client does not start or replace a host. Choose the role in onboarding. Legacy ZIP-only releases still require their matching built checkout. Existing provider/profile and worker configuration remain on the selected host.
 

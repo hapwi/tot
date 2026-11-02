@@ -40,6 +40,12 @@ export async function serviceStatus(unit: TotService) {
     throw new Error("The logged-in macOS service manager is unavailable.");
   }
 }
+/**
+ * A stopped service. systemd reports a service that exited non-zero on a deliberate stop (for
+ * example status 130 after SIGINT) as "failed" rather than "inactive"; neither is running.
+ */
+export const serviceStopped = (state: string) => state === "inactive" || state === "failed";
+
 export async function serviceStart(unit: TotService) {
   if (process.platform !== "darwin") {
     await exec("systemctl", ["--user", "start", serviceName(unit)], options);
@@ -61,7 +67,14 @@ export async function serviceStop(unit: TotService) {
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || Number(error.code) !== 5)
         throw error;
+      return;
     }
+    // A deliberate stop is not a failure: clear the marker systemd sets for a non-zero exit, so
+    // update checks and later starts see an ordinary stopped service.
+    if ((await serviceStatus(unit)) === "failed")
+      await exec("systemctl", ["--user", "reset-failed", serviceName(unit)], options).catch(
+        () => undefined,
+      );
     return;
   }
   try {

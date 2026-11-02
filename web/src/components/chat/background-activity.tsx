@@ -11,7 +11,7 @@ import { ProviderIcon } from "@/components/provider-icon";
 import { Companion } from "@/components/companion";
 import { AgentElapsed, ProjectFavicon } from "@/components/agent-task";
 import { Spinner } from "@/components/ui/spinner";
-import { post, type Agent } from "@/lib/api";
+import type { Agent } from "@/lib/api";
 import { confirmedStop, preserveEditorFocus } from "@/lib/confirmed-stop";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { useTotStore } from "@/state/tot-store";
@@ -139,8 +139,11 @@ export function BackgroundActivity() {
           runId: agent.runId,
           ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
         };
-        if (agent.resumable) await post("/api/agent/resume", input);
-        else await confirmedStop("/api/agent/stop", input);
+        if (agent.resumable) {
+          await store.resumeAgent(agent);
+          return;
+        }
+        await confirmedStop("/api/agent/stop", input);
         await Promise.all([store.loadAgents(), store.refresh()]);
       }}
     />
