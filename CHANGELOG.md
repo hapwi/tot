@@ -26,7 +26,6 @@ Published as [`v0.6.0`](https://github.com/hapwi/tot/releases/tag/v0.6.0) from `
 
 - Share new desktop Browser tabs and browser automation through the Tot host, matching web clients. Preserve legacy device tabs and logins. Ignore stale browser inventory after disconnect so closed tabs do not reappear during reconnect.
 
-
 - Stop showing finished work as Working. When a worker's final event was lost (for example after a disconnected stream) and its task's own record had already closed, the worker stayed marked running and the task kept spinning in the task list indefinitely. Tot now checks such workers' actual run status in the background and records only a finished status, without waking or delivering anything.
 
 - Run independent background and request work concurrently instead of one call after another: refreshing from T3 discovers the primary and remote computers together; Apps & connections starts provider listings and their flag checks at once; app tool calls, task check verification, task resumption, the update pause, thread-title search across projects and the work area's thread worktrees each read in parallel; and saving a draft prepares images and files together while the QR scanner loads its decoder as the camera starts.
@@ -240,7 +239,9 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 
 - Keep Tot's working indicator in a stable reserved row so it does not shift the conversation or restart its animation when another message is sent.
 
+
 - Answer questions that arrive alongside change requests. Tot separates them, answers what it already knows, sends project questions to the worker, and relays each answer as soon as it is available while implementation continues, instead of replying only that it started work. Answers flag where current behavior differs from what you assumed and keep current, in-progress and verified changes distinct.
+
 
 - Stop finished tasks sticking at “Checking result” after Tot has answered them in chat. Tot's chat answer now settles the worker report, so the background coordinator is not woken again for the same result, and until Tot records an outcome the task shows “Waiting for review”. No outcome is invented, and the conversation is never delayed for this bookkeeping.
 
@@ -256,6 +257,7 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 
 - Fix rows and buttons turning see-through on hover in dark mode by giving the dark muted, secondary and accent fills solid tones. Tidy the Saved prompts and Project changes popovers with aligned headers, clear hover rows and divided footers, and replace the Changes popover's “not included” disclosure with a chevron row listing each skipped project and why. Rebuild the finished-work card around one title line, a short summary without the leaked “Handoff” heading, and details that open smoothly instead of jumping.
 - Own the chat engine as editable `backend/` source with T3's MIT attribution. Build, native checks and fixtures use it directly, preserving installed artifact fields and immutable runtime packaging. Retire the vendor archive and patch chain; retain compact advertised schemas and restore remote-environment and ACP tool guidance.
+
 
 
 
@@ -330,13 +332,17 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 - Support complete paginated task reviews in chat with outcomes, status explanations, linked PR states and observed head/merge commits, including older completed tasks.
 - Settle idle Tot-owned project and private threads after accepted completion or retained private results, using native snapshot guards. Keep history, active work, pending decisions, holds and keep-active controls; skip shared threads still serving unfinished tasks and avoid polling acknowledged settlements.
 
+
 - Keep full task titles, delivery statuses and shipment labels readable in compact chat results and the task list by wrapping them instead of cutting them off.
 
+
 - Clean up Projects settings with a compact repository list, padded add form and secondary T3 import. Hide Tot’s internal conversation/scratch folders in this view without changing their records. Discover Zen browser profiles on Mac and Linux using the existing Firefox cookie reader and consent/lock protections.
+
 
 - Correct Grok’s flat catalog status parsing and expose owned-plugin management using native inspected state, keeping inherited plugins read-only and preserving new-install trust. Keep Muse installed packages visible alongside marketplace discovery.
 - Unify Apps & connections around provider-native catalogs using the compact Connections layout, automatic discovery, searchable available apps and a separate Installed section. Prefer native package names, descriptions and safe logos, retain supported native actions and review gates, and preserve installed entries when discovery fails. Keep existing shared connection data intact.
 - Remove duplicate decision/Answer cards from Provider settings. Keep real conversation approvals and repair controls, and move executable/install details into Configure.
+
 
 - Manage routines from chat with the existing Tot routine tools and from Settings with direct on/off controls and recent run history. Follow T3's ten-minute grace for missed fixed-time runs and wait a full interval after a run finishes. Repeated enable actions and title-only edits preserve cadence; accepted and uncertain runs retain their original receipts.
 

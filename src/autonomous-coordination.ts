@@ -960,7 +960,8 @@ export function taskReference(store: Store, text: string): { text: string; taskI
   } else
     selected = text.match(/\]\(t3-context:\/\/v1\/tot-task\/tot-task_([A-Za-z0-9-]{1,100})\)/)?.[1];
   const taskId =
-    typeof selected === "string" && store.all("work", "id=?", selected).length
+    typeof selected === "string" && !store.get(`task-closed:${selected}`) &&
+      store.all("work", "id=?", selected).length
       ? canonicalTaskId(store, selected)
       : null;
   return { text: suffix ? text.slice(0, suffix.index).trimEnd() : text, taskId };

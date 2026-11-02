@@ -7,6 +7,7 @@ import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { TaskLifecycle } from "../src/task-lifecycle.ts";
+import { taskReference } from "../src/autonomous-coordination.ts";
 import { workSummary } from "../src/work-summary.ts";
 
 function fixture(t: test.TestContext) {
@@ -164,6 +165,7 @@ test("closing from a selected task follow-up preserves the live main conversatio
   assert.ok(f.store.all("work", "id=?", "follow-up")[0]);
   assert.equal(f.store.get("work-goal:follow-up"), null);
   assert.equal(f.store.get("workers:follow-up"), null);
+  assert.equal(taskReference(f.store, 'Again\n<tot-task-reference>{"taskId":"follow-up"}</tot-task-reference>').taskId, null);
   assert.ok(
     !workSummary(f.store).items.some((item) => item.id === "selected" || item.id === "follow-up"),
   );
