@@ -6,7 +6,7 @@ import { DirectTimeline } from "@/components/chat/timeline";
 import { ThreadConversationProvider } from "@/components/chat/chat-context";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/provider-icon";
 import { useWorkSummary } from "@/components/work-summary";
@@ -36,8 +36,9 @@ export function NativeAgentThread({ agent, environmentId, onBack, embedded }: {
         subtitle={state.projection && state.status !== "live" && !state.error && <span role="status">Syncing messages…</span>}
         actions={!embedded && onBack && <Button variant="ghost" size="xs" onClick={onBack}>Back to Tot</Button>} />
       {(error || state.error) && <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
-        <AlertDescription>{error ?? state.error} <Button variant="ghost" size="xs"
-          onClick={() => { setError(null); session.thread.resume(); }}>Reconnect</Button></AlertDescription>
+        <AlertDescription>{error ?? state.error}</AlertDescription>
+        <AlertAction><Button variant="outline" size="xs"
+          onClick={() => { setError(null); session.thread.resume(); }}>Reconnect</Button></AlertAction>
       </Alert>}
       <DirectTimeline surface="work-area" composerInset={0} scrollToEndRef={jump} onError={setError} />
       <div className="tot-thread-content-lane flex min-h-9 shrink-0 items-center gap-2 border-t border-border/50 text-xs text-muted-foreground">

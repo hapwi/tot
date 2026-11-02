@@ -78,7 +78,11 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
           <AlertDescription>{state.connectionError}</AlertDescription>
         </Alert>
       )}
-      {stage === "connect" && <WelcomeConnect state={state} onError={onError} />}
+      {stage === "connect" && (
+        <div className="tot-card w-full rounded-2xl p-5">
+          <WelcomeConnect state={state} onError={onError} />
+        </div>
+      )}
       {stage === "discover" && (
         <div className="flex w-full flex-col gap-4 tot-card rounded-2xl p-5">
           <RefreshDiscoveryButton

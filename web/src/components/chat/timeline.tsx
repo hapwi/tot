@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { LegendList } from "@legendapp/list/react";
-import { ArrowDownIcon, ReplyIcon } from "@/components/icons";
+import { ArrowDownIcon, RefreshCwIcon, ReplyIcon, TriangleAlertIcon } from "@/components/icons";
 import { CopyButton } from "@/components/copy-button";
 import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat-context";
 import type { PendingMessage } from "@/lib/chat/session";
@@ -600,11 +600,19 @@ export function DirectTimeline({
       {state.error && (
         <p
           role="status"
-          className="tot-card absolute top-20 right-4 left-4 z-10 mx-auto max-w-sm px-3 py-2 text-xs text-muted-foreground shadow-(--tot-shadow-popover)"
+          className="tot-card absolute top-20 right-4 left-4 z-10 mx-auto flex max-w-sm items-start gap-3 p-3.5 text-xs text-muted-foreground shadow-(--tot-shadow-popover)"
         >
-          <strong className="block font-medium text-foreground">{connectionRecovery(state.error).title}</strong>
-          <span className="mt-1 block">{connectionRecovery(state.error).detail}</span>
-          <button type="button" className="mt-2 rounded-sm font-medium text-foreground underline underline-offset-2 focus-visible:outline-2" onClick={session.thread.reconnect}>Retry connection</button>
+          <span aria-hidden className="tot-card-tile size-8 text-(--tot-waiting)">
+            <TriangleAlertIcon className="size-4" />
+          </span>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <strong className="text-ui font-semibold text-foreground">{connectionRecovery(state.error).title}</strong>
+            <span className="leading-relaxed">{connectionRecovery(state.error).detail}</span>
+            <Button variant="outline" size="xs" className="mt-1.5 self-start" onClick={session.thread.reconnect}>
+              <RefreshCwIcon data-icon="inline-start" />
+              Retry connection
+            </Button>
+          </span>
         </p>
       )}
       {state.projection ? (

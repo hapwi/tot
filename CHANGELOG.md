@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Refresh Tot's interface as one design system. Settings gain grouped navigation (Tot, Work, System), a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and the welcome screen centres its onboarding moment with suggestion tiles.
+- Refresh Tot's interface as one design system. Settings gain grouped navigation (Tot, Work, System), a titled header with a short description on every page, and the same section and card layout on all eleven pages; duplicate page headings, loose paragraphs and ad-hoc cards are gone, and the release channel now reads Stable. Conversation cards (worker results, inline outcomes, catch-up, pull requests, releases, goals, subagent runs, queued and pending requests, status pills and browser references) share one card surface with tinted status chips. Dialogs, menus, popovers and tooltips share layered elevation, and onboarding uses one centred layout: the welcome steps (including connect and reconnect), the device pairing screen and saved hosts share the same header and card, with suggestion tiles once Tot is ready. Connection-lost notices in the conversation and in worker threads show a clear Retry or Reconnect button.
 
 ## 0.5.0 - 2026-11-02
 
