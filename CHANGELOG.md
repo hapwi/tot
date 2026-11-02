@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.8.2
+
 - Keep prepared worker corrections reportable under their accepted task, and verify Tot-owned command evidence through Tot's authenticated backend instead of requiring external T3 read pairing. Retain exact-run exit checks, stop gates and native-grant cache invalidation.
 
 - Give project workers an explicit handoff JSON shape, allowed check results and proof-reference rules over HTTP and MCP, so they can report results without guessing fields or fabricating evidence. Keep task-scoped proof and native check verification strict.
