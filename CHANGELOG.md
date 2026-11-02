@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Candidate: 0.6.1
+Candidate: 0.7.0
 
 - Keep trusted devices paired until explicitly revoked. Valid existing pairings retain their credentials and permissions when the host upgrades; expired or revoked access stays rejected. Show trust status instead of an Until date, and present Unpair device with a clear confirmation dialog.
 
