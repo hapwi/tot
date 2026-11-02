@@ -18,6 +18,7 @@ final class PhoneViewportTests: XCTestCase {
         for _ in 0..<3 where !connection.isHittable { app.swipeUp() }
         XCTAssertTrue(connection.isHittable)
         connection.tap()
+        XCTAssertTrue(app.staticTexts["Connected"].waitForExistence(timeout: 40), "Require a fresh successful host connection, not only a saved pairing")
         let address = app.staticTexts["tot.connection.endpoint"]
         let host = app.staticTexts["tot.connection.instance"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))

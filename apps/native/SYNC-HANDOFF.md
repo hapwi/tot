@@ -63,7 +63,7 @@ xcrun devicectl device info apps --device iPhone --filter "bundleIdentifier == '
 
 Installation succeeded (`f2f863`). Independent inventory confirmed `dev.tot.native`, version0.6.0, build53 (`796654`).
 
-Physical host/draft verification is prepared in `PhoneViewportTests/testPairedHostIdentity`; persona history/reopen verification is in `testPersonaHistoryReconnect`. They use the existing sign-in and never send a message. The initial identity attempt is waiting because Xcode reports `Unlock iPhone to Continue`. An installed build alone does not prove host identity, retained draft equality or restored missing replies. Final device outcomes belong in the exact-run handoff.
+Physical host/draft verification is prepared in `PhoneViewportTests/testPairedHostIdentity`; persona history/reopen verification is in `testPersonaHistoryReconnect`. They use the existing sign-in and never send a message. The initial identity attempt did not execute because Xcode reported `Unlock iPhone to Continue`. The exact owned test process was stopped after277.675 seconds rather than leaving an unattended launch; exit75 / `TEST EXECUTE INTERRUPTED`, native `32d3dc`. No host/backend process was changed. The prepared identity test additionally requires a fresh Connected state, not only the saved pairing. An installed build alone does not prove host identity, retained draft equality or restored missing replies. Final device outcomes belong in the exact-run handoff.
 
 ## Activation gate and reporting
 
