@@ -7,6 +7,7 @@ import {
   type WorkAreaTarget,
 } from "@/lib/work-area-client";
 import { surfaces, type Surface, type WorkbenchState } from "@/lib/workbench";
+import { useSharedBrowsers } from "./shared-browser-context";
 import { desktopBridge } from "@/lib/workbench-bridge";
 
 export function surfaceForTarget(
@@ -43,6 +44,7 @@ export function useWorkAreaActions(
   onError: (message: string) => void,
   enabled = true,
 ) {
+  const browsers = useSharedBrowsers();
   const live = useRef({ bench, open, conversation, onError });
   useLayoutEffect(() => {
     live.current = { bench, open, conversation, onError };
@@ -86,7 +88,13 @@ export function useWorkAreaActions(
               let surfaceId = "conversation",
                 tabId: string | undefined;
               if (target.kind === "conversation") live.current.conversation();
-              else if (target.kind === "preview") {
+              else if (target.kind === "preview" && browsers) {
+                const tab = await browsers.open(target.url);
+                tabId = tab.tabId;
+                const surface = surfaces.browser(browsers.key(tab), false, target.projectId);
+                surfaceId = surface.id;
+                live.current.open(surface);
+              } else if (target.kind === "preview") {
                 const bridge = desktopBridge();
                 if (!bridge) throw new Error("This app cannot show a desktop preview.");
                 const existing = await bridge.getState();
@@ -182,5 +190,5 @@ export function useWorkAreaActions(
       window.removeEventListener("focus", tick);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, [environment, enabled]);
+  }, [environment, enabled, browsers]);
 }

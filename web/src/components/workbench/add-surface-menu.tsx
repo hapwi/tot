@@ -93,6 +93,9 @@ export function useAddActions(context: AddContext): AddAction[] {
   return actions.filter(action => workAreaEntryVisible(action.key, mobile));
 }
 
+/** A short list is quicker to scan than to search, so search appears only for longer lists. */
+export const needsSearch = (count: number) => count > 10;
+
 /** What each action asks the person to choose, shared by the tab menu and the launcher. */
 export function pickerCopy(key: AddKey) {
   switch (key) {
@@ -158,7 +161,9 @@ function SubItems({
         className="w-80 min-w-0 max-w-[calc(100vw-1rem)] max-h-(--radix-dropdown-menu-content-available-height)"
       >
         <Command className="h-auto min-h-0 max-h-[calc(var(--radix-dropdown-menu-content-available-height)-0.5rem)]">
-          <CommandInput placeholder={copy.placeholder} aria-label={copy.title} />
+          {needsSearch(options.length) && (
+            <CommandInput placeholder={copy.placeholder} aria-label={copy.title} />
+          )}
           <CommandList className="min-h-0 overscroll-contain">
             <CommandEmpty>{copy.empty}</CommandEmpty>
             <CommandGroup>
@@ -241,12 +246,14 @@ function MobileAddPicker({
         </div>
       )}
       <Command className="h-auto min-h-0" loop>
-        <CommandInput
-          value={query}
-          onValueChange={setQuery}
-          placeholder={chosen ? copy.placeholder : "Find an action…"}
-          className="text-base"
-        />
+        {needsSearch(chosen ? options.length : actions.length) && (
+          <CommandInput
+            value={query}
+            onValueChange={setQuery}
+            placeholder={chosen ? copy.placeholder : "Find an action…"}
+            className="text-base"
+          />
+        )}
         <CommandList className="min-h-0 max-h-none flex-1 overscroll-contain">
           <CommandEmpty>{chosen ? copy.empty : "No action matches."}</CommandEmpty>
           <CommandGroup>
@@ -259,7 +266,7 @@ function MobileAddPicker({
                       option.run();
                       onPicked();
                     }}
-                    className="min-h-11 items-start gap-2 [&>svg:last-child]:hidden"
+                    className="min-h-11 items-center gap-2 [&>svg:last-child]:hidden"
                   >
                     {option.icon}
                     <span className="flex min-w-0 flex-1 flex-col whitespace-normal [overflow-wrap:anywhere]">

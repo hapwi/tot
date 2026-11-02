@@ -1,11 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  CheckIcon,
-  ChevronRightIcon,
-  CopyIcon,
-  PlusIcon,
-  RefreshCwIcon,
-} from "@/components/icons";
+import { CheckIcon, ChevronRightIcon, CopyIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { post } from "@/lib/api";
 import { currentMachine, forgetMachine } from "@/lib/machines";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
@@ -14,6 +8,15 @@ import { QrCode } from "@/components/qr-code";
 import type { PairingInvitation } from "../../../src/shared/pairing";
 import type { PrivateNetworkStatus } from "../../../src/private-network";
 import { MachineControls } from "@/components/machines";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
@@ -40,7 +43,7 @@ type Host = {
     label: string;
     deviceLabel: string;
     scopes: string[];
-    expiresAt: number;
+    expiresAt: number | null;
     revokedAt: number | null;
   }[];
 };
@@ -103,7 +106,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const remoteReady = data?.host.endpoint.startsWith("https:");
   const link = invitation ? pairingLink(invitation) : "";
   const expired = invitation ? now >= invitation.expiresAt : false;
-  const devices = data?.devices.filter((device) => !device.revokedAt) ?? [];
+  const devices = data?.devices.filter((device) => device.revokedAt === null) ?? [];
   const manage = data?.host.canManageDevices ?? false;
   const manageHost = data?.host.canManageHost ?? manage;
   const hostLabel = data?.host.name ?? "the host computer";
@@ -127,8 +130,6 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         : !network.available
           ? (network.error ?? "Install Tailscale and sign in on this host to pair devices.")
           : "Private HTTPS for your other Tailscale devices. Signing in to Tailscale alone does not expose Tot.";
-  const accessUntil = (expiresAt: number) =>
-    new Date(expiresAt).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   return (
     <div className="flex flex-col gap-6">
       <SettingsSection
@@ -308,7 +309,9 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                 )}
                 <div className="flex min-w-0 flex-1 flex-col gap-2.5">
                   <p className="text-sm font-medium">
-                    {expired ? "This pairing code expired" : "Scan or open this on the other device"}
+                    {expired
+                      ? "This pairing code expired"
+                      : "Scan or open this on the other device"}
                   </p>
                   <div className="flex items-center gap-2 rounded-lg border bg-muted/40 py-1 pr-1 pl-2.5">
                     <code className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
@@ -383,60 +386,72 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
           devices.map((device) => {
             const mine = device.deviceId === thisDevice;
             return (
-              <SettingsRow
-                key={device.deviceId}
-                title={
-                  <span className="flex items-center gap-2">
-                    <span className="truncate">{device.deviceLabel}</span>
-                    {mine && <Badge variant="secondary">This device</Badge>}
-                  </span>
-                }
-                description={
-                  device.expiresAt < now
-                    ? "Access expired. Pair it again."
-                    : `${device.scopes.length === 1 ? "Read only" : "Chat and control"} · Until ${accessUntil(device.expiresAt)}`
-                }
-                control={
-                  manage &&
-                  (mine && unpairing ? (
-                    <>
+              <Dialog key={device.deviceId} open={mine && unpairing} onOpenChange={setUnpairing}>
+                <SettingsRow
+                  title={
+                    <span className="flex min-w-0 flex-wrap items-center gap-2">
+                      <span className="truncate">{device.deviceLabel}</span>
+                      {mine && <Badge variant="secondary">This device</Badge>}
+                    </span>
+                  }
+                  description={
+                    device.expiresAt !== null && device.expiresAt <= now
+                      ? "Access expired. Pair it again."
+                      : `${device.scopes.length === 1 ? "Read only" : "Chat and control"}${device.expiresAt === null ? " · Trusted until revoked" : ""}`
+                  }
+                  control={
+                    manage &&
+                    (mine ? (
+                      <DialogTrigger asChild>
+                        <Button size="sm" variant="outline" disabled={busy}>
+                          Unpair device
+                        </Button>
+                      </DialogTrigger>
+                    ) : (
                       <Button
                         size="sm"
-                        variant="destructive"
+                        variant="outline"
                         disabled={busy}
                         onClick={() => void action(() => revoke(device.deviceId))}
                       >
-                        Unpair
+                        Revoke
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setUnpairing(false)}>
-                        Keep
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() =>
-                        mine ? setUnpairing(true) : void action(() => revoke(device.deviceId))
-                      }
-                    >
-                      {mine ? "Unpair…" : "Revoke"}
-                    </Button>
-                  ))
-                }
-              >
-                {mine && unpairing && (
-                  <p className="text-xs text-muted-foreground">
-                    This device will need a new pairing link to reconnect.
-                  </p>
-                )}
-              </SettingsRow>
+                    ))
+                  }
+                >
+                  {mine && (
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Unpair this device?</DialogTitle>
+                        <DialogDescription>
+                          This device will lose access to {hostLabel}. You will need a new pairing
+                          link to reconnect.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <DialogFooter>
+                        <Button
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() => setUnpairing(false)}
+                        >
+                          Keep paired
+                        </Button>
+                        <Button
+                          variant="destructive"
+                          disabled={busy}
+                          onClick={() => void action(() => revoke(device.deviceId))}
+                        >
+                          Unpair device
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  )}
+                </SettingsRow>
+              </Dialog>
             );
           })
         )}
       </SettingsSection>
-
 
       <SettingsSection title="Other Tot hosts">
         <Collapsible>

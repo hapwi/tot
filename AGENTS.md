@@ -5,7 +5,7 @@ Read `README.md` and `docs/product-brief.md` for the agreed product direction. T
 ## Working preferences
 
 - Work efficiently. Read only the files and context needed for the task.
-- Only use subagents when the user explicitly requests them.
+- Only use development-session helper subagents when the user explicitly requests them. This restriction does not prevent Tot from using its own project threads for user-requested work.
 - Make focused changes. Avoid unrelated cleanup, speculative features, unnecessary dependencies, and package upgrades outside the request.
 - Make reasonable assumptions for routine choices. Ask only when missing information materially affects the result.
 - Do not perform a separate general review or routine full-suite validation.
@@ -26,4 +26,4 @@ Workspace access does not expand the user's requested scope. Preserve explicit a
 
 Tot owns its backend as ordinary editable source in `backend/`. Build and change it directly; do not recreate archive-and-patch maintenance. Its T3 Oct 18 source lineage is recorded in `backend/UPSTREAM.json`, with the upstream MIT license in `backend/LICENSE`. Use `/home/hapwi/github/t3-tot-checker` only as a read-only engineering reference. Compare relevant upstream behavior before adapting beneficial code and practices, preserving attribution and Tot's product boundaries and backend contracts. Never modify that reference checkout as part of Tot work.
 
-Tot's bundled Orchestrator V2 owns new project execution. Use native project threads for implementation and a private coordination thread for task updates; keep the main conversation available. Preserve existing external T3 execution references by exact environment/thread/run without moving or relaunching them. Import repository registrations through supported APIs, never another app's private database. Validate retained external integration against supported interfaces. The product's future ability to delegate to workers does not authorize development subagents in the current session.
+Tot's bundled Orchestrator V2 owns new project execution. Use native project threads for implementation and a private coordination thread for task updates; keep the main conversation available. Preserve existing external T3 execution references by exact environment/thread/run without moving or relaunching them. Import repository registrations through supported APIs, never another app's private database. Validate retained external integration against supported interfaces. Tot may use its own project threads for user-requested work. Development-session helper subagents still require the user's explicit request.

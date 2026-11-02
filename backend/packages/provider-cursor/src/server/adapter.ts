@@ -54,7 +54,10 @@ import {
 } from "./skills.ts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationPromptForFirstRun } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  isTotCoordinatorRuntime,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -299,6 +302,15 @@ const CURSOR_AGENT_SETTING_SOURCES = [
   "plugins",
 ] as const satisfies ReadonlyArray<SettingSource>;
 
+/**
+ * Tot's coordinator runs as its own harness: none of the user's personal or project rules, skills,
+ * hooks, MCP servers or plugins. Team and MDM admin policy still applies.
+ */
+const TOT_COORDINATOR_CURSOR_SETTING_SOURCES = [
+  "team",
+  "mdm",
+] as const satisfies ReadonlyArray<SettingSource>;
+
 export function makeCursorAgentOptions(input: {
   readonly apiKey?: string;
   readonly modelSelection: ModelSelection;
@@ -316,7 +328,9 @@ export function makeCursorAgentOptions(input: {
     local: {
       ...(input.runtimePolicy.cwd === null ? {} : { cwd: input.runtimePolicy.cwd }),
       autoReview: policy.autoReview,
-      settingSources: [...CURSOR_AGENT_SETTING_SOURCES],
+      settingSources: isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId)
+        ? [...TOT_COORDINATOR_CURSOR_SETTING_SOURCES]
+        : [...CURSOR_AGENT_SETTING_SOURCES],
       sandboxOptions: {
         enabled: policy.sandboxEnabled,
       },

@@ -1,3 +1,10 @@
+import * as os from "node:os";
+import * as path from "node:path";
+import { prepareIsolatedProviderHome } from "@t3tools/provider-core/server/isolatedProviderHome";
+import {
+  isTotConversationWorkspace,
+  totCoordinatorConfigFolder,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
@@ -70,15 +77,52 @@ export function buildGrokAcpSpawnInput(
   environment?: NodeJS.ProcessEnv,
   runtimeMode?: RuntimeMode,
 ): AcpSessionRuntime.AcpSpawnInput {
+  const isolatedHome = grokCoordinatorHome(cwd, environment);
   return {
     command: grokSettings?.binaryPath || "grok",
     args: [...grokAcpSpawnArgs(runtimeMode)],
     cwd,
     env: {
       ...environment,
+      ...(isolatedHome === undefined ? {} : { GROK_HOME: isolatedHome }),
       [GROK_OAUTH2_REFERRER_ENV]: T3_CODE_OAUTH_REFERRER,
     },
   };
+}
+
+/**
+ * Agents Tot runs in its own workspace (its coordinator and internal workers) use a Tot-owned
+ * GROK_HOME that links only the login, sessions, the installed binary and admin policy, so the
+ * user's global config.toml, AGENTS.md, skills, plugins, hooks, agents and memory are not loaded.
+ * Project threads keep the user's Grok home.
+ */
+export function grokCoordinatorHome(
+  cwd: string,
+  environment: NodeJS.ProcessEnv | undefined,
+): string | undefined {
+  if (!process.env.TOT_CHAT_GATEWAY_URL || !isTotConversationWorkspace(cwd)) return undefined;
+  const isolatedHome = totCoordinatorConfigFolder("grok");
+  if (isolatedHome === undefined) return undefined;
+  const configured = environment?.GROK_HOME?.trim();
+  return prepareIsolatedProviderHome({
+    isolatedHome,
+    sharedHome: configured
+      ? path.resolve(
+          configured.startsWith("~/") ? path.join(os.homedir(), configured.slice(2)) : configured,
+        )
+      : path.join(os.homedir(), ".grok"),
+    linked: [
+      "auth.json",
+      "sessions",
+      "bin",
+      "requirements.toml",
+      "managed_config.toml",
+      "managed-settings.json",
+      "trusted_folders.toml",
+    ],
+    sharedDirectories: ["sessions"],
+    loginFiles: ["auth.json"],
+  });
 }
 
 function resolveGrokAuthMethodId(environment: NodeJS.ProcessEnv | undefined): string {

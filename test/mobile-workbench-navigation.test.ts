@@ -28,3 +28,17 @@ test("responsive work-area filtering preserves saved browser tabs and project se
   assert.equal(onlyHidden.open, false);
   assert.equal(onlyHidden.activeId, null);
 });
+
+test("a narrow Tot desktop window keeps its browser", (t) => {
+  const scope = globalThis as unknown as { window?: { totDesktop?: unknown } };
+  const previous = scope.window;
+  scope.window = { totDesktop: {} };
+  t.after(() => {
+    scope.window = previous;
+  });
+  assert.equal(workAreaEntryVisible("browser", true), true);
+  const browser = surfaces.browser("retained-tab");
+  const state: WorkbenchState = { open: true, activeId: browser.id, surfaces: [browser],
+    recent: [browser.id], maximized: false, width: 500 };
+  assert.deepEqual(visibleWorkbench(state, true).surfaces, [browser]);
+});

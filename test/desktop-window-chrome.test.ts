@@ -32,5 +32,6 @@ test("the injected macOS chrome still targets the shell's header and sidebar", a
     assert.ok(sidebar.includes(marker), marker);
   assert.match(macWindowChromeCss, /header\.pointer-events-none/);
   assert.match(macWindowChromeCss, /\[data-slot="workbench-header"\] :is\(button,[^}]+-webkit-app-region: no-drag/);
+  assert.match(macWindowChromeCss, /\[data-slot="workbench-header"\] > \* \{\s*align-self: center;\s*padding-top: 0;/);
   assert.match(macWindowChromeCss, /\[role="tablist"\]/);
 });

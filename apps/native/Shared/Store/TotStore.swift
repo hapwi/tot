@@ -251,7 +251,7 @@ final class TotStore {
         publishPending()
         workByID = [:]; personaNames = [:]; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
-        if record.expiresAt > Date().timeIntervalSince1970 * 1000,
+        if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
            let saved = try? ConversationSnapshot.load(record.instanceId),
            let restored = try? JSONDecoder().decode(BackendState.self, from: saved.payload) {
             state = restored; lastSynced = saved.savedAt; restoredSnapshot = true

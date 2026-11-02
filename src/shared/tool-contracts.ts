@@ -23,6 +23,8 @@ type ChatRecord1 = {
     | "amend"
     | "accept"
     | "reopen"
+    | "dismiss"
+    | "restore"
     | "override-status"
     | "clear-status";
   status?:

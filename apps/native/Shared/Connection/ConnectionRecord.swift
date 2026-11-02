@@ -6,7 +6,7 @@ struct ConnectionRecord: Codable, Sendable {
     let origin: String
     let deviceId: String
     let accessToken: String
-    let expiresAt: Double
+    let expiresAt: Double?
     let scopes: [String]
 
     var canChat: Bool { scopes.contains("chat:write") }

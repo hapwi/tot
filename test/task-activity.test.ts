@@ -900,3 +900,45 @@ test("chat task review pages retained history with observed PR states and commit
     ),
   );
 });
+
+test("dismissal clears a stopped task from the Tasks bar without completing it, and refuses live work", async (t) => {
+  const f = fixture(t),
+    source = f.store.all("work", "id=?", "source")[0];
+  f.store.put("work", { ...source, request: "clean up the old tasks please" });
+  f.store.put("work", { ...source, id: "stale", request: "Old stopped work", status: "blocked", run_id: "old-run" });
+  f.store.set("workers:stale", [
+    { environmentId: "regular", threadId: "worker", runId: "worker-run", projectId: "tot", status: "interrupted" },
+  ]);
+  retainTaskIdentity(f.store, "stale");
+  const { taskVisible } = await import("../src/shared/task-presentation.ts");
+  const row = () => f.rows().find((item) => item.id === "stale")!;
+  assert.equal(taskVisible(row(), Date.now()), true);
+  const workers = f.store.get("workers:stale");
+  const dismiss = {
+    ...f.input,
+    taskId: "stale",
+    action: "dismiss" as const,
+    requestId: "dismiss-stale",
+    evidence: "clean up the old tasks",
+    reason: "User asked to clear old tasks",
+  };
+  await updateTaskActivity(f.store, f.t3, f.binding, dismiss);
+  assert.equal(taskVisible(row(), Date.now()), false);
+  assert.notEqual(row().state, "done");
+  assert.equal(f.store.get("task-user-acceptance:stale") ?? null, null);
+  assert.deepEqual(f.store.get("workers:stale"), workers);
+  await updateTaskActivity(f.store, f.t3, f.binding, {
+    ...dismiss,
+    action: "restore",
+    revision: 1,
+    requestId: "restore-stale",
+  });
+  assert.equal(taskVisible(row(), Date.now()), true);
+  f.store.set("workers:stale", [
+    { environmentId: "regular", threadId: "worker", runId: "worker-run", projectId: "tot", status: "running" },
+  ]);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, { ...dismiss, revision: 2, requestId: "dismiss-live" }),
+    /active worker/,
+  );
+});

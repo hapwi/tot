@@ -514,14 +514,14 @@ function useShellNavigation(
       browser: async (url: string) => {
         try {
           const bridge = desktopBridge();
-          if (bridge) {
+          if (browsers) {
+            const tab = await browsers.open(url);
+            open(surfaces.browser(browsers.key(tab)));
+          } else if (bridge) {
             const snapshot = await bridge.createPreview({ url, activate: true, origin: "user" });
             const tab = snapshot.tabs.find((tab) => tab.id === snapshot.activeTabId);
             if (!tab) throw new Error("Tot's browser did not confirm the new tab.");
             open(surfaces.browser(tab.id, false, tab.projectId));
-          } else if (browsers) {
-            const tab = await browsers.open(url);
-            open(surfaces.browser(browsers.key(tab)));
           } else throw new Error("Tot's browser is not connected. Refresh Tot and try again.");
         } catch (error) {
           showNotice(error instanceof Error ? error.message : "Tot's browser could not open the link.");
@@ -686,7 +686,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const sharedBrowserState = useSharedBrowserState();
   const revealedBrowsers = useRef(new Set<string>());
   useEffect(() => {
-    if (!browsers || desktopAvailable()) return;
+    if (!browsers) return;
     for (const tab of sharedBrowserState.tabs) {
       const key = browsers.key(tab);
       const reveal = `${key}:${tab.revealRequest?.id ?? "opened"}`;
@@ -711,8 +711,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
+  const nativeBrowser =
+    current?.kind === "browser" &&
+    !(browsers && (current.pending || current.tabId.startsWith("t3:")));
   const composerHost = useComposerOverlayHost(
-    overlay && current?.kind === "browser" && !composerCollapsed,
+    overlay && nativeBrowser && !composerCollapsed,
     "workbench",
     attachRef,
   );
@@ -720,7 +723,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   // Without the native overlay (an older shell, or one that failed) a desktop page would cover the
   // DOM composer, so that page alone ends above it. Every other surface runs behind it.
   const composerReserved =
-    current?.kind === "browser" && desktopAvailable() && !composerHost.floating;
+    nativeBrowser && desktopAvailable() && !composerHost.floating;
   const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
     overlay,
     dispatch,

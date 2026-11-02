@@ -540,6 +540,7 @@ export interface Settings {
   [key: `task-change:${string}`]: TaskChange;
   [key: `chat-thread-settlement:${string}`]: import("../chat/thread-settlement.ts").ThreadSettlementReceipt;
   [key: `task-user-acceptance:${string}`]: import("../task-acceptance.ts").UserTaskAcceptance;
+  [key: `task-dismissal:${string}`]: import("../task-acceptance.ts").UserTaskDismissal;
   [key: `task-activity:${string}`]: TaskActivityReceipt;
   [key: `task-status:${string}`]: TaskStatusOverride;
   [key: `task-title:${string}`]: {

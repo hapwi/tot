@@ -1,3 +1,5 @@
+import { routeTotCoordinatorSessions } from "@t3tools/provider-core/server/coordinatorRouting";
+import { totCoordinatorConfigFolder } from "@t3tools/provider-core/server/runtimeInstructions";
 import { ProviderDriverKind } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
 import * as Crypto from "effect/Crypto";
@@ -109,6 +111,20 @@ function byOpenCodeRuntime<A, E, R, PE>(
  * lands) and never wait on a slow server. Opening a session waits for a probe, so each server is
  * spoken to in its own protocol.
  */
+/** OpenCode settings that replace the user's global configuration for Tot's coordinator. */
+export function openCodeCoordinatorVariables(): Record<string, string> | undefined {
+  const folder = totCoordinatorConfigFolder("opencode");
+  if (folder === undefined) return undefined;
+  return {
+    // Replaces the global config folder (opencode.json, AGENTS.md, skills, agents, plugins).
+    OPENCODE_CONFIG_DIR: folder,
+    // Older OpenCode versions add OPENCODE_CONFIG_DIR instead of replacing the global folder.
+    XDG_CONFIG_HOME: folder,
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE: "1",
+  };
+}
+
 function selectOpenCodeRuntimeAdapter(input: {
   readonly probe: OpenCodeRuntimeProbe;
   readonly v1: ProviderAdapter.ProviderAdapterV2["Service"];
@@ -280,13 +296,71 @@ export const OpenCodeDriver: ProviderDriver<
           ),
         ),
       );
-      const orchestrationAdapter = selectOpenCodeRuntimeAdapter({
+      const normalAdapter = selectOpenCodeRuntimeAdapter({
         probe: runtimeProbe,
         v1: openCodeV1Adapter,
         v2: yield* OpenCode2AdapterV2.make(instanceId).pipe(
           Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
         ),
       });
+      // Tot's coordinator runs as its own harness: a separate local server that loads none of the
+      // user's global OpenCode config, AGENTS.md, skills, plugins or Claude Code files. Logins in
+      // OpenCode's data folder still apply. A configured remote server cannot be isolated here.
+      const coordinatorVariables = effectiveConfig.serverUrl
+        ? undefined
+        : openCodeCoordinatorVariables();
+      const coordinatorAdapter =
+        coordinatorVariables === undefined
+          ? undefined
+          : selectOpenCodeRuntimeAdapter({
+              probe: runtimeProbe,
+              v1: yield* OpenCodeAdapterV2.OpenCodeAdapterV2Driver.create({
+                instanceId,
+                displayName,
+                accentColor,
+                environment: [
+                  ...(environment ?? []),
+                  ...Object.entries(coordinatorVariables).map(([name, value]) => ({
+                    name,
+                    value,
+                    sensitive: false,
+                  })),
+                ] as unknown as typeof environment,
+                enabled,
+                config,
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderDriverError({
+                      driver: DRIVER_KIND,
+                      instanceId,
+                      detail: "Failed to build Tot's isolated OpenCode adapter.",
+                      cause,
+                    }),
+                ),
+              ),
+              v2: yield* OpenCode2AdapterV2.make(instanceId).pipe(
+                Effect.provideService(
+                  OpenCode2Server.OpenCode2Server,
+                  yield* OpenCode2Server.make({
+                    binaryPath: effectiveConfig.binaryPath,
+                    serverUrl: effectiveConfig.serverUrl,
+                    serverPassword: effectiveConfig.serverPassword,
+                    directory: host.paths.cwd,
+                    environment: { ...processEnv, ...coordinatorVariables },
+                  }).pipe(
+                    Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
+                    Effect.provideService(
+                      OpenCode2Client.OpenCode2Client,
+                      yield* OpenCode2Client.make.pipe(
+                        Effect.provideService(HttpClient.HttpClient, httpClient),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            });
+      const orchestrationAdapter = routeTotCoordinatorSessions(normalAdapter, coordinatorAdapter);
       const loadOpenCode2Models = yield* makeOpenCode2ModelLoader(
         openCode2Server.withConnection(({ client }) =>
           loadOpenCode2Catalog(client, host.paths.cwd),

@@ -111,3 +111,25 @@ test("work area resolves exact authorized workers with public metadata and canno
   assert.deepEqual(calls, ["t3_thread_read"]);
   assert.equal(store.all("work")[0].thread_id, "persistent-main");
 });
+
+
+test("shared desktop and web requests bind to the host without changing legacy device bindings", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-host-browser-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const roles = new Connections(store);
+  const area = new WorkArea(store, roles.worker, "http://127.0.0.1:4317");
+  for (const [device, nativePreview, sharedBrowser, browserClientId] of [
+    ["mac", true, true, "local-mac"],
+    ["linux", true, true, "local-linux"],
+    ["web", false, true, undefined],
+    ["legacy", true, false, "legacy-device"],
+  ] as const) {
+    const access = { device: { deviceId: device } };
+    const client = area.register({ nativePreview, sharedBrowser, browserClientId, visible: true }, access);
+    const workId = `browser-request-${device}`;
+    area.bind(workId, client.clientToken, access);
+    assert.equal(store.get<{ browserClientId?: string }>(`work-client:${workId}`)?.browserClientId,
+      sharedBrowser ? undefined : "legacy-device");
+  }
+});
