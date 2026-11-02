@@ -89,7 +89,7 @@ Tot can continue authorized work when results or prerequisites arrive. Stops, ho
 
 Settings → **Apps & connections** searches supported provider-native catalogs and manages installed user-profile packages. Available actions and native sign-in/trust requirements depend on the provider. Authentication stays in the provider. See the [compatibility and usage guide](docs/provider-plugins.md).
 
-New desktop and web Browser tabs share the Tot host browser and its logins. Existing native tabs keep their device-local sessions. Tot Desktop → Settings → **Browser** imports cookies from supported local browsers into the existing device-local profile for those legacy tabs. Passwords and passkeys are not imported. Linux requires protected keyring storage. See [browser login support](docs/browser-login-support.md).
+Each Tot Desktop instance opens and controls its own local Browser tabs and logins, including a Mac connected to a Linux backend. Tot and personas use the browser on the requesting device. Native interaction is immediate and requires no viewer takeover. Web host-browser tabs remain separate. Tot Desktop → Settings → **Browser** imports cookies from supported local browsers into that device's existing local profile. Passwords and passkeys are not imported. Linux requires protected keyring storage. See [browser login support](docs/browser-login-support.md).
 
 Long conversations load in bounded pages and restore compact snapshots while keeping older history and cursor-based reconnect. See the [implementation and measured fixture limits](docs/performance/connect-thread-performance.md).
 

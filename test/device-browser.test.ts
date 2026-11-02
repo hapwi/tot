@@ -424,3 +424,36 @@ test("a desktop open failure reaches Tot without disconnecting the channel or re
   assert.equal(browsers.connected(mac.clientId).id, mac.clientId);
   assert.equal(requests.filter(request => request.name === "preview.open").length, 1);
 });
+
+
+test("authorized close uses the fresh exact Mac tab across persona owners without contacting Linux", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const mac = connect("mac"), linux = connect("linux");
+  const commands: Record<string, unknown>[] = [];
+  t.mock.method(mac.res, "write", ((line: string) => {
+    const command = JSON.parse(line);
+    if (command.type === "manage-tabs") {
+      commands.push(command);
+      queueMicrotask(() => void browsers.event(mac.clientId, mac.auth, {
+        type: "managed-tabs", requestId: command.requestId,
+        result: command.operation === "list" ? { tabs: [
+          { localTabId: "persona-one", url: "https://user:password@example.com/private?secret=1" },
+          { localTabId: "persona-two", url: "https://example.com/other" },
+        ] } : { status: "closed" },
+      }));
+    }
+    return true;
+  }) as typeof mac.res.write);
+  const listed = await browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request");
+  const data = listed.structuredContent as { tabs: { site: string; tabRef: string }[] };
+  assert.deepEqual(data.tabs.map((tab) => tab.site), ["https://example.com", "https://example.com"]);
+  assert.notEqual(data.tabs[0]!.tabRef, data.tabs[1]!.tabRef, "same-origin ambiguity never collapses tab identities");
+  assert.doesNotMatch(JSON.stringify(listed), /password|private|secret|persona-one|\/other/);
+  const closed = await browsers.manage(mac.clientId, "tot", "preview_close", {
+    tabRef: data.tabs[0]!.tabRef, userAuthorized: true,
+  }, () => {}, "request");
+  assert.equal((closed.structuredContent as { status: string }).status, "closed");
+  assert.deepEqual(commands.at(-1), { type: "manage-tabs", requestId: commands.at(-1)!.requestId,
+    operation: "close", localTabId: "persona-one", expectedUrl: "https://user:password@example.com/private?secret=1" });
+  assert.equal(linux.frames.filter((frame) => frame.type === "manage-tabs").length, 0);
+});

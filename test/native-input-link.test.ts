@@ -151,6 +151,7 @@ test("a window whose work-area registration lapsed (iOS suspension) still links 
   assert.equal(await linkNativeInput(input, dependencies), null);
   assert.deepEqual(store.get(`work-client:${messageId}`), {
     clientId: window.clientId,
+    nativePreview: false,
     bootId: workArea.bootId,
     environmentId: "regular",
   });

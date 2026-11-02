@@ -2015,6 +2015,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       item.failure?.message &&
       item.threadId === this.requireSession()?.threadId
     ) {
+      if (item.retry && item.status !== "failed") {
+        if (item.status === "completed")
+          for (const work of this.store.all("work", "run_id=?", item.runId))
+            if (
+              this.owns(work) &&
+              !["failed", "blocked"].includes(work.status) &&
+              work.error === String(item.failure.message).slice(0, 2000)
+            )
+              this.update(work.id, { error: null });
+        return;
+      }
       if (item.failure.class === "usage_limit") this.recordBudget(item.runId, item.failure);
       for (const work of this.store.all("work", "run_id=?", item.runId))
         if (this.owns(work))

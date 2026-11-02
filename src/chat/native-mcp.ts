@@ -266,9 +266,9 @@ export class NativeMcp {
     }
     return projection;
   }
-  /** A missing work client is unresolved. A saved client without a browser id is the host. */
+  /** A request retains its exact device; only an explicit web binding can use the host. */
   private browserRoute(sourceWorkId: string): BrowserRoute {
-    const saved = this.chat.store.get<{ browserClientId?: string }>(`work-client:${sourceWorkId}`);
+    const saved = this.chat.store.get<{ browserClientId?: string; nativePreview?: boolean }>(`work-client:${sourceWorkId}`);
     const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
     if (!live && !saved) {
       // A worker-result turn has no client of its own; it finishes the original request,
@@ -276,10 +276,13 @@ export class NativeMcp {
       const original = this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
       return original && original !== sourceWorkId ? this.browserRoute(original) : { binding: "unresolved" };
     }
-    const id = live ? (live.browserClientId ?? saved?.browserClientId) : saved?.browserClientId;
+    if (saved && !saved.browserClientId && live?.nativePreview) return { binding: "unresolved" };
+    const id = saved ? saved.browserClientId : live?.browserClientId;
     if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
     if (typeof id === "string" && id) return { binding: "device", clientId: id };
-    return { binding: "host", clientId: null };
+    return (saved ? saved.nativePreview === false : live?.nativePreview === false)
+      ? { binding: "host", clientId: null }
+      : { binding: "unresolved" };
   }
   private storedRoute(value: unknown): BrowserRoute | undefined {
     if (!isRecord(value)) return undefined;

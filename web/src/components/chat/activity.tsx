@@ -75,7 +75,7 @@ function label(item: TurnItem): string {
 function failed(item: TurnItem) {
   return (
     item.status === "failed" ||
-    (item.type === "error" && !(item.retry && item.status === "running")) ||
+    (item.type === "error" && !item.retry) ||
     (item.type === "command_execution" &&
       (item.outputIndicatesFailure === true || (item.exitCode ?? 0) !== 0))
   );

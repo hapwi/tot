@@ -22,6 +22,7 @@ export type RpcOptions = {
   fetch?: typeof fetch;
   socket?: (url: string) => WebSocket;
   timeoutMs?: number;
+  initialHistory?: boolean;
 };
 
 /** Tot's browser transport for its pinned orchestration-v2 backend. Credentials stay HttpOnly. */
@@ -39,6 +40,19 @@ export class ChatRpc {
   private readonly options: RpcOptions;
   constructor(options: RpcOptions) {
     this.options = options;
+  }
+
+  /** Read-only first display, using T3's bounded HTTP route and existing browser grant. */
+  async initialSnapshot(threadId: string) {
+    if (!this.options.initialHistory) return null;
+    const response = await (this.options.fetch ?? fetch)(
+      new URL(`/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?compactTurnItems=1`, this.options.origin),
+      { credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "x-t3-orchestration-protocol": "2" },
+        signal: AbortSignal.any([this.abort.signal, this.connectionAbort.signal, AbortSignal.timeout(6000)]) },
+    );
+    if (!response.ok) return null; // The stream retains authoritative loading/deletion/errors.
+    return response.json();
   }
 
   private async open(): Promise<WebSocket> {

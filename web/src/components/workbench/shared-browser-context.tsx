@@ -6,6 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { desktopBridge } from "@/lib/workbench-bridge";
 import type { ChatSession } from "@/lib/chat/session";
 import { SharedBrowsers, EMPTY_BROWSERS } from "@/lib/browser/store";
 
@@ -28,10 +29,11 @@ export function SharedBrowserProvider({
   children: ReactNode;
 }) {
   const browsers = useMemo(
-    () => new SharedBrowsers(session.environmentId, session.thread.threadId, session.thread.rpc),
+    () => desktopBridge() ? null : new SharedBrowsers(session.environmentId, session.thread.threadId, session.thread.rpc),
     [session],
   );
   useEffect(() => {
+    if (!browsers) return;
     const sync = () =>
       browsers.allowThreads(
         (session.getState().projection?.subagents ?? []).flatMap((child) =>

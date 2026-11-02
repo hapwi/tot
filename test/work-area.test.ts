@@ -113,7 +113,7 @@ test("work area resolves exact authorized workers with public metadata and canno
 });
 
 
-test("shared desktop and web requests bind to the host without changing legacy device bindings", (t) => {
+test("desktop requests retain their own instance even when an old client asks for shared host routing", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-host-browser-"));
   const store = new Store(directory);
   t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
@@ -124,12 +124,13 @@ test("shared desktop and web requests bind to the host without changing legacy d
     ["linux", true, true, "local-linux"],
     ["web", false, true, undefined],
     ["legacy", true, false, "legacy-device"],
+    ["missing", true, true, undefined],
   ] as const) {
     const access = { device: { deviceId: device } };
     const client = area.register({ nativePreview, sharedBrowser, browserClientId, visible: true }, access);
     const workId = `browser-request-${device}`;
     area.bind(workId, client.clientToken, access);
     assert.equal(store.get<{ browserClientId?: string }>(`work-client:${workId}`)?.browserClientId,
-      sharedBrowser ? undefined : "legacy-device");
+      nativePreview ? (browserClientId ?? `disconnected:${client.clientId}`) : undefined);
   }
 });
