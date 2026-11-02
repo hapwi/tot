@@ -979,7 +979,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       ? this.nativeMcp.completionWorkIds(completion.taskIds)
       : [];
     const savedSource = this.store.get(`work-source:${source.id}`);
-    const workerEvent = this.store.get(`work-kind:${source.id}`) === "provider-control"
+    const workerEvent = ["provider-control", "native-child-result"].includes(this.store.get(`work-kind:${source.id}`) ?? "")
       ? this.store.get(`worker-control:${source.id}`) : null;
     const workerWorkId = workerEvent?.workId && workerEvent.workId === savedSource?.assignmentWorkId
       ? workerEvent.workId : null;
@@ -1480,7 +1480,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!run.delegatedCompletion || run.delegatedCompletion.disposition === "disposed")
       completePromisedSteps(this.store, input, run.status);
     const finished = terminal.has(run.status);
-    if (this.background && run.status === "completed" && work.result?.trim())
+    if (this.background && run.status === "completed" &&
+      run.delegatedCompletion?.disposition !== "open" && work.result?.trim())
       this.onBackgroundResult?.(work.id, work.result, `background-result:${run.id}`);
     if (!finished && input.nativeClient) observeRequest(this.store, session, workId, run.id);
     if (!finished)
@@ -1673,6 +1674,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.work(message.id)
     )
       return;
+    const backgroundScope = this.background ? this.backgroundScope(parentWorkId!) : null;
+    if (backgroundScope?.workIds.some(id => this.store.get(`stop:${id}`))) return;
     const at = message.createdAt;
     const parentInputId = this.store.get(`chat-message-input:${session.id}:${parent.userMessageId}`);
     const parentInput = parentInputId ? this.store.get(`provider-input:${parentInputId}`) : null;
@@ -1695,9 +1698,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         updated_at: at,
       });
       this.store.set(`work-kind:${message.id}`, "native-child-result");
+      if (backgroundScope) {
+        this.store.set(`chat-background-control:${message.id}`,
+          this.store.get(`chat-background-control:${parentWorkId}`)!);
+        const control = this.store.get(`worker-control:${parentWorkId}`);
+        if (control) this.store.set(`worker-control:${message.id}`, control);
+      }
       this.store.set(`chat-native-completion:${message.id}`, { sourceWorkId, ...completion });
       this.store.set(`work-source:${message.id}`, {
         backend: "tot-t3",
+        ...(backgroundScope ? { lane: "background" as const, assignmentWorkId: source.assignmentWorkId } : {}),
         sessionId: session.id,
         epoch: session.epoch,
         environmentId: session.environmentId,
@@ -1943,7 +1953,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const workId = run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
       if (workId && this.owns(this.work(workId))) {
         this.update(workId, { result: message.text });
-        if (run?.status === "completed" && message.text.trim())
+        if (run?.status === "completed" && run.delegatedCompletion?.disposition !== "open" && message.text.trim())
           this.onBackgroundResult?.(workId, message.text, `background-result:${message.runId}`);
       }
       return;
@@ -2990,7 +3000,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !requestGate(this.store, backgroundScope?.parent ?? session, retained) &&
           (!backgroundScope || backgroundScope.workIds.includes(workId));
         const sameSessionControl =
-          this.store.get(`work-kind:${sourceWorkId}`) === "provider-control" &&
+          ["provider-control", "native-child-result"].includes(this.store.get(`work-kind:${sourceWorkId}`) ?? "") &&
           binding.assignmentWorkId === workId &&
           original?.backend === "tot-t3" &&
           original.sessionId === (backgroundScope?.parent.id ?? session.id) &&
@@ -3000,7 +3010,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !this.store.get(`stopped-run:${event.runId}`) &&
           acceptedRun(this.store, workId, event) !== null;
         const taskControl =
-          this.store.get(`work-kind:${sourceWorkId}`) === "provider-control" &&
+          ["provider-control", "native-child-result"].includes(this.store.get(`work-kind:${sourceWorkId}`) ?? "") &&
           binding.assignmentWorkId === workId &&
           event?.taskOwned === true &&
           event.workId === workId &&

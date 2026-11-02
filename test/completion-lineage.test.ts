@@ -1,3 +1,4 @@
+import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -250,6 +251,9 @@ test("yielded parent keeps exact child and automatic continuation owned until de
   assert.equal(f.accepted.size, 0, "integration continuation is still executing");
   assert.ok(f.store.get(`workers:${f.work.id}`, []).some((w) => w.runId === "owner-6"));
   assert.ok(!f.store.get(`workers:${f.work.id}`, []).some((w) => w.runId === "unrelated-latest"));
+  // Completion also requires the exact automatic continuation's accepted contract and checks.
+  for (const worker of f.store.get(`workers:${f.work.id}`, []))
+    seedTaskEvidence(f.store, f.work.id, worker);
   f.state.ownerDone = true;
   f.state.archived = true;
   assert.equal(await e.readWork(e.work(f.work.id)), "waiting_for_workers");
