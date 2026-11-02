@@ -72,7 +72,7 @@ test("a remote desktop starts without a host default and retains only the select
     resolve(specifier, context, next) {
       if (specifier.endsWith("local-host.ts"))
         return next(
-          "data:text/javascript,export async function setupLocalHost(){globalThis.__totHostSetupCalls++;return {mode:'host',origin:'http://127.0.0.1:4317'}}",
+          "data:text/javascript,export async function openLocalHost(){globalThis.__totHostSetupCalls++;return {mode:'host',origin:'http://127.0.0.1:4317'}}",
           context,
         );
       return next(
@@ -125,7 +125,7 @@ test("a remote desktop starts without a host default and retains only the select
       endpoint: "https://tot.example.test",
       origin: "https://tot.example.test",
       accessToken: "b".repeat(43),
-      expiresAt: Date.now() + 86400000,
+      expiresAt: null,
     });
   });
   const imported = chooseConnection();
@@ -141,6 +141,7 @@ test("a remote desktop starts without a host default and retains only the select
   assert.equal(cookies.length, 1);
   assert.equal(cookies[0].httpOnly, true);
   assert.equal(cookies[0].secure, true);
+  assert.ok(Number(cookies[0].expirationDate) > Date.now() / 1000 + 399 * 86400);
   assert.equal(
     readFileSync(join(directory, "connection.json"), "utf8").includes("accessToken"),
     false,

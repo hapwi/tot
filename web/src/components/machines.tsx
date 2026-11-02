@@ -100,7 +100,7 @@ export function MachineControls({
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  disabled={busy || record.expiresAt <= Date.now()}
+                  disabled={busy}
                   onClick={() => {
                     selectMachine(record);
                     onDone?.();

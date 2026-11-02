@@ -12,6 +12,8 @@ Candidate: 0.6.1
 
 Published as [`v0.6.0`](https://github.com/hapwi/tot/releases/tag/v0.6.0) from `7f492df3966d2561677e48dc12e0eb6014289c54` by [release workflow run 41411590175](https://github.com/hapwi/tot/actions/runs/41411590175). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
 
+- Keep trusted devices paired until explicitly revoked. Valid existing pairings retain their credentials and permissions when the host upgrades; expired or revoked access stays rejected. Show trust status instead of an Until date, and present Unpair device with a clear confirmation dialog.
+
 - Stop showing finished work as Working. When a worker's final event was lost (for example after a disconnected stream) and its task's own record had already closed, the worker stayed marked running and the task kept spinning in the task list indefinitely. Tot now checks such workers' actual run status in the background and records only a finished status, without waking or delivering anything.
 
 - Run independent background and request work concurrently instead of one call after another: refreshing from T3 discovers the primary and remote computers together; Apps & connections starts provider listings and their flag checks at once; app tool calls, task check verification, task resumption, the update pause, thread-title search across projects and the work area's thread worktrees each read in parallel; and saving a draft prepares images and files together while the QR scanner loads its decoder as the camera starts.

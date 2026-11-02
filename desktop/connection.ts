@@ -116,8 +116,8 @@ export function chooseConnection(
             device.instanceId !== invitation.instanceId ||
             device.endpoint !== endpoint ||
             device.origin !== endpoint ||
-            !Number.isFinite(device.expiresAt) ||
-            device.expiresAt <= Date.now() ||
+            (device.expiresAt !== null &&
+              (!Number.isFinite(device.expiresAt) || device.expiresAt <= Date.now())) ||
             !/^[\w-]{43}$/.test(device.accessToken)
           )
             throw new Error("The host identity does not match the pairing link.");
@@ -128,7 +128,8 @@ export function chooseConnection(
             httpOnly: true,
             secure: true,
             sameSite: "strict",
-            expirationDate: device.expiresAt / 1000,
+            expirationDate:
+              device.expiresAt === null ? Date.now() / 1000 + 400 * 86400 : device.expiresAt / 1000,
             path: "/",
           });
           next = connection(endpoint);

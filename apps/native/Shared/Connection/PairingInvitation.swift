@@ -49,7 +49,8 @@ struct PairingInvitation: Decodable {
         guard let record = try? JSONDecoder().decode(ConnectionRecord.self, from: data),
               record.endpoint == supplied, record.instanceId == instanceId, record.origin == approvedOrigin,
               http.value(forHTTPHeaderField: "X-Tot-Instance") == instanceId,
-              record.scopes.contains("read"), record.expiresAt > Date().timeIntervalSince1970 * 1000,
+              record.scopes.contains("read"),
+              record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
               record.accessToken.range(of: "^[A-Za-z0-9_-]{43}$", options: .regularExpression) != nil else {
             throw TotError.message("The host’s pairing response did not match this link, so it was not saved.")
         }

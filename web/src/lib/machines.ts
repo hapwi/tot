@@ -9,7 +9,7 @@ export type Machine = {
   deviceId: string;
   accessToken: string;
   scopes: string[];
-  expiresAt: number;
+  expiresAt: number | null;
 };
 declare const __TOT_HOSTED__: boolean;
 export const hosted = typeof __TOT_HOSTED__ !== "undefined" && __TOT_HOSTED__;
