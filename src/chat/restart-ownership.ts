@@ -3,7 +3,7 @@ import type { ChatRun } from "./contracts.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
 import { automationPaused } from "./automation-pause.ts";
 
-export function pendingUpdateRun(store: Store, environmentId: string, threadId: string, runId: string) {
+export function pendingUpdateRun(store: Pick<Store, "get">, environmentId: string, threadId: string, runId: string) {
   const pause = store.get("chat-update-pause");
   return pause?.environmentId === environmentId && pause.runs.some(run => run.threadId === threadId && run.runId === runId) &&
     !store.get(`native-update-source:${runId}`) && !store.get(`stopped-run:${runId}`);

@@ -1,3 +1,4 @@
+import { T3ChatClient } from "../src/chat/t3-client.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -763,4 +764,79 @@ test("a prepared correction rebinds its reporting capability to the existing ass
   assert.equal(workerForCapability(f.store, "tot", token).workId, "A");
   f.store.set("stop:A", true);
   assert.throws(() => workerForCapability(f.store, "tot", token), /stopped/);
+});
+
+
+for (const phrase of ["Continue this, please", "Resume", "Please continue."]) {
+  test(`ordinary user continuation resumes the exact stopped worker: ${phrase}`, async t => {
+    const f = fixture(t, true);
+    await f.dispatch();
+    const old = f.store.get("workers:A")![0];
+    f.store.set("workers:A", [{ ...old, status: "interrupted" }]);
+    f.store.set("paused-agents", [{ ...old, runId: old.runId!, status: "interrupted", stoppedByUser: true, resumable: true }]);
+    f.store.put("work", { ...f.chat.work("B")!, request: phrase });
+    t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+    let sends = 0;
+    t.mock.method(f.chat.worker, "call", async (name: string, args: Record<string, unknown>) => {
+      if (name === "t3_thread_read") return {
+        thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run", status: "interrupted" }, recentRuns: [],
+      };
+      assert.equal(name, "t3_thread_send");
+      assert.equal(args.threadId, "worker-A");
+      assert.equal(args.resumeRunId, "worker-run");
+      sends++;
+      return { threadId: "worker-A", runId: "resumed", status: "running" };
+    });
+    const binding = { workId: "B", sourceWorkId: "B", coordinatorRunId: "run" };
+    const args = { threadId: "worker-A", message: phrase };
+    f.store.put("work", { ...f.chat.work("B")!, request: "Should I resume?" });
+    await assert.rejects(f.bridge.call(binding, "t3_thread_send", args, f.projection), /stopped/);
+    assert.equal(sends, 0, "a status question never authorizes continuation");
+    f.store.put("work", { ...f.chat.work("B")!, request: phrase });
+    f.store.set("ordered-work", { items: [{ workId: "A", gate: "deferred" }] } as never);
+    await assert.rejects(f.bridge.call(binding, "t3_thread_send", args, f.projection), /manual hold/);
+    assert.equal(sends, 0);
+    f.store.set("ordered-work", null);
+    await f.bridge.call(binding, "t3_thread_send", args, f.projection);
+    assert.equal(sends, 1);
+    assert.equal(f.store.get("workers:A")![0].runId, "resumed");
+    assert.equal(f.store.get("resume-run:worker-run")?.accepted?.runId, "resumed");
+    await f.bridge.call(binding, "t3_thread_send", args, f.projection);
+    assert.equal(sends, 1, "replaying the accepted continuation never sends new work");
+    const key = f.store.db.prepare("SELECT key FROM settings WHERE key LIKE 'native-mcp:%' AND json_extract(value,'$.resumeRunId')='worker-run'").get()!.key as `native-mcp:${string}`;
+    const receipt = f.store.get(key)!;
+    f.store.set(key, { ...receipt, phase: "preparing", result: undefined, accepted: undefined });
+    await f.bridge.call(binding, "t3_thread_send", args, f.projection);
+    assert.equal(sends, 1, "a crash between resume acceptance and the gateway receipt reconciles that same run");
+  });
+}
+
+
+test("a post-update follow-up reconciles native restart evidence before the stopped-worker gate", async t => {
+  const f = fixture(t, true);
+  await f.dispatch();
+  const owner = f.store.get("workers:A")![0];
+  f.store.set("workers:A", [{ ...owner, status: "cancelled" }]);
+  const connection = { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:4319" };
+  f.store.set("connection", connection);
+  f.store.set("chat-t3-runtime", { environmentId: "tot", endpoint: connection.endpoint } as never);
+  const original = nativeRun("worker-run", "worker-A", "cancelled", { ordinal: 1, providerThreadId: "provider" });
+  const resumed = nativeRun("after-update", "worker-A", "running", { ordinal: 2, providerThreadId: "provider",
+    restartContinuationOfRunId: original.id, userMessageId: `message:restart-continuation:${original.id}`, rootNodeId: "restart-root" });
+  const projection = nativeProjection({ runs: [original, resumed], turnItems: [{
+    id: `turn-item:message:${encodeURIComponent(resumed.userMessageId)}`, type: "user_message",
+    createdBy: "user", creationSource: "server", startedAt: resumed.requestedAt,
+    threadId: "worker-A", runId: resumed.id, nodeId: resumed.rootNodeId, providerThreadId: "provider",
+  } as never] });
+  projection.thread.id = "worker-A";
+  projection.thread.projectId = "project";
+  t.mock.method(T3ChatClient.prototype, "request", async () => projection);
+  t.mock.method(f.chat.worker, "call", async (name: string) => name === "t3_project_read"
+    ? { id: "project", workspaceRoot: "/project" }
+    : { thread: { threadId: "worker-A", projectId: "project", latestRunId: resumed.id, status: "running" }, recentRuns: [] });
+  t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+  await f.bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_send", { threadId: "worker-A", message: "Continue this, please" }, f.projection);
+  assert.equal(f.calls.length, 2, "one original launch and one authorized follow-up");
+  assert.equal(f.store.get("workers:A")![0].continuations?.[0].to, resumed.id);
 });

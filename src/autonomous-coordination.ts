@@ -1,3 +1,4 @@
+import { pendingUpdateRun } from "./chat/restart-ownership.ts";
 import { taskChangeCurrent } from "./task-change.ts";
 import { retryFailure, retryExhaustedMessage } from "./retry-policy.ts";
 import { isExplicitLink } from "./task-pull-requests.ts";
@@ -107,11 +108,15 @@ export function continuationGate(store: ReadStore, workId: string): string | nul
         (store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []).some(
           (worker) =>
             store.get(`stopped-run:${worker.runId}`) ||
-            ["interrupted", "cancelled", "rolled_back"].includes(worker.status),
+            (["interrupted", "cancelled", "rolled_back"].includes(worker.status) &&
+              !(worker.status === "cancelled" && pendingUpdateRun(store, worker.environmentId, worker.threadId, worker.runId))),
         ),
     )
   )
     return "Explicitly stopped. Await the user’s exact resume instruction.";
+  if (rows.some(work => (store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []).some(worker =>
+    worker.status === "cancelled" && pendingUpdateRun(store, worker.environmentId, worker.threadId, worker.runId))))
+    return "Waiting for the backend's saved update continuation. Reconcile that exact run; do not redispatch.";
   const hold = store
     .get<Plan>("ordered-work")
     ?.items.find(

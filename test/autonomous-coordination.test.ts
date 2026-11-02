@@ -1090,3 +1090,15 @@ test("conflict wakes do not transfer ownership to a later run", (t) => {
   assert.equal(f.store.get<DurableWake>(wake.key)?.phase, "obsolete");
   assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes").get()?.n, 1);
 });
+
+
+test("a sealed update cancellation waits for native recovery instead of claiming a user stop", t => {
+  const f = fixture(t);
+  const owner = f.store.get("workers:task")![0];
+  f.store.set("workers:task", [{ ...owner, status: "cancelled" }]);
+  f.store.set("chat-update-pause", { environmentId: owner.environmentId,
+    runs: [{ threadId: owner.threadId, runId: owner.runId }] } as never);
+  assert.match(continuationGate(f.store, "task")!, /saved update continuation/);
+  f.store.set(`stopped-run:${owner.runId}`, true);
+  assert.match(continuationGate(f.store, "task")!, /Explicitly stopped/);
+});

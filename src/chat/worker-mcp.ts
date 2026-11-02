@@ -1,3 +1,4 @@
+import { controlAgent } from "../job-control.ts";
 import { hasCommittedHistory, isLocalEnvironment } from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { assertExternalProjectIdle } from "../projects.ts";
@@ -583,8 +584,23 @@ export class WorkerMcp {
       }
       if (owner) {
         scopedSend = Boolean(change && canonicalTaskId(store, owner.id) === change.taskId);
-        const gate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
-        if (gate) throw new Error(gate);
+        const paused = store.get("paused-agents", []).filter(agent =>
+          agent.threadId === threadId && agent.environmentId === environmentId);
+        const evidence = chat.work(requestWorkId)?.request.trim() ?? "";
+        const resumeRunId = receipt?.resumeRunId ?? (paused.length === 1 ? paused[0]!.runId : null);
+        if (!notification && resumeRunId &&
+          /^(?:please\s+)?(?:continue|resume)(?:\s+(?:this|it|the work|this task))?(?:[, ]+please)?[.!]?$/i.test(evidence)) {
+          const intent = { phase: "preparing", environmentId, source: verified.provenance,
+            tool: name, assignmentWorkId: owner.id, threadId, workspaceStrategy: null,
+            coordination: null, brief: null, createdAt: new Date().toISOString(), resumeRunId };
+          store.set(requestKey, intent);
+          const resumed = await controlAgent(store, chat.worker, requestWorkId, {
+            action: "resume", threadId: threadId!, runId: resumeRunId, environmentId, evidence,
+          }, () => authority.assertCurrent());
+          const result = { structuredContent: resumed, content: [{ type: "text" as const, text: JSON.stringify(resumed) }] };
+          store.set(requestKey, { ...intent, phase: "accepted", accepted: resumed, result });
+          return result;
+        }
         sharedCheckout = await otherWriter(store, owner.id, threadId!, worker);
         const selection = selectedBrief?.peerHandoff;
         const catalog = selection ? await worker.call("orchestrator_capabilities") : null;
@@ -603,6 +619,8 @@ export class WorkerMcp {
               }
             : {},
         );
+        const reconciledGate = continuationGate(store, scopedSend ? requestWorkId : owner.id);
+        if (reconciledGate) throw new Error(reconciledGate);
         target = inspected.thread;
         peerHandoff = inspected.peerHandoff;
       } else {

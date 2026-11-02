@@ -31,6 +31,7 @@ export interface NativeMcpAcceptance {
   modelSelection?: { instanceId: string; model: string | null; [key: string]: unknown };
 }
 export interface NativeMcpReceipt {
+  resumeRunId?: string;
   contract?: TaskContract;
   peerHandoff?: PeerHandoffProof;
   phase: string;
