@@ -2,7 +2,7 @@
 
 Source development must leave the running host and client usable. Install or activate a new artifact only on the user's explicit instruction, including development versions. Runtime preparation snapshots the browser wrapper, its local dependencies and the launcher into private content-addressed paths. Older services still pointing into a checkout or packaging output need a separately authorized installation and activation to migrate; source edits alone do not move them.
 
-The upcoming combined fix candidate is `0.5.1`. The latest published stable release is [`0.5.0`](https://github.com/hapwi/tot/releases/tag/v0.5.0). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050---2026-11-02); installed hosts and apps require a separately authorized update.
+The upcoming combined fix candidate is `0.5.2`. The latest published stable release is [`0.5.0`](https://github.com/hapwi/tot/releases/tag/v0.5.0). Its verified publication and package checks are recorded in [the changelog](../CHANGELOG.md#050---2026-11-02); installed hosts and apps require a separately authorized update.
 
 Releases follow the [stable release policy](release-policy.md). Installed runtime updates require separate authorization. Tot Chat is a pinned fork of the actual T3 backend. Its chat domain, configured provider catalog, native sessions and streaming power the existing Tot UI. Normal T3 Code owns projects and coding workers through a separate MCP connection. Losing that project connection disables project tools, not ordinary chat, saved history or local attachments.
 

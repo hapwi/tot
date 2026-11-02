@@ -59,6 +59,7 @@ jobs:
           test/desktop-updates.test.ts
           test/coordinated-updates.test.ts
           test/release-cleanup.test.ts
+          test/release-retry.test.ts
           test/setting-queue.test.ts
           test/native-overlay-barrier.test.ts
           test/native-input-link.test.ts
