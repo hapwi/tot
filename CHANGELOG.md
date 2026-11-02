@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
+
 - Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.
 - Preserve ignored handoff metadata in a private archive before removing an otherwise eligible merged checkout. Retain other ignored files and unique work.
 - Support explicitly authorized remote branch cleanup after native checkout and local branch removal, with verified merge, dependency and expected-head checks.

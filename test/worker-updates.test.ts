@@ -3195,3 +3195,21 @@ for (const boundary of [
     );
   });
 }
+
+test("worker start timing reaches the card feed on same-status stream updates", t => {
+  const f = fixture(t);
+  t.mock.method(f.stream, "wake", async () => {});
+  const target = [...f.stream.targets().values()][0];
+  const topics: string[] = [];
+  f.store.subscribe((table, key) => topics.push(...changeTopics(table, key)));
+  const startedAt = "2026-11-02T10:00:27Z";
+  const requestedAt = "2026-11-02T10:00:00Z";
+  f.stream.receive(target, { kind: "event", sequence: 1, event: {
+    type: "run.updated", payload: { id: "run1", threadId: "worker", status: "running", startedAt, requestedAt },
+  } } as never);
+  const worker = f.store.get("workers:owner", []).find(row => row.runId === "run1");
+  assert.equal(worker?.startedAt, startedAt);
+  assert.equal(worker?.requestedAt, requestedAt);
+  assert.ok(topics.includes("agents"));
+  assert.deepEqual(f.store.statement("SELECT key FROM worker_wakes").all(), [], "timing alone does not wake task coordination");
+});

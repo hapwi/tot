@@ -115,6 +115,7 @@ export function BackgroundActivity() {
         <WorkingCard
           key={`act-as:${persona.id}`}
           visible={Boolean(persona.working)}
+          startedAt={persona.startedAt}
           name={persona.name}
           label={`${persona.name} is working`}
           attention={false}

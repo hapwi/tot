@@ -4,9 +4,9 @@ import type { ChatCommand } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 
-type Pending = { threadId: string; messageId: string; at: string };
+type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null };
 type Item = { type: string; runId?: string | null; streaming?: boolean; text?: unknown };
-type Run = { id: string; status: string; userMessageId?: string | null };
+type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
@@ -22,6 +22,7 @@ export class PersonaThreads {
   private readonly actAs: ActAs;
   private timer: ReturnType<typeof setInterval> | null = null;
   private checking = false;
+  private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
@@ -47,7 +48,11 @@ export class PersonaThreads {
       .filter((id) => this.pending(id).length);
   }
   working(id: string) {
-    return this.pending(id).length > 0;
+    return Boolean(this.starting.get(id)) || this.pending(id).length > 0;
+  }
+
+  activity(id: string) {
+    return { working: this.working(id), startedAt: this.pending(id)[0]?.startedAt ?? null };
   }
 
   /** Persona-bound routines run in the persona's thread; their status follows its reply. */
@@ -123,42 +128,51 @@ export class PersonaThreads {
     }
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
-    const threadId = await this.thread(id);
-    const briefed = this.main.store.get<string>(`act-as-skill:${id}`);
-    const brief =
-      briefed === persona.updatedAt
-        ? ""
-        : `${briefed ? "Your skill was updated. Follow this version from now on.\n\n" : ""}${this.actAs.brief(persona)}`;
-    const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
-    const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
-    const messageId = randomUUID();
-    this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
-    await this.main.command({
-      type: "message.dispatch",
-      commandId: `act-as:${messageId}`,
-      messageId,
-      threadId,
-      text: brief + text,
-      attachments: [],
-      createdBy: "user",
-      creationSource: "server",
-      modelSelection: this.main.modelSelection(session.selection),
-      dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
-    } as unknown as ChatCommand);
-    this.main.store.set(`act-as-skill:${id}`, persona.updatedAt);
-    this.main.store.set(`act-as-pending:${id}`, [
-      ...this.pending(id),
-      { threadId, messageId, at: new Date().toISOString() } satisfies Pending,
-    ]);
+    this.starting.set(id, (this.starting.get(id) ?? 0) + 1);
     this.actAs.changed();
-    this.watch();
-    return {
-      delivered: true,
-      persona: persona.name,
-      threadId,
-      messageId,
-      note: "Its reply will appear in the conversation under its name.",
-    };
+    try {
+      const threadId = await this.thread(id);
+      const briefed = this.main.store.get<string>(`act-as-skill:${id}`);
+      const brief =
+        briefed === persona.updatedAt
+          ? ""
+          : `${briefed ? "Your skill was updated. Follow this version from now on.\n\n" : ""}${this.actAs.brief(persona)}`;
+      const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
+      const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
+      const messageId = randomUUID();
+      this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
+      await this.main.command({
+        type: "message.dispatch",
+        commandId: `act-as:${messageId}`,
+        messageId,
+        threadId,
+        text: brief + text,
+        attachments: [],
+        createdBy: "user",
+        creationSource: "server",
+        modelSelection: this.main.modelSelection(session.selection),
+        dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
+      } as unknown as ChatCommand);
+      this.main.store.set(`act-as-skill:${id}`, persona.updatedAt);
+      this.main.store.set(`act-as-pending:${id}`, [
+        ...this.pending(id),
+        { threadId, messageId, at: new Date().toISOString() } satisfies Pending,
+      ]);
+      this.actAs.changed();
+      this.watch();
+      return {
+        delivered: true,
+        persona: persona.name,
+        threadId,
+        messageId,
+        note: "Its reply will appear in the conversation under its name.",
+      };
+    } finally {
+      const remaining = (this.starting.get(id) ?? 1) - 1;
+      if (remaining) this.starting.set(id, remaining);
+      else this.starting.delete(id);
+      this.actAs.changed();
+    }
   }
 
   /** Tot owns every persona: it can read any persona's thread at any time. */
@@ -203,7 +217,13 @@ export class PersonaThreads {
             .catch(() => null);
           if (!projection) continue;
           const run = runsOf(projection).find((item) => item.userMessageId === pending.messageId);
-          if (!run || !FINISHED.includes(run.status)) continue;
+          if (!run) continue;
+          if (run.startedAt && run.startedAt !== pending.startedAt) {
+            this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(item =>
+              item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item));
+            this.actAs.changed();
+          }
+          if (!FINISHED.includes(run.status)) continue;
           const reply = itemsOf(projection)
             .filter((item) => item.type === "assistant_message" && item.runId === run.id && !item.streaming && typeof item.text === "string")
             .map((item) => String(item.text).trim())

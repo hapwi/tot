@@ -668,7 +668,20 @@ export class WorkerStream {
                 worker.threadId === target.threadId &&
                 worker.runId === owner.runId,
             );
-            if (previous?.status === status) continue;
+            if (previous?.status === status &&
+              (!run.startedAt || previous.startedAt === run.startedAt) &&
+              (!run.requestedAt || previous.requestedAt === run.requestedAt) &&
+              (!run.completedAt || previous.completedAt === run.completedAt)) continue;
+            if (previous?.status === status) {
+              this.store.set(`workers:${owner.workId}`, workers.map(worker =>
+                worker === previous
+                  ? { ...worker,
+                      startedAt: run.startedAt ?? worker.startedAt,
+                      requestedAt: run.requestedAt ?? worker.requestedAt,
+                      completedAt: run.completedAt ?? worker.completedAt }
+                  : worker));
+              continue;
+            }
             if (["completed", "failed"].includes(status))
               traceHandoff(this.store, {
                 phase: "completion.received",
@@ -683,7 +696,10 @@ export class WorkerStream {
                 worker.environmentId === target.environmentId &&
                 worker.threadId === target.threadId &&
                 worker.runId === owner.runId
-                  ? { ...worker, status, completedAt: run.completedAt ?? worker.completedAt }
+                  ? { ...worker, status,
+                      startedAt: run.startedAt ?? worker.startedAt,
+                      requestedAt: run.requestedAt ?? worker.requestedAt,
+                      completedAt: run.completedAt ?? worker.completedAt }
                   : worker,
               ),
             );
