@@ -7,6 +7,7 @@
 - Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.
 - Preserve ignored handoff metadata in a private archive before removing an otherwise eligible merged checkout. Retain other ignored files and unique work.
 - Support explicitly authorized remote branch cleanup after native checkout and local branch removal, with verified merge, dependency and expected-head checks.
+- Restore shared MCP connection setup and exact conversation access controls in Apps & connections. Extend shared tool eligibility to the existing Cursor, Pi, Muse and ACP transports while rejecting stale sessions and disabled providers. Native plugins and accounts remain provider-specific.
 
 - Continue interrupted project work with natural requests such as “Continue this, please” or “Resume”. Follow the backend’s verified update restart in the existing worker thread before checking interrupted state; preserve deliberate stops, task holds and retry identities.
 

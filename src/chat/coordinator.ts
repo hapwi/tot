@@ -72,7 +72,7 @@ import { WorkerMcp } from "./worker-mcp.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
-import { supportsAppConnections } from "./app-connection-gateway.ts";
+import { appProviderAvailable } from "./app-connection-gateway.ts";
 import { stopOrderedWork } from "../ordered-work.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
 import { backgroundOutcomes } from "./background-outcomes.ts";
@@ -3171,7 +3171,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }) ?? [];
         if (appTools.length) {
           const instance = (await this.rpc.config()).providers.find((provider) => provider.instanceId === claims.providerInstanceId);
-          if (!instance?.enabled || !instance.installed || !supportsAppConnections(instance.driver)) appTools = [];
+          if (!appProviderAvailable(instance)) appTools = [];
         }
         result = {
           tools: [
@@ -3282,12 +3282,19 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             this.store.get(`work-kind:${work.id}`) === "request-control"
           )
             this.source(binding).assertCurrent();
-          if (body.params.name.startsWith("app_") && !supportsAppConnections(providerThread?.driver ?? ""))
-            throw new Error("This provider does not support shared connections.");
+          const assertAppInvocation = async () => {
+            assertInvocation();
+            const instance = (await this.rpc.config()).providers.find(
+              (provider) => provider.instanceId === claims.providerInstanceId,
+            );
+            if (!appProviderAvailable(instance) || instance?.driver !== providerThread?.driver)
+              throw new Error("This provider does not support shared connections.");
+            assertInvocation();
+          };
           result = body.params.name.startsWith("app_") && this.appConnections
             ? await this.appConnections.call(
                 { environmentId: session.environmentId, threadId: session.threadId, providerInstanceId: String(claims.providerInstanceId) },
-                body.params.name, body.params.arguments ?? {}, assertInvocation,
+                body.params.name, body.params.arguments ?? {}, assertAppInvocation,
               )
             : !body.params.name.startsWith("worker_")
             ? await this.nativeMcp.call(

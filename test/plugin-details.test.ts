@@ -84,6 +84,8 @@ test("plugin details share pending reads, recover from failure, and recheck afte
 
   const dialog = await server.ssrLoadModule("/web/src/components/plugin-detail-dialog.tsx");
   const manager = await server.ssrLoadModule("/web/src/components/provider-plugins.tsx");
+  const connections = await server.ssrLoadModule("/web/src/components/apps-connections.tsx");
+  assert.equal(typeof connections.AppsConnections, "function");
   assert.equal(typeof dialog.PluginDetailDialog, "function");
   assert.equal(typeof manager.AppsConnections, "function");
 });
