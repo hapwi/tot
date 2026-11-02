@@ -336,6 +336,10 @@ test("pinned backend patch applies with zero fuzz and routes exact project ident
     providerInstanceId: "codex-one",
   });
   assert.equal(saved.browserToolsAvailable, true);
+  assert.equal(saved.nativeAuthorizationHeader, config.authorizationHeader);
+  layer.set(saved, "runtime-session", "/project");
+  assert.equal(saved.nativeAuthorizationHeader, config.authorizationHeader);
+  assert.equal(JSON.parse(Buffer.from(saved.authorizationHeader.slice(7).split(".")[0], "base64url").toString()).nativeAuthorizationHeader, config.authorizationHeader);
   layer.set(config, "runtime-session", join(directory, "workspace"));
   assert.equal(saved.endpoint, "http://127.0.0.1:4317/chat/mcp");
   delete process.env.TOT_CHAT_GATEWAY_URL;

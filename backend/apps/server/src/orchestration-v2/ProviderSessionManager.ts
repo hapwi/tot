@@ -478,7 +478,9 @@ export const layerWithOptions = (
                   // Reserve before the async resolve so a release cannot
                   // revoke the credential between validation and reservation.
                   reserveMcpCredential(threadId, existing.providerSessionId);
-                  const rawToken = existing.authorizationHeader.replace(/^Bearer\s+/, "");
+                  // Tot's provider-facing header is gateway-signed; the registry owns
+                  // the original native credential and must validate that same token.
+                  const rawToken = (existing.nativeAuthorizationHeader ?? existing.authorizationHeader).replace(/^Bearer\s+/, "");
                   // The caller only learns of the reservation once this returns,
                   // so a stop while resolving must drop it here.
                   const resolved = yield* mcpSessionRegistry

@@ -1,4 +1,7 @@
 import * as NetAddress from "effect/net/NetAddress";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -226,6 +229,7 @@ function makeThreadCreatedEvent(input: {
   readonly threadId: ThreadId;
   readonly now: DateTime.Utc;
   readonly projectId?: ProjectId;
+  readonly worktreePath?: string | null;
 }) {
   return Effect.gen(function* () {
     const projectId =
@@ -248,7 +252,7 @@ function makeThreadCreatedEvent(input: {
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
-      worktreePath: null,
+      worktreePath: input.worktreePath ?? null,
       activeProviderThreadId: providerThreadId,
       lineage: {
         parentThreadId: null,
@@ -2398,10 +2402,31 @@ it.effect(
     }),
 );
 
-it.effect(
-  "ProviderSessionManagerV2 keeps a thread's MCP credential stable across detach and re-attach on a shared session",
+for (const totGateway of [false, true]) it.effect(
+  `ProviderSessionManagerV2 keeps a thread's MCP credential stable across detach and re-attach on a shared session${totGateway ? " through Tot's persona gateway" : ""}`,
   () =>
     Effect.gen(function* () {
+      const directory = totGateway ? yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const directory = mkdtempSync(join(tmpdir(), "tot-persona-mcp-"));
+          mkdirSync(join(directory, "workspace"));
+          const keys = ["TOT_CHAT_GATEWAY_URL", "TOT_CHAT_GATEWAY_SECRET_FILE", "TOT_CHAT_INSTRUCTIONS_FILE"];
+          const previous = keys.map(key => process.env[key]);
+          writeFileSync(join(directory, "gateway.key"), "k".repeat(43));
+          process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4317/chat/mcp";
+          process.env.TOT_CHAT_GATEWAY_SECRET_FILE = join(directory, "gateway.key");
+          process.env.TOT_CHAT_INSTRUCTIONS_FILE = join(directory, "instructions.txt");
+          return { directory, keys, previous };
+        }),
+        ({ directory, keys, previous }) => Effect.sync(() => {
+          keys.forEach((key, index) => {
+            if (previous[index] === undefined) delete process.env[key];
+            else process.env[key] = previous[index];
+          });
+          rmSync(directory, { recursive: true, force: true });
+        }),
+      ).pipe(Effect.map(value => value.directory)) : undefined;
+      const policy = directory ? { ...runtimePolicy, cwd: join(directory, "workspace") } : runtimePolicy;
       const state = yield* Ref.make(emptyState);
       const mcpConfigs = yield* Ref.make<
         ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
@@ -2413,25 +2438,28 @@ it.effect(
         const registry = yield* McpSessionRegistry.McpSessionRegistry;
         const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
         const now = yield* DateTime.now;
-        const threadId = ThreadId.make("thread-provider-session-manager-stable-mcp");
+        const threadId = ThreadId.make(totGateway ? "tot-persona:stable-mcp" : "thread-provider-session-manager-stable-mcp");
         const providerSessionId = yield* idAllocator.allocate.providerSession({
           providerInstanceId: modelSelection.instanceId,
           threadId,
         });
 
         yield* eventSink.write({
-          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now, worktreePath: directory ? policy.cwd : null })],
         });
         yield* manager.open({
           threadId,
           providerSessionId,
           modelSelection,
-          runtimePolicy,
+          runtimePolicy: policy,
         });
 
         const original = (yield* Ref.get(mcpConfigs)).at(-1);
         assert.isDefined(original);
-        const originalToken = original?.authorizationHeader.replace(/^Bearer\s+/, "");
+        const originalHeader = totGateway
+          ? JSON.parse(Buffer.from(original!.authorizationHeader.slice(7).split(".")[0]!, "base64url").toString()).nativeAuthorizationHeader as string
+          : original!.authorizationHeader;
+        const originalToken = originalHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(originalToken);
 
         // Workspace-change handoff on a shared multi-thread session (codex):
@@ -2451,7 +2479,7 @@ it.effect(
           threadId,
           providerSessionId,
           modelSelection,
-          runtimePolicy,
+          runtimePolicy: policy,
         });
         assert.equal(
           (yield* mcpSessions.read(threadId))?.providerSessionId,
@@ -2473,7 +2501,7 @@ it.effect(
           }),
         ),
       );
-    }),
+    }).pipe(Effect.scoped),
 );
 
 it.effect(

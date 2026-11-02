@@ -34,9 +34,10 @@ const make = Effect.gen(function* () {
         if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) throw new Error("Invalid Tot Chat gateway key.");
         if (!runtimeProviderSessionId) throw new Error("Tot Chat requires its exact runtime provider session.");
         if (!conversation) url.pathname = "/chat/apps-mcp";
-        const claims = Buffer.from(JSON.stringify({ ...(!conversation ? { kind: "project-apps" } : {}), environmentId: config.environmentId, threadId: config.threadId, mcpCredentialId: config.providerSessionId, nativeAuthorizationHeader: config.authorizationHeader, runtimeProviderSessionId, providerInstanceId: config.providerInstanceId })).toString("base64url");
+        const nativeAuthorizationHeader = config.nativeAuthorizationHeader ?? config.authorizationHeader;
+        const claims = Buffer.from(JSON.stringify({ ...(!conversation ? { kind: "project-apps" } : {}), environmentId: config.environmentId, threadId: config.threadId, mcpCredentialId: config.providerSessionId, nativeAuthorizationHeader, runtimeProviderSessionId, providerInstanceId: config.providerInstanceId })).toString("base64url");
         const signature = createHmac("sha256", secret).update(claims).digest("base64url");
-        return new Map(current).set(config.threadId, { ...config, endpoint: url.href, authorizationHeader: `Bearer ${claims}.${signature}` });
+        return new Map(current).set(config.threadId, { ...config, nativeAuthorizationHeader, endpoint: url.href, authorizationHeader: `Bearer ${claims}.${signature}` });
       }),
     read: (threadId) => Ref.get(sessions).pipe(Effect.map((current) => current.get(threadId))),
     clear: (threadId) =>
