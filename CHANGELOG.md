@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.8.4 (pending publication)
+## 0.8.4 - 2026-11-02
+
+Published as [`v0.8.4`](https://github.com/hapwi/tot/releases/tag/v0.8.4) from `c754d99a939016589e391d7bd31c37e1ddb07745` by [release workflow run 41504333945](https://github.com/hapwi/tot/actions/runs/41504333945). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
 
 - Detect project PR conflicts from native snapshots when live GitHub status is unavailable. Continue current owned, unfinished work after result updates, retain promised follow-through, and preserve holds, stops, pending questions and merge approvals.
 - Highlight the composer with a dotted drop outline and “Drop file or image here” when dragging files or images into chat.
