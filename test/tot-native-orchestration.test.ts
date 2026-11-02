@@ -509,7 +509,7 @@ test("registered personas have native browser tools with exact per-request devic
   const threadId = "tot-persona:fantasy";
   actAs.bindThread("fantasy", threadId);
   const projection = nativeProjection({
-    thread: nativeThread(threadId, { projectId: "scratch", createdBy: "system", creationSource: "server" }),
+    thread: nativeThread(threadId, { projectId: "scratch", createdBy: "user", creationSource: "server" }),
     runs: [nativeRun("persona-run", threadId, "running", { userMessageId: "persona-message", providerThreadId: "persona-provider" })],
     providerThreads: [{ id: "persona-provider", providerInstanceId: "grok", providerSessionId: "persona-session" } as ChatProjection["providerThreads"][number]],
   });
@@ -529,9 +529,15 @@ test("registered personas have native browser tools with exact per-request devic
   assert.notEqual(read.result.isError, true, "Tot can inspect a persona's work without write evidence");
   f.store.set("work-client:input", { browserClientId: "device-one" });
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
-  const tools = (await f.invoke(undefined, {}, claims)).result.tools;
+  const listed = await f.invoke(undefined, {}, claims);
+  assert.notEqual(listed.result.isError, true, "The backend's user-created persona record must retain its tools");
+  const tools = listed.result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_remember"));
+  projection.thread.createdBy = "system";
+  const systemTools = (await f.invoke(undefined, {}, claims)).result.tools;
+  assert.ok(systemTools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  projection.thread.createdBy = "user";
   assert.notEqual((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
   assert.deepEqual(routed[0], ["device-one", threadId, "preview_open", { url: "https://sleeper.com" }]);
   // A queued request from another computer must not redirect the currently running persona.
@@ -551,6 +557,9 @@ test("registered personas have native browser tools with exact per-request devic
   f.store.set("stopped-run:persona-run", { requestedAt: "fixture" });
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
   f.store.set("stopped-run:persona-run", null);
+  projection.thread.projectId = "foreign-project";
+  assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
+  projection.thread.projectId = "scratch";
   actAs.delete("fantasy");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
 });
