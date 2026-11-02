@@ -35,6 +35,7 @@ import {
 import { machineEpoch, currentMachine } from "@/lib/machines";
 import { providerLabel } from "@/lib/provider-label";
 import { refreshProviders, useProviders } from "@/lib/provider-store";
+import { clearPluginDetails } from "@/lib/plugin-details";
 import { cn } from "@/lib/utils";
 import type {
   ExtensionAction,
@@ -42,6 +43,7 @@ import type {
   ExtensionRequest,
   ExtensionResult,
   PluginManagerView,
+  PluginSessionRefresh,
 } from "../../../src/shared/provider-plugins.ts";
 
 /** What the provider has installed, then its full catalog; each shows as soon as it arrives. */
@@ -78,6 +80,8 @@ function RowStatus({ app }: { app: CatalogApp }) {
     return <span className="text-xs text-muted-foreground">Disabled</span>;
   if (entry.state === "error")
     return <span className="text-xs text-destructive">Needs attention</span>;
+  if (entry.setupRequired)
+    return <span className="text-xs text-muted-foreground">Setup required</span>;
   if (entry.state === "configured")
     return <span className="text-xs text-muted-foreground">Configured</span>;
   return (
@@ -208,6 +212,8 @@ export function AppsConnections({
   const [pending, setPending] = useState<PendingAction | null>(null);
   const actionLock = useRef(false);
   const [message, setMessage] = useState<ActionMessage | null>(null);
+  const [sessionRefresh, setSessionRefresh] = useState<{ instanceId: string; pending: boolean; result?: PluginSessionRefresh } | null>(null);
+  const sessionRefreshLock = useRef(false);
   const [tab, setTab] = useState<"installed" | "browse">("installed");
   const [opened, setOpened] = useState<CatalogApp | null>(null);
   const [filter, setFilter] = useState<CatalogFilter>({ query: "", category: "all" });
@@ -222,6 +228,8 @@ export function AppsConnections({
     setMessage(null);
     setPending(null);
     setRefreshing(false);
+    setSessionRefresh(null);
+    sessionRefreshLock.current = false;
     actionLock.current = false;
   }, [epoch]);
   useEffect(() => {
@@ -241,6 +249,7 @@ export function AppsConnections({
     try {
       const view = await getJson<PluginManagerView>(
         `/api/provider-plugins?instanceId=${encodeURIComponent(target)}${discover ? "&discover=1" : ""}${refresh ? "&refresh=1" : ""}`,
+        { signal: AbortSignal.timeout(60_000) },
       );
       if (started === machineEpoch())
         setStates((current) => ({
@@ -253,7 +262,9 @@ export function AppsConnections({
           ...current,
           [target]: {
             ...current[target],
-            error: error instanceof Error ? error.message : "The provider's apps are unavailable.",
+            error: error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)
+              ? "The provider's list timed out. Refresh to retry, or complete setup in the provider. Installed packages do not confirm access."
+              : error instanceof Error ? error.message : "The provider's apps are unavailable.",
           },
         }));
     }
@@ -288,6 +299,7 @@ export function AppsConnections({
       scope: "user",
     };
     actionLock.current = true;
+    if (action === "install" && entryKind === "plugin") setOpened(describeApp(entry, 0));
     setMessage(null);
     setPending({ request, name: describeApp(entry, 0).name });
     void apply(request);
@@ -296,8 +308,9 @@ export function AppsConnections({
     const started = machineEpoch();
     const target = request.instanceId;
     try {
-      const result = await post<ExtensionResult>("/api/provider-plugins/action", request);
+      const result = await post<ExtensionResult>("/api/provider-plugins/action", request, AbortSignal.timeout(120_000));
       if (started !== machineEpoch()) return;
+      clearPluginDetails();
       // Use the provider's observed state immediately, even if catalog refresh fails.
       if (result.view) {
         const installed = result.view;
@@ -317,12 +330,15 @@ export function AppsConnections({
         });
       }
       setMessage({ text: result.message, error: result.outcome === "unconfirmed" });
-      await loadAll(target, true);
+      if (result.outcome === "confirmed") void refreshTools(target, request.profileKey);
+      void loadAll(target, true);
     } catch (error) {
       if (started === machineEpoch()) {
         setMessage({
           text: error instanceof Error
-            ? error.message
+            ? ["AbortError", "TimeoutError"].includes(error.name)
+              ? "The provider has not confirmed this action in time. It may still finish. Refresh its installed state before retrying; complete setup in the provider."
+              : error.message
             : "Could not complete this action. Refresh before retrying.",
           error: true,
         });
@@ -332,6 +348,20 @@ export function AppsConnections({
         actionLock.current = false;
         setPending(null);
       }
+    }
+  }
+  async function refreshTools(target: string, profileKey: string) {
+    if (!local || sessionRefreshLock.current) return;
+    const started = machineEpoch();
+    sessionRefreshLock.current = true;
+    setSessionRefresh({ instanceId: target, pending: true });
+    try {
+      const result = await post<PluginSessionRefresh>("/api/provider-plugins/refresh-session", { instanceId: target, profileKey }, AbortSignal.timeout(30_000));
+      if (started === machineEpoch()) setSessionRefresh({ instanceId: target, pending: false, result });
+    } catch {
+      if (started === machineEpoch()) setSessionRefresh({ instanceId: target, pending: false, result: { status: "unavailable", message: "The provider did not confirm a live tool refresh. Retry after its current work finishes. Access is not verified." } });
+    } finally {
+      if (started === machineEpoch()) sessionRefreshLock.current = false;
     }
   }
 
@@ -414,6 +444,7 @@ export function AppsConnections({
 
       {selectedId && (
         <PluginDetailDialog
+          key={`${epoch}:${selectedId}:${opened?.entry.id ?? ""}`}
           instanceId={selectedId}
           pluginId={opened?.entry.id ?? null}
           initial={
@@ -436,10 +467,17 @@ export function AppsConnections({
           pending={pending && pending.request.id === opened?.entry.id && pending.request.kind === opened?.entry.kind
             ? pending.request.action : null}
           message={message}
+          refreshPending={sessionRefresh?.instanceId === selectedId && sessionRefresh.pending}
+          refreshResult={sessionRefresh?.instanceId === selectedId ? sessionRefresh.result : undefined}
+          onRefreshSession={local && view && !pending ? () => void refreshTools(view.instanceId, view.profileKey) : undefined}
           onOpenChange={(open) => !open && setOpened(null)}
           onInstall={() => {
             if (!opened) return;
             choose("install", opened.entry.kind, opened.entry.id);
+          }}
+          onTryPrompt={prompt => {
+            setOpened(null);
+            window.dispatchEvent(new CustomEvent("tot-compose", { detail: prompt }));
           }}
         />
       )}
@@ -583,11 +621,11 @@ export function AppsConnections({
                         pending={pending && pending.request.id === app.entry.id && pending.request.kind === app.entry.kind
                           ? pending.request.action : null}
                         onChoose={choose}
-                        onOpen={view?.driver === "codex" && app.entry.kind === "plugin"
+                        onOpen={app.entry.kind === "plugin"
                           ? () => { setOpened(app); setMessage(null); }
                           : undefined}
                         onPrefetch={
-                          view?.driver === "codex" && app.entry.kind === "plugin" && selectedId
+                          app.entry.kind === "plugin" && selectedId
                             ? () => prefetchPluginDetail(selectedId, app.entry.id)
                             : undefined
                         }

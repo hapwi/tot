@@ -1,33 +1,11 @@
 import { useEffect, useState } from "react";
-import { ArrowRightIcon, CheckIcon, ExternalLinkIcon, PlusIcon } from "@/components/icons";
+import { ArrowRightIcon, CheckIcon, ExternalLinkIcon, PlusIcon, RefreshCwIcon } from "@/components/icons";
 import { AppIcon } from "@/components/app-icon";
-import { getJson } from "@/lib/api";
+import { loadPluginDetail } from "@/lib/plugin-details";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { machineEpoch } from "@/lib/machines";
-import type { ExtensionAction } from "../../../src/shared/provider-plugins.ts";
+import type { ExtensionAction, PluginDetail as Detail, PluginSessionRefresh } from "../../../src/shared/provider-plugins.ts";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-
-type Detail = {
-  id: string;
-  name: string;
-  description: string | null;
-  longDescription: string | null;
-  developer: string | null;
-  category: string | null;
-  capabilities: string[];
-  prompts: string[];
-  icon: string | null;
-  brandColor: string | null;
-  website: string | null;
-  privacy: string | null;
-  terms: string | null;
-  version: string | null;
-  installed: boolean;
-  apps: { name: string; description: string | null }[];
-  skills: { name: string; description: string | null }[];
-  mcpServers: string[];
-};
 
 /** What the list already knows, so the page opens at once with its logo, name and summary. */
 export type PluginPreview = {
@@ -40,22 +18,8 @@ export type PluginPreview = {
   version: string | null;
   installed: boolean;
 };
-// One request per plugin, shared by hover prefetch and the open dialog.
-const details = new Map<string, Promise<Detail>>();
-const detailFor = (instanceId: string, pluginId: string) => {
-  const key = `${machineEpoch()}\u0000${instanceId}\u0000${pluginId}`;
-  let pending = details.get(key);
-  if (!pending) {
-    pending = getJson<Detail>(
-      `/api/provider-plugins/detail?instanceId=${encodeURIComponent(instanceId)}&id=${encodeURIComponent(pluginId)}`,
-    );
-    pending.catch(() => details.delete(key));
-    details.set(key, pending);
-  }
-  return pending;
-};
 export const prefetchPluginDetail = (instanceId: string, pluginId: string) => {
-  void detailFor(instanceId, pluginId).catch(() => {});
+  void loadPluginDetail(instanceId, pluginId).catch(() => {});
 };
 
 /**
@@ -72,6 +36,9 @@ export function PluginDetailDialog({
   onOpenChange,
   onInstall,
   onTryPrompt,
+  refreshPending,
+  refreshResult,
+  onRefreshSession,
 }: {
   instanceId: string;
   pluginId: string | null;
@@ -82,21 +49,25 @@ export function PluginDetailDialog({
   onOpenChange: (open: boolean) => void;
   onInstall: () => void;
   onTryPrompt?: (prompt: string) => void;
+  refreshPending?: boolean;
+  refreshResult?: PluginSessionRefresh;
+  onRefreshSession?: () => void;
 }) {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
   useEffect(() => {
     setDetail(null);
     setError("");
     if (!pluginId) return;
     let active = true;
-    void detailFor(instanceId, pluginId)
+    void loadPluginDetail(instanceId, pluginId, revision > 0)
       .then((value) => active && setDetail(value))
       .catch((cause) => active && setError(cause instanceof Error ? cause.message : "Details are unavailable."));
     return () => {
       active = false;
     };
-  }, [instanceId, pluginId]);
+  }, [instanceId, pluginId, initial?.installed, revision]);
 
   const name = detail?.name ?? initial?.name ?? "";
   const icon = detail?.icon ?? initial?.icon ?? null;
@@ -157,16 +128,44 @@ export function PluginDetailDialog({
 
         {/* The rest fills in place; the header above is already complete. */}
         {!detail && !error && (
-          <div className="flex flex-col gap-3 px-6 pb-6" aria-hidden>
+          <div className="flex flex-col gap-3 px-6 pb-6" role="status">
+            <p className="text-sm text-muted-foreground">Loading setup and plugin details…</p>
             <div className="h-40 animate-pulse rounded-2xl bg-muted/50 motion-reduce:animate-none" />
             <div className="h-3 w-4/5 animate-pulse rounded bg-muted/50 motion-reduce:animate-none" />
             <div className="h-3 w-3/5 animate-pulse rounded bg-muted/50 motion-reduce:animate-none" />
           </div>
         )}
-        {error && <p className="px-6 pb-6 text-sm text-destructive">{error}</p>}
+        {error && <div className="flex flex-col gap-3 px-6 pb-6">
+          <p role="alert" className="text-sm text-destructive">{error}</p>
+          <Button size="sm" variant="outline" onClick={() => setRevision(value => value + 1)}>Retry details</Button>
+        </div>}
 
         {detail && (
           <div className="flex flex-col gap-6 px-6 pb-6">
+            <section className="space-y-3 rounded-xl border border-border p-4" aria-label="Plugin setup">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-medium">{detail.setup.state === "required" ? "Setup required" : detail.setup.state === "unavailable" ? "Setup unavailable" : "Access not verified"}</h3>
+                <Button size="sm" variant="outline" onClick={() => setRevision(value => value + 1)}>
+                  <RefreshCwIcon data-icon="inline-start" /> Recheck setup
+                </Button>
+              </div>
+              <p className="text-sm text-muted-foreground">{detail.setup.detail}</p>
+              {detail.warning && <p role="alert" className="text-sm text-destructive">{detail.warning}</p>}
+              <ol className="list-decimal space-y-2 pl-5 text-sm">
+                {detail.setup.instructions.map(step => <li key={step}>{step}</li>)}
+              </ol>
+              <div className="flex flex-wrap gap-3">
+                {detail.setup.links.map(link => <a key={link.url} href={link.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sm font-medium underline">{link.label}<ExternalLinkIcon className="size-3.5" /></a>)}
+              </div>
+              <p className="text-xs text-muted-foreground">{detail.setup.sessionNotice}</p>
+              {installed && <Button size="sm" variant="outline" disabled={!onRefreshSession || refreshPending} onClick={onRefreshSession}>
+                {refreshPending ? <Spinner data-icon="inline-start" /> : <RefreshCwIcon data-icon="inline-start" />}
+                {refreshPending ? "Queueing tool refresh…" : "Refresh conversation tools"}
+              </Button>}
+              {refreshPending && <p role="status" className="text-sm text-muted-foreground">Requesting a refresh from the current provider session…</p>}
+              {refreshResult && <p role={refreshResult.status === "queued" ? "status" : "alert"} className="text-sm text-muted-foreground">{refreshResult.message}</p>}
+              {installed && detail.id === "icloud-calendar@openai-curated-remote" && onTryPrompt && <Button size="sm" variant="secondary" onClick={() => onTryPrompt("Use the installed iCloud Calendar plugin to list my calendars with a read-only call. Do not change any events. If its tools are unavailable or setup is incomplete, report that exact blocker. Never ask for passwords in chat.")}>Prepare read-only access check</Button>}
+            </section>
             {detail.prompts.length > 0 && (
               <div
                 className="flex flex-col gap-2.5 rounded-2xl p-5 sm:px-10"

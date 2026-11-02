@@ -1,7 +1,9 @@
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
+import type { PluginSessionRefresh } from "../shared/provider-plugins.ts";
 import type { ManagedWorktreeCleanup, ManagedWorktreeCleanupReport } from "../shared/managed-worktree-cleanup.ts";
 type NativeMethods = ChatMethods & {
+  "provider.refreshPlugins": { input: { threadId: string; instanceId: string }; output: PluginSessionRefresh; event: never };
   "server.runStorageCleanup": { input: { worktree: ManagedWorktreeCleanup }; output: ManagedWorktreeCleanupReport; event: never };
 };
 import type { StoredPhoto } from "../shared/settings.ts";

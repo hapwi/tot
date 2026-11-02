@@ -7207,6 +7207,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             ),
           mcpApps,
+          refreshPlugins: () => ensureInitialized.pipe(
+            Effect.andThen(client.request("config/mcpServer/reload", undefined)),
+            Effect.asVoid,
+            Effect.mapError(mcpAppsError("Failed to queue Codex plugin refresh. No service access is confirmed.")),
+          ),
           readThreadSnapshot: (threadInput) =>
             Effect.gen(function* () {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);

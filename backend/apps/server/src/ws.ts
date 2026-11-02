@@ -18,6 +18,7 @@ import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
+import { refreshProviderPlugins } from "./provider/pluginRefresh.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import { subscribeCodexAuthCallback } from "./provider/CodexAuthCallback.ts";
 import {
@@ -2227,6 +2228,10 @@ const layerWsRpc = (
             return { providers };
           }),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),
+        [WS_METHODS.providerRefreshPlugins]: (input) => Effect.gen(function* () {
+          const projection = yield* threadManagement.getThreadRecords(input.threadId, ["providerThreads"]);
+          return yield* refreshProviderPlugins(input, projection, id => providerSessionsV2.get(id).pipe(Effect.map(Option.getOrNull)));
+        }).pipe(Effect.catch(() => Effect.succeed({ status: "unavailable" as const, message: "The conversation's provider session could not be read. Retry in this conversation. No service access is confirmed." }))),
         [WS_METHODS.mcpAppsToolInfo]: (input) => mcpAppRequests.toolInfo(input),
         [WS_METHODS.mcpAppsUpdateModelContext]: (input) => mcpAppRequests.updateModelContext(input),
         [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),

@@ -38,6 +38,7 @@ const methods = [
   "preview.close",
   "preview.list",
   "subscribePreviewEvents",
+  "provider.refreshPlugins",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];
