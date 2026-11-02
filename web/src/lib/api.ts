@@ -461,6 +461,8 @@ export type WorkSummaryItem = {
   blocked?: boolean;
   finishedAt?: string | null;
   userAcceptedAt?: string | null;
+  /** The user cleared this task from the Tasks bar. Nothing was completed or stopped. */
+  dismissedAt?: string | null;
   nextWake?: { at: string; timeZone: string; reason: string; status: string } | null;
   activity?: string | null;
   result?: string | null;

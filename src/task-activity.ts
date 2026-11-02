@@ -1,4 +1,9 @@
-import { taskAcceptanceScope, taskHasLiveWorker, userTaskAcceptance } from "./task-acceptance.ts";
+import {
+  taskAcceptanceScope,
+  taskHasLiveWorker,
+  userTaskAcceptance,
+  userTaskDismissal,
+} from "./task-acceptance.ts";
 import {
   taskChangeCurrent,
   taskChangeActivity,
@@ -184,7 +189,7 @@ export async function updateTaskActivity(
   binding: CoordinatorBinding,
   input: TotToolArguments["tot_task_activity"],
 ) {
-  const userAcceptance = ["accept", "reopen"].includes(input.action ?? "");
+  const userAcceptance = ["accept", "reopen", "dismiss", "restore"].includes(input.action ?? "");
   if (userAcceptance && !input.requestId)
     input = { ...input, requestId: `accept-${hash([input, binding.coordinatorRunId]).slice(0, 40)}` };
   const scope = target(store, input.taskId);
@@ -197,6 +202,7 @@ export async function updateTaskActivity(
       title: store.get(`task-title:${input.taskId}`),
       statusOverride: store.get(`task-status:${input.taskId}`),
       userAcceptance: userTaskAcceptance(store, input.taskId),
+      dismissal: userTaskDismissal(store, input.taskId),
     };
   if (input.action === "override-status" || input.action === "clear-status")
     throw new Error("Use Tot's user-authorized status override control.");
@@ -267,13 +273,15 @@ export async function updateTaskActivity(
     throw new Error(
       "Resume only this manually held task with explicit current user instructions. Stops, decisions and cancelled scope retain their own controls.",
     );
-  if (["accept", "reopen"].includes(input.action)) {
+  if (userAcceptance) {
     if (store.get(`provider-input:${sourceWorkId}`)?.kind !== "user")
-      throw new Error("Task acceptance needs a genuine current user message.");
-    if (input.action === "accept" && taskHasLiveWorker(store, input.taskId))
+      throw new Error("Task acceptance and dismissal need a genuine current user message.");
+    if (["accept", "dismiss"].includes(input.action) && taskHasLiveWorker(store, input.taskId))
       throw new Error(
-        "This task still has an active worker. Acceptance never stops or hides running work.",
+        "This task still has an active worker. Acceptance and dismissal never stop or hide running work.",
       );
+    if (input.action === "dismiss" && taskActivity(store, input.taskId))
+      throw new Error("Tot is working on this task now. Set it idle before dismissing it.");
   }
   const pauseBasis = input.action === "amend" ? taskPauseBasis(store, input.taskId) : null;
   if (
@@ -334,7 +342,18 @@ export async function updateTaskActivity(
     actor = { ...candidate, runId: worker.runId ?? "", projectId: worker.projectId };
   }
   if (
-    !["working", "idle", "rename", "done", "resume", "amend", "accept", "reopen"].includes(
+    ![
+      "working",
+      "idle",
+      "rename",
+      "done",
+      "resume",
+      "amend",
+      "accept",
+      "reopen",
+      "dismiss",
+      "restore",
+    ].includes(
       input.action,
     )
   )
@@ -363,7 +382,7 @@ export async function updateTaskActivity(
     state:
       input.action === "amend"
         ? "working"
-        : input.action === "resume" || input.action === "accept" || input.action === "reopen"
+        : ["resume", "accept", "reopen", "dismiss", "restore"].includes(input.action)
           ? "idle"
           : input.action === "rename"
             ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
@@ -391,6 +410,18 @@ export async function updateTaskActivity(
         recordedAt: receipt.recordedAt,
       });
     if (input.action === "reopen") store.set(`task-user-acceptance:${input.taskId}`, null);
+    // Dismissal only clears the Tasks bar entry. Workers, holds, stops, results and gates remain.
+    if (input.action === "dismiss")
+      store.set(`task-dismissal:${input.taskId}`, {
+        taskId: input.taskId,
+        scopeBasis: taskAcceptanceScope(store, input.taskId),
+        sourceWorkId,
+        runId: binding.coordinatorRunId,
+        evidence: input.evidence!,
+        reason: input.reason!,
+        recordedAt: receipt.recordedAt,
+      });
+    if (input.action === "restore") store.set(`task-dismissal:${input.taskId}`, null);
     if (input.action === "amend") {
       store.set(`task-change:${sourceWorkId}`, {
         taskId: input.taskId,

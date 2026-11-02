@@ -1,6 +1,15 @@
 import { createHash } from "node:crypto";
 import type { ReadStore } from "./store.ts";
 
+export type UserTaskDismissal = {
+  taskId: string;
+  scopeBasis: string;
+  sourceWorkId: string;
+  runId: string;
+  evidence: string;
+  reason: string;
+  recordedAt: string;
+};
 export type UserTaskAcceptance = {
   taskId: string;
   scopeBasis: string;
@@ -60,6 +69,18 @@ export function taskHasLiveWorker(store: ReadStore, taskId: string) {
 /** User acceptance survives housekeeping; a new task scope, run or explicit reopening invalidates it. */
 export function userTaskAcceptance(store: ReadStore, taskId: string) {
   const receipt = store.get(`task-user-acceptance:${taskId}`);
+  return receipt &&
+    receipt.scopeBasis === taskAcceptanceScope(store, taskId) &&
+    !taskHasLiveWorker(store, taskId)
+    ? receipt
+    : null;
+}
+/**
+ * The user asked to clear this task from the Tasks bar. It completes nothing and changes no workers,
+ * holds or approvals; new scope or a live worker brings the task back.
+ */
+export function userTaskDismissal(store: ReadStore, taskId: string) {
+  const receipt = store.get(`task-dismissal:${taskId}`);
   return receipt &&
     receipt.scopeBasis === taskAcceptanceScope(store, taskId) &&
     !taskHasLiveWorker(store, taskId)

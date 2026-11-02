@@ -1,5 +1,5 @@
 import { conciseTaskTitle, incompleteTaskTitle } from "./shared/task-title.ts";
-import { userTaskAcceptance } from "./task-acceptance.ts";
+import { userTaskAcceptance, userTaskDismissal } from "./task-acceptance.ts";
 import { applyTaskStatus } from "./task-status.ts";
 import { taskChangeActivity } from "./task-change.ts";
 import { taskActivity, taskControlActivity, directTaskDone } from "./task-activity.ts";
@@ -845,6 +845,7 @@ export function workSummary(
       result:accepted.reason,reason:null,next:null,activity:null,remaining:[],review:null});
   }
   for (const item of items) applyTaskStatus(store, item);
+  for (const item of items) item.dismissedAt = userTaskDismissal(store, item.id)?.recordedAt ?? null;
   // A long-running task gathers follow-ups; while it works, show which one is in progress.
   for (const item of items) {
     const current = store.get(`task-current:${item.id}`)?.label?.trim();
