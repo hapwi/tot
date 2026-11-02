@@ -2,17 +2,20 @@
 
 ## Unreleased
 
-Candidate: 0.7.0
+Candidate: 0.8.0
 
 - Keep Tot's project tools working when you send a follow-up while an earlier reply is still waiting on delegated work. Updates for the earlier reply no longer take the conversation away from the new one, so starting project work, opening a PR or resuming a build is no longer refused with "The Tot Chat source is no longer the exact active environment/thread/run."
-
 - Explicitly close out a selected task from chat: remove its task records and task-owned reports, delete its idle exclusively owned Tot worker threads, and start later work in a fresh task and thread. Closing abandoned work does not record delivery, acceptance or shipment. Active work, stops, holds, pending decisions, shared threads, external workers and outstanding shipment cleanup prevent closure. Shared conversation, files, worktrees and shipment facts remain. Native event journals and provider transcripts are retained; close-out is not secure erasure.
-
 - Show accepted project work above the composer without waiting for the agent inventory refresh or a run ID. Worker dispatch and activity updates now reach the card subscription directly. Elapsed time uses the reported run start, never card appearance or dispatch time, and other projects keep their own cards.
+- Let Tot clear old tasks when you ask it to clean up the Tasks bar. Stopped, held and unresolved tasks are dismissed from the bar without being marked complete; their workers, holds and results are kept, running work is never hidden, and new work on a dismissed task brings it back.
+- Share new desktop Browser tabs and browser automation through the Tot host, matching web clients. Preserve legacy device tabs and logins. Ignore stale browser inventory after disconnect so closed tabs do not reappear during reconnect.
+
+## 0.7.0 - 2026-11-02
+
+Published as [`v0.7.0`](https://github.com/hapwi/tot/releases/tag/v0.7.0) from `14e1df2c0cb21908c2601d0b726d2a65d20eb258` by [release workflow run 41421450771](https://github.com/hapwi/tot/actions/runs/41421450771). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
 
 - Keep trusted devices paired until explicitly revoked. Valid existing pairings retain their credentials and permissions when the host upgrades; expired or revoked access stays rejected. Show trust status instead of an Until date, and present Unpair device with a clear confirmation dialog.
 
-- Let Tot clear old tasks when you ask it to clean up the Tasks bar. Stopped, held and unresolved tasks are dismissed from the bar without being marked complete; their workers, holds and results are kept, running work is never hidden, and new work on a dismissed task brings it back.
 - Show a task as Stopped when its worker run was cancelled or interrupted, instead of leaving it on "Checking result" for a result that never comes.
 - Tell Tot that repository limits on subagents never block its own project threads, so a requested change starts a project thread instead of being refused.
 - Tell Tot that global, workspace and repository instruction files guide its project workers, not Tot itself, so a personal "only use subagents when asked" rule no longer makes it ask permission before starting a project thread.
@@ -25,8 +28,6 @@ Candidate: 0.7.0
 ## 0.6.0 - 2026-11-02
 
 Published as [`v0.6.0`](https://github.com/hapwi/tot/releases/tag/v0.6.0) from `7f492df3966d2561677e48dc12e0eb6014289c54` by [release workflow run 41411590175](https://github.com/hapwi/tot/actions/runs/41411590175). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
-
-- Share new desktop Browser tabs and browser automation through the Tot host, matching web clients. Preserve legacy device tabs and logins. Ignore stale browser inventory after disconnect so closed tabs do not reappear during reconnect.
 
 - Stop showing finished work as Working. When a worker's final event was lost (for example after a disconnected stream) and its task's own record had already closed, the worker stayed marked running and the task kept spinning in the task list indefinitely. Tot now checks such workers' actual run status in the background and records only a finished status, without waking or delivering anything.
 
