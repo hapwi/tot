@@ -727,7 +727,11 @@ export class AutonomousCoordination {
           : [card.id, card.state, card.checks],
       );
       const links: { workId?: string; threadId?: string; environmentId?: string }[] = [
-        { workId: card.workId, threadId: card.linkedThreadId },
+        {
+          workId: card.workId,
+          threadId: card.linkedThreadId,
+          environmentId: card.linkedEnvironmentId,
+        },
         ...(card.associations ?? []),
       ];
       for (const link of links) {
@@ -739,7 +743,9 @@ export class AutonomousCoordination {
           continue;
         const owner = (this.store.get<AcceptedOwner[]>(`workers:${link.workId}`, []) ?? []).find(
           (worker) =>
-            worker.threadId === link.threadId && worker.environmentId === this.environment(),
+            worker.threadId === link.threadId &&
+            worker.environmentId === this.environment() &&
+            (!link.environmentId || link.environmentId === worker.environmentId),
         );
         const key =
           `task-pr-event:${digest([canonicalTaskId(this.store, link.workId), card.id])}` as const;
@@ -750,7 +756,9 @@ export class AutonomousCoordination {
           workId: link.workId,
           kind: "pr-checks",
           identity: digest([identity, revision]),
-          reason: `Pull request ${card.title?.slice(0, 180) || "checks"} changed. Inspect the current result and continue authorized scope.`,
+          reason: conflict
+            ? `Pull request ${card.id.slice(0, 180)} has merge conflicts. Inspect and resolve them within the accepted scope, run focused checks and report progress. Preserve merge approvals; do not merge or ship.`
+            : `Pull request ${card.title?.slice(0, 180) || "checks"} changed. Inspect the current result and continue authorized scope.`,
           at: new Date(this.clock()).toISOString(),
           timeZone: "UTC",
         };

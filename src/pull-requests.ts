@@ -250,6 +250,9 @@ export async function syncPullRequests(
           ].map((link) => [JSON.stringify([link.environmentId, link.threadId, link.workId]), link]),
         ).values(),
       ];
+      // Like T3's PR watcher, retain known mergeability while the forge recomputes it.
+      const mergeState =
+        pr.mergeability === "conflicting" ? "DIRTY" : pr.mergeability === "mergeable" ? "CLEAN" : null;
       let card: Settings["pull-request-cards"][number] = {
         ...previous,
         ...pr,
@@ -262,7 +265,10 @@ export async function syncPullRequests(
         source: "t3_snapshot",
         checks: null,
         review: null,
-        mergeState: null,
+        mergeState:
+          pr.state === "open"
+            ? mergeState ?? (previous?.state === "open" ? previous.mergeState : null)
+            : null,
       };
       if (pr.host.toLowerCase() === "github.com") {
         try {
@@ -290,7 +296,10 @@ export async function syncPullRequests(
           const fresh: unknown = await read(pr);
           if (!isRecord(fresh) || fresh.url !== pr.url)
             throw new Error("GitHub returned a different PR.");
-          card = { ...card, ...githubSnapshot(fresh), source: "github_live", error: undefined };
+          const snapshot = githubSnapshot(fresh);
+          if (snapshot.state === "open" && (!snapshot.mergeState || snapshot.mergeState === "UNKNOWN"))
+            snapshot.mergeState = card.mergeState;
+          card = { ...card, ...snapshot, source: "github_live", error: undefined };
         } catch {
           card.error = "Live GitHub status unavailable; showing T3’s last known snapshot.";
         }

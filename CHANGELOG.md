@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Detect project PR conflicts from native snapshots when live GitHub status is unavailable. Continue current owned, unfinished work after result updates, retain promised follow-through, and preserve holds, stops, pending questions and merge approvals.
 - Highlight the composer with a dotted drop outline and “Drop file or image here” when dragging files or images into chat.
 - Show uncached Tot worker history through the authenticated bounded HTTP path while its live connection opens, preserving synchronization, paging and reconnect behavior.
 - Clear confirmed answer notices automatically after three seconds. Keep delivery errors and refresh warnings visible, and use compact needs-input option rows with clear multi-select guidance and collapsed question previews.
