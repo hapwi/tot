@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PendingInputPanel } from "../../web/src/components/pending-input";
 import type { PendingInput } from "../../web/src/lib/api";
@@ -22,14 +22,22 @@ const request: PendingInput = {
 };
 
 function Fixture() {
-  const [requests, setRequests] = useState([request]);
+  const repeat = location.search.includes("repeat") || location.search.includes("stale-refresh");
+  const [requests, setRequests] = useState(repeat ? [request, { ...request, key: "second-question", requestId: "second-request" }] : [request]);
+  const [mounted, setMounted] = useState(true);
+  const refreshes = useRef(0);
   return <main className="mx-auto max-w-xl space-y-6 p-6">
-    <PendingInputPanel requests={requests} onChanged={async () => {
+    <button onClick={() => setMounted(!mounted)}>Toggle panel</button>
+    {mounted && <PendingInputPanel requests={requests} onChanged={async () => {
       document.documentElement.dataset.nativeAcknowledged = String(performance.now());
-      await new Promise(resolve => setTimeout(resolve, 500));
+      const refresh = ++refreshes.current;
+      const stale = location.search.includes("stale-refresh") && refresh === 1;
+      const late = location.search.includes("late-refresh-error");
+      await new Promise(resolve => setTimeout(resolve, stale ? 1500 : late ? 4500 : 500));
+      if (stale || late) throw Error("Delayed refresh unavailable");
       if (location.search.includes("refresh-error")) throw Error("Refresh unavailable");
-      setRequests([]);
-    }} />
+      if (!repeat) setRequests([]);
+    }} />}
     <label>Main chat draft<input aria-label="Main chat draft" className="block border p-2" /></label>
   </main>;
 }

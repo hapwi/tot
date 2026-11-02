@@ -98,7 +98,11 @@ try {
         await page.getByRole("button", { name: "Retry", exact: true }).click();
       }
       await page.locator("[data-question-card]").waitFor({ state: "detached" });
-      if (mode === "refresh-error") await page.getByText("Answer sent. Could not refresh other questions.", { exact: true }).waitFor();
+      if (mode === "refresh-error") {
+        await page.getByText("Answer sent. Could not refresh other questions.", { exact: true }).waitFor();
+        await page.waitForTimeout(3200);
+        assert.equal(await page.getByRole("button", { name: "Dismiss answer status" }).count(), 1);
+      }
       assert.equal(sends, mode === "send-error" ? 2 : 1);
       interactions.push(mode);
       await page.close();
@@ -169,6 +173,87 @@ try {
       if (mode === "choice-retry") assert.deepEqual(payloads[1], payloads[0]);
       interactions.push(mode);
       await page.close();
+    }
+  }
+  if (!baseline) {
+    for (const mode of ["expires", "repeat", "stale-refresh", "late-refresh-error", "dismiss-late-refresh-error", "unconfirmed", "resolved-warning", "unmount"]) {
+      const page = await browser.newPage();
+      await page.clock.install();
+      let sends = 0;
+      await page.route("**/api/pending-input/answer", async route => {
+        sends++;
+        await route.fulfill({ json: { status: mode === "unconfirmed" ? "unconfirmed" : mode === "resolved-warning" ? "resolved" : "answered" } });
+      });
+      await page.goto(`http://127.0.0.1:5196/__question-answer?${mode}`);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      if (mode === "unconfirmed") {
+        await page.getByRole("alert").waitFor();
+        await page.clock.runFor(5000);
+        assert.equal(await page.getByRole("alert").textContent(), "Answer not confirmed. Your draft is kept.");
+        assert.equal(await page.locator("[data-question-card]").count(), 1);
+        assert.equal(await page.getByText("Answer sent.", { exact: true }).count(), 0);
+      } else if (mode === "resolved-warning") {
+        await page.getByText("This question has already been resolved. Your draft is saved on this device.", { exact: true }).waitFor();
+        await page.clock.runFor(5000);
+        assert.equal(await page.getByRole("button", { name: "Dismiss answer status" }).count(), 1);
+      } else {
+        await page.getByText("Answer sent.", { exact: true }).waitFor();
+        if (mode === "repeat" || mode === "stale-refresh") {
+          await page.clock.runFor(mode === "repeat" ? 2500 : 100);
+          await page.getByRole("button", { name: "Send", exact: true }).click();
+          await page.locator("[data-question-card]").waitFor({ state: "detached" });
+          await page.clock.runFor(mode === "repeat" ? 600 : 1600);
+          assert.equal(await page.getByText("Answer sent.", { exact: true }).count(), 1, "new answer owns its own full confirmation lifecycle");
+          assert.equal(await page.getByText("Answer sent. Could not refresh other questions.", { exact: true }).count(), 0, "old refresh cannot replace newer confirmation");
+          await page.clock.runFor(3000);
+          assert.equal(sends, 2);
+        } else if (mode === "dismiss-late-refresh-error") {
+          await page.getByRole("button", { name: "Dismiss answer status" }).click();
+          await page.clock.runFor(5000);
+          assert.equal(await page.getByRole("button", { name: "Dismiss answer status" }).count(), 0, "dismissal also owns late refresh results");
+        } else if (mode === "late-refresh-error") {
+          await page.clock.runFor(3100);
+          assert.equal(await page.getByText("Answer sent.", { exact: true }).count(), 0);
+          await page.clock.runFor(1500);
+          await page.getByText("Answer sent. Could not refresh other questions.", { exact: true }).waitFor();
+          await page.clock.runFor(5000);
+          assert.equal(await page.getByRole("button", { name: "Dismiss answer status" }).count(), 1, "late warning persists after success expires");
+        } else if (mode === "unmount") {
+          await page.getByRole("button", { name: "Toggle panel" }).click();
+          await page.clock.runFor(5000);
+          await page.getByRole("button", { name: "Toggle panel" }).click();
+          assert.equal(await page.getByRole("region", { name: "Questions from your work" }).count(), 0);
+        } else {
+          await page.clock.runFor(3100);
+        }
+        assert.equal(await page.getByText("Answer sent.", { exact: true }).count(), 0);
+        if (mode !== "late-refresh-error") assert.equal(await page.getByRole("region", { name: "Questions from your work" }).count(), 0, "empty success panel disappears");
+      }
+      interactions.push(mode);
+      await page.close();
+    }
+  }
+  if (!baseline) {
+    for (const viewport of [{ width: 1100, height: 800 }, { width: 390, height: 660 }]) {
+      const page = await browser.newPage({ viewport });
+      await page.goto("http://127.0.0.1:5196/__question-answer?question=multi");
+      const card = page.locator("[data-question-card]");
+      await card.waitFor();
+      await page.getByText("Select all that apply, then send.", { exact: true }).waitFor();
+      const bounds = await card.boundingBox();
+      assert.ok(bounds && bounds.width <= viewport.width && bounds.height < viewport.height * 0.65);
+      for (const row of await page.locator("[data-question-card] label").all()) {
+        const box = await row.boundingBox();
+        assert.ok(box && box.height >= (viewport.width < 768 ? 44 : 36), "compact rows retain touch targets");
+      }
+      await page.screenshot({ path: resolve(directory, `compact-${viewport.width}.png`) });
+      await page.getByRole("button", { name: "Minimize question" }).click();
+      assert.equal(await page.getByText("Which option?", { exact: true }).count(), 1, "collapsed header previews question");
+      assert.equal(await page.getByRole("checkbox").count(), 0);
+      await page.getByRole("button", { name: "Show question" }).click();
+      assert.equal(await page.getByRole("checkbox").count(), 2);
+      await page.close();
+      interactions.push(`compact-${viewport.width}`);
     }
   }
   await writeFile(resolve(directory, baseline ? "baseline.json" : "browser.json"), JSON.stringify({ baseline, refreshDelayMs: 500, runs, interactions }, null, 2));
