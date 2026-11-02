@@ -1,5 +1,9 @@
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
-import { totChatAdditionalContext, totChatCoordinatorConfig, totChatDeveloperInstructions } from "../../totChat.ts";
+import {
+  totChatAdditionalContext,
+  totChatCoordinatorConfig,
+  totChatDeveloperInstructions,
+} from "../../totChat.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
@@ -150,6 +154,11 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  isTotCoordinatorRuntime,
+  totCoordinatorCodexHome,
+} from "@t3tools/provider-core/server/runtimeInstructions";
+import { prepareCodexCoordinatorHome } from "../../provider/Drivers/CodexCoordinatorHome.ts";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
@@ -761,10 +770,9 @@ export function buildCodexTurnStartParams(input: {
         { kind: "untrusted" as const, value: entry.text },
       ]),
     );
-    const t3Context =
-      process.env.TOT_CHAT_GATEWAY_URL
-        ? totChatAdditionalContext(developerInstructions, input.runtimePolicy.cwd, input.threadId)
-        : input.hasT3Mcp === true
+    const t3Context = process.env.TOT_CHAT_GATEWAY_URL
+      ? totChatAdditionalContext(developerInstructions, input.runtimePolicy.cwd, input.threadId)
+      : input.hasT3Mcp === true
         ? buildCodexAdditionalContext(
             { model: input.modelSelection.model, reasoningEffort: effort ?? "medium" },
             {
@@ -1711,13 +1719,38 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+        const sessionSettings = resolvedRuntime?.config ?? adapterOptions.settings;
+        const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
+        // Tot's coordinator runs as its own harness: its own Codex home, without the user's
+        // global AGENTS.md, config, skills or plugins. Project threads keep the user's home.
+        const coordinatorHome = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId)
+          ? yield* Effect.try({
+              try: () =>
+                prepareCodexCoordinatorHome({
+                  coordinatorHome: totCoordinatorCodexHome(),
+                  sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME,
+                }),
+              catch: (cause) =>
+                new ProviderAdapter.ProviderAdapterOpenSessionError({
+                  driver: CODEX_PROVIDER,
+                  providerSessionId: input.providerSessionId,
+                  cause,
+                }),
+            })
+          : undefined;
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
-          settings: resolvedRuntime?.config ?? adapterOptions.settings,
-          environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+          settings:
+            coordinatorHome === undefined
+              ? sessionSettings
+              : { ...sessionSettings, homePath: coordinatorHome },
+          environment:
+            coordinatorHome === undefined
+              ? sessionEnvironment
+              : { ...sessionEnvironment, CODEX_HOME: coordinatorHome },
         });
         const additionalContextByThread = yield* Ref.make(
           new Map<
@@ -4908,11 +4941,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return;
               }
               const artifacts = yield* buildDynamicToolArtifacts(context, payload.item);
-              const publicImages = payload.item.type === "dynamicToolCall" &&
+              const publicImages =
+                payload.item.type === "dynamicToolCall" &&
                 (yield* emitAssistantImages(context, payload.item));
-              const turnItem = publicImages && payload.item.type === "dynamicToolCall"
-                ? { ...artifacts.turnItem, output: payload.item.contentItems?.filter(block => block.type !== "inputImage") }
-                : artifacts.turnItem;
+              const turnItem =
+                publicImages && payload.item.type === "dynamicToolCall"
+                  ? {
+                      ...artifacts.turnItem,
+                      output: payload.item.contentItems?.filter(
+                        (block) => block.type !== "inputImage",
+                      ),
+                    }
+                  : artifacts.turnItem;
               yield* emitProviderEvent({
                 type: "node.updated",
                 driver: CODEX_PROVIDER,
@@ -7203,11 +7243,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ),
             ),
           mcpApps,
-          refreshPlugins: () => ensureInitialized.pipe(
-            Effect.andThen(client.request("config/mcpServer/reload", undefined)),
-            Effect.asVoid,
-            Effect.mapError(mcpAppsError("Failed to queue Codex plugin refresh. No service access is confirmed.")),
-          ),
+          refreshPlugins: () =>
+            ensureInitialized.pipe(
+              Effect.andThen(client.request("config/mcpServer/reload", undefined)),
+              Effect.asVoid,
+              Effect.mapError(
+                mcpAppsError(
+                  "Failed to queue Codex plugin refresh. No service access is confirmed.",
+                ),
+              ),
+            ),
           readThreadSnapshot: (threadInput) =>
             Effect.gen(function* () {
               const threadId = yield* getNativeThreadId(threadInput.providerThread);

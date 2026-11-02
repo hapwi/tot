@@ -1,0 +1,57 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+
+import { routeTotCoordinatorSessions } from "./coordinatorRouting.ts";
+import { isTotCoordinatorRuntime, totCoordinatorConfigFolder } from "./runtimeInstructions.ts";
+
+let root = "";
+const saved = { ...process.env };
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "tot-isolation-"));
+  fs.mkdirSync(path.join(root, "workspace"));
+  process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:1";
+  process.env.TOT_CHAT_INSTRUCTIONS_FILE = path.join(root, "instructions.txt");
+});
+
+afterEach(() => {
+  process.env = { ...saved };
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+describe("Tot coordinator isolation", () => {
+  it("identifies only Tot's own conversation threads in its workspace", () => {
+    const workspace = path.join(root, "workspace");
+    assert.isTrue(isTotCoordinatorRuntime(workspace, "tot-chat:main"));
+    assert.isTrue(isTotCoordinatorRuntime(workspace, "tot-background:task"));
+    assert.isFalse(isTotCoordinatorRuntime(workspace, "thread:delegated-task:1"));
+    assert.isFalse(isTotCoordinatorRuntime("/some/project", "project-thread"));
+    delete process.env.TOT_CHAT_GATEWAY_URL;
+    assert.isFalse(isTotCoordinatorRuntime(workspace, "tot-chat:main"));
+  });
+
+  it("gives each provider an empty Tot-owned config folder", () => {
+    const folder = totCoordinatorConfigFolder("opencode");
+    assert.strictEqual(folder, path.join(root, "provider-isolation", "opencode"));
+    assert.deepEqual(fs.readdirSync(folder!), []);
+  });
+
+  it.effect("opens coordinator sessions on the isolated adapter only", () =>
+    Effect.gen(function* () {
+      const opened: Array<string> = [];
+      const adapter = (name: string) =>
+        ({
+          openSession: () => Effect.sync(() => opened.push(name)),
+        }) as never;
+      const routed = routeTotCoordinatorSessions(adapter("normal"), adapter("isolated"));
+      const session = (cwd: string, threadId: string) =>
+        ({ threadId, runtimePolicy: { cwd } }) as never;
+      yield* routed.openSession(session(path.join(root, "workspace"), "tot-chat:main"));
+      yield* routed.openSession(session("/some/project", "project-thread"));
+      assert.deepEqual(opened, ["isolated", "normal"]);
+    }),
+  );
+});

@@ -440,7 +440,9 @@ export const mobileWorkbenchQuery = "(max-width: 767px), (pointer: coarse)";
 
 /** UI placement only; saved browser tabs and routine data keep their own lifecycle. */
 export function workAreaEntryVisible(kind: string, mobile: boolean) {
-  return kind !== "routines" && !(mobile && kind === "browser");
+  // Phones hide the desktop-only browser; a narrow desktop window still has one.
+  const desktop = typeof window !== "undefined" && Boolean(window.totDesktop);
+  return kind !== "routines" && !(mobile && !desktop && kind === "browser");
 }
 
 export function visibleWorkbench(state: WorkbenchState, mobile: boolean): WorkbenchState {

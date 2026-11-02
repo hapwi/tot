@@ -11,7 +11,7 @@ import {
 } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { pickerCopy, useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
+import { needsSearch, pickerCopy, useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
 import { isDirectAdd, runDirect, type AddContext, type AddKey } from "@/lib/workbench";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
@@ -40,12 +40,14 @@ function OptionPopover({
         className="h-auto min-h-0 max-h-[min(20rem,var(--radix-popover-content-available-height))]"
         loop
       >
-        <CommandInput
-          autoFocus
-          placeholder={copy.placeholder}
-          aria-label={copy.title}
-          className="text-base md:text-sm"
-        />
+        {needsSearch(options.length) && (
+          <CommandInput
+            autoFocus
+            placeholder={copy.placeholder}
+            aria-label={copy.title}
+            className="text-base md:text-sm"
+          />
+        )}
         <CommandList className="min-h-0 overscroll-contain">
           <CommandEmpty>{copy.empty}</CommandEmpty>
           <CommandGroup>
