@@ -7,6 +7,7 @@ Candidate: 0.6.1
 - Show a task as Stopped when its worker run was cancelled or interrupted, instead of leaving it on "Checking result" for a result that never comes.
 - Tell Tot that repository limits on subagents never block its own project threads, so a requested change starts a project thread instead of being refused.
 - Tell Tot that global, workspace and repository instruction files guide its project workers, not Tot itself, so a personal "only use subagents when asked" rule no longer makes it ask permission before starting a project thread.
+- Give a newly registered project folder a local Git repository on `main` with an initial commit, so its first project thread can start in a worktree instead of failing because the folder is not a repository.
 - Center the search icon in the Settings sidebar search field.
 
 ## 0.6.0 - 2026-11-02

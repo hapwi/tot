@@ -12,6 +12,7 @@ import { backendCatalogArgs } from "./compact-catalog.ts";
 import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
 import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
+import { ensureProjectRepository } from "./project-repository.ts";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { browserOperation, isBrowserManagementOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
@@ -447,6 +448,14 @@ export class NativeMcp {
     }, nativeTimeout(args));
     assertCurrent();
     if (result.isError) return result;
+    // Writers start in worktrees branched from committed HEAD; a new folder needs that history first.
+    const repository = await ensureProjectRepository(workspaceRoot).catch(
+      (error: Error) => `failed: ${error.message}`,
+    );
+    if (repository !== "existing")
+      result.content = [...(result.content ?? []), { type: "text", text: repository === "initialized"
+        ? "Initialized a local Git repository on branch main with an initial commit, so project threads can start in their own worktrees."
+        : `The project needs a Git repository with a commit before writers can use worktrees; setup ${repository}` }];
     // Registration has already succeeded. A discovery outage must not invite another create.
     try {
       if (this.chat.worker.connection()?.environmentId !== connection.environmentId ||
