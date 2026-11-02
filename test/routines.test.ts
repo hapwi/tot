@@ -443,3 +443,45 @@ test("a persona-bound routine runs in the persona's thread, not Tot's", async (t
   const unbound = f.scheduler.command({ action: "update", id: routine.id, actAs: "", evidence: "x" }, "user-source") as Routine;
   assert.equal(unbound.actAs, undefined);
 });
+
+test("history snapshots include fresh outcomes without dispatching or changing saved runs", async (t) => {
+  const f = fixture(t), routine = f.create();
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  const run = f.scheduler.history(routine.id)[0]!;
+  f.states.set(run.id, "failed");
+  const writes = f.store.db.prepare("SELECT total_changes() AS total").get()!.total;
+  const times: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const started = performance.now();
+    const snapshot = f.scheduler.view(true);
+    assert.equal(snapshot.histories?.[routine.id]?.[0]?.status, "failed");
+    assert.equal(snapshot.routines[0]?.lastRunStatus, "failed");
+    times.push(performance.now() - started);
+  }
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.store.db.prepare("SELECT total_changes() AS total").get()!.total, writes);
+  assert.equal(JSON.parse(String(f.store.statement("SELECT value FROM tot_routine_runs WHERE id=?").get(run.id)!.value)).status, "running");
+  assert.equal(f.scheduler.view().histories, undefined);
+  t.diagnostic(`Read-only history snapshot timings (ms): ${times.map(n => n.toFixed(3)).join(", ")}`);
+});
+
+test("history stays bounded and retains cancelled, skipped and older terminal rows", (t) => {
+  const f = fixture(t), routine = f.create();
+  for (let i = 0; i < 25; i++) {
+    const run: RoutineRun = {
+      id: `historical-${i}`, routineId: routine.id, title: routine.title,
+      prompt: routine.prompt, timeZone: routine.timeZone,
+      scheduledFor: new Date(Date.parse("2026-09-01T16:00:00Z") + i * 86400000).toISOString(),
+      status: i === 24 ? "cancelled" : i === 23 ? "skipped" : "succeeded", error: null,
+    };
+    f.store.statement("INSERT INTO tot_routine_runs VALUES (?,?,?,?)").run(run.id, routine.id, run.scheduledFor, JSON.stringify(run));
+  }
+  const rows = f.scheduler.view(true).histories![routine.id]!;
+  assert.equal(rows.length, 20);
+  assert.equal(rows[0]?.status, "cancelled");
+  assert.equal(rows[1]?.status, "skipped");
+  assert.equal(rows[2]?.status, "succeeded");
+  assert.equal(f.store.statement("SELECT count(*) AS n FROM tot_routine_runs").get()!.n, 25);
+  assert.equal(f.calls.length, 0);
+});
