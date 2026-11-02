@@ -314,10 +314,12 @@ export function SettingsDialog({
               Settings
             </DialogTitle>
             {wide && (
-              <div className="relative px-3 pb-4">
+              <div className="px-3 pb-4">
+                {/* The icon is centred on the input alone, not on the padded wrapper. */}
+                <div className="relative">
                 <SearchIcon
                   aria-hidden
-                  className="pointer-events-none absolute top-1/2 left-5.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
                 />
                 <Input
                   type="search"
@@ -330,6 +332,7 @@ export function SettingsDialog({
                   aria-label="Search settings"
                   className="h-8 bg-background pl-8 text-ui"
                 />
+                </div>
               </div>
             )}
             {wide ? (

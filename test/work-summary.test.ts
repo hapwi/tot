@@ -399,3 +399,16 @@ test("a merged pull request marks its task done unless work is still live", (t) 
   store.set("pull-request-cards", [card("login", "merged", 1), card("login", "open", 3)] as never);
   assert.equal(task(store, "login").state, "checking", "another open pull request keeps the task open");
 });
+
+test("a task whose worker run was stopped shows Stopped instead of waiting on a result", (t) => {
+  const { store } = fixture(t);
+  assert.equal(task(store, "login").label, "Checking result");
+  for (const status of ["cancelled", "interrupted"]) {
+    store.set(
+      "workers:login",
+      (store.get("workers:login") ?? []).map((worker) => ({ ...worker, status })) as never,
+    );
+    assert.equal(task(store, "login").state, "held", status);
+    assert.equal(task(store, "login").label, "Stopped", status);
+  }
+});
