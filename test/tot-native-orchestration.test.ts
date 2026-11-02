@@ -339,13 +339,13 @@ test("private setup children register projects without a browser session, retain
 
 test("shared connections use the exact main conversation gateway and preserve native tools", async (t) => {
   const f = fixture(t);
-  let driver = "codex";
+  let driver = "codex", enabled = true;
   const calls: ConnectionIdentity[] = [];
   f.parent.providerThreads[0]!.driver = driver;
-  t.mock.method(f.chat.rpc, "config", async () => ({ providers: [{ instanceId: "fixture-provider", driver, enabled: true, installed: true }] }) as never);
+  t.mock.method(f.chat.rpc, "config", async () => ({ providers: [{ instanceId: "fixture-provider", driver, enabled, installed: true }] }) as never);
   f.chat.appConnections = {
     tools: (identity: ConnectionIdentity) => identity.threadId === "thread" ? [{ name: "app_fixture_lookup", inputSchema: { type: "object" } }] : [],
-    call: async (identity: ConnectionIdentity, _name: string, _args: unknown, guard: () => void) => { guard(); calls.push(identity); return { content: [{ type: "text", text: "shared result" }] }; },
+    call: async (identity: ConnectionIdentity, _name: string, _args: unknown, guard: () => void | Promise<void>) => { await guard(); calls.push(identity); return { content: [{ type: "text", text: "shared result" }] }; },
   } as unknown as AppConnections;
   const tools = (await f.invoke()).result.tools.map((tool: { name: string }) => tool.name);
   assert.ok(tools.includes("app_fixture_lookup"));
@@ -353,11 +353,20 @@ test("shared connections use the exact main conversation gateway and preserve na
   assert.ok(tools.includes("worker_t3_thread_launch"));
   assert.equal((await f.invoke("app_fixture_lookup")).result.content[0].text, "shared result");
   assert.deepEqual(calls, [{ environmentId: "native", threadId: "thread", providerInstanceId: "fixture-provider" }]);
-  driver = "pi"; f.parent.providerThreads[0]!.driver = driver;
+  for (const supported of ["claudeAgent", "opencode", "cursor", "pi", "muse", "grok", "antigravity", "acpRegistry"]) {
+    driver = supported; f.parent.providerThreads[0]!.driver = driver;
+    assert.ok((await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"), supported);
+    assert.equal((await f.invoke("app_fixture_lookup")).result.content[0].text, "shared result", supported);
+  }
+  enabled = false;
+  assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"));
+  assert.equal((await f.invoke("app_fixture_lookup")).result.isError, true);
+  enabled = true;
+  driver = "unknown"; f.parent.providerThreads[0]!.driver = driver;
   assert.ok(!(await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"));
   assert.equal((await f.invoke("app_fixture_lookup")).result.isError, true);
   assert.equal((await f.invoke("app_fixture_lookup", {}, { runtimeProviderSessionId: "old-session" })).result.isError, true);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 9);
 });
 
 test("Tot owns the full native catalog and delegates exact provider/model/options without a project connection", async (t) => {
