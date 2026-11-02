@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Store, ReadStore } from "./store.ts";
 
+export const HANDOFF_FIELDS =
+  'Handoff fields: summary is non-empty text; changedFiles, unfinished, decisions and risks are lists of strings. checks is a list of objects with command (the exact executed command, one line, at most 300 characters), result and optional note and evidenceItemId. result must be "passed", "failed" or "not-run"; put explanations in note, not result. evidenceItemId is the exact native command item.id (at most 1000 characters), never a tool-call ID or output chunk ID; omit it when unavailable and state the missing evidence. Tot independently verifies check exits. proof is a list of at most 8 exact posted IDs returned by tot_proof for this task, never paths, URLs, commit hashes, command IDs or handoff receipts. Use proof: [] when none were posted or tot_proof is unavailable; describe other evidence in summary or checks. Never invent proof or mark an unrun check passed. Limits: 20 checks, 50 changedFiles, 20 unfinished items, 8 decisions and 8 risks; keep notes and list entries within 300 characters and summary within 2000 characters.';
+
 export interface WorkerHandoff {
   decisions?: string[];
   risks?: string[];

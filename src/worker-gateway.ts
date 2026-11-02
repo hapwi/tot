@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { attachProof, type ProofPost } from "./proof-attachments.ts";
+import { HANDOFF_FIELDS } from "./worker-handoff.ts";
 import { reportWorker } from "./worker-reporting.ts";
 import { workerForCapability } from "./worker-capability.ts";
 import { workerEnvironmentIds } from "./connections.ts";
@@ -17,7 +18,7 @@ const TOOLS = [
   {
     name: "tot_report",
     description:
-      'Send Tot a short typed report for this assignment. kind "progress": useful progress (summary). kind "needs-input": a question only the user can answer (question, optional summary for context); keep working on what you can. kind "handoff-ready", the default, before your final message: summary, changed files, checks, unfinished work and proof ids. You get a durable receipt, and repeating the same report returns the same receipt. A report is only your description: it answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task and authorizes no commit, push, pull request, shipping or other action. Tot confirms completion from T3\'s own run status.',
+      'Send Tot a short typed report for this assignment. kind "progress": useful progress (summary). kind "needs-input": a question only the user can answer (question, optional summary for context); keep working on what you can. kind "handoff-ready", the default, before your final message: summary, changed files, checks, unfinished work and proof ids. You get a durable receipt, and repeating the same report returns the same receipt. A report is only your description: it answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task and authorizes no commit, push, pull request, shipping or other action. Tot confirms completion from T3\'s own run status. ' + HANDOFF_FIELDS,
     inputSchema: {
       type: "object",
       properties: {
@@ -56,7 +57,7 @@ const TOOLS = [
           type: "array",
           items: { type: "string" },
           maxItems: 8,
-          description: "Ids returned by tot_proof.",
+          description: "Exact posted IDs returned by tot_proof for this task. Use [] if none; never paths, URLs or command IDs.",
         },
       },
       required: ["capability"],
