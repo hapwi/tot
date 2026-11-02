@@ -52,3 +52,12 @@ test("routine memory reads and saves stay quiet while failures remain inspectabl
     assert.equal(internalBackgroundItem({ type: "dynamic_tool", toolName, input, status: "failed" }), false);
   }
 });
+
+test("recovered provider retries disappear but active retries and genuine failures remain notices", () => {
+  const retry = { attempt: 5, maxAttempts: 5, retryDelayMs: null };
+  assert.equal(mainConversationNotice({ type: "error", status: "completed", retry }), false);
+  assert.equal(mainConversationNotice({ type: "error", status: "running", retry }), true);
+  assert.equal(mainConversationNotice({ type: "error", status: "failed", retry }), true);
+  assert.equal(mainConversationNotice({ type: "error", status: "failed" }), true);
+  assert.equal(mainConversationNotice({ type: "error", status: "completed" }), true);
+});
