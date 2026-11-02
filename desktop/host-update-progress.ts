@@ -35,9 +35,27 @@ export function hostUpdateFeedback(request: HostUpdateView["request"], state: Up
 
 /** execFile's first line is the command, not the installer failure users need. */
 export function hostInstallerError(error: unknown): Error {
-  const stderr =
-    error && typeof error === "object" && "stderr" in error ? String(error.stderr) : "";
-  const reason = [...stderr.matchAll(/^\w*Error: (.+)$/gm)].at(-1)?.[1];
+  const fields = error && typeof error === "object" ? (error as Record<string, unknown>) : {};
+  const stderr = "stderr" in fields ? String(fields.stderr) : "";
+  const thrown = [...stderr.matchAll(/^\w*Error: (.+)$/gm)].at(-1)?.[1];
+  // Without a thrown error, name what stopped it, then its last output line, with paths removed.
+  const stopped =
+    fields.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+      ? "The backend installer produced more output than expected and was stopped."
+      : fields.killed === true || typeof fields.signal === "string"
+        ? "The backend installer did not finish within 10 minutes and was stopped."
+        : undefined;
+  const lastLine = stderr
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !/^at\s/.test(line) && !/^\^+$/.test(line))
+    .at(-1)
+    ?.replace(/(?:file:\/\/)?(?:\/[^\s:/]+)+\/?(?::\d+)*/g, "…")
+    .trim();
+  const reason =
+    thrown ??
+    stopped ??
+    (lastLine && /[a-z]{3}/i.test(lastLine) ? `The backend installer failed: ${lastLine}` : undefined);
   return new Error(
     reason?.slice(0, 300) ?? "The backend installer failed. Check the hosting app before retrying.",
     { cause: error },

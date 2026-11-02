@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show why the backend installer failed instead of a generic message: a timeout, too much output, or the installer's last output line (with private paths removed) now appears in the update error.
+
 - Accept long worker progress reports and handoffs instead of rejecting them: over-long summaries, notes and lists are shortened to their limits, so a worker no longer spends another turn retrying before Tot hears from it. Check commands, evidence IDs and proof references stay exact.
 
 - Refine controls inside Settings: search settings from the sidebar (Enter opens the first match); choose the theme from Light, Dark and System preview tiles; pair devices with a segmented Access control and a tidier option for a separate web client; see remote projects labelled with their location; find provider maintenance in one card under a standard section header; read Apps & connections errors as an alert; and see the release channel on the app's version row.
