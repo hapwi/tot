@@ -206,7 +206,6 @@ test("the browser-facing service has no worker control route, and browsers are n
     assert.equal(exposed.includes(key), false, `${key} is not published to browsers`);
 });
 
-
 test("HTTP-only worker guidance supplies a valid handoff shape and exact evidence rules", async (t) => {
   const f = fixture(t);
   await f.transport.start();
@@ -218,6 +217,9 @@ test("HTTP-only worker guidance supplies a valid handoff shape and exact evidenc
   assert.match(instructions, /native command item.id/);
   const example = instructions.match(/Handoff JSON shape: (\{[^\n]+\})/);
   assert.ok(example, "HTTP workers need a copyable JSON shape without MCP discovery");
+  const toolsReply = await send(port, "/mcp", { id: 1, method: "tools/list" });
+  const tools = (toolsReply.body.result as { tools: { name: string; description: string }[] }).tools;
+  assert.match(tools.find(tool => tool.name === "tot_report")!.description, /result must be "passed", "failed" or "not-run"/);
   const body = JSON.parse(example[1]);
   const accepted = await send(port, "/report", body);
   assert.equal(accepted.status, 200);

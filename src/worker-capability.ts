@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import { HANDOFF_FIELDS } from "./worker-handoff.ts";
 import { workerEnvironment, projectAuthorized } from "./connections.ts";
 import type { Store } from "./store.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
@@ -176,7 +177,7 @@ export const workerReportingInstructions = (
   token: string,
   where: { mcp: boolean; url: string | null },
 ) =>
-  `Report to Tot. Send short typed reports while you work with capability ${token}. Omit threadId unless it was supplied: Tot resolves your exact accepted thread and run from this capability. Do not call another app's thread-list tools or ask the user for internal IDs. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely.${where.mcp ? ` Use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional).` : ""} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. If reporting fails, do not loop on it: put the result and reporting error in your final message. Tot also reads the native completion and final reply.`;
+  `Report to Tot. Send short typed reports while you work with capability ${token}. Omit threadId unless it was supplied: Tot resolves your exact accepted thread and run from this capability. Do not call another app's thread-list tools or ask the user for internal IDs. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely. ${HANDOFF_FIELDS}${where.mcp ? ` Use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional).` : ""} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. If reporting fails, do not loop on it: put the result and reporting error in your final message. Tot also reads the native completion and final reply.\nHandoff JSON shape: ${JSON.stringify({ capability: token, kind: "handoff-ready", summary: "Replace with the actual result.", changedFiles: [], checks: [], unfinished: [], proof: [] })}`;
 
 /** Where workers reach Tot's private transport right now, read from its own lifecycle record. */
 export const workerReportUrl = (store: Store) => {

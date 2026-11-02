@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give project workers an explicit handoff JSON shape, allowed check results and proof-reference rules over HTTP and MCP, so they can report results without guessing fields or fabricating evidence. Keep task-scoped proof and native check verification strict.
+
 ## 0.8.1 - 2026-11-02
 
 Published as [`v0.8.1`](https://github.com/hapwi/tot/releases/tag/v0.8.1) from `f1c0230ed1a3d7b6f8aebd18f37562397a0e107e` by [release workflow run 41434064046](https://github.com/hapwi/tot/actions/runs/41434064046). The release is marked Latest and carries ten assets: the Linux x64 AppImage, ZIP, manifest and checksums, the Apple Silicon Mac ZIP, block map, manifest and checksums, `install.sh` and `latest-linux.yml`. Installation remains separate.
