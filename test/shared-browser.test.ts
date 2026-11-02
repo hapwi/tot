@@ -123,6 +123,7 @@ test("browser opening is one native mutation and discovers the accepted shared t
   assert.deepEqual(f.calls.find((call) => call.name === "preview.open")?.args, {
     threadId: "parent",
     runtime: "server",
+    profileId: "default",
     reveal: true,
     url: "http://127.0.0.1:3000",
   });
@@ -146,4 +147,23 @@ test("web browser lists and events do not import another desktop's tabs", async 
     f.store.getState().tabs.map((t) => t.tabId),
     ["host"],
   );
+});
+
+
+test("a disconnected subscription cannot resurrect a closed tab with a late list", async (t) => {
+  let end!: () => void;
+  let reply!: (value: unknown) => void;
+  const rpc = {
+    request: () => new Promise((resolve) => { reply = resolve; }),
+    subscribe: () => ({ cancel() {}, done: new Promise<void>((resolve) => { end = resolve; }) }),
+  } as unknown as ChatRpc;
+  const store = new SharedBrowsers("host", "parent", rpc);
+  t.after(() => store.stop());
+  store.start();
+  end();
+  await tick();
+  reply({ sessions: [tab()], serverEpoch: "one", revision: 0 });
+  await tick();
+  assert.equal(store.getState().connected, false);
+  assert.deepEqual(store.getState().tabs, []);
 });
