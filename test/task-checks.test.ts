@@ -223,3 +223,36 @@ test("an invalid projection is cached as a blocker until reconciliation rather t
   await verifier.verifyTask("task");
   assert.equal(reads, 2);
 });
+
+test("owned command evidence uses Tot's bound native RPC without external read pairing", async t => {
+  const f = fixture(t);
+  const { WorkerStream } = await import("../src/provider/worker-stream.ts");
+  const { T3 } = await import("../src/t3.ts");
+  const { T3ChatClient } = await import("../src/chat/t3-client.ts");
+  const endpoint = "http://127.0.0.1:4319";
+  f.store.set("connection", { owner: "tot", environmentId: "regular", endpoint });
+  f.store.set("chat-t3-runtime", { environmentId: "regular", endpoint } as never);
+  let duringRead = () => {};
+  const rpc = t.mock.method(T3ChatClient.prototype, "request", async (method: string, input: unknown) => {
+    assert.equal(method, "orchestration.getThreadProjection");
+    assert.deepEqual(input, { threadId: "worker" });
+    duringRead();
+    return f.projection;
+  });
+  const stream = new WorkerStream(f.store, new T3(f.store), {} as never, () => {});
+  const verifier = new TaskCheckVerifier(f.store, thread => stream.threadControls(thread));
+  assert.equal((await verifier.verifyHandoff(f.receipt, "project", "completed")).phase, "verified");
+  assert.equal(rpc.mock.callCount(), 1);
+  f.store.set("chat-t3-auth", { grantId: "new-native-grant" } as never);
+  await verifier.verifyHandoff(f.receipt, "project", "completed");
+  assert.equal(rpc.mock.callCount(), 2, "native grant changes invalidate cached evidence");
+  f.store.set("chat-t3-runtime", { environmentId: "foreign", endpoint } as never);
+  await assert.rejects(stream.threadControls("worker"), /pairing|environment/);
+  assert.equal(rpc.mock.callCount(), 2, "a different native environment never supplies evidence");
+  f.store.set("chat-t3-runtime", { environmentId: "regular", endpoint } as never);
+  duringRead = () => f.store.set("connection", { owner: "tot", environmentId: "foreign", endpoint });
+  await assert.rejects(stream.threadControls("worker"), /changed during the read/);
+  f.store.set("connection", { environmentId: "regular", endpoint });
+  await assert.rejects(stream.threadControls("worker"), /separate orchestration:read pairing/);
+  assert.equal(rpc.mock.callCount(), 3, "external workers cannot borrow native RPC authority");
+});

@@ -1,3 +1,4 @@
+import { T3ChatClient } from "../chat/t3-client.ts";
 import { traceHandoff } from "../handoff-timing.ts";
 import { adoptRestartedRun, pendingUpdateRun } from "../chat/restart-ownership.ts";
 import { retryFailure, retryExhaustedMessage } from "../retry-policy.ts";
@@ -223,6 +224,26 @@ export class WorkerStream {
     );
   }
   async threadControls(threadId: string) {
+    const connection = this.worker.connection();
+    const runtime = this.store.get("chat-t3-runtime");
+    if (connection?.owner === "tot") {
+      if (!runtime || runtime.environmentId !== connection.environmentId ||
+        runtime.endpoint !== connection.endpoint)
+        throw new Error("The owned worker environment changed.");
+      const client = new T3ChatClient(this.store);
+      try {
+        const projection = await client.request("orchestration.getThreadProjection", { threadId });
+        const current = this.worker.connection();
+        if (current?.owner !== "tot" || current.environmentId !== connection.environmentId ||
+          current.endpoint !== connection.endpoint ||
+          JSON.stringify(this.store.get("chat-t3-runtime")) !== JSON.stringify(runtime) ||
+          projection.thread.id !== threadId)
+          throw new Error("The owned worker environment changed during the read.");
+        return projection;
+      } finally {
+        client.close();
+      }
+    }
     return this.publicRead(
       "orchestration.getThreadProjection",
       { threadId },

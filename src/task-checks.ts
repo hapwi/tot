@@ -128,8 +128,13 @@ export class TaskCheckVerifier {
         this.store.get(`connection:${entry.slot}` as `connection:env-${string}`)?.environmentId ===
         environmentId,
     )?.slot;
-    const auth = this.store.get(slot ? `worker-stream-auth:${slot}` : "worker-stream-auth");
-    return hash(JSON.stringify(["command-evidence-v2", environmentId, auth]));
+    const connection = this.store.get("connection");
+    const runtime = this.store.get("chat-t3-runtime");
+    const owned = connection?.owner === "tot" && connection.environmentId === environmentId;
+    const auth = owned ? this.store.get("chat-t3-auth")
+      : this.store.get(slot ? `worker-stream-auth:${slot}` : "worker-stream-auth");
+    return hash(JSON.stringify(["command-evidence-v3", environmentId, auth,
+      ...(owned ? [connection, runtime] : [])]));
   }
   async verifyHandoff(receipt: HandoffReceipt, projectId: string, workerStatus: string) {
     const identity = this.sourceIdentity(receipt.environmentId);
