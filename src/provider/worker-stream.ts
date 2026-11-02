@@ -76,6 +76,8 @@ const TERMINAL_PAGE_CHARS = 20000;
 const TERMINAL_SEARCH_PAGES = 10;
 const TERMINAL_SCAN_ITEMS = 1000;
 const TERMINAL_MAX_CHARS = 40000;
+const UNSETTLED_WORKER = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const TERMINAL_WORKER = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const workerStatuses = new Set([
   "preparing",
   "queued",
@@ -1265,7 +1267,87 @@ export class WorkerStream {
     await this.observeNativeResumes();
     await this.continueTerminalSearch(coordinator);
     await this.deliverFacts(coordinator);
+    await this.settleUntrackedWorkers().catch(() => undefined);
     reconcileTaskReports(this.store);
+  }
+  /**
+   * A worker record can stay "running" after its task's own row closed, for example when the stream
+   * disconnected before the final event. Such records fall outside targets(), so no stream refreshes
+   * them and the task list would show them working indefinitely. Read each one's actual run status
+   * once and record only a terminal status: no wakes, results or actions follow from this.
+   */
+  async settleUntrackedWorkers(limit = 8) {
+    const environmentId = this.worker.connection()?.environmentId;
+    if (this.closed || !environmentId || !this.view().authenticated) return;
+    const tracked = new Set(
+      [...this.targets().values()].flatMap((target) =>
+        target.runs.map((owner) => `${target.threadId}:${owner.runId}`),
+      ),
+    );
+    const stale = new Map<string, { projectId: string; owners: { workId: string; runId: string }[] }>();
+    for (const row of this.store.db
+      .prepare("SELECT key FROM settings WHERE key GLOB 'workers:*'")
+      .all()) {
+      const workId = String(row.key).slice("workers:".length);
+      for (const worker of this.store.get(`workers:${workId}`, []) ?? []) {
+        if (
+          !UNSETTLED_WORKER.has(worker.status) ||
+          worker.environmentId !== environmentId ||
+          !worker.threadId ||
+          !worker.runId ||
+          worker.delegatedFrom ||
+          tracked.has(`${worker.threadId}:${worker.runId}`)
+        )
+          continue;
+        const entry = stale.get(worker.threadId) ?? {
+          projectId: String(worker.projectId ?? ""),
+          owners: [] as { workId: string; runId: string }[],
+        };
+        entry.owners.push({ workId, runId: worker.runId });
+        stale.set(worker.threadId, entry);
+      }
+    }
+    const batch = [...stale].slice(0, limit);
+    const pages = await Promise.all(
+      batch.map(([threadId]) =>
+        this.worker
+          .call("t3_thread_read", {
+            threadId,
+            view: "activity",
+            limit: 1,
+            maxCharsPerItem: 1,
+            runLimit: 50,
+          })
+          .catch(() => null),
+      ),
+    );
+    if (this.closed || this.worker.connection()?.environmentId !== environmentId) return;
+    this.store.transaction(() => {
+      batch.forEach(([threadId, entry], index) => {
+        const page = pages[index];
+        if (page?.thread?.threadId !== threadId || page.thread.projectId !== entry.projectId) return;
+        const runs = firstBy(page.recentRuns ?? [], (run) => run.runId);
+        for (const owner of entry.owners) {
+          const status = runs.get(owner.runId)?.status;
+          if (!status || !TERMINAL_WORKER.has(status)) continue;
+          // A run cancelled by an update pause resumes later and keeps its record.
+          if (status === "cancelled" && pendingUpdateRun(this.store, environmentId, threadId, owner.runId))
+            continue;
+          const workers = this.store.get(`workers:${owner.workId}`, []) ?? [];
+          this.store.set(
+            `workers:${owner.workId}`,
+            workers.map((worker) =>
+              worker.environmentId === environmentId &&
+              worker.threadId === threadId &&
+              worker.runId === owner.runId &&
+              UNSETTLED_WORKER.has(worker.status)
+                ? { ...worker, status }
+                : worker,
+            ),
+          );
+        }
+      });
+    });
   }
   // A result parked as history becomes deliverable the moment a new adoption gives it a live owner.
   reviveAdoptedResults(coordinator: WorkerCoordinator) {
