@@ -118,6 +118,17 @@ extension ProtocolChecks {
         check(!live.coordinatorWorking)
         print("Native thread cards: exact result/run ownership, environment, fact provenance and working-pill transitions passed")
     }
+    @MainActor static func publicMessageSync() throws {
+        let first = ChatMessage(id: "first", role: "assistant", text: "First paragraph", work_id: "work", run_id: "run", created_at: "2026-11-02T01:30:30Z", photos: nil)
+        let user = ChatMessage(id: "steer", role: "user", text: "One more thing", work_id: "steer", run_id: nil, created_at: "2026-11-02T01:30:31Z", photos: nil)
+        let latest = ChatMessage(id: "latest", role: "assistant", text: "Latest answer", work_id: "work", run_id: "run", created_at: "2026-11-02T01:30:35Z", photos: nil)
+        let rows = ConversationRow.build(messages: [first, user, latest], activityStarts: [:])
+        check(rows.firstIndex { $0.contains(message: user.id) }! < rows.firstIndex { $0.contains(message: latest.id) }!, "A reply after a steering message must stay after that message")
+        let persona = ChatMessage(id: "tot-chat-message:native:act-as-reply:run", role: "assistant", text: "[[act-as:fantasy]]\n\nTeam review", work_id: nil, run_id: nil, created_at: "2026-11-02T05:04:57Z", photos: nil)
+        check(persona.visibleText == "Team review", "Persona attribution must not leak its wire marker into the answer")
+        print("Public native messages: chronological steering replies and persona content passed")
+    }
+
     @MainActor static func completionRows() throws {
         let opening = ChatMessage(id: "opening", role: "assistant", text: "Working on the accepted task.", work_id: "original-task", run_id: "initial-run", created_at: "2026-10-31T17:14:46Z", photos: nil)
         let followup = ChatMessage(id: "followup", role: "user", text: "My phone is unlocked.", work_id: "followup-work", run_id: nil, created_at: "2026-10-31T20:51:00Z", photos: nil)

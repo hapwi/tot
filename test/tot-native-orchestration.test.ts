@@ -1257,3 +1257,30 @@ for (const gate of ["foreign", "addressed", "stopped", "hold", "session"] as con
     assert.equal(f.store.get("chat-request-focus:completion"), null);
   });
 }
+
+
+test("public conversation facts reach native history once without a worker assignment", (t) => {
+  const f = fixture(t);
+  for (const [id, text] of [
+    ["act-as-reply:fantasy-run", "[[act-as:fantasy]]\n\nYour latest team review."],
+    ["background-result:run", "The requested phone check is finished."],
+    ["tot-proof:proof", "**Proof** · Phone checks\n\n- screenshot.png"],
+  ]) {
+    const message = nativeMessage(id, { threadId: "thread", runId: null, role: "assistant", text, streaming: false });
+    f.chat.receiveMessage(message);
+    f.chat.receiveMessage(message);
+    const rows = f.store.all("messages", "id=?", `tot-chat-message:native:${id}`);
+    assert.equal(rows.length, 1, `${id} must exist once in native history`);
+    assert.equal(rows[0]?.text, text);
+    assert.equal(rows[0]?.work_id, null);
+    assert.equal(rows[0]?.created_at, message.createdAt);
+  }
+  assert.equal(f.store.all("work").length, 1, "Public facts never create execution work");
+});
+
+test("public conversation facts exclude private threads and partial facts", (t) => {
+  const f = fixture(t);
+  f.chat.receiveMessage(nativeMessage("private", { threadId: "private-child", runId: null, role: "assistant", text: "Private worker internals", streaming: false }));
+  f.chat.receiveMessage(nativeMessage("partial", { threadId: "thread", runId: null, role: "assistant", text: "Partial fact", streaming: true }));
+  assert.equal(f.store.all("messages").length, 0);
+});
