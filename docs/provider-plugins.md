@@ -20,6 +20,33 @@ No exact historical introduction version is inferred from current documentation.
 
 Native support works without a Tot plugin runtime or new dependency when the installed CLI and profile expose the documented interface. Marketplace access still depends on existing native sources, account entitlements and administrator policy. Nothing is silently installed or authenticated on opening Settings.
 
+## Shared MCP capability bridge
+
+Reviewed on 2026-11-02 against this Tot checkout and the official documentation linked above. The bridge shares explicitly connected MCP tools across eligible runtime sessions. It does not translate plugin packages, hooks, native app accounts or provider subscriptions.
+
+| Runtime | Pinned Tot transport | Shared tool eligibility and limits |
+| --- | --- | --- |
+| Codex | Native app-server MCP config and scoped gateway | Supported. Native plugins and ChatGPT app credentials remain Codex-owned. |
+| Claude Code | Agent SDK 0.3.276, session MCP configuration | Supported. Native approvals, workspace policy and plugin configuration still apply. |
+| OpenCode | SDK 1.15.13, protocol/client 2.0.28, `mcp.add` | Supported for Tot-managed local servers. External server connections skip injection. npm plugins extend the runtime independently of its model-provider adapters. Models must support tool use. |
+| Cursor | SDK 1.0.35, `mcpServers` HTTP override | Supported through the existing adapter. Do not assume newer SDK merge behavior. Native user/project/plugin settings retain their SDK semantics. |
+| Pi | Tot's RPC extension and scoped endpoint environment | Supported through Tot's existing injected extension. This does not require latest Pi's built-in MCP. Disabled extensions and runtimes without compatible tool registration cannot load it. |
+| Muse | SDK 1.4.6, session `mcpServers` | Supported only when the native handshake grants `sessionMcp`. Tot's adapter fails closed if it is absent. Plugin capability review remains separate. |
+| Grok, Antigravity | Shared ACP adapter, authenticated stdio MCP bridge | Eligible through ACP session setup. The installed agent must accept and load the injected server. No automatic native plugin trust. |
+| ACP Registry | Shared ACP adapter, authenticated stdio MCP bridge | Eligible for agents that implement session MCP. Registry membership and a successful handshake alone do not prove tools are loaded. Unknown driver families remain unsupported. |
+
+SDK versions above are resolved from `backend/pnpm-lock.yaml`, not inferred from current websites. Native executable versions remain instance-specific. No binary is upgraded by this bridge. The read-only T3 reference at `6f41364805e31a1f8d59c18c7cc451630cd9265d` uses the same Cursor HTTP injection concept. Its newer SDK merge behavior is not imported into Tot's older pin.
+
+The [ACP v1 session setup contract](https://agentclientprotocol.com/protocol/v1/session-setup) specifies session MCP configuration. Tot already uses stdio rather than relying on optional HTTP support, because some agent adapters drop HTTP injection. [OpenCode plugins](https://opencode.ai/docs/plugins/) extend OpenCode itself. [OpenCode MCP](https://opencode.ai/docs/mcp-servers/) supplies tools independently. [Cursor MCP](https://cursor.com/docs/cli/mcp) and [Pi MCP](https://pi.dev/docs/latest/mcp) describe their current native controls; they do not establish compatibility for every installed runtime version.
+
+In Settings, select **Shared connections** to add a preset or a public HTTPS MCP address, connect through the service's browser sign-in, then grant access to exact conversations. The broker owns that separate service connection. It never imports provider credentials. Its existing OAuth client and token records stay in Tot's private host store and are omitted from public views and agent configuration. Services that require a separately registered OAuth client still need explicit API setup; the shared panel does not collect client secrets. Slack's own-app preset is omitted from the quick-add list for that reason.
+
+Grants bind environment, thread and provider instance. Tot, persona and project conversations can be chosen independently. Private coordination and child sessions are excluded. No grant is inherited by a child, a new thread or a different provider. Reconnection clears grants and requires explicit access selection again. The native bearer remains the authority for gateway access. Project discovery and calls check the active provider-session identity; calls also require an active run. Provider disablement or unavailability blocks shared calls, including during connection initialization.
+
+The previous implementation hid shared connection management behind the native catalog and admitted only three drivers, despite existing transport injection in all nine. This update restores shared setup and expands eligibility using those existing transports. It also closes stale-session discovery and disabled-provider call gaps. Registered personas retain their native browser tools and use their own shared grants; research descendants never inherit those grants. The Model the Domain principle keeps native packages and exact-session shared grants as separate domain records. A second plugin runtime or credential-copying adapter was rejected because neither is required for MCP interoperability.
+
+Only MCP tools are bridged. Resources, prompts, app UI, arbitrary stdio services, native-only connectors such as ChatGPT iCloud apps, and automatic plugin-format conversion remain outside this bridge. Existing grants authorize tool access, not release, deployment or external-message authority. Native runtime approval handling remains in place. Existing sessions may need a new native session to discover changes; refresh of the shared list is not a provider restart or proof of authenticated tool use. Fixture checks do not certify real accounts or installed clients.
+
 ## Use the manager
 
 1. Open **Settings → Apps & connections**, or use the shortcut on a provider row.

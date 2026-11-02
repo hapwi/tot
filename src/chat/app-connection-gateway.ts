@@ -7,7 +7,35 @@ import type { AppConnections } from "../app-connections.ts";
 import { isRecord } from "../shared/json.ts";
 
 export const supportsAppConnections = (driver: string) =>
-  ["codex", "claudeAgent", "opencode"].includes(driver);
+  [
+    "codex",
+    "claudeAgent",
+    "opencode",
+    "cursor",
+    "pi",
+    "muse",
+    "grok",
+    "antigravity",
+    "acpRegistry",
+  ].includes(driver);
+
+export function appProviderAvailable(
+  provider:
+    | {
+        enabled: boolean;
+        installed: boolean;
+        availability?: string;
+        driver: string;
+      }
+    | undefined,
+) {
+  return Boolean(
+    provider?.enabled &&
+    provider.installed &&
+    provider.availability !== "unavailable" &&
+    supportsAppConnections(provider.driver),
+  );
+}
 
 export async function appSessions(chat: T3ChatCoordinator): Promise<AppSession[]> {
   if (!chat.active()) return [];
@@ -25,12 +53,7 @@ export async function appSessions(chat: T3ChatCoordinator): Promise<AppSession[]
       const instance = config.providers.find(
         (provider) => provider.instanceId === thread.providerInstanceId,
       );
-      const supported = Boolean(
-        instance?.enabled &&
-        instance.installed &&
-        instance.availability !== "unavailable" &&
-        supportsAppConnections(instance.driver),
-      );
+      const supported = appProviderAvailable(instance);
       return {
         environmentId,
         threadId: thread.id,
@@ -38,7 +61,7 @@ export async function appSessions(chat: T3ChatCoordinator): Promise<AppSession[]
         title: thread.id === chat.session()?.threadId ? "Tot conversation" : thread.title,
         supported,
         reason: supported
-          ? "Access applies only to this conversation and provider. A new provider session may be needed to refresh tools."
+          ? "Access applies only to this conversation and provider. Tool loading depends on the runtime and its native permissions. A new provider session may be needed."
           : "This provider does not have a verified shared connection transport. Its native plugins remain separate.",
       };
     });
@@ -90,6 +113,28 @@ export async function appConnectionGateway(
     const native = chat.nativeMcp.client(claims);
     // The original scoped bearer remains the authority, including after credential revocation.
     await native.rpc("ping", {});
+    const currentSession = async () => {
+      const [projection, config] = await Promise.all([
+        chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
+        chat.rpc.config(),
+      ]);
+      const source = projection.providerThreads.find(
+        (thread) =>
+          thread.providerSessionId === claims.runtimeProviderSessionId &&
+          thread.providerInstanceId === identity.providerInstanceId,
+      );
+      const instance = config.providers.find(
+        (provider) => provider.instanceId === identity.providerInstanceId,
+      );
+      if (
+        projection.thread.id !== identity.threadId ||
+        !source ||
+        projection.thread.activeProviderThreadId !== source.id
+      )
+        throw new Error("This provider session was replaced.");
+      const compatible = appProviderAvailable(instance) && instance?.driver === source.driver;
+      return { projection, source, compatible };
+    };
     if (body.id == null) return reply(202);
     let result;
     if (body.method === "initialize")
@@ -100,16 +145,10 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      const [listing, config] = await Promise.all([
+      const [listing, { compatible }] = await Promise.all([
         native.rpc("tools/list", {}),
-        chat.rpc.config(),
+        currentSession(),
       ]);
-      const instance = config.providers.find(
-        (provider) => provider.instanceId === identity.providerInstanceId,
-      );
-      const compatible = Boolean(
-        instance?.enabled && instance.installed && supportsAppConnections(instance.driver),
-      );
       result = {
         ...listing,
         tools: [...(listing.tools ?? []), ...(compatible ? apps.tools(identity) : [])],
@@ -123,22 +162,8 @@ export async function appConnectionGateway(
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
       if (name.startsWith("app_")) {
-        const projection = await chat.rpc.request("orchestration.getThreadProjection", {
-          threadId: claims.threadId,
-        });
-        const source = projection.providerThreads.find(
-          (thread) =>
-            thread.providerSessionId === claims.runtimeProviderSessionId &&
-            thread.providerInstanceId === claims.providerInstanceId,
-        );
-        if (
-          projection.thread.id !== claims.threadId ||
-          !source ||
-          projection.thread.activeProviderThreadId !== source.id
-        )
-          return reply(403, { error: "This provider session was replaced." });
-        if (!supportsAppConnections(source.driver))
-          throw new Error("This provider does not support shared connections.");
+        const { projection, source, compatible } = await currentSession();
+        if (!compatible) throw new Error("This provider does not support shared connections.");
         // Native scoped credentials are checked again immediately before the external call.
         const run = projection.runs.find(
           (run) =>
@@ -150,11 +175,13 @@ export async function appConnectionGateway(
           if (chat.rpc.runtime().environmentId !== identity.environmentId)
             throw new Error("The agent environment changed.");
           // Liveness and the current projection are independent reads; neither changes state.
-          const [, current] = await Promise.all([
+          const [, currentSessionState] = await Promise.all([
             native.rpc("ping", {}),
-            chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
+            currentSession(),
           ]);
+          const current = currentSessionState.projection;
           if (
+            !currentSessionState.compatible ||
             current.thread.activeProviderThreadId !== source.id ||
             !current.runs.some(
               (value) =>

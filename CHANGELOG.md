@@ -3,12 +3,19 @@
 ## Unreleased
 
 - Keep independent project requests attached to their selected owner during overlapping messages. Retain prepared assignments before dispatch so failed launches and later turns can continue without losing the request.
+- Keep coordinated client updates behind the exact host update completion receipt and reject changed desktop offers. Show backend installation, readiness and restoration progress on the hosting desktop.
+- Remove recovered provider retry notices from main chat while retaining active retries and genuine failures. Reconnecting never replays uncertain commands.
+
+## 0.9.0 - 2026-11-02
+
+Published as [`v0.9.0`](https://github.com/hapwi/tot/releases/tag/v0.9.0) from `de26d25efaa4c2949192b17ef07346a5cb4ef846` by [release workflow run 41524767684](https://github.com/hapwi/tot/actions/runs/41524767684). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
 
 - Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
 
 - Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.
 - Preserve ignored handoff metadata in a private archive before removing an otherwise eligible merged checkout. Retain other ignored files and unique work.
 - Support explicitly authorized remote branch cleanup after native checkout and local branch removal, with verified merge, dependency and expected-head checks.
+- Restore shared MCP connection setup and exact conversation access controls in Apps & connections. Extend shared tool eligibility to the existing Cursor, Pi, Muse and ACP transports while rejecting stale sessions and disabled providers. Native plugins and accounts remain provider-specific.
 
 - Continue interrupted project work with natural requests such as “Continue this, please” or “Resume”. Follow the backend’s verified update restart in the existing worker thread before checking interrupted state; preserve deliberate stops, task holds and retry identities.
 

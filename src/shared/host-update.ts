@@ -12,3 +12,13 @@ export type HostUpdateStatus = {
   version: string;
   reason: string;
 };
+
+export const hostInstallStages = {
+  preparing: "Verifying and staging the bundled Tot backend before stopping the host.",
+  stopping: "Saving conversation state and checking active work before updating the host.",
+  backend: "Installing and waiting for the matching Tot backend to become ready.",
+  host: "Starting the Tot host and verifying its version and conversation identity.",
+  ready: "Tot host verified. Reconnecting the interface…",
+  restoring: "The update did not finish. Restoring the previous host.",
+} as const;
+export type HostInstallStage = keyof typeof hostInstallStages;

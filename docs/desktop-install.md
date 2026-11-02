@@ -1,6 +1,6 @@
 # Install Tot Desktop
 
-The latest published stable release is [`0.8.4`](https://github.com/hapwi/tot/releases/tag/v0.8.4). Its publication is recorded in [the changelog](../CHANGELOG.md#084---2026-11-02); installed hosts and apps require a separately authorized update.
+The latest published stable release is [`0.9.0`](https://github.com/hapwi/tot/releases/tag/v0.9.0). Its publication is recorded in [the changelog](../CHANGELOG.md#090---2026-11-02); installed hosts and apps require a separately authorized update.
 
 Releases follow the [stable release policy](release-policy.md). The versioned release workflow builds Linux x64 and Apple Silicon Mac apps from clean GitHub source, verifies both packages and starts their isolated host/backend processes, then publishes the matching stable tag as the Latest GitHub release. No personal runtime, state, environment file, provider login or host address is copied into a release. Private development branch pushes can produce installable GitHub Actions artifacts without changing the candidate version, merging to `main`, creating a tag or GitHub Release, or marking it shipped. Existing 0.4.0 review downloads and development snapshots keep their original identities.
 
@@ -22,7 +22,7 @@ sh "$HOME/Downloads/tot-development-install.sh" --version 0.6.0-alpha.37 \
 
 The installer checks the private repository, branch `feat/tot-0.4.0-local-review`, full SHA, successful push run, workflow path, current run attempt, artifact identity, and expiry before downloading. It never uses a latest-build lookup or falls back to a different run or release. It then checks the asset version, architecture, checksums, archive integrity, app metadata, and bundled source identity. Missing access, a pending or failed run, a mismatched identity, or missing or expired artifacts stop installation with an error.
 
-The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json`, currently `0.8.4`.
+The app installs to `~/Applications/Tot.app` without launching. If Tot already exists, quit it and add `--replace` to preserve a backup of a matching Tot installation. Settings and profiles remain in place. Finder's display name includes `Tot Development` and the short commit. `Contents/Resources/tot-development.json` records the full commit and workflow run. New builds use the version from `package.json`, currently `0.9.0`.
 
 The workflow `.github/workflows/development-mac.yml` runs only on pushes to this private development branch. It uses the documented arm64 `macos-15` runner, installs locked packaging dependencies without lifecycle scripts, and packages only the Mac client. It builds the matching interfaces and clean host code but runs no app tests, lint, type checks, releases, or deployments. The artifact name is `tot-development-VERSION-darwin-arm64-FULL_SHA-ATTEMPT`, with VERSION read from `package.json`. It contains `install.sh`, the matching Mac ZIP, manifest, and SHA-256 file. It contains no service state or profile.
 
@@ -132,8 +132,8 @@ Use GitHub CLI's existing login for an account with access to the private `hapwi
 For a published version, download its installer first and run it:
 
 ```sh
-gh release download v0.8.4 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.8.4
+gh release download v0.9.0 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.9.0
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.

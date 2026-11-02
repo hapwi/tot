@@ -1,3 +1,4 @@
+import { completedHostUpdate } from "./host-update-status.ts";
 import type { HostUpdateView } from "../../../desktop/host-update-client.ts";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import { updateStep } from "@/hooks/use-desktop-updates";
@@ -34,11 +35,19 @@ export function planStep(
     return { kind: "host-failed", error: "This app is now connected to a different host." };
   if (host.request?.id === plan.requestId && host.request.phase === "error")
     return { kind: "host-failed", error: host.request.error ?? "The host update failed." };
-  if (host.backendVersion !== plan.version || host.appVersion !== plan.version)
+  if (
+    !completedHostUpdate(host, plan.requestId, plan.instanceId) ||
+    host.request?.version !== plan.version
+  )
     return { kind: "wait-host" };
   if (!app) return { kind: "wait-app" };
   if (app.currentVersion === plan.version) return { kind: "done" };
   const step = updateStep(app);
+  if (step && ["download", "install", "release"].includes(step) && app.version !== plan.version)
+    return {
+      kind: "host-failed",
+      error: "The desktop update offer changed. Check for updates before continuing.",
+    };
   if (step === "download" || step === "install" || step === "release")
     return { kind: "app", action: step };
   if (step === "downloading") return { kind: "wait-app" };
