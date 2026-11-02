@@ -797,6 +797,8 @@ export class ProjectRouter {
       throw new Error(
         "Provide intent (new/continue/reopen), a stable routeId and a bounded task message.",
       );
+    if (store.get(`task-closed:${workId}`) || store.get(`task-closed:${assignmentWorkId}`))
+      throw new Error("This task was closed out. Start a fresh task and thread.");
     const authority = coordinatorSource(store, this.t3, input);
     const { target: work, assertCurrent: current } = authority;
     const t3 = this.workerFor(input);

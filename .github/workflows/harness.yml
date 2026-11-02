@@ -52,6 +52,8 @@ jobs:
           test/chat-context-policy.test.ts
           test/chat-source-recovery.test.ts
           test/chat-live.test.ts
+          test/task-closeout.test.ts
+          test/agents-discovery.test.ts
           test/background-activity.test.ts
           test/chat-stop-gate.test.ts
           test/desktop-startup.test.ts

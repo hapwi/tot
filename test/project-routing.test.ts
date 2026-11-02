@@ -534,3 +534,19 @@ test("HTTP-routed workers can report through their exact accepted capability", a
     /not this assignment/,
   );
 });
+
+test("closed task identities and worker threads cannot be reused, while new requests launch fresh", async t => {
+  const f = fixture(t);
+  f.store.set("task-closed:prior", { taskId: "prior", recordedAt: "now" });
+  f.store.set("closed-worker:regular:owner", { taskId: "prior" });
+  await assert.rejects(f.router.dispatch({ ...f.input, assignmentWorkId: "prior" }), /closed out/);
+  await f.router.dispatch(f.input);
+  assert.equal(mutations(f)[0].name, "t3_thread_launch");
+});
+
+test("an explicit old thread reference cannot reopen closed worker history", async t => {
+  const f = fixture(t);
+  f.store.set(`closed-worker:${f.t3.connection()!.environmentId}:owner`, { taskId: "prior" });
+  await assert.rejects(f.router.dispatch(continuation(f)), /closed out/);
+  assert.equal(mutations(f).length, 0);
+});
