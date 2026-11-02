@@ -1619,7 +1619,7 @@ const server = createServer(async (req, res) => {
     if (url.pathname === "/api/routines") {
       const history = url.searchParams.get("history");
       if (history) return json(res, 200, routines.history(history));
-      return json(res, 200, routines.view());
+      return json(res, 200, routines.view(url.searchParams.get("includeHistory") === "1"));
     }
     if (url.pathname === "/api/media") {
       const media = readMedia(
