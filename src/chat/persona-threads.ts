@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatCommand } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
-import type { RoutineRunner } from "../routines.ts";
+import type { RoutineRun, RoutineRunner } from "../routines.ts";
 
 type Pending = { threadId: string; messageId: string; at: string };
 type Item = { type: string; runId?: string | null; streaming?: boolean; text?: unknown };
@@ -65,11 +65,15 @@ export class PersonaThreads {
       inspect: (run) => {
         const messageId = this.main.store.get<string>(`act-as-routine:${run.id}`);
         if (!messageId) return { status: "pending", error: null };
+        const result = this.main.store.get<NonNullable<RoutineRun["outcome"]>>(`act-as-result:${messageId}`);
+        if (result && !result.delivered) return {
+          status: "unconfirmed", error: "The persona finished, but its outcome has not reached Tot chat. Delivery will retry.", outcome: result,
+        };
         const outcome = this.main.store.get<string>(`act-as-outcome:${messageId}`);
         if (!outcome) return { status: "running", error: null };
         return outcome === "completed"
-          ? { status: "succeeded", error: null }
-          : { status: "failed", error: `The persona's run ended ${outcome}.` };
+          ? { status: "succeeded", error: null, ...(result ? { outcome: result } : {}) }
+          : { status: "failed", error: `The persona's run ended ${outcome}.`, ...(result ? { outcome: result } : {}) };
       },
     };
   }
@@ -209,12 +213,15 @@ export class PersonaThreads {
             run.status === "completed"
               ? reply || `${name} finished without a reply.`
               : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
+          const result = { text, runId: run.id, messageId: `act-as-reply:${run.id}`, delivered: false };
+          this.main.store.set(`act-as-result:${pending.messageId}`, result);
           const relayed = await this.main
             .recordFact({ messageId: `act-as-reply:${run.id}`, text: `[[act-as:${id}]]\n\n${text}`, attempt: 1 })
             .catch(() => null);
           if (!relayed) continue;
           this.main.store.transaction(() => {
-            this.main.store.set(`act-as-outcome:${pending.messageId}`, run.status);
+            this.main.store.set(`act-as-result:${pending.messageId}`, { ...result, delivered: true });
+            this.main.store.set(`act-as-outcome:${pending.messageId}`, run.status === "completed" && !reply ? "empty-reply" : run.status);
             this.main.store.set(
               `act-as-pending:${id}`,
               this.pending(id).filter((item) => item.messageId !== pending.messageId),

@@ -107,9 +107,9 @@ const statusTone: Partial<Record<Routine["lastRunStatus"], string>> = {
 const lastRun: Record<Routine["lastRunStatus"], string> = {
   never: "Not run yet",
   pending: "Starting",
-  unconfirmed: "Checking acceptance",
+  unconfirmed: "Unconfirmed",
   running: "Running",
-  succeeded: "Ran",
+  succeeded: "Run finished",
   failed: "Failed",
   cancelled: "Cancelled before starting",
   skipped: "Missed",
@@ -164,7 +164,7 @@ function RoutineGroups({
   return (
     <ul className="flex flex-col gap-2.5">
       {data.routines.map((task) => (
-        <RoutineRow key={task.id} task={task} onChange={onChange} />
+        <RoutineRow key={task.id} task={task} history={data.histories?.[task.id]} onChange={onChange} />
       ))}
     </ul>
   );
@@ -200,7 +200,7 @@ export function Routines({
     if (!quiet) setLoading(true);
     setError(null);
     try {
-      const result = await getJson<RoutinesResponse>(`/api/routines${force ? "?refresh=1" : ""}`);
+      const result = await getJson<RoutinesResponse>(`/api/routines?includeHistory=1${force ? "&refresh=1" : ""}`, { signal: AbortSignal.timeout(8000) });
       if (result.owner !== "tot")
         throw new Error(
           "Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.",
@@ -300,7 +300,11 @@ export function Routines({
   );
 }
 
-function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise<void> }) {
+function RoutineRow({ task, history, onChange }: {
+  task: Routine;
+  history?: import("../../../src/routines").RoutineRun[];
+  onChange: () => Promise<void>;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -316,29 +320,16 @@ function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise
       setBusy(false);
     }
   }
-  const [history, setHistory] = useState<import("../../../src/routines").RoutineRun[] | null>(null);
   async function toggle() {
     setBusy(true);
     setError(null);
     try {
       await post("/api/routines", { id: task.id, action: task.enabled ? "pause" : "resume" });
       await onChange();
-      if (history !== null) await readHistory();
     } catch (error) {
       setError(error instanceof Error ? error.message : "The routine could not be changed.");
     } finally {
       setBusy(false);
-    }
-  }
-  async function readHistory() {
-    try {
-      setHistory(
-        await getJson<import("../../../src/routines").RoutineRun[]>(
-          `/api/routines?history=${encodeURIComponent(task.id)}`,
-        ),
-      );
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "Run history could not be read.");
     }
   }
   const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
@@ -419,7 +410,6 @@ function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise
             onClick={() => {
               const next = !open;
               setOpen(next);
-              if (next) void readHistory();
             }}
             className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
@@ -436,8 +426,9 @@ function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise
       )}
       {open && (
         <div className="border-t border-border/50 px-4 py-3 text-xs">
-          {history === null ? (
-            <p className="text-muted-foreground">Loading…</p>
+          <p className="mb-2 text-muted-foreground">Run finished means the provider completed. Read its outcome for blocked or unfinished work.</p>
+          {!history ? (
+            <Button size="xs" variant="outline" onClick={() => void onChange()}>Load history</Button>
           ) : history.length === 0 ? (
             <p className="text-muted-foreground">No runs yet.</p>
           ) : (
@@ -462,6 +453,13 @@ function RoutineRow({ task, onChange }: { task: Routine; onChange: () => Promise
                     </time>
                     <span className="text-muted-foreground"> · {lastRun[run.status] ?? run.status}</span>
                     {run.error && <span className="block text-destructive">{run.error}</span>}
+                    {!run.outcome && run.actAs && run.status === "succeeded" && <span className="block text-muted-foreground">This older run has no saved outcome here. Its reply was recorded in Tot chat.</span>}
+                    {run.outcome && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer">{run.outcome.delivered ? "Outcome sent to Tot chat" : "Outcome awaiting chat delivery"}</summary>
+                        <p className="mt-1 whitespace-pre-wrap text-foreground/80">{run.outcome.text}</p>
+                      </details>
+                    )}
                   </span>
                 </li>
               ))}
