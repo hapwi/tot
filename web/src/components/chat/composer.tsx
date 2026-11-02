@@ -1,3 +1,4 @@
+import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
@@ -229,6 +230,7 @@ export function DirectComposer({
   );
   const { photos, setAttachments, readingFiles, fileInput, attach, removePhoto, retry } =
     attachments;
+  const { dragging, handlers: dropHandlers } = useComposerDropTarget(attach);
   const receiveAnnotation = useStableCallback((annotation: PreviewAnnotationPayload) => {
     changeRecords([
       ...recordsRef.current,
@@ -702,15 +704,7 @@ export function DirectComposer({
           event.preventDefault();
           void send();
         }}
-        onDragOver={(event) => {
-          if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-        }}
-        onDrop={(event) => {
-          if (event.dataTransfer.files.length) {
-            event.preventDefault();
-            void attach(event.dataTransfer.files);
-          }
-        }}
+        {...dropHandlers}
       >
         <input
           ref={fileInput}
@@ -769,8 +763,10 @@ export function DirectComposer({
         </Popover>
         <InputGroup
           data-chat-composer-main-surface
+          data-dragging={dragging || undefined}
           className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
         >
+          <ComposerDropTarget dragging={dragging} />
           {reply && (
             <div className="w-full px-3 pt-2.5">
               <div

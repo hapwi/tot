@@ -1,3 +1,4 @@
+import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
 import { machineStorageKey } from "@/lib/machines";
 import { chatSubmissionAcknowledged } from "@/lib/chat-activity";
 import { probe } from "@/lib/profile-probe";
@@ -799,7 +800,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     foldPastedText,
     retry,
   } = useAttachmentDraft(gate.modelId, sending, onError);
-  const [dragging, setDragging] = useState(false);
+  const { dragging, handlers: dropHandlers } = useComposerDropTarget(attach);
   // T3 arms the paste-as-text shortcut for one second; the paste that follows stays inline.
   const pasteAsTextUntil = useRef(0);
   const [viewing, setViewing] = useState<DraftPhoto | null>(null);
@@ -941,22 +942,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           event.preventDefault();
       }}
       onSubmit={submit}
-      onDragEnter={(event) => {
-        if (event.dataTransfer.types.includes("Files")) setDragging(true);
-      }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-      }}
-      onDragLeave={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
-      }}
-      onDrop={(event) => {
-        setDragging(false);
-        if (event.dataTransfer.files.length) {
-          event.preventDefault();
-          void attach(event.dataTransfer.files);
-        }
-      }}
+      {...dropHandlers}
     >
       <input
         ref={fileInput}
@@ -969,16 +955,17 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
       />
       <InputGroup
         data-chat-composer-main-surface
-        style={{ backgroundColor: "var(--tot-composer-surface)" }}
         data-dragging={dragging || undefined}
+        style={{ backgroundColor: "var(--tot-composer-surface)" }}
         className={cn(
           "tot-composer-main rounded-2xl border-border bg-card transition-colors",
           "has-[[data-slot=input-group-control]:focus-visible]:border-border has-[[data-slot=input-group-control]:focus-visible]:ring-0",
           // InputGroup tints itself whenever any inner control is disabled (an empty draft's Send, the
           // locked model picker). The composer keeps one quiet surface in every state instead.
-          "has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card data-dragging:border-primary/60! data-dragging:bg-accent/40",
+          "has-disabled:bg-card has-disabled:opacity-100 dark:has-disabled:bg-card",
         )}
       >
+        <ComposerDropTarget dragging={dragging} />
         {replyTo?.goalWorkId && (
           <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
         )}
