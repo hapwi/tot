@@ -371,7 +371,7 @@ const tools = [
   {
     name: "tot_prepare_brief",
     description:
-      "Prepare a new project assignment from accepted feedbackIds and projectId; pass returned briefId to worker_t3_thread_launch without copying its text. Related corrections go to the existing worker_t3_thread_send with only changed instructions. Include outcome, missing context, constraints and criteria; workers read repository rules. targetVersion requires accepted release scope. Does not dispatch. peerHandoff preserves exact inspected source identities and grants no new authority.",
+      "Prepare a new project assignment from accepted feedbackIds and projectId; pass returned briefId to worker_t3_thread_launch without copying its text. Related corrections go to the existing worker_t3_thread_send with only changed instructions. Include outcome, missing context, constraints and criteria; workers read repository rules. targetVersion requires accepted release scope. A prepared assignment retains its selected requests if dispatch fails or a turn ends. For independent work from an earlier message, use tot_requests read and focus with its revision before preparing; never bind it to a newer unrelated message. Does not dispatch. peerHandoff preserves exact inspected source identities and grants no new authority.",
     inputSchema: schema(
       {
         peerHandoff: schema(

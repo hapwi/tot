@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep independent project requests attached to their selected owner during overlapping messages. Retain prepared assignments before dispatch so failed launches and later turns can continue without losing the request.
+
 - Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
 
 - Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.
