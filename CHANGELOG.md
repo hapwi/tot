@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.1.0
+## 0.1.0 - 2026-11-02
+
+Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0afbb825f3178e879827282561d628c32423ad` through PRs #293 and #294. Publication at `2026-11-02T01:47:50Z` is verified by [release workflow 41373971704](https://github.com/hapwi/tot/actions/runs/41373971704), with the release marked Latest. Linux and Mac packages passed asset verification and isolated host/backend startup; fresh Mac setup and reopening retained the same instance. Uploaded metadata, source identities, archive/AppImage/blockmap digest records and the stable feed were verified after publication. Installation remains separate. iPhone keeps its independent development version and build sequence.
 
 - Normalize the host program path before preparing its backend launcher, so macOS setup through a symlink keeps the same launcher when the host starts. Keep iPhone development versions and build numbers independent of desktop releases.
 
