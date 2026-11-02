@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { serviceOrigin } from "./guards.ts";
+import { newerVersion, releaseVersion } from "./release-version.ts";
 const exec = promisify(execFile);
 
 export async function readHostInstallation(
@@ -25,7 +26,7 @@ export async function readHostInstallation(
   const receipt = JSON.parse(text);
   if (
     typeof receipt.version !== "string" ||
-    !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(receipt.version)
+    !releaseVersion(receipt.version)
   )
     throw new Error(
       "The existing local host receipt has an invalid version. Its files were preserved.",
@@ -61,11 +62,5 @@ export async function startHostService(
 }
 
 export function hostUpdateAvailable(installed: string, offered: string) {
-  const parse = (value: string) =>
-    /^(\d+)\.(\d+)\.(\d+)-alpha\.([1-9]\d*)$/.exec(value)?.slice(1).map(Number);
-  const a = parse(offered),
-    b = parse(installed);
-  if (!a || !b || ![...a, ...b].every(Number.isSafeInteger)) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! > b[i]!;
-  return false;
+  return newerVersion(offered, installed);
 }

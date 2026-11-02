@@ -84,3 +84,16 @@ for (const failure of ["opaque network failure", "slow starting host"])
     await service.connect();
     assert.equal(starts, 1, "an already-ready host is left running");
   });
+
+
+test("stable host receipts remain valid and stable updates cannot return to the alpha series", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "tot-stable-host-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const directory = join(home, ".local/share/tot-host");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "installation.json"), JSON.stringify({ version: "0.1.0", origin: "http://127.0.0.1:4317" }));
+  assert.equal((await readHostInstallation(home, "linux", join(home, ".local/share")))?.version, "0.1.0");
+  assert.equal(hostUpdateAvailable("0.6.0-alpha.37", "0.1.0"), true);
+  assert.equal(hostUpdateAvailable("0.1.0", "0.1.1"), true);
+  assert.equal(hostUpdateAvailable("0.1.0", "0.6.0-alpha.38"), false);
+});

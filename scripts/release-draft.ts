@@ -1,3 +1,4 @@
+import { releaseFeedName } from "../desktop/release-version.ts";
 import { execFileSync } from "node:child_process";
 import { readFileSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +27,7 @@ export function assertReleaseDraft(
     release.tag_name !== tag ||
     !release.body?.includes(`Source: ${sha}`)
   )
-    throw new Error("Only the matching unpublished alpha draft may receive build files.");
+    throw new Error("Only the matching unpublished release draft may receive build files.");
 }
 function names(version: string, target: string) {
   const base = `Tot-${version}-${target}`;
@@ -36,7 +37,7 @@ function names(version: string, target: string) {
       `${base}.manifest.json`,
       `${base}.sha256`,
       `${base}.AppImage`,
-      "alpha-linux.yml",
+      releaseFeedName(version),
     ];
   if (target === "darwin-arm64")
     return [`${base}.zip`, `${base}.manifest.json`, `${base}.sha256`, `${base}.zip.blockmap`];
@@ -46,7 +47,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
   const version = JSON.parse(readFileSync("package.json", "utf8")).version;
   if (
     tag !== `v${version}` ||
-    !/^v\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(tag) ||
+    !/^v\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(tag) ||
     !/^[a-f0-9]{40}$/.test(sha) ||
     execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim() !== sha
   )

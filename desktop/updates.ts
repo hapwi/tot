@@ -1,3 +1,4 @@
+import { alphaVersion, stableTransition } from "./release-version.ts";
 import { ChangedUpdateOffer } from "./update-offer.ts";
 import { ReleaseDownloads } from "./release-download.ts";
 import type { HostUpdateStatus } from "../src/shared/host-update.ts";
@@ -14,8 +15,8 @@ export type UpdateState = {
   currentVersion: string;
   phase: "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "error";
   mode: "automatic" | "download";
-  /** Tot publishes only alpha releases, so this is the one real update track. */
-  track: "alpha";
+  /** Stable releases are the default; retain legacy alpha update support. */
+  track: "alpha" | "stable";
   version?: string;
   releaseUrl?: string;
   progress?: number;
@@ -130,7 +131,7 @@ export class DesktopUpdates {
       phase: "idle",
       mode:
         options.automatic || (options.mac && !options.mac.unavailable) ? "automatic" : "download",
-      track: "alpha",
+      track: alphaVersion(options.version) ? "alpha" : "stable",
       manualReason: options.automatic ? undefined : (options.mac?.unavailable ?? undefined),
     };
   }
@@ -193,7 +194,7 @@ export class DesktopUpdates {
       if (!release.available) return this.set({ phase: "current", checkedAt });
       if (
         typeof release.version !== "string" ||
-        !/^\d+\.\d+\.\d+-alpha\.[1-9]\d*$/.test(release.version) ||
+        !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(release.version) ||
         release.releaseUrl !== `https://github.com/hapwi/tot/releases/tag/v${release.version}`
       )
         throw new Error("The Tot host returned an invalid release identity.");
@@ -202,8 +203,8 @@ export class DesktopUpdates {
         updater.autoDownload = false;
         updater.autoInstallOnAppQuit = false;
         updater.allowPrerelease = true;
-        updater.allowDowngrade = false;
-        updater.channel = "alpha";
+        updater.allowDowngrade = stableTransition(release.version, this.options.version);
+        updater.channel = alphaVersion(release.version) ? "alpha" : "latest";
         updater.disableDifferentialDownload = false;
         updater.on("download-progress", (info) => {
           if (this.updater === updater)

@@ -1,3 +1,4 @@
+import { releaseFeedName } from "../desktop/release-version.ts";
 import { build } from "electron-builder";
 import { readFile, writeFile, mkdir, copyFile } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
@@ -25,7 +26,7 @@ await build({
     directories: { output, buildResources: join(root, "desktop") },
     artifactName: "Tot-${version}-linux-x64.${ext}",
     linux: { category: "Development", icon: join(root, "desktop/icon.png") },
-    publish: [{ provider: "generic", url: "https://tot.invalid/", channel: "alpha" }],
+    publish: [{ provider: "generic", url: "https://tot.invalid/", channel: artifact.version.includes("-alpha.") ? "alpha" : "latest" }],
   },
 });
 const appImage = join(output, `Tot-${artifact.version}-linux-x64.AppImage`);
@@ -37,7 +38,7 @@ if (blockMapSize < 1 || blockMapSize >= bytes.length - 4)
 // Produce a relative, exact-version feed, with electron-updater's required SHA-512.
 const name = basename(appImage);
 await writeFile(
-  join(output, "alpha-linux.yml"),
+  join(output, releaseFeedName(artifact.version)),
   `version: ${artifact.version}\nfiles:\n  - url: ${name}\n    sha512: ${createHash("sha512").update(bytes).digest("base64")}\n    size: ${bytes.length}\n    blockMapSize: ${blockMapSize}\npath: ${name}\nsha512: ${createHash("sha512").update(bytes).digest("base64")}\nreleaseDate: '${new Date().toISOString()}'\n`,
 );
 const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));

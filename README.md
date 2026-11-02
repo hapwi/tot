@@ -5,7 +5,7 @@
 <h1 align="center">Tot Bot</h1>
 <p align="center"><strong>Your persistent head developer and project lead. Powered by T3 Code.</strong></p>
 
-> **Early WIP.** Tot is in very early, active alpha development. Capabilities and setup may be incomplete and can change.
+> **Early WIP.** Tot is in early, active development. Capabilities and setup may be incomplete and can change.
 
 The Tot-owned project workflow below is Unreleased and requires the matching backend update. Published builds may still use the previous external-T3 worker model.
 
@@ -15,7 +15,7 @@ Tot is your project lead across your repository folders. It keeps project knowle
 
 **Tot owns project work.** Add an existing repository in Settings → Projects. Previously connected local T3 projects are imported by folder when the capable Tot backend activates; their code and existing T3 threads stay in place. Regular T3 Code is a separate app and is not required for new work. See [project ownership and import](docs/owned-projects.md).
 
-<p align="center"><a href="#how-it-works">How it works</a> · <a href="#why-tot">Why Tot</a> · <a href="#current-alpha-and-product-direction">Alpha and direction</a> · <a href="#get-started">Get started</a></p>
+<p align="center"><a href="#how-it-works">How it works</a> · <a href="#why-tot">Why Tot</a> · <a href="#current-release-and-product-direction">Release and direction</a> · <a href="#get-started">Get started</a></p>
 
 <p align="center">
   <img src="docs/images/tot-conversation.png" alt="Tot coordinates an empty-state improvement in Juniper Notes" width="760">
@@ -73,9 +73,9 @@ These views cover connected, recorded work. They are not a complete inventory of
 
 You can authorize a bounded local change while retaining control over merging, shipping and external actions. Tot coordinates through Tot’s native permissions and keeps permission requests separate from ordinary conversation. It can use existing context for routine clarifications; an explicit approval gate still needs the required authorization.
 
-## Current alpha and product direction
+## Current release and product direction
 
-The current source candidate is **0.6.0-alpha.37**; publication is pending. The latest publication recorded in this checkout is [0.6.0-alpha.31](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access.
+The current source candidate is **0.1.0**; publication is pending. The latest publication recorded in this checkout is [0.6.0-alpha.31](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access.
 
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.
 - Tot owns recurring routines in its database and scheduler. Ask for an interval or a timezone-aware daily or weekday schedule. Routines have run history and pause/resume controls; occurrences run in Tot chat rather than creating T3 scheduled tasks.
@@ -95,7 +95,7 @@ Long conversations load in bounded pages and restore compact snapshots while kee
 
 ## Get started
 
-Tot is an alpha with versioned desktop downloads. On supported desktop platforms, choose whether this computer hosts Tot or connects to an existing Tot. The host keeps the conversation and private state and runs Tot's configured provider. A published package does not prove setup on your device.
+Tot has versioned desktop downloads. On supported desktop platforms, choose whether this computer hosts Tot or connects to an existing Tot. The host keeps the conversation and private state and runs Tot's configured provider. A published package does not prove setup on your device.
 
 1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from an authorized [versioned release](https://github.com/hapwi/tot/releases/tag/v0.6.0-alpha.31). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
 2. Choose **Host on this computer** or **Connect to existing Tot** during desktop onboarding. Linux and Apple Silicon Mac can host locally or connect to an existing Tot. Web and phone connect to the chosen host's conversation and private state; they do not need another backend or their own provider installation.

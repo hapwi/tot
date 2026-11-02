@@ -109,6 +109,8 @@ test("old hosts fail clearly instead of silently relaying an archive", async () 
 });
 
 test("Linux feed pins the exact version, architecture, digest and size before resolving a direct AppImage", async () => {
+  for (const version of ["0.5.0-alpha.10", "0.1.0"]) {
+  const feed = version.includes("-alpha.") ? "alpha-linux.yml" : "latest-linux.yml";
   const image = `Tot-${version}-linux-x64.AppImage`;
   const sha512 = createHash("sha512").update("test").digest("base64");
   let expected = version;
@@ -126,7 +128,7 @@ test("Linux feed pins the exact version, architecture, digest and size before re
       });
     },
     async (url) => {
-      if (!String(url).includes("file=alpha-linux.yml")) binary++;
+      if (!String(url).includes(`file=${feed}`)) binary++;
       return new Response(
         `version: ${expected}\nfiles:\n  - url: ${image}\n    sha512: ${sha512}\n    size: 20\n    blockMapSize: 3\n`,
       );
@@ -142,6 +144,7 @@ test("Linux feed pins the exact version, architecture, digest and size before re
   expected = version;
   size = 21;
   await assert.rejects(linuxUpdateInfo(downloads, version), /size/);
+  }
 });
 
 test("Mac differential downloading reconstructs the verified ZIP using only the changed HTTP range", async (t) => {

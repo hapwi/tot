@@ -16,7 +16,7 @@ Read `README.md` and `docs/product-brief.md` for the agreed product direction. T
 - Deliver all development changes through a focused PR, inspect required checks, then merge into main. Never push commits directly to main. Running clients and hosts stay pinned to their installed artifacts. Merging or publishing does not authorize installation, activation or restart; those require the user's explicit instruction.
 - Keep development and test outputs separate from paths used by running services or clients. Inspect the actual runtime paths before assuming a source checkout or build output is isolated.
 - Update `CHANGELOG.md` for user-visible changes. Keep unapproved work under Unreleased; record release dates, versions and commits only from verified release evidence.
-- All future Tot releases default to `BASE-alpha.N` until the user changes this policy. Follow [the release policy](docs/release-policy.md) for version selection, metadata and delivery evidence. Local preparation is not shipment.
+- Tot releases use stable SemVer starting at `0.1.0`; historical alpha releases retain their original identities. Follow [the release policy](docs/release-policy.md) for version selection, metadata and delivery evidence. Local preparation is not shipment.
 
 ## Authority
 

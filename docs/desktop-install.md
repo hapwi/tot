@@ -68,7 +68,7 @@ Then run the downloaded installer with `--from-dir "$HOME/Downloads"` instead of
 
 ## Update the app from inside Tot
 
-When a newer published alpha exists, a download icon appears at the top right of Tot. Hover or focus it (tap once on a touch screen) to see the current and new version and the release's own change list. Click it to download. When the download is verified, the same button becomes **Install and restart**; a second click installs. Nothing downloads, installs or restarts without your click. Tot checks after start, when its window regains focus and about every 30 minutes, and reuses any answer under ten minutes old. **Settings → General → About** shows the app and host versions, the last check and a manual check. Tot publishes only alpha releases, so there is one update track.
+When a newer published alpha exists, a download icon appears at the top right of Tot. Hover or focus it (tap once on a touch screen) to see the current and new version and the release's own change list. Click it to download. When the download is verified, the same button becomes **Install and restart**; a second click installs. Nothing downloads, installs or restarts without your click. Tot checks after start, when its window regains focus and about every 30 minutes, and reuses any answer under ten minutes old. **Settings → General → About** shows the app and host versions, the last check and a manual check. Tot publishes stable releases on one update track. Historical alpha clients require a one-time stable installer or an explicitly authorized compatibility update before they can use the stable in-app updater.
 
 The Tot backend runs as a separate background service on the host computer. Closing a desktop client window does not stop that host service; remote clients still require the host computer and service to stay running. The hosting desktop must be open to carry out a remote coordinated update.
 
@@ -132,8 +132,8 @@ Use GitHub CLI's existing login for an account with access to the private `hapwi
 For a published version, download its installer first and run it:
 
 ```sh
-gh release download v0.6.0-alpha.10 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
-sh "$HOME/Downloads/install.sh" --version 0.6.0-alpha.10
+gh release download v0.1.0 --repo hapwi/tot --pattern install.sh --dir "$HOME/Downloads"
+sh "$HOME/Downloads/install.sh" --version 0.1.0
 ```
 
 The installer selects `darwin-arm64` or `linux-x64` from the actual host and downloads only the matching asset triplet through `gh release download`. A missing release, absent asset, or denied repository access produces an explicit error. No source build or dependency install happens on Mac.
@@ -152,7 +152,7 @@ The legacy source-built Linux shell uses its existing Tot loopback service and m
 
 The current GitHub installer supports Linux x64 without a development checkout or separately installed Node: it validates the ZIP and AppImage and uses the clean bundled installer runtime. Installing the client does not start or replace a host. Choose the role in onboarding. Legacy ZIP-only releases still require their matching built checkout. Existing provider/profile and worker configuration remain on the selected host.
 
-Linux AppImage and Apple Silicon Mac clients check for published Tot alpha releases through their selected host, announce an available version with its release notes, download it on request, and restart only when the user selects **Install and restart**. The hosting app and backend update together at the guarded idle boundary. Remote clients can request that coordinated update and reconnect with their existing pairing. A client updating itself first ensures the participating host has reached the same release. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Mac clients verify and swap the unsigned app themselves as described above; one that cannot write to its own folder opens the release download instead.
+Linux AppImage and Apple Silicon Mac clients check for published Tot releases through their selected host, announce an available version with its release notes, download it on request, and restart only when the user selects **Install and restart**. The hosting app and backend update together at the guarded idle boundary. Remote clients can request that coordinated update and reconnect with their existing pairing. A client updating itself first ensures the participating host has reached the same release. Private GitHub access stays on the host. When the repository is public, release reads and downloads also work without GitHub login. Mac clients verify and swap the unsigned app themselves as described above; one that cannot write to its own folder opens the release download instead.
 
 ## Package assets locally
 

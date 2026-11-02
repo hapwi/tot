@@ -8,6 +8,7 @@ import {
   alphaVersion,
   newerVersion,
   publishedAlpha,
+  publishedRelease,
   releaseAsset,
   type DesktopRelease,
 } from "../src/desktop-releases.ts";
@@ -50,7 +51,7 @@ test("release selection ignores drafts and unrelated channels, and compares alph
     assert.throws(() => releaseAsset(r, invalid));
 });
 
-function fixture(automatic = true, beforeInstall?: (version: string) => Promise<void>) {
+function fixture(automatic = true, beforeInstall?: (version: string) => Promise<void>, targetVersion = "0.4.0-alpha.11", currentVersion = "0.4.0-alpha.10") {
   class Updater extends EventEmitter {
     autoDownload = true;
     autoInstallOnAppQuit = true;
@@ -60,7 +61,7 @@ function fixture(automatic = true, beforeInstall?: (version: string) => Promise<
     channel = "latest";
     installed = false;
     async checkForUpdates() {
-      return { updateInfo: { version: "0.4.0-alpha.11" } };
+      return { updateInfo: { version: targetVersion } };
     }
     async downloadUpdate() {
       this.emit("download-progress", { percent: 55.5 });
@@ -76,7 +77,7 @@ function fixture(automatic = true, beforeInstall?: (version: string) => Promise<
   const states: string[] = [];
   let feed = "";
   const updates = new DesktopUpdates({
-    version: "0.4.0-alpha.10",
+    version: currentVersion,
     origin: "https://host.invalid",
     automatic,
     beforeInstall,
@@ -88,8 +89,8 @@ function fixture(automatic = true, beforeInstall?: (version: string) => Promise<
     fetch: async () =>
       Response.json({
         available: true,
-        version: "0.4.0-alpha.11",
-        releaseUrl: "https://github.com/hapwi/tot/releases/tag/v0.4.0-alpha.11",
+        version: targetVersion,
+        releaseUrl: `https://github.com/hapwi/tot/releases/tag/v${targetVersion}`,
         notes:
           "- First [change](https://x.invalid) with `code`\nInstall the app.\n- Second <b>change</b>",
       }),
@@ -375,4 +376,25 @@ test("stale host offer requires a fresh check and cannot retry the superseded in
   assert.throws(() => f.updates.install(), /Download the Tot update/);
   assert.equal((await f.updates.check()).phase, "available");
   assert.equal(f.updater.installed, false);
+});
+
+
+test("stable releases supersede the historical alpha series without permitting stable downgrades", async () => {
+  assert.equal(newerVersion("0.1.0", "0.6.0-alpha.37"), true);
+  assert.equal(newerVersion("0.6.0-alpha.38", "0.1.0"), false);
+  assert.equal(newerVersion("0.1.1", "0.1.0"), true);
+  assert.equal(newerVersion("0.1.0", "0.1.1"), false);
+  const release = (version: string): DesktopRelease => ({ id: 1, tag_name: `v${version}`, draft: false, prerelease: false, published_at: "2026-11-02", assets: [] });
+  assert.equal(publishedRelease([release("0.6.0-alpha.37"), release("0.1.0")])?.tag_name, "v0.1.0");
+  assert.equal(publishedRelease([{ ...release("0.1.1"), draft: true }, release("0.1.0")])?.tag_name, "v0.1.0");
+  for (const [current, target, transition] of [["0.6.0-alpha.37", "0.1.0", true], ["0.1.0", "0.1.1", false]] as const) {
+    const f = fixture(true, undefined, target, current);
+    assert.equal((await f.updates.check()).phase, "available");
+    assert.equal(f.updater.channel, "latest");
+    assert.equal(f.updater.allowDowngrade, transition);
+    assert.equal(f.updater.installed, false);
+    await f.updates.download();
+    assert.equal(f.updates.state.phase, "ready");
+    assert.equal(f.updater.installed, false);
+  }
 });
