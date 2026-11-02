@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.5.3
+
 - Recognize a stopped Linux backend that exits with status 130 during an update pause, while still rejecting running or differently failed services.
 
 ## 0.5.2 - 2026-11-02
