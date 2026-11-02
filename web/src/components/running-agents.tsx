@@ -18,7 +18,7 @@ import { LocalNavigationContext } from "@/lib/local-navigation";
 import { useTotStore } from "@/state/tot-store";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { Button } from "@/components/ui/button";
-import { post, type Agent, type Project } from "@/lib/api";
+import type { Agent, Project } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { orderAgents } from "../../../src/agent-order";
 import { isAgentExecuting } from "../../../src/work-execution";
@@ -187,6 +187,7 @@ function AgentRows({
   onChanged: () => Promise<unknown>;
   layout?: "dock" | "menu";
 }) {
+  const store = useTotStore();
   const agents = useStableStarts(useAgentList().filter(isAgentExecuting));
   const [pending, setPending] = useState(new Set<string>());
   const pendingRef = useRef(new Set<string>());
@@ -204,8 +205,11 @@ function AgentRows({
         runId: agent.runId,
         ...(agent.environmentId ? { environmentId: agent.environmentId } : {}),
       };
-      if (agent.resumable) await post("/api/agent/resume", input);
-      else await confirmedStop("/api/agent/stop", input);
+      if (agent.resumable) {
+        await store.resumeAgent(agent);
+        return;
+      }
+      await confirmedStop("/api/agent/stop", input);
       await onChanged();
     } catch (e) {
       setActionError(e instanceof Error ? e.message : "The run could not be updated.");

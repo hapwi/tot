@@ -5,6 +5,7 @@ import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
 import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
+import { updateHoldFile } from "./chat/update-hold.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
 import { writeEvent } from "./event-stream.ts";
@@ -325,7 +326,10 @@ if (typeof servicePackage.version !== "string")
 const serviceVersion = servicePackage.version;
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
 const hostAppUpdates = new HostAppUpdates(store, serviceVersion, () =>
-  desktopReleases.view(serviceVersion),
+  desktopReleases.view(serviceVersion), Date.now, () => {
+    const runtime = store.get("chat-t3-runtime");
+    return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
+  },
 );
 const serviceIdentity = sourceIdentity();
 const builtDir = fileURLToPath(new URL("../dist/", import.meta.url));

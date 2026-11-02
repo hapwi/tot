@@ -80,10 +80,11 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   const calls: string[] = [];
   let hostState = "active";
   let activeRunId: string | null = "busy-run";
+  let controlled = false;
   let statusInstance = identity.instanceId;
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
-    serviceStatus: async (unit: string) => (unit === "tot-local.service" ? hostState : "inactive"),
+    serviceStatus: async (unit: string) => (unit === "tot-local.service" ? hostState : controlled ? "active" : "inactive"),
     serviceStart: async (unit: string) => {
       calls.push(`start:${unit}`);
     },
@@ -101,15 +102,23 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     constructor(value: Store) {
       this.store = value;
     }
-    async updateBoundary() {
+    async updateBoundary(_saved: unknown, options: { pauseActive?: boolean } = {}) {
       if (refuseBoundary) {
         this.store.set("retained-fixture", "migration-before-refusal");
         if (refuseBoundary === "busy") throw new HostUpdateBusyError("Waiting for current turn");
         throw new Error("Not at an idle boundary");
       }
+      if (controlled) {
+        assert.equal(options.pauseActive, true);
+        this.store.set("retained-fixture", "pause-sealed");
+        const db = new DatabaseSync(nativePath);
+        db.exec("UPDATE fixture SET value = 'paused'");
+        db.close();
+      }
     }
     async install() {
       installAttempts++;
+      if (controlled) assert.equal(JSON.parse(await readFile(join(backend, "runtime/tot-update-hold.json"), "utf8")).version, "0.4.0-alpha.10");
       assert.ok(calls.includes("stop:tot-local.service"), "inactive launchd job must be unloaded");
       owner?.close();
       owner = null;
@@ -156,7 +165,7 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   });
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
     if (hostState === "active") {
-      if (String(url).endsWith("/api/machines")) return Response.json(identity);
+      if (String(url).endsWith("/api/machines")) return Response.json({ ...identity, ...(controlled ? { projectExecution: "tot" } : {}) });
       return Response.json({
         instanceId: statusInstance,
         coordinator: {
@@ -221,4 +230,20 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     stoppedNative,
     "refusing an update must preserve the running native service",
   );
+  const owned = new Store(dataDir);
+  owned.set("connection", { owner: "tot" } as never);
+  owned.close();
+  controlled = true;
+  activeRunId = "busy-owned-run";
+  hostState = "active";
+  refuseBoundary = false;
+  await assert.rejects(installHost(bundle), /Native install failed/);
+  const paused = new Store(dataDir);
+  assert.equal(paused.get("retained-fixture"), "pause-sealed", "rollback must retain the sealed pause rather than pre-pause state");
+  paused.close();
+  const pausedNative = new DatabaseSync(nativePath);
+  assert.equal(pausedNative.prepare("SELECT value FROM fixture").get()?.value, "paused");
+  pausedNative.close();
+  await assert.rejects(lstat(join(backend, "runtime/tot-update-hold.json")), { code: "ENOENT" });
+  assert.ok(calls.includes("start:tot-chat.service"), "rollback resumes the source backend after releasing its hold");
 });

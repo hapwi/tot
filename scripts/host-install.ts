@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { DatabaseSync, backup } from "node:sqlite";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
+import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
 import { HostUpdateBusyError, type HostInstallResult } from "../src/shared/host-update.ts";
 import { newerVersion } from "../src/desktop-releases.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
@@ -118,6 +119,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
     const installed = sourceIdentity(receipt.root);
     if (installed.sourceCommit !== receipt.sourceCommit || installed.sourceDirty !== false)
       throw new Error("The installed host program files changed. The existing state is preserved.");
+    await releaseUpdateHold(join(receipt.dataDir, "chat/backend-data"), metadata);
     await serviceStart("tot-local.service");
     return { origin: receipt.origin as string, version: receipt.version, reusedState: true };
   }
@@ -248,7 +250,8 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
         session.environmentId !== previousInstance.chatEnvironmentId
       )
         throw new Error("The current Tot Chat identity could not be verified for this update.");
-      if (session.activeInputId || session.activeRunId || session.state !== "idle")
+      if ((session.activeInputId || session.activeRunId || session.state !== "idle") &&
+        state.projectExecution !== "tot")
         return deferred("Waiting for Tot to finish its current turn.");
     }
   } else {
@@ -343,6 +346,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
   let store: Store | null = null;
   let switched = false;
   let runtimeAttempted = false;
+  let heldBackend: string | null = null;
   const nativeUnitPath = serviceFile("tot-chat.service");
   const nativeUnitBefore = await optional(nativeUnitPath);
   const nativeStateBefore = await serviceStatus("tot-chat.service");
@@ -359,7 +363,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       } finally {
         db.close();
       }
-      snapshots.push({ path, backup: copy });
+      if (!snapshots.some(item => item.path === path)) snapshots.push({ path, backup: copy });
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT")
         throw error;
@@ -374,8 +378,14 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     store = new Store(dataDir);
     const runtime = new TotChatRuntime(store, dataDir, destination);
+    const currentRuntime = store.get("chat-t3-runtime");
+    if (currentRuntime && store.get("connection")?.owner === "tot") {
+      heldBackend = currentRuntime.baseDir;
+      await retainUpdateHold(heldBackend, metadata);
+    }
     if (store.get("chat-t3-runtime") && store.get("coordinator-backend") === "tot-t3")
-      await runtime.updateBoundary(store.get("chat-t3-runtime"));
+      await runtime.updateBoundary(store.get("chat-t3-runtime"), { pauseActive: true });
+    await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     const savedRuntime = store.get("chat-t3-runtime");
     const backendData = savedRuntime?.baseDir ?? join(dataDir, "chat/backend-data");
     await snapshot(join(backendData, "userdata/statev2.sqlite"), "native-state.sqlite");
@@ -473,6 +483,7 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       ) + "\n",
       { mode: 0o600 },
     );
+    if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
     return {
       origin,
       version: metadata.version,
@@ -509,7 +520,8 @@ export async function installHost(bundle = resolve(import.meta.dirname, "..")): 
       if (switched && originalUnit) await writeFile(unitPath, originalUnit, { mode: 0o600 });
       else if (switched) await rm(unitPath);
       await serviceReload();
-      if (runtimeAttempted && nativeStateBefore === "active")
+      if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
+      if (nativeStateBefore === "active")
         await serviceStart("tot-chat.service");
       if (
         currentState === "active" ||

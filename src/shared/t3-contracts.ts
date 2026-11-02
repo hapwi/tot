@@ -768,6 +768,7 @@ export interface T3Tools {
   };
   t3_thread_send: {
     input: {
+      resumeRunId?: string;
       clientRequestId?: string | null;
       message: string;
       mode?: "auto" | "queue" | "steer" | "restart" | null;

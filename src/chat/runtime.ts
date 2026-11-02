@@ -1,5 +1,6 @@
 import { verifyHeldBuildSource } from "../shared/held-build-source.ts";
 import { HostUpdateBusyError } from "../shared/host-update.ts";
+import { updatePauseRuns } from "./update-pause.ts";
 import { sourceIdentity } from "../source-identity.ts";
 import {
   serviceFile,
@@ -413,7 +414,7 @@ export class TotChatRuntime {
       "Tot Chat was installed but its environment descriptor is not ready. No coordinator cutover occurred.",
     );
   }
-  async updateBoundary(saved: ChatRuntimeRecord | null) {
+  async updateBoundary(saved: ChatRuntimeRecord | null, { pauseActive = false } = {}) {
     const service = await serviceStatus("tot-local.service");
     if (service !== "inactive" || !saved || this.store.get("coordinator-backend") !== "tot-t3")
       throw new Error(
@@ -422,7 +423,14 @@ export class TotChatRuntime {
     const session = this.store.get(`chat-session:${this.store.get("chat-current-session")}`);
     if (!session || session.environmentId !== saved.environmentId)
       throw new Error("The exact Tot Chat source could not be verified for this update.");
-    if (session.activeInputId || session.activeRunId)
+    const paused = this.store.get("chat-update-pause");
+    if (paused?.phase === "paused" && paused.fromCommit === saved.sourceCommit &&
+      paused.environmentId === saved.environmentId && paused.sessionId === session.id &&
+      paused.threadId === session.threadId && paused.epoch === session.epoch &&
+      await serviceStatus(unit) === "inactive") return paused;
+    const owned = this.store.get("connection");
+    const controlled = pauseActive && owned?.owner === "tot" && owned.environmentId === saved.environmentId;
+    if (!controlled && (session.activeInputId || session.activeRunId))
       throw new HostUpdateBusyError("Waiting for Tot to finish its current turn.");
     const inputs = this.store.db
       .prepare("SELECT value FROM settings WHERE key LIKE 'provider-input:%'")
@@ -431,7 +439,9 @@ export class TotChatRuntime {
     if (
       inputs.some(
         (input) =>
-          input.sessionId === session.id &&
+          input &&
+          (input.sessionId === session.id || (controlled &&
+            this.store.get(`chat-session:${input.sessionId}`)?.environmentId === saved.environmentId)) &&
           ["preparing", "dispatching", "uncertain"].includes(input.phase),
       )
     )
@@ -441,6 +451,37 @@ export class TotChatRuntime {
       // An upgrade can require new scopes. Renew through the owned CLI before the
       // authoritative idle check, while preserving the existing environment identity.
       await client.provisionAuthorization();
+      if (controlled) {
+        const config = await client.config();
+        if (config.environment.environmentId !== saved.environmentId)
+          throw new Error("The update backend environment changed.");
+        const shell = await client.shellSnapshot();
+        const ids = new Set([session.threadId, ...[...shell.threads, ...shell.archivedThreads]
+          .filter(thread => thread.activeRunId || ["preparing", "queued", "starting", "running", "waiting"].includes(thread.status) ||
+            thread.pendingRuntimeRequest || thread.pendingBackgroundTasks?.length).map(thread => thread.id)]);
+        const projections = [];
+        for (const threadId of ids) {
+          const projection = await client.request("orchestration.getThreadProjection", { threadId });
+          if (projection.thread.id !== threadId) throw new Error("The update thread identity changed.");
+          projections.push(projection);
+        }
+        const runs = updatePauseRuns(this.store, projections, config);
+        const receipt = {
+          phase: "prepared" as const, fromCommit: saved.sourceCommit, sessionId: session.id,
+          environmentId: session.environmentId, threadId: session.threadId, epoch: session.epoch,
+          cursor: this.store.get(`chat-cursor:${session.id}`, 0),
+          retainedMessageQuestions: projections.flatMap(projection => projection.runtimeRequests
+            .filter(request => request.status === "pending").map(request => request.id)),
+          observedAt: new Date().toISOString(), runs,
+        };
+        this.store.set("chat-update-pause", receipt);
+        // Native shutdown records idempotent restart effects before releasing provider sessions.
+        await serviceStop(unit);
+        if (await serviceStatus(unit) !== "inactive") throw new Error("The backend did not confirm its update pause.");
+        const confirmed = { ...receipt, phase: "paused" as const };
+        this.store.set("chat-update-pause", confirmed);
+        return confirmed;
+      }
       const projection = await client.request("orchestration.getThreadProjection", {
         threadId: session.threadId,
       });

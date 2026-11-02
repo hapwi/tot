@@ -34,6 +34,7 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
   const module = (text: string) => `data:text/javascript,${encodeURIComponent(text)}`;
   const hook = registerHooks({ resolve(specifier, context, next) {
     if (specifier === "@/lib/native-bootstrap") return next(module("export const openNativeConversation=globalThis.__totForegroundFixture.bootstrap"), context);
+    if (specifier === "@/lib/act-as") return next(module("export const refreshPersonas=()=>{}"), context);
     if (specifier === "@/lib/api") return next(module("export const getJson=globalThis.__totForegroundFixture.getJson;export const post=async()=>({});export const isConnected=()=>true;export class ApiError extends Error{}"), context);
     if (specifier === "@/lib/machines") return next(module("export const canUseNativeClient=()=>true;export const subscribeChanges=globalThis.__totForegroundFixture.subscribeChanges;export const machineStorageKey=k=>k"), context);
     if (specifier === "@/lib/work-area-client") return next(module("export const messageClientToken=()=> 'fixture'"), context);

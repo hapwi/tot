@@ -78,7 +78,23 @@ export async function stopAgent(
     }, stopMode ?? (intent !== null && typeof intent === "object" ? intent.stopMode : undefined));
   return confirmed;
 }
-export async function resumeAgent(
+const resumes = new WeakMap<Store, Map<string, ReturnType<typeof resumeAgentOnce>>>();
+export function resumeAgent(
+  store: Store,
+  primary: T3,
+  target: { threadId: string; runId: string; environmentId?: string },
+  assertCurrent = () => {},
+): Promise<Awaited<ReturnType<typeof resumeAgentOnce>>> {
+  let pending = resumes.get(store);
+  if (!pending) { pending = new Map(); resumes.set(store, pending); }
+  const key = JSON.stringify([target.environmentId ?? primary.connection()?.environmentId, target.threadId, target.runId]);
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const operation = resumeAgentOnce(store, primary, target, assertCurrent).finally(() => pending.delete(key));
+  pending.set(key, operation);
+  return operation;
+}
+async function resumeAgentOnce(
   store: Store,
   primary: T3,
   { threadId, runId, environmentId }: { threadId: string; runId: string; environmentId?: string },
@@ -86,8 +102,10 @@ export async function resumeAgent(
 ) {
   const key = `resume-run:${runId}` as const,
     saved = store.get(key);
+  if (saved && (saved.threadId !== threadId || saved.runId !== runId))
+    throw new Error("This continuation belongs to another worker thread.");
   if (saved?.accepted) {
-    if (environmentId && saved.environmentId !== environmentId)
+    if (saved.environmentId !== (environmentId ?? primary.connection()?.environmentId))
       throw new Error("This continuation belongs to another worker environment.");
     return saved.accepted;
   }
@@ -105,22 +123,40 @@ export async function resumeAgent(
   if (primary.roles) primary.roles.forNewWork(t3.connection()?.environmentId);
   if (!worker?.projectId)
     throw new Error("Only a user-stopped, interrupted project run can be continued.");
+  const tasks = new Set(store.all("work").filter(work => store.get(`workers:${work.id}`, []).some(agent =>
+    agent.threadId === threadId && (agent.environmentId ?? primary.connection()?.environmentId) === t3.connection()?.environmentId))
+    .map(work => store.get(`work-goal:${work.id}`) ?? work.id));
+  const paused = JSON.stringify(worker), stop = JSON.stringify(store.get(`stopped-run:${runId}`));
+  const current = () => {
+    assertCurrent();
+    if (store.get("ordered-work")?.items.some(item => item.workId &&
+      tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) && item.gate !== "continue"))
+      throw new Error("This task still has a manual hold or pending decision.");
+    if (JSON.stringify(store.get("paused-agents", []).find(agent => agent.runId === runId &&
+      agent.threadId === threadId && agent.environmentId === worker.environmentId)) !== paused ||
+      JSON.stringify(store.get(`stopped-run:${runId}`)) !== stop)
+      throw new Error("The pause changed while preparing this continuation.");
+  };
+  current();
+  const owned = t3.connection()?.owner === "tot";
   if (!saved) {
-    const data = await t3.call("t3_thread_read", {
-      threadId,
-      runLimit: 50,
-      limit: 1,
-      maxCharsPerItem: 1,
-    });
-    const run = data.recentRuns.find((run) => run.runId === runId);
-    if (
-      !stopped.has(run?.status ?? "") ||
-      data.thread.activeRunId ||
-      data.thread.latestRunId !== runId
-    )
-      throw new Error(
-        "This thread has moved on. Open its current work instead of resuming an old run.",
-      );
+    if (!owned) {
+      const data = await t3.call("t3_thread_read", {
+        threadId,
+        runLimit: 50,
+        limit: 1,
+        maxCharsPerItem: 1,
+      });
+      const run = data.recentRuns.find((run) => run.runId === runId);
+      if (
+        !stopped.has(run?.status ?? "") ||
+        data.thread.activeRunId ||
+        data.thread.latestRunId !== runId
+      )
+        throw new Error(
+          "This thread has moved on. Open its current work instead of resuming an old run.",
+        );
+    }
     store.set(key, {
       environmentId: t3.connection()?.environmentId,
       credentialId: t3.connection()?.credentialId,
@@ -136,10 +172,11 @@ export async function resumeAgent(
     (intent.credentialId && intent.credentialId !== t3.connection()?.credentialId)
   )
     throw new Error("Resume acceptance needs reconciliation after a connection change.");
-  assertCurrent();
+  current();
   const accepted = await t3.call("t3_thread_send", {
     threadId,
-    mode: "queue",
+    ...(owned ? { resumeRunId: runId } : {}),
+    mode: owned ? "auto" : "queue",
     clientRequestId: intent.clientRequestId,
     message: `The user requested continuation of interrupted run ${runId}. Continue the same task from its current state and existing edits. Inspect what is already finished; do not restart, relaunch or duplicate the original assignment. Complete only the remaining authorized work and report the result.`,
   });
@@ -147,16 +184,16 @@ export async function resumeAgent(
     store.set(key, { ...intent, accepted });
     store.set(
       "paused-agents",
-      store.get("paused-agents", []).filter((agent) => agent.runId !== runId),
+      store.get("paused-agents", []).filter((agent) => agent.runId !== runId || agent.threadId !== threadId || agent.environmentId !== worker.environmentId),
     );
     for (const work of store.all("work")) {
       const workers = store.get(`workers:${work.id}`, []);
-      if (!workers.some((worker) => worker.threadId === threadId && worker.runId === runId))
+      if (!workers.some((worker) => worker.threadId === threadId && worker.runId === runId && worker.environmentId === t3.connection()?.environmentId))
         continue;
       store.set(
         `workers:${work.id}`,
         workers.map((worker) =>
-          worker.runId === runId
+          worker.runId === runId && worker.threadId === threadId && worker.environmentId === t3.connection()?.environmentId
             ? {
                 ...worker,
                 runId: accepted.runId,
@@ -167,7 +204,8 @@ export async function resumeAgent(
             : worker,
         ),
       );
-      store.set(`stop:${work.id}`, null);
+      if (JSON.stringify(store.get(`stopped-run:${runId}`)) === stop)
+        store.set(`stop:${work.id}`, null);
       store.set(`continued-workers:${work.id}`, true);
       store.set(`waiting-workers:${work.id}:${work.run_id}`, true);
       store.put("work", { ...work, status: "waiting_for_workers", result: null, error: null });

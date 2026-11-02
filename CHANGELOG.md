@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Restore public persona replies, background summaries and proof-message text to native history, including facts recorded before the host update. Keep persona attribution, chronological replies across steering messages and gap-aware history recovery after reconnect. Replayed facts reuse their original message IDs without creating or dispatching work. Requires the matching host correction; development iPhone build 53 does not update the host.
+- Pause active Tot work durably during host/backend updates, hold execution until activation is verified, and resume the same requests through native restart continuations. Preserve user stops, manual holds, pending decisions and rollback state.
+- Show accepted Play actions immediately while agent inventory refreshes in the background. Resume project threads with an atomic exact-run command, without a preliminary history read or duplicate concurrent sends.
 
 ## 0.5.0 - 2026-11-02
 
