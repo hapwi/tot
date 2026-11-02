@@ -845,6 +845,22 @@ export function workSummary(
       result:accepted.reason,reason:null,next:null,activity:null,remaining:[],review:null});
   }
   for (const item of items) applyTaskStatus(store, item);
+  for (const item of items) {
+    const statuses = (item.workIds ?? [])
+      .flatMap((id) => [...store.get(`workers:${id}`, []), ...store.get(`accepted-runs:${id}`, [])])
+      .flatMap((worker) => {
+        const receipt = store.get<{ outcome: string; reason: string }>(
+          `managed-closeout-worker-status:${worker.environmentId}:${worker.threadId}`,
+        );
+        return receipt && receipt.outcome !== "removed" ? [receipt] : [];
+      });
+    if (statuses.length && item.state === "done")
+      Object.assign(item, {
+        label: "Merged; cleanup pending",
+        reason: statuses[0]!.reason,
+        remaining: [...new Set(statuses.map((status) => status.reason))],
+      });
+  }
   for (const item of items) item.dismissedAt = userTaskDismissal(store, item.id)?.recordedAt ?? null;
   // A long-running task gathers follow-ups; while it works, show which one is in progress.
   for (const item of items) {

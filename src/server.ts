@@ -1691,7 +1691,7 @@ const server = createServer(async (req, res) => {
         personas: actAs.list().map((persona) => ({
           ...persona,
           threadId: actAs.threadOf(persona.id),
-          working: personaThreads.working(persona.id),
+          ...personaThreads.activity(persona.id),
           routineIds: routines.list().filter((routine) => routine.actAs === persona.id).map((routine) => routine.id),
         })),
       });

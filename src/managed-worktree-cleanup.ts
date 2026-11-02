@@ -1,30 +1,78 @@
 import type { Store } from "./store.ts";
 import { T3ChatClient } from "./chat/t3-client.ts";
 import type { ManagedWorktreeCleanup } from "./shared/managed-worktree-cleanup.ts";
+import { taskReview, taskCleanups } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
 
 /** An advertised, path-scoped native operation. Never fall back to the old global sweep. */
-export async function cleanupManagedWorktree(store: Store, target: ManagedWorktreeCleanup) {
+export function assertManagedCleanupOwners(store: Store, target: ManagedWorktreeCleanup) {
   const environmentId = store.get("chat-t3-runtime")?.environmentId;
   const knownOwners = new Set<string>();
   for (const work of store.all("work")) {
-    const owners = [...store.get(`workers:${work.id}`, []), ...store.get(`accepted-runs:${work.id}`, [])]
-      .filter(worker => worker.environmentId === environmentId && worker.projectId === target.projectId && target.threadIds.includes(worker.threadId));
+    const owners = [
+      ...store.get(`workers:${work.id}`, []),
+      ...store.get(`accepted-runs:${work.id}`, []),
+    ].filter(
+      (worker) =>
+        worker.environmentId === environmentId &&
+        worker.projectId === target.projectId &&
+        target.threadIds.includes(worker.threadId),
+    );
     const ownsTarget = owners.length > 0;
     if (ownsTarget) {
       const gate = continuationGate(store, work.id);
       if (gate) throw new Error(gate);
+      if (store.get(`task-review:${work.id}`)?.status === "required" || taskReview(store, work.id))
+        throw new Error("Owner still requires task review.");
+      if (
+        store
+          .get("pending-input-records", [])
+          .some(
+            (input) =>
+              ["pending", "unverified"].includes(input.status) &&
+              owners.some(
+                (owner) =>
+                  owner.environmentId === input.environmentId && owner.threadId === input.threadId,
+              ),
+          )
+      )
+        throw new Error("Owner has unresolved input.");
+      if (
+        store
+          .get("release-events", [])
+          .some(
+            (release) =>
+              release.workId === work.id &&
+              store.get(`shipment-cleanup:${release.id}`)?.required &&
+              store.get(`shipment-cleanup:${release.id}`)?.status !== "completed",
+          )
+      )
+        throw new Error("Owner has unresolved shipment closeout.");
+      if (taskCleanups(store, work.id).length)
+        throw new Error("Owner has unresolved delivery closeout.");
+      const handoff = store.db.prepare("SELECT 1 FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.update.kind')='worker-handoff' AND json_extract(value,'$.phase') IN ('pending','dispatching','retry-blocked','uncertain') LIMIT 1").get(work.id);
+      if (handoff) throw new Error("Owner has unresolved result delivery.");
       for (const owner of owners) knownOwners.add(owner.threadId);
     }
   }
-  if (!target.threadIds.length || target.threadIds.some(id => !knownOwners.has(id)))
+  if (!target.threadIds.length || target.threadIds.some((id) => !knownOwners.has(id)))
     throw new Error("Cleanup is limited to Tot's recorded project workers; an owner is unknown.");
+}
+
+export async function cleanupManagedWorktree(store: Store, target: ManagedWorktreeCleanup) {
+  assertManagedCleanupOwners(store, target);
   const client = new T3ChatClient(store);
   try {
     const descriptor = await client.descriptor();
     if (descriptor.capabilities?.totManagedWorktreeCleanup !== true)
-      throw new Error("This Tot backend needs the managed-worktree cleanup update. No removal was attempted.");
-    return await client.request("server.runStorageCleanup", { worktree: target }, { mutation: true, timeoutMs: 300000 });
+      throw new Error(
+        "This Tot backend needs the managed-worktree cleanup update. No removal was attempted.",
+      );
+    return await client.request(
+      "server.runStorageCleanup",
+      { worktree: target },
+      { mutation: true, timeoutMs: 300000 },
+    );
   } finally {
     client.close();
   }

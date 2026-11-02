@@ -4,7 +4,7 @@ import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
 
-export type PersonaSummary = Persona & { threadId?: string | null; working?: boolean };
+export type PersonaSummary = Persona & { threadId?: string | null; working?: boolean; startedAt?: string | null };
 
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.
 const catalog = createPersonaCatalog(async () => {

@@ -634,7 +634,7 @@ export class WorkerMcp {
           maxCharsPerItem: 1,
         });
         target = result.thread;
-        if (target?.settled)
+        if (target?.settled || store.get(`merged-worker-closeout:${environmentId}:${threadId}`))
           throw new Error(
             "This thread is settled history. Start a fresh ordinary project thread for new work; do not resume its merged task.",
           );

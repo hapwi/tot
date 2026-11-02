@@ -147,7 +147,7 @@ export class WorkerGateway {
             args.capability,
             args.threadId,
           );
-          return { ...reported, verification: checked.phase };
+          return { ...reported, verification: checked.phase, runStatus: checked.runStatus, checkEvidence: checked.checks };
         }
       }
       return reported;

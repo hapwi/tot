@@ -1,0 +1,126 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cleanupRemoteBranch } from "../src/remote-branch-cleanup.ts";
+
+for (const scenario of [
+  "remove",
+  "absent",
+  "pushurls",
+  "destinations",
+  "changed",
+  "fork",
+  "unmerged",
+  "default",
+  "dependent",
+  "local",
+  "checkout",
+  "stale",
+  "raced",
+] as const) {
+  test(`remote cleanup verifies every deletion precondition (${scenario})`, async () => {
+    const calls: string[][] = [];
+    let deleted = scenario === "absent";
+    const head = "a".repeat(40);
+    const run = async (command: string, args: string[]) => {
+      calls.push([command, ...args]);
+      if (command === "gh") {
+        if (args.includes("merged"))
+          return JSON.stringify(
+            scenario === "unmerged"
+              ? []
+              : [
+                  {
+                    headRefOid: head,
+                    headRefName: "feature",
+                    baseRefName: "main",
+                    isCrossRepository: scenario === "fork",
+                  },
+                ],
+          );
+        return JSON.stringify(scenario === "dependent" ? [{ number: 2 }] : []);
+      }
+      if (args.includes("get-url")) {
+        if (scenario === "pushurls" && args.includes("--push")) return "https://github.com/owner/repo.git\nhttps://github.com/other/repo.git";
+        if (scenario === "destinations" && !args.includes("--push")) return "https://github.com/other/repo.git";
+        return "https://github.com/owner/repo.git";
+      }
+      if (args.includes("--symref"))
+        return `ref: refs/heads/${scenario === "default" ? "feature" : "main"}\tHEAD\n${deleted ? "" : `${scenario === "changed" ? "b".repeat(40) : head}\trefs/heads/feature`}`;
+      if (args.includes("worktree"))
+        return scenario === "checkout" ? "branch refs/heads/feature\0" : "";
+      if (args.includes("for-each-ref")) return scenario === "local" ? "refs/heads/feature" : "";
+      if (args.includes("push")) {
+        assert.ok(args.includes(`--force-with-lease=refs/heads/feature:${head}`));
+        assert.ok(args.includes(":refs/heads/feature"));
+        if (scenario === "raced") throw Error("lease rejected");
+        deleted = true;
+      }
+      return deleted ? "" : `${head}\trefs/heads/feature`;
+    };
+    const action = () =>
+      cleanupRemoteBranch(
+        "/repo",
+        "feature",
+        head,
+        () => {
+          if (scenario === "stale") throw Error("source changed");
+        },
+        run,
+      );
+    if (["remove", "absent"].includes(scenario)) assert.equal((await action()).status, "removed");
+    else await assert.rejects(action());
+    assert.equal(
+      calls.filter((call) => call.includes("push")).length,
+      ["remove", "raced"].includes(scenario) ? 1 : 0,
+    );
+  });
+}
+
+test("a real expected-head lease preserves a remote branch changed during cleanup", async (t) => {
+  const { mkdtemp, rm, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const exec = promisify(execFile);
+  const dir = await mkdtemp(join(tmpdir(), "tot-remote-cleanup-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const root = join(dir, "repo"),
+    remote = join(dir, "remote.git");
+  const git = async (...args: string[]) => (await exec("git", args, { cwd: root })).stdout.trim();
+  await exec("git", ["init", "-b", "main", root]);
+  await exec("git", ["init", "--bare", "-b", "main", remote]);
+  await git("config", "user.name", "Test");
+  await git("config", "user.email", "test@example.test");
+  await writeFile(join(root, "file"), "base");
+  await git("add", "file");
+  await git("commit", "-m", "base");
+  const head = await git("rev-parse", "HEAD");
+  await git("remote", "add", "origin", remote);
+  await git("push", "origin", "main", "main:feature");
+  await git("commit", "--allow-empty", "-m", "new work");
+  await git("push", "origin", "main");
+  const changed = await git("rev-parse", "HEAD");
+  const run = async (command: string, args: string[]) => {
+    if (command === "gh")
+      return args.includes("merged")
+        ? JSON.stringify([
+            {
+              headRefOid: head,
+              headRefName: "feature",
+              baseRefName: "main",
+              isCrossRepository: false,
+            },
+          ])
+        : "[]";
+    if (args.includes("get-url")) return "https://github.com/owner/repo.git";
+    if (args.includes("push"))
+      await exec("git", ["--git-dir", remote, "update-ref", "refs/heads/feature", changed]);
+    return (await exec(command, args)).stdout.trim();
+  };
+  await assert.rejects(
+    cleanupRemoteBranch(root, "feature", head, () => {}, run),
+    /stale info|rejected/,
+  );
+  assert.equal((await git("ls-remote", "origin", "refs/heads/feature")).split("\t")[0], changed);
+});

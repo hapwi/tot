@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
+import { AgentElapsed } from "@/components/agent-task";
 import { Companion } from "@/components/companion";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
@@ -14,7 +15,9 @@ export function WorkingCard({
   animate,
   mood,
   avatar,
+  startedAt,
 }: {
+  startedAt?: string | null;
   visible: boolean;
   name: string;
   label: string;
@@ -66,6 +69,7 @@ export function WorkingCard({
           >
             {label}
           </span>
+          {startedAt && <AgentElapsed status="running" startedAt={startedAt} />}
         </div>
       </div>
     </div>

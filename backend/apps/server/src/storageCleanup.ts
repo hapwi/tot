@@ -1,3 +1,5 @@
+import { archiveCleanupHandoffs } from "./cleanupHandoffs.ts";
+import { createHash } from "node:crypto";
 import {
   GitCommandError,
   OrchestrationV2AppThreadJson,
@@ -500,6 +502,7 @@ const make = Effect.gen(function* () {
   const localChangesReason = Effect.fn("StorageCleanup.localChangesReason")(function* (
     cwd: string,
     rules: WorktreeCleanupRules,
+    preserveHandoffs = false,
   ) {
     const status = yield* git.execute({
       operation: "StorageCleanup.localChanges",
@@ -531,9 +534,11 @@ const make = Effect.gen(function* () {
       maxOutputBytes: 64 * 1024,
     });
     if (ignored.stdoutTruncated) return "ignored files exceed the inspection limit";
+    const handoffsArchived = preserveHandoffs && ignored.stdout.split("\0").includes(".tot/") &&
+      (yield* Effect.promise(() => archiveCleanupHandoffs(cwd, path.join(config.stateDir, "cleanup-handoffs"))));
     const file = ignored.stdout
       .split("\0")
-      .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
+      .find((entry) => entry !== "" && !(entry === ".tot/" && handoffsArchived) && !/(^|\/)node_modules\/$/.test(entry));
     return file === undefined ? null : `has ignored files (${file})`;
   });
 
@@ -567,6 +572,213 @@ const make = Effect.gen(function* () {
     target?: ManagedWorktreeCleanup,
   ) {
     if (!target && !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled)) return;
+    const journalPath =
+      target &&
+      path.join(
+        config.stateDir,
+        "managed-closeouts",
+        `${createHash("sha256").update(JSON.stringify(target)).digest("hex")}.json`,
+      );
+    const saveJournal = (value: unknown) => Effect.gen(function* () {
+      const temporary = `${journalPath}.next`;
+      yield* fs.makeDirectory(path.dirname(journalPath!), { recursive: true });
+      yield* fs.writeFileString(temporary, JSON.stringify(value));
+      yield* fs.rename(temporary, journalPath!);
+    });
+    const finalize = Effect.fnUntraced(function* (workspaceRoot: string, commonDir: string) {
+      if (!target) return "missing exact closeout target";
+      const repository = yield* git.execute({
+        operation: "StorageCleanup.repository",
+        cwd: workspaceRoot,
+        args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      });
+      if (repository.stdout.trim() !== commonDir) return "project repository changed";
+      const primaryRemote = yield* git.resolvePrimaryRemoteName(workspaceRoot);
+      const defaultBranch = yield* git.resolveDefaultBranchName(workspaceRoot, primaryRemote);
+      if (!defaultBranch || target.branch === defaultBranch) return "default branch is protected";
+      const current = yield* readThreads(true);
+      for (const id of target.threadIds) {
+        const owner = current.threads.find((shell) => shell.id === id);
+        if (
+          !owner ||
+          owner.projectId !== target.projectId ||
+          owner.status !== "completed" ||
+          !storageCleanupThreadIdle({ ...owner, worktreePath: target.path }, now) ||
+          !(
+            (owner.worktreePath === target.path && owner.branch === target.branch) ||
+            (owner.worktreePath === null && owner.branch === null)
+          )
+        )
+          return "closeout owner resumed or changed";
+      }
+      if (
+        current.threads.some(
+          (shell) =>
+            !target.threadIds.includes(shell.id) &&
+            (shell.worktreePath === target.path ||
+              (shell.projectId === target.projectId && shell.branch === target.branch)),
+        )
+      )
+        return "branch or worktree has another owner";
+      const inventory = yield* git.execute({
+        operation: "StorageCleanup.branchBindings",
+        cwd: workspaceRoot,
+        args: ["worktree", "list", "--porcelain", "-z"],
+      });
+      if (inventory.stdout.split("\0").includes(`branch refs/heads/${target.branch}`))
+        return "branch is checked out elsewhere";
+      const saved = JSON.parse(yield* fs.readFileString(journalPath!));
+      const ref = yield* git.execute({
+        operation: "StorageCleanup.branchTip",
+        cwd: workspaceRoot,
+        args: ["rev-parse", "--verify", "--quiet", `refs/heads/${target.branch}`],
+        allowNonZeroExit: true,
+      });
+      if (ref.exitCode === 0) {
+        if (saved.branchDeleted) return "branch was recreated after closeout";
+        if (ref.stdout.trim() !== target.expectedHead) return "branch tip changed";
+        yield* git.deleteLocalBranch({
+          cwd: workspaceRoot,
+          refName: target.branch,
+          expectedHead: target.expectedHead,
+        });
+      } else if (ref.exitCode !== 1) return "branch inventory unavailable";
+      yield* saveJournal({ ...saved, branchDeleted: true });
+      for (const id of target.threadIds) {
+        const owner = yield* projections.getThreadShell(id);
+        if (owner?.worktreePath === null && owner.branch === null) continue;
+        if (!owner) return "owner disappeared";
+        yield* engine.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(
+            `cleanup:${target.expectedHead}:${owner.id}:${DateTime.toEpochMillis(owner.updatedAt)}`,
+          ),
+          threadId: owner.id,
+          expectedWorktreePath: target.path,
+          expectedBranch: target.branch,
+          expectedIdle: true,
+          worktreePath: null,
+          branch: null,
+        });
+      }
+      return yield* withWorkspaceLease(
+        workspaceRoot,
+        Effect.gen(function* () {
+          const mainObstruction = Effect.fnUntraced(function* () {
+            const latest = yield* readThreads(true);
+            if (
+              latest.threads.some(
+                (shell) =>
+                  (shell.worktreePath === null ||
+                    path.resolve(shell.worktreePath) === path.resolve(workspaceRoot)) &&
+                  shell.projectId === target.projectId &&
+                  !storageCleanupThreadIdle({ ...shell, worktreePath: workspaceRoot }, now),
+              )
+            )
+              return "main checkout has active work";
+            if (hasTerminal(workspaceRoot)) return "main checkout has an open terminal";
+            const sessions = yield* sql<{ payload_json: string }>`
+          SELECT payload_json FROM orchestration_v2_projection_provider_sessions WHERE status != 'stopped'
+        `;
+            for (const row of sessions) {
+              const session = yield* decodeCleanupSession(row.payload_json);
+              if (
+                (path.resolve(session.cwd) === path.resolve(workspaceRoot) ||
+                  inside(workspaceRoot, session.cwd)) &&
+                (yield* providerSessions.isLive(session.id))
+              )
+                return "main checkout has a live provider session";
+            }
+            return null;
+          });
+          const obstruction = yield* mainObstruction();
+          if (obstruction) return obstruction;
+          const remote = yield* git.resolvePrimaryRemoteName(workspaceRoot);
+          const main = yield* git.resolveDefaultBranchName(workspaceRoot, remote);
+          if (!main) return "default branch unavailable for main synchronization";
+          if (yield* branchChanged(workspaceRoot, main))
+            return "main checkout is on another branch";
+          const dirty = yield* localChangesReason(workspaceRoot, {
+            worktreeKeepWhen: "any-local-files",
+          } as WorktreeCleanupRules);
+          if (dirty) return `main checkout ${dirty}`;
+          yield* git.fetchRemoteTrackingBranch({
+            cwd: workspaceRoot,
+            remoteName: remote,
+            remoteBranch: main,
+          });
+          const status = yield* git.execute({
+            operation: "StorageCleanup.mainAncestor",
+            cwd: workspaceRoot,
+            args: ["merge-base", "--is-ancestor", "HEAD", `refs/remotes/${remote}/${main}`],
+            allowNonZeroExit: true,
+          });
+          if (status.exitCode !== 0) return "main checkout has unmerged local commits";
+          const changed = yield* mainObstruction();
+          if (changed) return changed;
+          if (yield* branchChanged(workspaceRoot, main))
+            return "main checkout branch changed during fetch";
+          const finalChanges = yield* localChangesReason(workspaceRoot, {
+            worktreeKeepWhen: "any-local-files",
+          } as WorktreeCleanupRules);
+          if (finalChanges) return `main checkout ${finalChanges}`;
+          yield* cleanupGit(
+            workspaceRoot,
+            ["-c", "merge.autostash=false", "merge", "--ff-only", "--no-overwrite-ignore", `refs/remotes/${remote}/${main}`],
+            "git merge --ff-only",
+          );
+          return null;
+        }),
+      );
+    });
+    if (
+      target &&
+      journalPath &&
+      !(yield* fs.exists(target.path)) &&
+      (yield* fs.exists(journalPath))
+    ) {
+      const entry = {
+        kind: "worktree" as const,
+        path: target.path,
+        threadId: null,
+        threadTitle: null,
+        bytes: null,
+        files: null,
+      };
+      yield* withWorkspaceLease(
+        target.path,
+        Effect.gen(function* () {
+          const saved = JSON.parse(yield* fs.readFileString(journalPath));
+          const snapshot = yield* readThreads(true);
+          const project = snapshot.projects.find((project) => project.id === target.projectId);
+          if (
+            !project ||
+            saved.workspaceRoot !== project.workspaceRoot ||
+            JSON.stringify(saved.target) !== JSON.stringify(target)
+          ) {
+            entries.push({
+              ...entry,
+              outcome: "kept",
+              reason: "Closeout repository or target changed.",
+            });
+            return;
+          }
+          const reason = yield* finalize(project.workspaceRoot, saved.commonDir);
+          entries.push({
+            ...entry,
+            outcome: reason ? "kept" : "removed",
+            reason: reason ?? "Delivered checkout closed out; main synchronized.",
+          });
+        }),
+      ).pipe(
+        Effect.catch((error) =>
+          Effect.sync(() => {
+            entries.push({ ...entry, outcome: "failed", reason: cleanupFailureReason(error) });
+          }),
+        ),
+      );
+      return;
+    }
     const roots: Array<string> = [];
     for (const directory of managedWorktreesDirectories(
       serverSettings,
@@ -654,9 +866,21 @@ const make = Effect.gen(function* () {
           return keep("contains a project checkout");
         if ((yield* fs.stat(path.join(worktreePath, ".git"))).type !== "File")
           return keep("not a linked worktree");
+        if (target) {
+          const common = (cwd: string) =>
+            git.execute({
+              operation: "StorageCleanup.commonDir",
+              cwd,
+              args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            });
+          const rootRepo = yield* common(project.workspaceRoot);
+          const checkoutRepo = yield* common(worktreePath);
+          if (rootRepo.stdout.trim() !== checkoutRepo.stdout.trim())
+            return keep("worktree belongs to another repository");
+        }
         if (yield* branchChanged(worktreePath, thread.branch))
           return keep("repository or branch changed");
-        const changes = yield* localChangesReason(worktreePath, settings);
+        const changes = yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (changes !== null) return keep(changes);
         if (
           !deleted &&
@@ -674,6 +898,7 @@ const make = Effect.gen(function* () {
           const remote = yield* git.resolvePrimaryRemoteName(project.workspaceRoot);
           const main = yield* git.resolveDefaultBranchName(project.workspaceRoot, remote);
           if (!main) return keep("default branch is unavailable");
+          if (target.branch === main) return keep("default branch is protected");
           yield* git.fetchRemoteTrackingBranch({ cwd: project.workspaceRoot, remoteName: remote, remoteBranch: main });
           const tip = yield* git.resolveCommit({ cwd: project.workspaceRoot, revision: `refs/remotes/${remote}/${main}` });
           const delivered = yield* git.execute({ operation: "StorageCleanup.verifyDefaultBranch", cwd: project.workspaceRoot,
@@ -880,7 +1105,7 @@ const make = Effect.gen(function* () {
           head.commitSha
         )
           return keep("commit changed since check");
-        const finalChanges = yield* localChangesReason(worktreePath, settings);
+        const finalChanges = yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (finalChanges !== null) return keep(finalChanges);
         const current = resolveWorktreeCleanup(
           yield* settingsService.getSettings,
@@ -897,32 +1122,25 @@ const make = Effect.gen(function* () {
         // edit arrives after our last status check.
         if (settings.worktreeKeepWhen === "tracked-changes")
           yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
+        if (target && journalPath) {
+          const repository = yield* git.execute({
+            operation: "StorageCleanup.recordRepository",
+            cwd: project.workspaceRoot,
+            args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+          });
+          yield* saveJournal({ target, workspaceRoot: project.workspaceRoot, commonDir: repository.stdout.trim() });
+        }
         yield* cleanupGit(
           project.workspaceRoot,
           ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--", worktreePath],
           "git worktree remove",
         );
-        if (target) {
-          // Clear only the exact historical bindings. A resumed or queued owner vetoes this
-          // under the orchestrator's command lock; its branch is retained on any failure.
-          for (const owner of group) {
-            yield* engine.dispatch({ type: "thread.metadata.update",
-              commandId: CommandId.make(`cleanup:${target.expectedHead}:${owner.id}:${DateTime.toEpochMillis(owner.updatedAt)}`), threadId: owner.id,
-              expectedWorktreePath: worktreePath, expectedBranch: target.branch, expectedIdle: true,
-              worktreePath: null, branch: null });
-          }
-          const remaining = yield* readThreads(true);
-          if (remaining.threads.some(shell => shell.projectId === target.projectId && shell.branch === target.branch))
-            return keep("worktree removed; branch retained for another thread");
-          // Preserve checked-out or changed refs. The expected old SHA makes deletion atomic
-          // against commits or ref movement after our earlier delivery inspection.
-          const tip = yield* git.resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${target.branch}` });
-          if (tip.commitSha !== target.expectedHead) return keep("worktree removed; branch tip changed");
-          const inventory = yield* git.execute({ operation: "StorageCleanup.branchBindings", cwd: project.workspaceRoot,
-            args: ["worktree", "list", "--porcelain", "-z"] });
-          if (inventory.stdout.split("\0").includes(`branch refs/heads/${target.branch}`))
-            return keep("worktree removed; branch is checked out elsewhere");
-          yield* git.deleteLocalBranch({ cwd: project.workspaceRoot, refName: target.branch, expectedHead: target.expectedHead });
+        if (target && journalPath) {
+          const saved = JSON.parse(yield* fs.readFileString(journalPath));
+          const reason = yield* finalize(project.workspaceRoot, saved.commonDir);
+          if (reason)
+            return keep(`worktree removed; ${reason}`);
+          removalReason = "delivered checkout closed out; main synchronized";
         }
         entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
         yield* gitManager.invalidateStatus(project.workspaceRoot);

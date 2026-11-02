@@ -73,26 +73,48 @@ test("worker labels cannot complete a task; exact native exit status supplies in
   assert.throws(() => assertTaskEvidence(f.store, "task"), /stop/);
 });
 
-test("saved native shell launchers verify the original command without accepting surrounding work", t => {
+test("saved native shell launchers verify the original command without accepting surrounding work", (t) => {
   const f = fixture(t);
   for (const input of ["/usr/bin/zsh -lc 'focused check'", '/bin/bash -c "focused check"']) {
     f.projection.turnItems = [{ ...f.item, input }];
-    assert.equal(recordCheckedHandoff(f.store, f.receipt, "project", f.projection).phase, "verified");
+    assert.equal(
+      recordCheckedHandoff(f.store, f.receipt, "project", f.projection).phase,
+      "verified",
+    );
   }
   for (const input of [
-    "echo 'focused check'", "/tmp/bash -lc 'focused check'",
-    "/bin/bash -lc 'echo focused check'", "/bin/bash -lc 'focused check; true'",
-    "/bin/bash -lc 'focused check' && true", "/bin/bash -lc focused check",
+    "echo 'focused check'",
+    "/tmp/bash -lc 'focused check'",
+    "/bin/bash -lc 'echo focused check'",
+    "/bin/bash -lc 'focused check; true'",
+    "/bin/bash -lc 'focused check' && true",
+    "/bin/bash -lc focused check",
   ]) {
     f.projection.turnItems = [{ ...f.item, input }];
-    assert.equal(recordCheckedHandoff(f.store, f.receipt, "project", f.projection).phase, "unverified", input);
+    assert.equal(
+      recordCheckedHandoff(f.store, f.receipt, "project", f.projection).phase,
+      "unverified",
+      input,
+    );
   }
-  f.projection.turnItems = [{ ...f.item, input: "/bin/sh -c 'focused check'" },
-    { ...f.item, id: "new-failure", ordinal: 2, input: "focused check", status: "failed", exitCode: 1 }];
-  assert.equal(recordCheckedHandoff(f.store, f.receipt, "project", f.projection).checks[0].result, "failed");
+  f.projection.turnItems = [
+    { ...f.item, input: "/bin/sh -c 'focused check'" },
+    {
+      ...f.item,
+      id: "new-failure",
+      ordinal: 2,
+      input: "focused check",
+      status: "failed",
+      exitCode: 1,
+    },
+  ];
+  assert.equal(
+    recordCheckedHandoff(f.store, f.receipt, "project", f.projection).checks[0].result,
+    "failed",
+  );
 });
 
-test("an unavailable saved result is retried after a bounded delay without executing any command", async t => {
+test("an unavailable saved result is retried after a bounded delay without executing any command", async (t) => {
   const f = fixture(t);
   let reads = 0;
   const verifier = new TaskCheckVerifier(f.store, async () => {
@@ -103,7 +125,10 @@ test("an unavailable saved result is retried after a bounded delay without execu
   await verifier.verifyTask("task");
   assert.equal(reads, 1);
   const key = `check-verification:${f.receipt.receiptId}` as const;
-  f.store.set(key, { ...f.store.get(key)!, verifiedAt: new Date(Date.now() - 61000).toISOString() });
+  f.store.set(key, {
+    ...f.store.get(key)!,
+    verifiedAt: new Date(Date.now() - 61000).toISOString(),
+  });
   await verifier.verifyTask("task");
   assert.equal(reads, 2);
   assert.equal((f.store.get(key) as any)?.phase, "verified");
@@ -224,7 +249,7 @@ test("an invalid projection is cached as a blocker until reconciliation rather t
   assert.equal(reads, 2);
 });
 
-test("owned command evidence uses Tot's bound native RPC without external read pairing", async t => {
+test("owned command evidence uses Tot's bound native RPC without external read pairing", async (t) => {
   const f = fixture(t);
   const { WorkerStream } = await import("../src/provider/worker-stream.ts");
   const { T3 } = await import("../src/t3.ts");
@@ -233,14 +258,18 @@ test("owned command evidence uses Tot's bound native RPC without external read p
   f.store.set("connection", { owner: "tot", environmentId: "regular", endpoint });
   f.store.set("chat-t3-runtime", { environmentId: "regular", endpoint } as never);
   let duringRead = () => {};
-  const rpc = t.mock.method(T3ChatClient.prototype, "request", async (method: string, input: unknown) => {
-    assert.equal(method, "orchestration.getThreadProjection");
-    assert.deepEqual(input, { threadId: "worker" });
-    duringRead();
-    return f.projection;
-  });
+  const rpc = t.mock.method(
+    T3ChatClient.prototype,
+    "request",
+    async (method: string, input: unknown) => {
+      assert.equal(method, "orchestration.getThreadProjection");
+      assert.deepEqual(input, { threadId: "worker" });
+      duringRead();
+      return f.projection;
+    },
+  );
   const stream = new WorkerStream(f.store, new T3(f.store), {} as never, () => {});
-  const verifier = new TaskCheckVerifier(f.store, thread => stream.threadControls(thread));
+  const verifier = new TaskCheckVerifier(f.store, (thread) => stream.threadControls(thread));
   assert.equal((await verifier.verifyHandoff(f.receipt, "project", "completed")).phase, "verified");
   assert.equal(rpc.mock.callCount(), 1);
   f.store.set("chat-t3-auth", { grantId: "new-native-grant" } as never);
@@ -250,9 +279,84 @@ test("owned command evidence uses Tot's bound native RPC without external read p
   await assert.rejects(stream.threadControls("worker"), /pairing|environment/);
   assert.equal(rpc.mock.callCount(), 2, "a different native environment never supplies evidence");
   f.store.set("chat-t3-runtime", { environmentId: "regular", endpoint } as never);
-  duringRead = () => f.store.set("connection", { owner: "tot", environmentId: "foreign", endpoint });
+  duringRead = () =>
+    f.store.set("connection", { owner: "tot", environmentId: "foreign", endpoint });
   await assert.rejects(stream.threadControls("worker"), /changed during the read/);
   f.store.set("connection", { environmentId: "regular", endpoint });
   await assert.rejects(stream.threadControls("worker"), /separate orchestration:read pairing/);
   assert.equal(rpc.mock.callCount(), 3, "external workers cannot borrow native RPC authority");
+});
+
+test("native reconciliation retains the original handoff and corrects exact command references without rerunning", async (t) => {
+  const f = fixture(t);
+  const input = "node --test " + "test/check.test.ts ".repeat(30);
+  f.projection.turnItems = [{ ...f.item, input }];
+  const verifier = new TaskCheckVerifier(f.store, async () => f.projection);
+  const result = await verifier.reconcileChecks("task", "worker", "run", ["check"], () => {});
+  assert.equal(result.verification.phase, "verified");
+  assert.notEqual(result.receiptId, f.receipt.receiptId);
+  assert.equal(
+    f.store.get(`worker-handoff:${f.receipt.receiptId}`)?.handoff.checks[0].command,
+    "focused check",
+  );
+  assert.equal(f.store.get(`worker-handoff:${result.receiptId}`)?.handoff.checks[0].command, input);
+  assert.doesNotThrow(() => assertTaskEvidence(f.store, "task"));
+  f.store.set("stop:task", true as never);
+  assert.throws(() => assertTaskEvidence(f.store, "task"), /stop/);
+});
+
+for (const invalid of [
+  "foreign",
+  "unfinished",
+  "unknown",
+  "drop",
+  "stale",
+  "later-failure",
+] as const) {
+  test(`reconciliation preserves the old handoff with ${invalid} evidence`, async (t) => {
+    const f = fixture(t);
+    if (invalid === "foreign") f.item.runId = "foreign";
+    if (invalid === "unfinished") f.item.status = "running";
+    if (invalid === "later-failure")
+      f.projection.turnItems.push({ ...f.item, id: "later", ordinal: 2, exitCode: 1 });
+    const verifier = new TaskCheckVerifier(f.store, async () => f.projection);
+    await assert.rejects(
+      verifier.reconcileChecks(
+        "task",
+        "worker",
+        "run",
+        invalid === "drop" ? [] : [invalid === "unknown" ? "missing" : "check"],
+        () => {
+          if (invalid === "stale") throw Error("stale source");
+        },
+      ),
+    );
+    assert.equal(
+      f.store.get(`worker-handoff:${f.receipt.receiptId}`)?.handoff.checks[0].command,
+      "focused check",
+    );
+    assert.throws(() => assertTaskEvidence(f.store, "task"), /independently verified/);
+  });
+}
+
+test("evidence inspection exposes exact native command IDs without private reasoning or output", async (t) => {
+  const f = fixture(t);
+  f.projection.turnItems.push({ id: "private", type: "reasoning", text: "PRIVATE REASONING" });
+  const verifier = new TaskCheckVerifier(f.store, async () => f.projection);
+  const result = await verifier.inspectChecks("task", "worker", "run", () => {});
+  assert.equal(result.commands[0].itemId, "check");
+  assert.equal(result.commands[0].exitCode, 0);
+  assert.equal(result.runStatus, "completed");
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+  assert.throws(() => assertTaskEvidence(f.store, "task"), /independently verified/);
+});
+
+test("reconciliation records actual failing native exits and cannot complete the task", async t => {
+  const f = fixture(t);
+  f.item.exitCode = 2;
+  const verifier = new TaskCheckVerifier(f.store, async () => f.projection);
+  const result = await verifier.reconcileChecks("task", "worker", "run", ["check"], () => {});
+  assert.equal(result.verification.checks[0].result, "failed");
+  assert.equal(f.store.get(`handoff-reconciliation:${result.receiptId}`)?.previousReceiptId, f.receipt.receiptId);
+  assert.throws(() => assertTaskEvidence(f.store, "task"), /failed check/);
 });

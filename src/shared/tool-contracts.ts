@@ -139,6 +139,7 @@ type ChatRecord9 = {
 };
 type ChatRecord10 = {
   releaseId?: string;
+  cleanupRemoteBranch?: boolean;
   target?: {
     projectId: string;
     path: string;
@@ -273,7 +274,13 @@ type ChatRecord20 = {
   review?: { kind: "device" | "decision" | "user-test"; needs: string } | null;
 };
 export type TotToolArguments = {
-  tot_agent_control: { action: "pause" | "stop" | "resume"; threadId: string; runId: string; environmentId?: string; evidence: string };
+  tot_agent_control: {
+    action: "pause" | "stop" | "resume";
+    threadId: string;
+    runId: string;
+    environmentId?: string;
+    evidence: string;
+  };
   tot_routine: ChatRecord0;
   tot_tasks: { query?: string; projectId?: string; offset?: number; includeHistory?: boolean };
   tot_task_activity: ChatRecord1;
@@ -307,6 +314,7 @@ export type TotToolArguments = {
   tot_open: { requestId: string; target: { [key: string]: unknown } };
   tot_open_receipt: { requestId: string };
   tot_progress: ChatRecord18;
+  tot_reconcile_checks: { workId: string; threadId: string; runId: string; itemIds?: string[] };
   tot_worker_activity: ChatRecord19;
   tot_outcome: ChatRecord20;
   tot_remember: { envelope: string };

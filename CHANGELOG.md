@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
+
+- Reconcile completed workers' check evidence from actual native command results without rerunning passing checks or discarding earlier handoffs. Show matched command IDs and unresolved check results with reporting receipts.
+- Preserve ignored handoff metadata in a private archive before removing an otherwise eligible merged checkout. Retain other ignored files and unique work.
+- Support explicitly authorized remote branch cleanup after native checkout and local branch removal, with verified merge, dependency and expected-head checks.
+
 - Continue interrupted project work with natural requests such as “Continue this, please” or “Resume”. Follow the backend’s verified update restart in the existing worker thread before checking interrupted state; preserve deliberate stops, task holds and retry identities.
 
 
@@ -21,6 +27,7 @@ Published as [`v0.8.4`](https://github.com/hapwi/tot/releases/tag/v0.8.4) from `
 - Keep provider reconnect attempts and recovered retries out of chat work failures. Reconcile matching stale retry errors on replay, preserve terminal failures, and show stopped retries as stopped. Recovery retains accepted actions without resending messages.
 
 - Restore each desktop instance's local Browser for user actions, Tot and personas, including Mac clients connected to a Linux backend. Keep request-bound device identity, remove the streamed-viewer takeover flow from desktop browsing, and interrupt automation observations when local human input intervenes. Device-scoped tab discovery and authorized closing never fall back to another computer.
+- Retry verified project closeout after partial worktree or branch cleanup failures. Preserve exact ownership, protect unrelated repositories and held work, and start new work in fresh threads. Synchronize the main checkout by guarded fetch and fast-forward, retaining concrete blockers for active, dirty or diverged checkouts.
 
 ## 0.8.3 - 2026-11-02
 

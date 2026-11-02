@@ -280,3 +280,65 @@ test("routine completion retains the exact outcome and retries chat delivery wit
   }
   assert.equal(dispatches, 0);
 });
+
+test("persona activity publishes before slow thread creation and clears a rejected dispatch", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-start-"));
+  const store = new Store(directory);
+  const actAs = new ActAs(directory, store);
+  actAs.save(persona);
+  let reject!: (error: Error) => void;
+  const main = {
+    store, requireSession: () => ({ projectId: "scratch", selection: {} }),
+    modelSelection: () => ({}),
+    command: () => new Promise((_, fail) => { reject = fail; }),
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const revision = store.get("act-as-revision");
+  const send = threads.send("fantasy", "Check roster");
+  assert.equal(threads.working("fantasy"), true);
+  assert.notEqual(store.get("act-as-revision"), revision);
+  assert.equal(threads.activity("fantasy").startedAt, null, "preparation is not provider execution");
+  reject(new Error("Dispatch rejected"));
+  await assert.rejects(send, /Dispatch rejected/);
+  assert.equal(threads.working("fantasy"), false);
+});
+
+test("persona feed publishes preparation, reported start and completion without resetting the timer", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-timing-"));
+  const store = new Store(directory);
+  const actAs = new ActAs(directory, store);
+  actAs.save(persona);
+  let run: { id: string; userMessageId?: string; status: string; startedAt?: string } = { id: "run", status: "queued" };
+  const main = {
+    store, requireSession: () => ({ projectId: "scratch", selection: {} }),
+    modelSelection: () => ({}), nativeMcp: { bindPersonaBrowser() {} },
+    command: async (command: Record<string, unknown>) => {
+      if (command.type === "message.dispatch") run.userMessageId = String(command.messageId);
+    },
+    rpc: { request: async () => ({ runs: [run], turnItems: [] }) },
+    recordFact: async () => ({ messageId: "reply" }),
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  const projector = new StateProjector({ store } as never);
+  const feed = new StateFeed({ store, read: () => projector.read(["personas"]) } as never, () => {});
+  t.after(() => { feed.close(); threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const initial = feed.snapshot().personasRevision;
+  const send = threads.send("fantasy", "Review roster");
+  assert.notEqual(feed.snapshot().personasRevision, initial);
+  assert.deepEqual(threads.activity("fantasy"), { working: true, startedAt: null });
+  await send;
+  const check = () => (threads as unknown as { check(): Promise<void> }).check();
+  run = { ...run, status: "running", startedAt: "2026-11-02T10:00:27Z" };
+  await check();
+  assert.deepEqual(threads.activity("fantasy"), { working: true, startedAt: run.startedAt });
+  const started = feed.snapshot().personasRevision;
+  await check();
+  assert.equal(feed.snapshot().personasRevision, started);
+  run = { ...run, status: "completed" };
+  await check();
+  assert.deepEqual(threads.activity("fantasy"), { working: false, startedAt: null });
+  assert.notEqual(feed.snapshot().personasRevision, started);
+});

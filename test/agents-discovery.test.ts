@@ -117,3 +117,19 @@ test("accepted dispatch publishes its project card immediately, before inventory
   agents = currentAgents(store, cached.agents as never);
   assert.equal(agents.find(agent => agent.threadId === "worker")!.startedAt, "2026-11-02T10:00:27Z");
 });
+
+test("worker timing retains the run start while completion and stop remove activity", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-card-state-"));
+  const store = new Store(directory);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  store.put("work", { id: "owner", project_id: "tot", coordinator_id: "chat", request: "Fix", prompt: "", status: "running", created_at: "2026-11-02", updated_at: "2026-11-02" });
+  const worker = { threadId: "worker", runId: "run", environmentId: "native", projectId: "tot", status: "running", startedAt: "2026-11-02T10:00:27Z" };
+  store.set("workers:owner", [worker]);
+  const cards = () => backgroundActivity({ children: [], agents: currentAgents(store, []), chatLive: true, agentsLive: true });
+  assert.equal(cards()[0]?.startedAt, worker.startedAt);
+  store.set("workers:owner", [{ ...worker, status: "completed" }]);
+  assert.deepEqual(cards(), []);
+  store.set("workers:owner", [worker]);
+  store.set("stop:owner", { requestedAt: "2026-11-02" });
+  assert.deepEqual(cards(), []);
+});
