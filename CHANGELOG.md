@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.9.0 - Pending publication
+## 0.9.0 - 2026-11-02
+
+Published as [`v0.9.0`](https://github.com/hapwi/tot/releases/tag/v0.9.0) from `de26d25efaa4c2949192b17ef07346a5cb4ef846` by [release workflow run 41524767684](https://github.com/hapwi/tot/actions/runs/41524767684). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
 
 - Show persona activity as soon as preparation starts and carry native worker start times into activity cards, including same-status stream updates.
 
