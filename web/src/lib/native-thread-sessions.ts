@@ -89,4 +89,4 @@ export class NativeThreadSessions {
 }
 
 export const nativeThreadSessions = new NativeThreadSessions((environmentId, threadId) =>
-  new ChatSession(environmentId, threadId, new ChatRpc({ origin: location.origin }), localStorage), 6, nativeThreadSnapshotStore());
+  new ChatSession(environmentId, threadId, new ChatRpc({ origin: location.origin, initialHistory: true }), localStorage), 6, nativeThreadSnapshotStore());

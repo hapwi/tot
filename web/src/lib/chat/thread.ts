@@ -183,6 +183,14 @@ export class ChatThreadStore {
       status: this.state.projection ? "synchronizing" : "connecting",
       error: null,
     });
+    // Paint cold worker history without waiting for ticket + upgrade + stream RPC.
+    // The stream still owns its initial snapshot and all subsequent updates.
+    if (!this.state.projection && this.rpc.initialSnapshot) {
+      void this.rpc.initialSnapshot(this.threadId).then(snapshot => {
+        if (!snapshot || !this.active || generation !== this.generation || this.state.projection) return;
+        this.receive({ ...snapshot, kind: "snapshot" });
+      }).catch(() => {}); // Unavailable HTTP falls back to the existing socket path.
+    }
     const stream = this.rpc.subscribe(
       "orchestration.subscribeThread",
       {
