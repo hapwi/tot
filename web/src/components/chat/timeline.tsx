@@ -58,6 +58,7 @@ import {
   MAINTAIN_VISIBLE_CONTENT_POSITION,
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
+import { WorkerActivity } from "./worker-activity";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
@@ -661,6 +662,7 @@ export function DirectTimeline({
           {surface === "work-area" ? "Loading thread history…" : "Connecting to Tot…"}
         </p>
       )}
+      {surface === "work-area" && <WorkerActivity />}
       {showJump && (
         <Button
           variant="outline"

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Exact authorized worktree cleanup now survives blocked or interrupted calls and retries after workers finish, including explicit permission to discard local files. Cleanup also continues when PR refresh fails. Active work, holds and unrelated checkouts remain protected.
+- Show live activity at the bottom of native worker threads, including thinking, tools, waiting and connection synchronization. Clear the indicator when the run ends without displaying private reasoning.
 
 ## 0.9.6 - 2026-11-03
 
