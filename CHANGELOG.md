@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.5 (pending publication)
+
 - Allow backend update readiness checks to finish slow private-network inspection before rolling back, with a bounded startup deadline and unchanged release and conversation identity checks.
 
 ## 0.9.4 - 2026-11-03
