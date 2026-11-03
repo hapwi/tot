@@ -11,7 +11,10 @@
     (look.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.classList.toggle("dark", dark);
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
-  document.documentElement.style.backgroundColor = dark ? "#000000" : "#fcfcfc";
+  const background = dark
+    ? (matchMedia("(max-width: 639px)").matches ? "#111111" : "#000000")
+    : "#fcfcfc";
+  document.documentElement.style.backgroundColor = background;
   // Kept in step with src/shared/companion.ts by test/companion-contract.test.ts.
   const colors = "blue sky teal green violet plum rose coral orange amber silver graphite".split(
     " ",
@@ -34,8 +37,11 @@
   document.head.append(preload);
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
     meta.removeAttribute("media");
-    meta.setAttribute("content", dark ? "#000000" : "#fcfcfc");
+    meta.setAttribute("content", background);
   });
+  document
+    .querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+    ?.setAttribute("content", dark ? "black-translucent" : "default");
   document
     .querySelector('link[rel="manifest"]')
     ?.setAttribute("href", dark ? "/manifest.webmanifest" : "/manifest-light.webmanifest");

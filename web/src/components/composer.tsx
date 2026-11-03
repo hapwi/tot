@@ -196,10 +196,10 @@ export function ComposerAttachments({
     <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-3 pb-0">
       <ul
         aria-label="Attachments"
-        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-wrap items-start gap-2 overflow-x-hidden overflow-y-auto overscroll-contain p-0"
+        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-nowrap items-start gap-2 overflow-x-auto overflow-y-hidden overscroll-contain p-0"
       >
         {photos.map((item) => (
-          <li key={item.id} className="contents">
+          <li key={item.id} className="shrink-0">
             {isDraftImage(item) ? (
               <ComposerImage
                 item={item}
@@ -274,7 +274,7 @@ function ComposerSendButton({
       size="icon-sm"
       data-action={stopAction ? "stop" : "send"}
       className={cn(
-        "size-7 rounded-full transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
+        "size-8 rounded-lg transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
         tone,
       )}
       disabled={stopAction ? stopping : !canSend}
@@ -345,12 +345,13 @@ export function ComposerToolbar({
     <InputGroupAddon
       align="block-end"
       data-tot-composer-toolbar=""
-      className="cursor-text gap-2 px-3 pt-1 pb-2.5 sm:px-4"
+      className="cursor-text gap-2 px-3 pt-1 pb-3 sm:px-4"
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, [role=dialog]"))
           editorRef.current?.focus();
       }}
     >
+      <span className="tot-composer-context text-xs text-muted-foreground">Conversation</span>
       <div
         data-slot="composer-model-strip"
         className="tot-composer-models flex min-w-0 flex-1 items-center gap-1"
@@ -992,6 +993,18 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         aria-label="Upload photos or files"
         onChange={(event) => void attach(event.target.files)}
       />
+      <div className="tot-composer-previews">
+        {replyTo?.goalWorkId && (
+          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+        )}
+        <ComposerAttachments
+          photos={photos}
+          sending={sending}
+          onRemove={removePhoto}
+          onRetry={retry}
+          onOpen={setViewing}
+        />
+      </div>
       <InputGroup
         data-chat-composer-main-surface
         data-dragging={dragging || undefined}
@@ -1005,16 +1018,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         )}
       >
         <ComposerDropTarget dragging={dragging} />
-        {replyTo?.goalWorkId && (
-          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
-        )}
-        <ComposerAttachments
-          photos={photos}
-          sending={sending}
-          onRemove={removePhoto}
-          onRetry={retry}
-          onOpen={setViewing}
-        />
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}
         </label>
@@ -1053,7 +1056,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           maxLength={MAX_DRAFT}
           rows={1}
           data-tot-composer-editor=""
-          className="max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed placeholder:text-muted-foreground/80"
+          className="max-h-[min(12rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed placeholder:text-muted-foreground/80"
         />
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar

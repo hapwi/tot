@@ -114,6 +114,12 @@ function contextText(context: ReportContext, input: ReportInput, terminal?: Term
   if (description) lines.push(`> Request: ${description}`);
   lines.push("", input.summary.trim());
   if (terminal?.text.trim()) lines.push("", ...terminalLines(terminal));
+  const facts = reportFacts(context, input.status);
+  if (facts.length) lines.push("", ...facts);
+  return lines.join("\n");
+}
+
+function reportFacts(context: ReportContext, status?: string) {
   const facts = [];
   const open = [
     ...context.next.map((item) => brief(item)),
@@ -128,10 +134,15 @@ function contextText(context: ReportContext, input: ReportInput, terminal?: Term
     );
   if (context.shipment)
     facts.push(`- Shipped${context.shipment.version ? ` in ${context.shipment.version}` : ""}`);
-  else if (input.status === "completed" || input.status === "local-review")
+  else if (status === "completed" || status === "local-review")
     facts.push("- Not shipped");
-  if (facts.length) lines.push("", ...facts);
-  return lines.join("\n");
+  return facts;
+}
+
+/** Keep delivery facts when the private relay removes the report's internal packaging. */
+export function taskReportNarrative(report: WorkerReport) {
+  return [report.summary?.trim(), ...(report.context ? reportFacts(report.context, report.status) : [])]
+    .filter(Boolean).join("\n\n");
 }
 
 export function prepareTaskReport(store: Store, control: WorkRow, input: ReportInput) {

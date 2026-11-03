@@ -239,10 +239,11 @@ export function WorkbenchPanel({
       )}
       <div
         data-slot="workbench-header"
-        className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border/70 pr-2 pl-2 pt-[var(--tot-safe-top)] box-content"
+        className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 pr-2 pl-2 pt-[var(--tot-safe-top)] sm:pt-[calc(var(--tot-safe-top)+9px)] box-content"
       >
-        {/* Tabs share the header buttons' 28px height and 10px top line, so every control aligns. */}
-        <div className="flex min-w-0 items-center gap-1.5 self-start pt-2.5">
+        {/* The desktop chat pane adds an 8px margin and 1px border above its controls. */}
+        {/* Center the 32px tabs on the same line as the 28px header controls. */}
+        <div className="flex min-w-0 items-center gap-1.5 self-start pt-2">
           <TabStrip
             stripRef={strip}
             surfaces={state.surfaces}
@@ -505,7 +506,7 @@ function WorkbenchTab({
   return (
     <div
       className={cn(
-        "tot-tab group/tab relative flex h-7 max-w-[min(15rem,100%)] shrink-0 items-center rounded-[min(var(--radius-md),12px)]",
+        "tot-tab group/tab relative flex h-8 max-w-[min(15rem,100%)] shrink-0 items-center rounded-[min(var(--radius-md),12px)]",
         selected && "tot-tab-active",
       )}
     >
@@ -520,7 +521,7 @@ function WorkbenchTab({
         tabIndex={selected ? 0 : -1}
         onClick={onActivate}
         onKeyDown={onKeyDown}
-        className="flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
+        className="flex h-full min-w-0 max-w-60 items-center gap-1.5 rounded-[inherit] pr-7 pl-2.5 text-ui outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
         <span
           aria-hidden
@@ -545,7 +546,7 @@ function WorkbenchTab({
         aria-label={`Close ${label}`}
         onClick={onClose}
         className={cn(
-          "absolute right-1 flex size-5 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/tab:opacity-100 hover:bg-accent hover:text-foreground [@media(hover:none)]:opacity-100",
+          "absolute right-1 flex size-5 items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/tab:opacity-100 group-focus-within/tab:opacity-100 hover:bg-accent hover:text-foreground [@media(hover:none)]:opacity-100",
           selected && "opacity-100",
         )}
       >

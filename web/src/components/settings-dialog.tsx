@@ -275,17 +275,17 @@ export function SettingsDialog({
         <header
           className={
             wide
-              ? "sticky top-0 z-10 border-b bg-background/90 px-8 py-5 backdrop-blur-md"
+              ? "sticky top-0 z-10 bg-background px-8 pt-7 pb-4"
               : "sr-only"
           }
         >
           <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
-            <h2 id={`settings-page-${value}`} className="text-lg font-semibold tracking-tight">
+            <h2 id={`settings-page-${value}`} className="text-xl font-semibold tracking-tight">
               {info.label}
             </h2>
           </div>
         </header>
-        <div className="flex w-full max-w-[46rem] flex-col gap-8 px-5 pt-5 pb-10 sm:px-8 sm:pt-7">
+        <div className="flex w-full max-w-[46rem] flex-col gap-7 px-5 pt-5 pb-10 sm:px-8 sm:pt-3">
           {children}
         </div>
       </TabsContent>
@@ -303,7 +303,7 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
+          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-52 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
             <DialogTitle className="px-5 pt-4 pb-3 text-[0.9375rem] font-semibold tracking-tight sm:px-5 sm:pt-5 sm:pb-4">
               Settings
             </DialogTitle>

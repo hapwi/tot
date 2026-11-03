@@ -585,3 +585,38 @@ for (const guard of ["missing", "nested", "stop", "interruption", "stream"] as c
       assert.equal(f.store.get(`provider-input:${input.id}`)?.phase, "accepted");
   });
 }
+
+test("a verified shipment is relayed once even when task status stays unchanged", async t => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  f.store.set("release-events", [{ id: "release", workId: "task", status: "shipped", version: "1.0.0", commit: "verified-commit" }] as never);
+  f.background.coordinator.onBackgroundResult!("control", "Shipped 1.0.0. The connection task remains active.", "shipment-result");
+  await f.background.flush();
+  await f.background.flush();
+  assert.equal(facts.length, 1);
+  assert.match(facts[0], /Shipped 1.0.0.*connection task remains active/);
+  assert.equal(f.main.work("task")?.status, "waiting_for_workers");
+});
+
+test("plain report delivery preserves verified shipment and unfinished follow-ups", async t => {
+  const f = await fixture(t);
+  f.background.coordinator.bindControl(f.control);
+  f.store.put("work", { ...f.original, status: "completed" });
+  const reportKey = "worker-report:shipment-summary";
+  f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey });
+  f.store.set(reportKey, { phase: "delivered", status: "completed", summary: "The routing fix is delivered.",
+    context: { next: ["Verify the connection"], parts: [], ordered: [{ title: "Connection task", gate: "continue" }], shipment: { version: "1.0.0" } },
+    event: { workId: "task", update: { kind: "completed" } } } as never);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  f.background.coordinator.onBackgroundResult!("control", "Internal packaged report", "shipment-summary");
+  await f.background.flush();
+  await f.background.flush();
+  assert.equal(facts.length, 1);
+  assert.match(facts[0], /The routing fix is delivered/);
+  assert.match(facts[0], /Still open: Verify the connection/);
+  assert.match(facts[0], /Up next: Connection task/);
+  assert.match(facts[0], /Shipped in 1.0.0/);
+});

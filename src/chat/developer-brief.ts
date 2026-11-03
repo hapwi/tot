@@ -70,7 +70,10 @@ export function prepareDeveloperBrief(
     (input.projectId && input.projectId !== continuation.projectId) ||
     (input.environmentId && input.environmentId !== continuation.environmentId)))
     throw new Error("Prepare only the exact accepted, unstopped worker continuation.");
-  const focus = !ordered && !continuation ? store.get(`chat-request-focus:${source.id}`) : null;
+  const savedFocus = !ordered && !continuation ? store.get(`chat-request-focus:${source.id}`) : null;
+  // Explicit current-turn feedback can select independent work after a prior focus.
+  const focus = savedFocus && (!input.feedbackIds?.length || input.feedbackIds.includes(savedFocus.workId))
+    ? savedFocus : null;
   const retained = focus && store.get(`chat-retained-request:${focus.workId}`);
   const focusedWork = focus && store.all("work", "id=?", focus.workId)[0];
   const origin = store.get(`work-source:${source.id}`);

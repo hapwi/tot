@@ -78,14 +78,14 @@ function UploadProgress({ item }: { item: DraftPhoto }) {
   );
 }
 
-/** A 64px square thumbnail; the existing ImageView opens the full original-aspect image. */
+/** A compact thumbnail; the existing ImageView opens the full original-aspect image. */
 export function ComposerImage({ item, removeDisabled, onRemove, onRetry }: AttachmentProps) {
   return (
     <div
       data-slot="composer-image"
       title={item.error ?? item.name}
       className={cn(
-        "relative size-16 shrink-0 overflow-hidden rounded-xl border border-border/80 bg-muted",
+        "relative h-14 w-20 shrink-0 overflow-hidden rounded-lg border border-border/80 bg-muted/40",
         item.error && "border-destructive/50",
       )}
     >
@@ -138,13 +138,13 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }
     <div
       data-slot="composer-file"
       className={cn(
-        "relative flex h-16 w-60 max-w-full shrink-0 items-center gap-2.5 overflow-hidden rounded-xl border border-border/80 bg-muted/40 pr-1.5 pl-2",
+        "relative flex h-14 w-52 max-w-full shrink-0 items-center gap-2 overflow-hidden rounded-lg border border-border/80 bg-muted/40 pr-1.5 pl-2",
         item.error && "border-destructive/50 bg-destructive/5",
       )}
     >
       <span
         className={cn(
-          "flex size-10 shrink-0 items-center justify-center rounded-lg bg-background text-muted-foreground ring-1 ring-border/70",
+          "flex size-8 shrink-0 items-center justify-center rounded-lg bg-background text-muted-foreground ring-1 ring-border/70",
           item.error && "text-destructive",
         )}
       >
