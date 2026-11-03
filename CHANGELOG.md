@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.9.3
+
+- Recover accepted private coordinator notifications whose terminal run was missed, so completed worker cards receive Tot’s assessment and conversational follow-up. Recovery reads the existing run without replaying writes and preserves nested work, stops and task ownership.
+
 ## 0.9.2 - 2026-11-03
 
 Published as [`v0.9.2`](https://github.com/hapwi/tot/releases/tag/v0.9.2) from `b4aff10002e2cd897df07a4368836d7d0f2d7298` by [release workflow run 41557192546](https://github.com/hapwi/tot/actions/runs/41557192546). The release is marked Latest and carries ten verified assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.

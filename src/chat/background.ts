@@ -112,6 +112,7 @@ export class BackgroundWork {
     )
       await this.coordinator.select(parent.selection);
     this.main.backgroundCoordinator = this.coordinator;
+    await this.coordinator.recoverAcceptedInput();
     this.coordinator.recover();
   }
 
