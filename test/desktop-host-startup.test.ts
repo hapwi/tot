@@ -64,6 +64,29 @@ test("host-start failures never fall back to installation and missing receipts r
   assert.equal(calls, 1);
 });
 
+test("recovery leaves a deliberately stopped host to its installer and resumes after it finishes", async (t) => {
+  let installing = true;
+  let probes = 0;
+  let starts = 0;
+  let running = false;
+  const service = serviceConnection({
+    origin: "http://127.0.0.1:4317", manageLocal: true, timeoutMs: 300, retryMs: 1,
+    canStartLocal: () => !installing,
+    fetchService: async () => {
+      if (++probes === 4) {
+        assert.equal(starts, 0, "reconnect must not restart intake during installation");
+        installing = false;
+      }
+      if (!running) throw Object.assign(Error("offline"), { cause: { code: "ECONNREFUSED" } });
+      return Response.json({ preview: "desktop-only", authorizedProjectIds: [] });
+    },
+    startLocal: async () => { starts++; running = true; },
+  });
+  t.after(() => service.close());
+  await service.connect();
+  assert.equal(starts, 1, "normal service recovery remains available after installation");
+});
+
 for (const failure of ["opaque network failure", "slow starting host"])
   test(`a known installed host is started without depending on refusal encoding: ${failure}`, async t => {
     let starts = 0;

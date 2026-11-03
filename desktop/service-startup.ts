@@ -77,6 +77,7 @@ export function serviceRecovery({
 type ServiceOptions = {
   manageLocal?: boolean;
   startLocal?: () => Promise<void>;
+  canStartLocal?: () => boolean;
   origin?: string;
   fetchService?: typeof fetch;
   run?: (
@@ -99,6 +100,7 @@ export function serviceConnection({
   probeMs = 1000,
   retryMs = 300,
   startLocal,
+  canStartLocal = () => true,
 }: ServiceOptions = {}) {
   origin = serviceOrigin(origin ?? "");
   const local =
@@ -159,7 +161,7 @@ export function serviceConnection({
       if (state === "ready") return;
       // An explicitly installed host has an idempotent start operation. Do not make
       // cold-start recovery depend on a particular fetch error shape or timeout.
-      if (!requested && local && (state === "absent" || Boolean(startLocal))) {
+      if (!requested && local && canStartLocal() && (state === "absent" || Boolean(startLocal))) {
         requested = true;
         try {
           if (startLocal) await startLocal();
