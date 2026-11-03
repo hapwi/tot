@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Align work-area header controls with the inset conversation header and restore saving image prompts from native attachment previews on connected desktop clients.
+
 ## 0.9.10 - 2026-11-03
 
 Published as [`v0.9.10`](https://github.com/hapwi/tot/releases/tag/v0.9.10) from `24eb890db3be67cadba951e0ae59817a95ba2e4e` by [release workflow run 41686666911](https://github.com/hapwi/tot/actions/runs/41686666911). Release ID `433025635` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
