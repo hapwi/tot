@@ -8,10 +8,11 @@ import { TotStore, TotStoreContext } from "../../web/src/state/tot-store";
 import { TooltipProvider } from "../../web/src/components/ui/tooltip";
 import { ChatSession } from "../../web/src/lib/chat/session.ts";
 import { ChatAcceptanceUnknown } from "../../web/src/lib/chat/rpc.ts";
-import { nativeProjection } from "../fixtures/native-projection.ts";
+import { nativeMessage, nativeProjection } from "../fixtures/native-projection.ts";
 import "../../web/src/index.css";
 
 const requests: unknown[] = [];
+const messages: ReturnType<typeof nativeMessage>[] = [];
 let accept: (() => void) | undefined;
 let reject: ((error: Error) => void) | undefined;
 let uploads = 0;
@@ -26,12 +27,12 @@ const rpc = {
       requests.push(input);
       return new Promise((resolve, fail) => { accept = () => resolve({ sequence: 43 }); reject = fail; });
     }
-    if (tag === "orchestration.getThreadProjection") return nativeProjection();
+    if (tag === "orchestration.getThreadProjection") return nativeProjection({ messages });
     throw Error(`Unexpected fixture RPC ${tag}`);
   },
   subscribe: (_tag: string, _input: unknown, item: (value: unknown) => void) => {
     queueMicrotask(() => {
-      item({ kind: "snapshot", snapshotSequence: 42, projection: nativeProjection() });
+      item({ kind: "snapshot", snapshotSequence: 42, projection: nativeProjection({ messages }) });
       item({ kind: "synchronized" });
     });
     return { done: new Promise(() => {}), cancel() {} };
@@ -44,7 +45,11 @@ const shell = new TotStore();
 Object.assign(shell.getState(), { loaded: true, meta: { coordinator: { backend: "tot-t3", selection: { modelId: "fixture" }, composerCatalog: { providers: [], projects: [] } }, selection: null } });
 Object.assign(window, { sendFixture: {
   requests, state: () => session.getState(), accept: () => accept?.(),
-  loseAcknowledgement: () => reject?.(new ChatAcceptanceUnknown()),
+  loseAcknowledgement: () => {
+    const command = requests.at(-1) as { messageId: string; text: string; attachments: never[] };
+    messages.push(nativeMessage(command.messageId, { threadId: "thread", role: "user", text: command.text, attachments: command.attachments }));
+    reject?.(new ChatAcceptanceUnknown());
+  },
   offline: () => session.thread.offline(), reconnect: () => session.thread.reconnect(),
 } });
 function Fixture() {

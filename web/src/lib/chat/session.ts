@@ -81,6 +81,7 @@ export function chatMessageCommand(input: {
 
 /** A durable browser receipt; reconnect only observes acceptance and never resubmits a command. */
 export class ChatSession {
+  private restoredUpload = false;
   draftImportWarning?: string;
   readonly environmentId: string;
   readonly thread: ChatThreadStore;
@@ -112,11 +113,12 @@ export class ChatSession {
           command: saved.command,
           draft: saved.draft,
           submittedAt: typeof saved.submittedAt === "string" ? saved.submittedAt : undefined,
-          phase: saved.phase === "accepted" ? "accepted" : "unconfirmed",
+          phase: saved.phase === "uploading" ? "uploading" : saved.phase === "accepted" ? "accepted" : "unconfirmed",
         };
     } catch {
       /* Invalid local receipts never create a command. */
     }
+    this.restoredUpload = pending?.phase === "uploading";
     this.state = {
       ...this.thread.getState(),
       pending,
@@ -159,6 +161,14 @@ export class ChatSession {
   }
 
   getState = () => this.state;
+  recoverPreparing() {
+    if (!this.restoredUpload || this.state.pending?.phase !== "uploading") return null;
+    const pending = this.state.pending;
+    this.storage.removeItem(this.key);
+    this.restoredUpload = false;
+    this.set({ ...this.state, pending: null, optimistic: [] });
+    return pending;
+  }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -216,6 +226,7 @@ export class ChatSession {
     options: {
       localAttachments?: readonly Photo[];
       prepare?: () => Promise<Pick<MessageCommand, "attachments" | "context">>;
+      onPreparing?: () => void;
       onStaged?: () => void;
     } = {},
   ) {
@@ -273,9 +284,11 @@ export class ChatSession {
     let dispatched = false;
     try {
       if (options.prepare) {
-        // Uploading is local-only. Until dispatch is durable the composer owns recovery.
-        this.show({ command, phase: "uploading", draft, localAttachments: options.localAttachments });
+        // A restored upload returns to the draft, never to an attachment-free command retry.
+        this.save({ command, phase: "uploading", draft, localAttachments: options.localAttachments });
+        options.onPreparing?.();
         command = { ...command, ...await options.prepare() };
+        if (this.closed) throw new Error("The conversation closed while preparing attachments. Your draft is retained.");
       }
       this.save({ command, phase: "sending", draft });
       options.onStaged?.();
@@ -283,6 +296,7 @@ export class ChatSession {
       await this.thread.dispatch(command);
       this.acknowledge(command, draft);
     } catch (error) {
+      if (this.closed) throw error;
       // Re-read: the dispatch above can replace the pending send.
       if (dispatched && (this.state as ChatSessionState).pending?.command.commandId !== command.commandId) return;
       if (this.state.accepted?.messageId === command.messageId) return;

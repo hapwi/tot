@@ -8,6 +8,7 @@ import { PersonaIcon } from "@/components/act-as";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { localAttachment } from "@/lib/chat/attachment-draft";
+import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
 import { closeWorkSummary } from "@/state/ui-store";
@@ -227,6 +228,7 @@ export function DirectComposer({
     onError,
     keys.photos,
     true,
+    (file, progress) => uploadChatAttachment(session, file, progress),
   );
   const { photos, setAttachments, readingFiles, fileInput, attach, removePhoto, retry } =
     attachments;
@@ -276,11 +278,21 @@ export function DirectComposer({
     }
   }, [photos, records]);
 
-  // Uploading keeps the durable draft intact. Once dispatch is saved, the editor can accept
-  // the next draft while the pending message waits for acceptance.
+  // The saved preparation receipt owns the sent draft while the editor accepts the next one.
   locked.current = busy || Boolean(state.pending);
   const latest = useRef({ draft, tasks, records, photos });
   latest.current = { draft, tasks, records, photos };
+  useEffect(() => {
+    const pending = session.recoverPreparing();
+    if (!pending?.draft) return;
+    const now = latest.current;
+    update(now.draft && now.draft !== pending.draft.text ? `${pending.draft.text}\n\n${now.draft}` : pending.draft.text);
+    changeTasks([...taskMessage(pending.command.text).references, ...now.tasks]);
+    if (pending.draft.context) {
+      try { changeRecords([...JSON.parse(pending.draft.context), ...now.records]); }
+      catch { report(new Error("The recovered message context could not be read. Your text and images are retained.")); }
+    }
+  }, [session]);
   useComposerSize(editorRef, draft);
   useEffect(() => {
     attachRef.current = (files) => void attach(files);
@@ -346,7 +358,7 @@ export function DirectComposer({
     if (photo.url.startsWith("/api/photo?")) {
       const attachment = await post<MessageCommand["attachments"][number]>("/api/photo/adopt", {
         id: photo.id, environmentId: session.environmentId, threadId: session.thread.threadId,
-      });
+      }, AbortSignal.timeout(300000));
       uploads.current.set(photo.id, attachment);
       return attachment;
     }
@@ -365,12 +377,13 @@ export function DirectComposer({
       throw new Error("The upload address changed origin.");
     const source = photo.url.startsWith("data:image/")
       ? await fetch(photo.url)
-      : await apiFetch(photo.url);
+      : await apiFetch(photo.url, { signal: AbortSignal.timeout(300000) });
     if (!source.ok) throw new Error("The saved attachment is unavailable. Your draft is retained.");
     const response = await fetch(url, {
       method: "POST",
       credentials: "same-origin",
       redirect: "error",
+      signal: AbortSignal.timeout(300000),
       headers: { "content-type": photo.mimeType, "x-tot-request": "1" },
       body: await source.blob(),
     });
@@ -388,6 +401,7 @@ export function DirectComposer({
   }
 
   function restoreRejected(sent: typeof latest.current) {
+    attachments.restore(sent.photos.map(photo => photo.id));
     const now = latest.current;
     update(now.draft.trim() ? `${sent.draft}\n\n${now.draft}` : sent.draft);
     changeTasks([
@@ -398,7 +412,9 @@ export function DirectComposer({
       (record) => !asReplyRecord(record) || !now.records.some(asReplyRecord),
     );
     changeRecords([...kept, ...now.records]);
-    setAttachments([...sent.photos, ...now.photos]);
+    setAttachments([...sent.photos.map(photo => attachments.getPhoto(photo.id) ?? {
+      ...photo, url: photo.photo?.url ?? (photo.file ? URL.createObjectURL(photo.file) : photo.url),
+    }), ...now.photos]);
   }
   async function send() {
     if (!ready || !state.projection || sendStarted.current ||
@@ -406,6 +422,17 @@ export function DirectComposer({
     sendStarted.current = true;
     const sent = latest.current;
     let submitted = false;
+    let draftMoved = false;
+    const sentPhotoIds = sent.photos.map(photo => photo.id);
+    const clearComposer = () => {
+      latest.current = { draft: "", tasks: [], records: [], photos: [] };
+      flushDraft();
+      update("");
+      changeTasks([]);
+      changeRecords([]);
+      sendStarted.current = false;
+      setBusy(false);
+    };
     // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
     // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
     const typed = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(draft)?.[1]?.toLowerCase();
@@ -472,21 +499,21 @@ export function DirectComposer({
           localAttachments: photos.map(localAttachment),
           prepare: async () => {
             const prepared = await attachments.readyPhotos(photos.map(photo => photo.id));
+            sent.photos = sentPhotoIds.map(id => attachments.getPhoto(id)!).filter(Boolean);
             const uploaded = await Promise.all(prepared.map(nativeAttachment));
             return { attachments: uploaded, context: context(uploaded) };
           },
+          onPreparing: () => {
+            attachments.stage(sentPhotoIds);
+            draftMoved = true;
+            clearComposer();
+          },
         } : {}),
         onStaged: () => {
-          // Clear only once the complete dispatch receipt is durable, including native attachments.
+          // The complete dispatch receipt now owns the native attachments.
           submitted = true;
-          latest.current = { draft: "", tasks: [], records: [], photos: [] };
-          flushDraft();
-          update("");
-          setAttachments([]);
-          changeTasks([]);
-          changeRecords([]);
-          sendStarted.current = false;
-          setBusy(false);
+          if (!draftMoved) clearComposer();
+          attachments.release(sentPhotoIds);
         },
       });
       onSubmitted();
@@ -495,7 +522,7 @@ export function DirectComposer({
     } catch (error) {
       // An unknown outcome keeps the receipt and never restores; a definite rejection returns the
       // exact message to the composer without discarding anything typed since.
-      if (submitted && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pending)
+      if ((submitted || draftMoved) && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pending)
         restoreRejected(sent);
       if (!(error instanceof ChatAcceptanceUnknown)) report(error);
     } finally {
