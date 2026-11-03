@@ -71,6 +71,16 @@ export async function cleanupManagedWorktree(store: Store, target: ManagedWorktr
       );
     if (target.discardLocalChanges && descriptor.capabilities?.totManagedWorktreeDiscard !== true)
       throw new Error("This Tot backend needs explicit-discard cleanup support. No removal was attempted.");
+    const environmentId = store.get("chat-t3-runtime")!.environmentId;
+    const pending = store.get<{ environmentId: string; target: ManagedWorktreeCleanup }[]>("managed-closeout-pending", []);
+    // A later explicit permission replaces the conservative retry for the same exact owners and tip.
+    const sameCheckout = (item: (typeof pending)[number]) =>
+      item.environmentId === environmentId && item.target.projectId === target.projectId &&
+      item.target.path === target.path && item.target.branch === target.branch &&
+      item.target.expectedHead === target.expectedHead &&
+      JSON.stringify([...item.target.threadIds].sort()) === JSON.stringify([...target.threadIds].sort());
+    if (!pending.some(item => sameCheckout(item) && JSON.stringify(item.target) === JSON.stringify(target)))
+      store.set("managed-closeout-pending", [...pending.filter(item => !sameCheckout(item)), { environmentId, target }]);
     return await client.request(
       "server.runStorageCleanup",
       { worktree: target },

@@ -241,3 +241,34 @@ test("explicit discard refuses a backend that only supports conservative cleanup
   await assert.rejects(cleanupManagedWorktree(f.store, { ...f.target, discardLocalChanges: true }), /explicit-discard cleanup support/);
   assert.deepEqual(f.calls, []);
 });
+
+
+test("explicit discard survives a running worker and resumes with its exact authority after restart", async t => {
+  const f = fixture(t);
+  const target = { ...f.target, discardLocalChanges: true };
+  f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
+  f.result.entries[0] = { path: target.path, outcome: "kept", reason: "owner is running" } as never;
+  await cleanupManagedWorktree(f.store, target);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target }]);
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: target.path,
+    status: "running", activeRunId: "run", pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  const rpc = { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
+  const inspect = async () => ({ expectedHead: target.expectedHead, deliveredCommit: "c".repeat(40) });
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect).reconcile();
+  assert.equal(f.calls.length, 1);
+  thread.status = "completed";
+  thread.activeRunId = null as never;
+  f.result.entries[0] = { path: target.path, outcome: "removed", reason: "Closed out; main synchronized" };
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect).reconcile();
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls[1], ["server.runStorageCleanup", { worktree: target }, { mutation: true, timeoutMs: 300000 }]);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), []);
+});
+
+test("explicit cleanup journals its target before an uncertain native response", async t => {
+  const f = fixture(t);
+  t.mock.method(T3ChatClient.prototype, "request", async () => { throw new Error("connection lost"); });
+  await assert.rejects(cleanupManagedWorktree(f.store, f.target), /connection lost/);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target: f.target }]);
+});

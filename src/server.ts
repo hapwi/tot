@@ -2042,8 +2042,10 @@ const pullRequestRefresh = setInterval(async () => {
       if (await syncPullRequests(store, t3, work, { readTotThread })) changed = true;
     }
     if (changed) notify();
-    await mergedWorktreeCleanup.reconcile();
+  } catch (error) {
+    store.set("pull-request-refresh-error", errorMessage(error));
   } finally {
+    await mergedWorktreeCleanup.reconcile();
     refreshingPullRequests = false;
   }
 }, 60000);
