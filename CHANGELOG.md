@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.11 candidate
+
 - Keep unfinished attachment bytes in conversation-scoped browser storage so interrupted uploads can recover after reload without reattachment. Preserve completed uploads when only preview lookup fails, with safe message retry retaining its original send identity.
 - Send browser-grant renewals through the host's JSON boundary so expired authorization can reconnect instead of repeatedly failing with HTTP 400. Suppress CLI maintenance logs in pairing-grant JSON output so grant renewal can parse its credential.
 
