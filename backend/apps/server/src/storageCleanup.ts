@@ -880,7 +880,7 @@ const make = Effect.gen(function* () {
         }
         if (yield* branchChanged(worktreePath, thread.branch))
           return keep("repository or branch changed");
-        const changes = yield* localChangesReason(worktreePath, settings, Boolean(target));
+        const changes = target?.discardLocalChanges ? null : yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (changes !== null) return keep(changes);
         if (
           !deleted &&
@@ -899,6 +899,12 @@ const make = Effect.gen(function* () {
           const main = yield* git.resolveDefaultBranchName(project.workspaceRoot, remote);
           if (!main) return keep("default branch is unavailable");
           if (target.branch === main) return keep("default branch is protected");
+          if (target.discardLocalChanges) {
+            const pr = yield* gitManager.branchPullRequest({ cwd: worktreePath, branch: target.branch }, { refresh: true });
+            if (!pr || pr.state !== "merged" || pr.headSha !== head.commitSha ||
+                pr.headRef !== target.branch || pr.baseRef !== main)
+              return keep("explicit discard requires an exact merged PR into the default branch");
+          }
           yield* git.fetchRemoteTrackingBranch({ cwd: project.workspaceRoot, remoteName: remote, remoteBranch: main });
           const tip = yield* git.resolveCommit({ cwd: project.workspaceRoot, revision: `refs/remotes/${remote}/${main}` });
           const delivered = yield* git.execute({ operation: "StorageCleanup.verifyDefaultBranch", cwd: project.workspaceRoot,
@@ -1105,7 +1111,7 @@ const make = Effect.gen(function* () {
           head.commitSha
         )
           return keep("commit changed since check");
-        const finalChanges = yield* localChangesReason(worktreePath, settings, Boolean(target));
+        const finalChanges = target?.discardLocalChanges ? null : yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (finalChanges !== null) return keep(finalChanges);
         const current = resolveWorktreeCleanup(
           yield* settingsService.getSettings,
@@ -1118,8 +1124,6 @@ const make = Effect.gen(function* () {
           )
         )
           return keep("settings changed since check");
-        // Clean only untracked files; Git must still refuse removal if a tracked
-        // edit arrives after our last status check.
         if (settings.worktreeKeepWhen === "tracked-changes")
           yield* cleanupGit(worktreePath, ["clean", "-ffdx"], "git clean");
         if (target && journalPath) {
@@ -1132,7 +1136,7 @@ const make = Effect.gen(function* () {
         }
         yield* cleanupGit(
           project.workspaceRoot,
-          ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", "--", worktreePath],
+          ["-c", "status.showUntrackedFiles=normal", "worktree", "remove", ...(target?.discardLocalChanges ? ["--force"] : []), "--", worktreePath],
           "git worktree remove",
         );
         if (target && journalPath) {
@@ -1140,7 +1144,7 @@ const make = Effect.gen(function* () {
           const reason = yield* finalize(project.workspaceRoot, saved.commonDir);
           if (reason)
             return keep(`worktree removed; ${reason}`);
-          removalReason = "delivered checkout closed out; main synchronized";
+          removalReason = target.discardLocalChanges ? "delivered checkout and authorized local files removed; main synchronized" : "delivered checkout closed out; main synchronized";
         }
         entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
         yield* gitManager.invalidateStatus(project.workspaceRoot);

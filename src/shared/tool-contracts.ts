@@ -147,6 +147,7 @@ type ChatRecord10 = {
     expectedHead: string;
     deliveredCommit: string;
     threadIds: Array<string>;
+    discardLocalChanges?: boolean;
   };
   workId?: string;
   evidence?: string;

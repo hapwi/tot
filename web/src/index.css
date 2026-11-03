@@ -1166,3 +1166,17 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
 @media (min-width: 640px) {
   .tot-thread-content-lane { padding-inline: 1.5rem; }
 }
+
+/* Portalled dialogs share the keyboard bounds with the chat shell. */
+@media (max-width: 767px), (pointer: coarse) {
+  .tot-dialog {
+    top: calc(var(--tot-viewport-top, 0px) + var(--tot-safe-top) + 0.5rem);
+    translate: -50% 0;
+    width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem);
+    max-height: calc(var(--tot-viewport-height, 100dvh) - var(--tot-safe-top) - var(--tot-safe-bottom) - 1rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 1rem;
+    transition: none;
+  }
+}

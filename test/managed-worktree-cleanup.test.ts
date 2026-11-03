@@ -24,7 +24,7 @@ function fixture(t: test.TestContext) {
   const result = { entries: [{ path: target.path, outcome: "removed", reason: "Delivered checkout closed out" }] };
   const calls: unknown[] = [];
   let supported = true;
-  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({ capabilities: { totManagedWorktreeCleanup: supported } }));
+  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({ capabilities: { totManagedWorktreeCleanup: supported, totManagedWorktreeDiscard: supported } }));
   t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => { calls.push(args); return result; });
   return { store, target, result, calls, unsupported: () => { supported = false; } };
 }
@@ -193,4 +193,51 @@ test("delivery inspection discovers an uncached remote default and fetches its c
   const inspected = await inspectCheckout(root, root);
   assert.deepEqual(inspected, { expectedHead: head, deliveredCommit: head });
   assert.equal(git("rev-parse", "refs/remotes/origin/main"), head);
+});
+
+test("discard requires user evidence and keeps authorization scoped to the exact target", async t => {
+  const f = fixture(t);
+  const work = { id: "user", run_id: "run", request: "Delete old merged work including local files" };
+  f.store.set("provider-input:input", { workId: work.id } as never);
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }), work: () => work,
+    worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
+    source: () => ({ assertCurrent() {}, verify: async () => {} }) };
+  const target = { ...f.target, discardLocalChanges: true };
+  const invoke = (evidence?: string, selected = target) => CoordinatorBase.prototype.tool.call(
+    context as never, "session", "tot_cleanup", { target: selected, evidence });
+  await assert.rejects(invoke(), /explicit user cleanup authorization/);
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(await invoke(work.request), f.result);
+  assert.deepEqual(await invoke(), f.result);
+  await assert.rejects(invoke(undefined, { ...target, expectedHead: "c".repeat(40) }), /authorization/);
+});
+
+test("user-directed discard bypasses legacy review and delivery receipts but preserves task holds", async t => {
+  const f = fixture(t);
+  const target = { ...f.target, discardLocalChanges: true };
+  f.store.set("provider-outcome:implementation", { status: "completed", review: { status: "required" } } as never);
+  await assert.rejects(cleanupManagedWorktree(f.store, f.target), /requires task review/);
+  f.store.set("worker-report:pending-handoff", {
+    phase: "uncertain", event: { workId: "implementation", update: { kind: "worker-handoff" } },
+  });
+  assert.deepEqual(await cleanupManagedWorktree(f.store, target), f.result);
+  f.store.set("task-review:implementation", { status: "required" });
+  assert.deepEqual(await cleanupManagedWorktree(f.store, target), f.result);
+  f.store.set("task-review:implementation", { status: "completed" } as never);
+  f.store.set("work-goal:implementation", "parent");
+  f.store.set("task-review:parent", { status: "required" });
+  assert.deepEqual(await cleanupManagedWorktree(f.store, target), f.result);
+  f.store.set("ordered-work", { version: 1, items: [{ workId: "parent", gate: "check" }] } as never);
+  await assert.rejects(cleanupManagedWorktree(f.store, target), /waiting for a user decision/i);
+  f.store.set("ordered-work", { version: 1, items: [] } as never);
+  f.store.set("task-review:parent", { status: "completed" } as never);
+  f.store.set("stop:implementation", true as never);
+  await assert.rejects(cleanupManagedWorktree(f.store, target), /Explicitly stopped/);
+});
+
+test("explicit discard refuses a backend that only supports conservative cleanup", async t => {
+  const f = fixture(t);
+  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({ capabilities: { totManagedWorktreeCleanup: true } }));
+  await assert.rejects(cleanupManagedWorktree(f.store, { ...f.target, discardLocalChanges: true }), /explicit-discard cleanup support/);
+  assert.deepEqual(f.calls, []);
 });

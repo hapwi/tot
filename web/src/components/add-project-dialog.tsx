@@ -77,7 +77,7 @@ export function AddProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-4 sm:max-w-lg">
+      <DialogContent className="flex flex-col gap-4 sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>Add a project</DialogTitle>
           <DialogDescription>
@@ -99,6 +99,7 @@ export function AddProjectDialog({
             size="icon-sm"
             variant="outline"
             aria-label="Up one folder"
+            className="pointer-coarse:size-11"
             disabled={!listing?.parent || loading}
             onClick={() => listing?.parent && void browse(listing.parent)}
           >
@@ -115,13 +116,13 @@ export function AddProjectDialog({
               aria-label="Folder path"
               value={typed}
               onChange={(event) => setTyped(event.target.value)}
-              className="h-8 font-mono text-xs"
+              className="h-8 font-mono text-xs pointer-coarse:h-11"
               spellCheck={false}
             />
           </form>
         </div>
 
-        <div className="h-64 overflow-y-auto rounded-lg border border-border">
+        <div className="h-64 min-h-24 shrink overflow-y-auto overscroll-contain rounded-lg border border-border">
           {loading && !listing ? (
             <div className="flex h-full items-center justify-center">
               <Spinner className="size-4" />
@@ -134,7 +135,7 @@ export function AddProjectDialog({
                     type="button"
                     disabled={loading}
                     onClick={() => void browse(folder.path)}
-                    className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-accent focus-visible:bg-accent disabled:opacity-60"
+                    className="flex min-h-11 w-full items-center gap-2.5 px-3 py-2 text-left text-sm outline-none transition-colors hover:bg-accent focus-visible:bg-accent disabled:opacity-60"
                   >
                     {folder.repository ? (
                       <FolderGit2Icon aria-hidden className="size-4 shrink-0 text-primary" />
@@ -169,7 +170,7 @@ export function AddProjectDialog({
             <Input
               value={title}
               onChange={(event) => setTitle(event.target.value)}
-              className="h-8 text-sm text-foreground"
+              className="h-8 text-sm text-foreground pointer-coarse:h-11"
             />
           </label>
           <Button
@@ -188,7 +189,7 @@ export function AddProjectDialog({
                 setAdding(false);
               }
             }}
-            className={cn(listing?.repository && "shadow-xs")}
+            className={cn("pointer-coarse:min-h-11", listing?.repository && "shadow-xs")}
           >
             {adding && <Spinner data-icon="inline-start" />}
             Add {listing ? `“${basename(listing.path)}”` : "project"}

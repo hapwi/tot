@@ -113,6 +113,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   discovery: Promise<ChatCatalog> | null = null;
   instructionRefresh: Promise<void> | null = null;
   budgeting: Promise<void> | null = null;
+  private acceptedInputRead: Promise<void> | null = null;
+  private acceptedInputReadAt = 0;
   private reportRetryChecks: { key: string; expiresAt: number; values: Map<string, boolean> } | null = null;
   private publicFactsRead: { key: string; promise: Promise<void> } | null = null;
   synchronized = false;
@@ -838,6 +840,67 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       );
     if (work) void this.dispatch(work).catch(() => {});
     else this.recoverRequests();
+  }
+  async recoverAcceptedInput() {
+    const session = this.session();
+    const input =
+      session?.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
+    const stoppedScope = () =>
+      input &&
+      this.store
+        .get(`chat-background-control:${input.workId}`)
+        ?.workIds.some((id) => this.store.get(`stop:${id}`));
+    if (
+      !this.background ||
+      !this.synchronized ||
+      !session ||
+      !input ||
+      input.sessionId !== session.id ||
+      input.kind !== "tool-result" ||
+      input.phase !== "accepted" ||
+      input.runId ||
+      !input.messageId ||
+      this.dispatches.size ||
+      automationPaused(this.store, session) ||
+      this.store.get(`stop:${input.workId}`) ||
+      stoppedScope()
+    )
+      return;
+    if (this.acceptedInputRead) return this.acceptedInputRead;
+    if (Date.now() - this.acceptedInputReadAt < 30_000) return;
+    this.acceptedInputReadAt = Date.now();
+    this.acceptedInputRead = (async () => {
+      const projection = await this.rpc.request("orchestration.getThreadProjection", {
+        threadId: session.threadId,
+      });
+      const current = this.session();
+      const receipt = this.store.get(`provider-input:${input.id}`);
+      if (
+        receipt?.phase !== "accepted" || receipt.runId ||
+        projection.thread.id !== session.threadId ||
+        current?.id !== session.id ||
+        current.epoch !== session.epoch ||
+        current.activeInputId !== input.id ||
+        automationPaused(this.store, current) ||
+        this.store.get(`stop:${input.workId}`) ||
+        stoppedScope()
+      )
+        return;
+      // A dispatch receipt can arrive after its run's last stream event. Read that run;
+      // absence from a projection never authorizes another dispatch or an idle reset.
+      const run = projection.runs.find(
+        (run) => run.threadId === session.threadId && run.userMessageId === input.messageId,
+      );
+      if (!run) return;
+      this.receiveNativeChildren(projection.subagents ?? [], true);
+      this.receiveRun(run);
+      for (const message of projection.messages)
+        if (message.runId === run.id) this.receiveMessage(message);
+      this.notify();
+    })().finally(() => {
+      this.acceptedInputRead = null;
+    });
+    return this.acceptedInputRead;
   }
   // One durable check per overlapped user turn, never a self-rearming background loop.
   recoverRequests() {
