@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow immediate follow-ups to wait safely for the preceding message receipt while Tot works. Preserve drafts on uncertain delivery and prevent duplicate submissions.
+- Clarify live worker status and read-only follow-up routing in the work area, with a wrapping metadata footer for narrow panes.
+
 - Prevent long malformed Markdown in worker cards from blocking summary parsing. Retain full result details and detect silent conversation sockets with periodic liveness checks without resending uncertain commands.
 
 ## 0.9.3 - 2026-11-03

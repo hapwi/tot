@@ -548,7 +548,6 @@ test("uploading stages the long message and local image before upload or accepta
   assert.equal(staged, 1);
   assert.equal(f.values.size, 1);
   assert.deepEqual(f.calls, [{ tag: "orchestration.dispatchCommand", input: { ...command, attachments: [attachment] } }]);
-  await assert.rejects(f.session.send(f.command()), /previous message/);
   acknowledge();
   await sent;
   assert.equal(f.session.getState().pending, null);
@@ -688,4 +687,79 @@ test("upload completion preserves the pasted preview and draft id while persisti
   assert.equal(completed.uploading, false);
   assert.equal(completed.photo, photo);
   assert.deepEqual(attachmentRecovery(completed), photo, "reload keeps the host upload, never a dead blob URL");
+});
+
+test("rapid follow-up waits for acceptance, refreshes delivery mode, and prevents duplicate waiters", async () => {
+  const f = setup();
+  let acknowledge!: () => void;
+  f.request(
+    () =>
+      new Promise((resolve) => {
+        acknowledge = () => resolve({ sequence: 2 });
+      }),
+  );
+  f.session.thread.receive({
+    kind: "snapshot",
+    snapshotSequence: 2,
+    projection: nativeProjection({ runs: [nativeRun("working", "thread", "starting")] }),
+  });
+  f.session.thread.receive({ kind: "synchronized" });
+  const first = f.session.send(f.command());
+  const next = f.command();
+  let staged = 0;
+  const follow = f.session.send(
+    next,
+    { text: "Next draft", photoIds: [] },
+    {
+      onStaged: () => {
+        staged++;
+      },
+    },
+  );
+  assert.equal(f.calls.length, 1);
+  assert.equal(staged, 0, "the composer retains its durable draft until acceptance");
+  await assert.rejects(f.session.send(next), /already waiting/);
+  f.request(async () => ({ sequence: 3 }));
+  acknowledge();
+  await Promise.all([first, follow]);
+  assert.equal(staged, 1);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual((f.calls[1].input as MessageCommand).dispatchMode, {
+    type: "queue_after_active",
+  });
+  assert.equal((f.calls[1].input as MessageCommand).commandId, next.commandId);
+  f.session.close();
+});
+
+test("uncertainty, disconnect, rejection and closure retain a waiting follow-up without dispatch", async () => {
+  for (const outcome of ["unknown", "disconnect", "reject", "close"]) {
+    const f = setup();
+    let reject!: (error: Error) => void;
+    f.request(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail;
+        }),
+    );
+    const first = f.session.send(f.command());
+    const firstFailed = assert.rejects(first);
+    let staged = false;
+    const follow = f.session.send(
+      f.command(),
+      { text: "Preserved", photoIds: [] },
+      {
+        onStaged: () => {
+          staged = true;
+        },
+      },
+    );
+    const followFailed = assert.rejects(follow, /retained/);
+    if (outcome === "disconnect") f.session.thread.offline();
+    if (outcome === "close") f.session.close();
+    reject(outcome === "unknown" ? new ChatAcceptanceUnknown() : new Error("Rejected"));
+    await Promise.all([firstFailed, followFailed]);
+    assert.equal(staged, false);
+    assert.equal(f.calls.length, 1);
+    f.session.close();
+  }
 });
