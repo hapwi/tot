@@ -240,7 +240,7 @@ export function TasksMenu() {
           ))}
           {!active.length && (
             <p className="px-3 py-5 text-center text-ui-xs text-muted-foreground">
-              Nothing open. Tot will list work here as you ask for it.
+              No open tasks.
             </p>
           )}
         </div>

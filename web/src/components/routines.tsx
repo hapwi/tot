@@ -144,7 +144,7 @@ function RoutineGroups({
       <SettingsEmpty
         icon={<CalendarClockIcon />}
         title="No routines yet"
-        description="Ask Tot in the conversation, or start from one of these. Tot keeps the schedule, runs it on time and reports back in your conversation."
+        description="Ask Tot to schedule work, or choose a prompt."
       >
         <div className="flex w-full max-w-md flex-col gap-1.5">
           {ROUTINE_IDEAS.map((idea) => (
@@ -155,7 +155,6 @@ function RoutineGroups({
               className="tot-card tot-card-interactive focus-ring flex flex-col items-start gap-0.5 px-3.5 py-2.5 text-left text-sm hover:bg-accent"
             >
               <span className="font-medium">{idea.title}</span>
-              <span className="text-xs text-muted-foreground">{idea.prompt}</span>
             </button>
           ))}
         </div>

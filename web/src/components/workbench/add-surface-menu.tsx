@@ -43,7 +43,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 export type AddAction = {
   key: AddKey;
   label: string;
-  hint: string;
   icon: ReactNode;
   shortcut: string;
   reason: string | null;
@@ -68,7 +67,6 @@ export function useAddActions(context: AddContext): AddAction[] {
     {
       key: "project",
       label: "Project",
-      hint: "Files, changes and changelog",
       icon: <FolderIcon />,
       shortcut: "P",
       reason: projectless,
@@ -76,7 +74,6 @@ export function useAddActions(context: AddContext): AddAction[] {
     {
       key: "browser",
       label: "Browser",
-      hint: "Open a page beside the chat",
       icon: <GlobeIcon />,
       shortcut: "B",
       reason: context.desktop ? null : "Only in the Tot desktop app.",
@@ -84,7 +81,6 @@ export function useAddActions(context: AddContext): AddAction[] {
     {
       key: "routines",
       label: "Routines",
-      hint: "Tot’s scheduled work",
       icon: <CalendarClockIcon />,
       shortcut: "R",
       reason: null,

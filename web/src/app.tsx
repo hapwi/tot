@@ -955,9 +955,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
           onTabChange={setSettingsTab}
           onError={showNotice}
           refresh={store.refresh}
-          onRoutines={() => {
-            setSettingsTab("routines");
-          }}
         />
       </div>
     </LocalNavigationContext.Provider>
