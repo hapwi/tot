@@ -7,6 +7,7 @@ Candidate: 0.9.3
 - Allow immediate follow-ups to wait safely for the preceding message receipt while Tot works. Preserve drafts on uncertain delivery and prevent duplicate submissions.
 - Clarify live worker status and read-only follow-up routing in the work area, with a wrapping metadata footer for narrow panes.
 
+- Prevent long malformed Markdown in worker cards from blocking summary parsing. Retain full result details and detect silent conversation sockets with periodic liveness checks without resending uncertain commands.
 - Recover accepted private coordinator notifications whose terminal run was missed, so completed worker cards receive Tot’s assessment and conversational follow-up. Recovery reads the existing run without replaying writes and preserves nested work, stops and task ownership.
 
 ## 0.9.2 - 2026-11-03
@@ -15,6 +16,7 @@ Published as [`v0.9.2`](https://github.com/hapwi/tot/releases/tag/v0.9.2) from `
 
 - Allow explicitly authorized exact-target cleanup of verified merged legacy worktrees, including local and ignored files. Preserve active workers, open PRs, explicit holds and changed branch heads; keep routine cleanup conservative.
 - Keep mobile web dialogs within the keyboard and safe-area bounds, including project selection and app/plugin details. Enlarge project-picker touch controls, keep long folder lists scrollable and restore focus when dialogs close.
+
 
 ## 0.9.1 - 2026-11-02
 

@@ -92,23 +92,38 @@ function taskOutput(
 const QUIET = new Set<WorkSummaryState>(["working", "checking", "queued", "held", "budget-wait"]);
 const SETTLED = new Set<WorkSummaryState>(["ready-to-test", "done", "shipped"]);
 
+function summaryLinks(text: string) {
+  let output = "",
+    cursor = 0,
+    start = -1;
+  for (let index = 0; index < text.length; index++) {
+    if (start < 0 && text[index] === "[") start = index;
+    if (start < 0 || text[index] !== "]") continue;
+    if (text[index + 1] === "(") {
+      const end = text.indexOf(")", index + 2);
+      if (end < 0) break;
+      const from = start > cursor && text[start - 1] === "!" ? start - 1 : start;
+      output += text.slice(cursor, from) + text.slice(start + 1, index);
+      cursor = end + 1;
+      index = end;
+    }
+    start = -1;
+  }
+  return output + text.slice(cursor);
+}
+
 /** One readable paragraph without Markdown furniture. */
 export function plainSummary(text: string | null | undefined, limit = 220) {
-  const block = String(text ?? "")
-    .split(/\n\s*\n/)
-    // A heading on its own is a label, not the summary.
-    .filter((part) => !/^\s*#{1,6}\s[^\n]*$/.test(part))
-    .map((part) =>
-      part
-        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/^\s*(?:[#>]+|[-*+]|\d+\.)\s*/gm, "")
-        .replace(/[*_`]/g, "")
-        .replace(/\s+/g, " ")
-        .trim(),
-    )
-    .find(Boolean);
-  if (!block) return null;
-  return block.length > limit ? `${block.slice(0, limit - 1).trimEnd()}…` : block;
+  for (const part of String(text ?? "").split(/\n\s*\n/)) {
+    if (/^\s*#{1,6}\s[^\n]*$/.test(part)) continue;
+    const block = summaryLinks(part)
+      .replace(/^\s*(?:[#>]+|[-*+]|\d+\.)\s*/gm, "")
+      .replace(/[*_`]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (block) return block.length > limit ? `${block.slice(0, limit - 1).trimEnd()}…` : block;
+  }
+  return null;
 }
 
 function taskQuestions(item: WorkSummaryItem, pending: readonly PendingInput[]) {
@@ -162,14 +177,18 @@ export function taskOutcome(
     title: item.title,
     project: item.project,
     state: item.state,
-    status: item.statusOverride ? item.label : item.state === "ready-to-test" ? "Ready for review" : item.label,
+    status: item.statusOverride
+      ? item.label
+      : item.state === "ready-to-test"
+        ? "Ready for review"
+        : item.label,
     shipment,
     changed: plainSummary(
       item.statusOverride
         ? item.statusOverride.reason
         : ["failed", "blocked"].includes(item.state)
-        ? (item.reason ?? item.result)
-        : (item.activity ?? item.result),
+          ? (item.reason ?? item.result)
+          : (item.activity ?? item.result),
     ),
     waiting,
     remaining: item.remaining.filter((entry) => entry.gate !== "check").map((entry) => entry.title),
