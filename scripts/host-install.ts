@@ -226,7 +226,7 @@ export async function installHost(
   if (currentState === "active") {
     const response = await fetch(`${origin}/api/machines`, {
       redirect: "error",
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw new Error("The current host could not confirm its existing state.");
     const state = await response.json();
@@ -423,18 +423,23 @@ export async function installHost(
     progress("host");
     await serviceStart("tot-local.service");
     let state: Record<string, unknown> | null = null;
-    for (let attempt = 0; attempt < 40; attempt++) {
+    const readinessDeadline = Date.now() + 60000;
+    while (Date.now() < readinessDeadline) {
       try {
+        // /api/machines also inspects Tailscale, whose commands can take ten seconds.
+        // Allow that response to finish without extending the overall startup deadline.
         const response = await fetch(`${origin}/api/machines`, {
           redirect: "error",
-          signal: AbortSignal.timeout(1000),
+          signal: AbortSignal.timeout(Math.max(1, Math.min(15000, readinessDeadline - Date.now()))),
         });
         if (response.ok) {
           state = await response.json();
           break;
         }
       } catch {}
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      const remaining = readinessDeadline - Date.now();
+      if (remaining > 0)
+        await new Promise((resolve) => setTimeout(resolve, Math.min(500, remaining)));
     }
     if (
       !state ||

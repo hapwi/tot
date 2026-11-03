@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { Store } from "../src/store.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 
@@ -159,8 +160,11 @@ test("failed Mac host activation restores both databases and services, including
   let fetches = 0;
   let wrongInstance = true;
   let wrongVersion = false;
-  t.mock.method(globalThis, "fetch", async () => {
+  let slowReadiness = false;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
     if (++fetches === 1) throw new TypeError("No listener");
+    if (slowReadiness)
+      await delay(1100, undefined, { signal: options?.signal });
     return Response.json({
       ...identity,
       instanceId: wrongInstance ? "wrong-instance" : identity.instanceId,
@@ -192,6 +196,8 @@ test("failed Mac host activation restores both databases and services, including
   );
 
   wrongVersion = false;
+  // A healthy machines response can exceed one second while inspecting private networking.
+  slowReadiness = true;
   reconnectDuringInstall = true;
   fetches = 0;
   const stages: string[] = [];
