@@ -849,6 +849,7 @@ async function start() {
     );
   let cancelHostUpdate = () => {};
   let updatingHost = false;
+  let hostInstallerRunning = false;
   const updateLocalHost = async (resume = false) => {
     if (
       !hostingHere ||
@@ -892,9 +893,15 @@ async function start() {
           throw new Error(
             "The Tot update no longer matches this app and host. Review the update before retrying.",
           );
-        const result = await setupLocalHost((reason) =>
-          updates.setHostUpdate({ phase: "waiting", version: app.getVersion(), reason }),
-        );
+        let result: Awaited<ReturnType<typeof setupLocalHost>>;
+        hostInstallerRunning = true;
+        try {
+          result = await setupLocalHost((reason) =>
+            updates.setHostUpdate({ phase: "waiting", version: app.getVersion(), reason }),
+          );
+        } finally {
+          hostInstallerRunning = false;
+        }
         if (!result.deferred && result.version !== app.getVersion())
           throw new Error("The Tot update did not finish. Retry the update before continuing.");
         return result;
@@ -1161,6 +1168,7 @@ async function start() {
   const service = serviceConnection({
     origin,
     manageLocal: hostingHere,
+    canStartLocal: () => !hostInstallerRunning,
     fetchService: hostFetch,
     ...(hostingHere
       ? {
