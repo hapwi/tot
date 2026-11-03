@@ -4,6 +4,9 @@
 
 Candidate: 0.9.3
 
+- Allow immediate follow-ups to wait safely for the preceding message receipt while Tot works. Preserve drafts on uncertain delivery and prevent duplicate submissions.
+- Clarify live worker status and read-only follow-up routing in the work area, with a wrapping metadata footer for narrow panes.
+
 - Prevent long malformed Markdown in worker cards from blocking summary parsing. Retain full result details and detect silent conversation sockets with periodic liveness checks without resending uncertain commands.
 - Recover accepted private coordinator notifications whose terminal run was missed, so completed worker cards receive Tot’s assessment and conversational follow-up. Recovery reads the existing run without replaying writes and preserves nested work, stops and task ownership.
 

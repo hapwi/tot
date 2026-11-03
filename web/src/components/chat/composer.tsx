@@ -281,7 +281,7 @@ export function DirectComposer({
   locked.current = busy || Boolean(state.pending);
   const latest = useRef({ draft, tasks, records, photos });
   latest.current = { draft, tasks, records, photos };
-  useComposerSize(editorRef, busy ? "" : draft);
+  useComposerSize(editorRef, draft);
   useEffect(() => {
     attachRef.current = (files) => void attach(files);
     return () => {
@@ -295,8 +295,7 @@ export function DirectComposer({
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
   const blocked = state.status !== "live" ? "Reconnecting to Tot…" : null;
-  const canStash = Boolean(
-    !state.pending &&
+  const hasReadyDraft = Boolean(
     !busy &&
     draft.trim().length + photos.length > 0 &&
     !readingFiles &&
@@ -304,7 +303,8 @@ export function DirectComposer({
       (photo) => (photo.photo || photo.file) && !photo.error && !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
     ),
   );
-  const ready = !blocked && canStash;
+  const canStash = !state.pending && hasReadyDraft;
+  const ready = !blocked && hasReadyDraft && (!state.pending || state.pending.phase === "sending");
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
@@ -401,7 +401,8 @@ export function DirectComposer({
     setAttachments([...sent.photos, ...now.photos]);
   }
   async function send() {
-    if (!ready || !state.projection || sendStarted.current || session.getState().pending) return;
+    if (!ready || !state.projection || sendStarted.current ||
+      (!latest.current.draft.trim() && !latest.current.photos.length)) return;
     sendStarted.current = true;
     const sent = latest.current;
     let submitted = false;
@@ -457,10 +458,8 @@ export function DirectComposer({
         ],
       } : undefined;
       command.context = context([]);
-      if (photos.length) {
-        flushDraft();
-        setBusy(true);
-      }
+      flushDraft();
+      setBusy(true);
       if (invoked && invoked !== "actas") nudgePersonas();
       setInvoked(null);
       const delivery = session.send(command, {
@@ -480,6 +479,7 @@ export function DirectComposer({
         onStaged: () => {
           // Clear only once the complete dispatch receipt is durable, including native attachments.
           submitted = true;
+          latest.current = { draft: "", tasks: [], records: [], photos: [] };
           flushDraft();
           update("");
           setAttachments([]);
@@ -894,7 +894,7 @@ export function DirectComposer({
             id="composer"
             data-testid="composer-editor"
             ref={editorRef}
-            value={busy ? "" : draft}
+            value={draft}
             readOnly={busy}
             onChange={(event) => {
               update(event.target.value);
@@ -1010,7 +1010,15 @@ export function DirectComposer({
             stopping={Boolean(stopping)}
             canSend={ready}
             onStop={() => void stop()}
-            label={working && !draft.trim() && !photos.length ? "Stop response" : "Send message"}
+            label={
+              working && !draft.trim() && !photos.length
+                ? "Stop response"
+                : busy && state.pending?.phase === "sending"
+                  ? "Waiting for message acceptance"
+                  : state.pending?.phase === "sending"
+                    ? "Queue follow-up"
+                    : "Send message"
+            }
             editorRef={editorRef}
           />
         </InputGroup>

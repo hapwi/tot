@@ -90,6 +90,7 @@ export class ChatSession {
   private state: ChatSessionState;
   private release: () => void;
   private closed = false;
+  private waitingToSend = false;
 
   constructor(environmentId: string, threadId: string, rpc: ChatRpc, storage: Storage) {
     this.environmentId = environmentId;
@@ -218,7 +219,54 @@ export class ChatSession {
       onStaged?: () => void;
     } = {},
   ) {
-    if (this.state.pending)
+    if (this.waitingToSend) throw new Error("A follow-up is already waiting for acceptance.");
+    if (this.state.pending?.phase === "sending") {
+      const previous = this.state.pending.command;
+      this.waitingToSend = true;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const check = () => {
+            if (
+              this.closed ||
+              this.state.status !== "live" ||
+              this.state.pending?.phase === "unconfirmed"
+            ) {
+              release();
+              reject(
+                new Error(
+                  "The previous message's acceptance is uncertain. Your follow-up draft is retained.",
+                ),
+              );
+            } else if (!this.state.pending) {
+              release();
+              if (this.state.accepted?.messageId === previous.messageId) resolve();
+              else
+                reject(
+                  new Error("The previous message was rejected. Your follow-up draft is retained."),
+                );
+            }
+          };
+          const release = this.subscribe(check);
+          check();
+        });
+      } finally {
+        this.waitingToSend = false;
+      }
+      if (this.state.projection) {
+        const delivery = chatMessageCommand({
+          thread: this.state.projection.thread,
+          text: command.text,
+          attachments: command.attachments,
+          projection: this.state.projection,
+        });
+        command = {
+          ...command,
+          dispatchMode: delivery.dispatchMode,
+          deliveryIntent: delivery.deliveryIntent,
+        };
+      }
+    }
+    if (this.closed || this.state.pending)
       throw new Error("Check the previous message's acceptance before sending again.");
     if (this.thread.getState().status !== "live")
       throw new Error("Wait for Tot to reconnect before sending.");
@@ -329,6 +377,7 @@ export class ChatSession {
 
   close() {
     this.closed = true;
+    this.set({ ...this.state });
     this.thread.stop();
     this.thread.rpc.close();
     this.release();
