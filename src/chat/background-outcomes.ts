@@ -12,6 +12,8 @@ export function backgroundOutcomes(store: Store, workIds: readonly string[]) {
     const requestBlocker = request?.status === "blocked" ? request.reason : null;
     const status = work?.status === "awaiting_request_review" ? "completed" : work?.status;
     const value = [status, work?.error, requestBlocker,
+      store.get("release-events", []).filter(release => release.workId === id && release.status === "shipped")
+        .map(release => [release.id, release.version, release.commit]),
       goal?.stage, goal?.done, goal?.next, goal?.risks,
       goal?.parts?.map(part => [part.id, part.state, part.next, part.blocker])];
     return [id, createHash("sha256").update(JSON.stringify(value)).digest("hex")];

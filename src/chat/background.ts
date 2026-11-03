@@ -4,7 +4,7 @@ import { automationPaused } from "./automation-pause.ts";
 import type { ChatCommand } from "./contracts.ts";
 import { taskSubject } from "../worker-facts.ts";
 import { backgroundOutcomes } from "./background-outcomes.ts";
-import { acknowledgeAnsweredResult } from "../task-reports.ts";
+import { acknowledgeAnsweredResult, taskReportNarrative } from "../task-reports.ts";
 
 /** One private coordination thread, independently scheduled from the user's conversation. */
 export class BackgroundWork {
@@ -188,7 +188,7 @@ export class BackgroundWork {
         if (changed.length > 2) subjects.push(`${changed.length - 2} more tasks`);
         // The saved narrative is Tot's answer to the user. Report headings, quoted requests and
         // handoff packaging stay in the durable record rather than becoming the visible reply.
-        const summary = report?.summary?.trim() || result.text.trim();
+        const summary = (report && taskReportNarrative(report)) || result.text.trim();
         const visible = summary.length > 1200 ? summary.slice(0, 1200).trimEnd() + "…" : summary;
         const text = finishedRunReport ? visible : `**Update** · ${subjects.join("; ")}\n\n${visible}`;
         const recorded = await this.main.recordFact({ ...result, text, attempt: 1 });
