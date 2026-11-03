@@ -86,7 +86,6 @@ type SettingsPage = {
   tab: SettingsTab;
   label: string;
   icon: typeof SunIcon;
-  description: ReactNode;
   /** Extra words people search for that the label does not contain. */
   keywords: string;
 };
@@ -102,14 +101,12 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         keywords:
           "conversation detailed replies progress updates notifications instructions custom",
         icon: SlidersHorizontalIcon,
-        description: "How Tot talks with you and what it should always keep in mind.",
       },
       {
         tab: "tot",
         label: "Appearance",
         keywords: "theme dark light system companion color colour name motion pebble loop drop",
         icon: PaletteIcon,
-        description: "Your companion's name and look, and the app theme.",
       },
     ],
   },
@@ -121,34 +118,24 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         label: "Projects",
         keywords: "repositories repos folders import worker computers environments",
         icon: FolderIcon,
-        description: "Repository folders Tot works in and the computers that run the work.",
       },
       {
         tab: "actas",
         label: "Personas",
         keywords: "personas bots commands",
         icon: MaskTheaterIcon,
-        description: (
-          <>
-            Personas are bots inside Tot, each with one job. Call one with its{" "}
-            <code className="rounded bg-muted px-1 py-px font-mono text-[0.85em]">/command</code> or
-            by name, and Tot runs it in its own private thread and relays what it says.
-          </>
-        ),
       },
       {
         tab: "routines",
         label: "Routines",
         keywords: "schedule scheduled automation recurring",
         icon: CalendarClockIcon,
-        description: "Scheduled work Tot runs on time and reports back on in your conversation.",
       },
       {
         tab: "hapstack",
         label: "Hapstack",
         keywords: "workflows engineering bundle",
         icon: BlocksIcon,
-        description: "Engineering workflows Tot applies to new requests.",
       },
     ],
   },
@@ -160,21 +147,18 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         label: "Providers",
         keywords: "models lead model codex claude gemini update sign in",
         icon: CpuIcon,
-        description: "The model that leads Tot and the providers its project threads can use.",
       },
       {
         tab: "apps",
         label: "Apps & connections",
         keywords: "plugins tools skills mcp integrations",
         icon: LayoutGridIcon,
-        description: "Apps, tools and skills Tot can use through your providers.",
       },
       {
         tab: "browser",
         label: "Browser",
         keywords: "sign-ins sign in cookies sessions",
         icon: GlobeIcon,
-        description: "Sign-ins the Tot browser can reuse on this computer.",
       },
     ],
   },
@@ -186,14 +170,12 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         label: "Host & devices",
         keywords: "devices pairing pair qr code tailscale host phone",
         icon: NetworkIcon,
-        description: "This Tot host, your paired devices and other hosts you can reach.",
       },
       {
         tab: "updates",
         label: "Updates",
         keywords: "version release install upgrade",
         icon: DownloadIcon,
-        description: "Versions of this app and of the computer hosting Tot.",
       },
     ],
   },
@@ -219,7 +201,6 @@ type SettingsDialogProps = {
   onTabChange: (tab: SettingsTab) => void;
   onError: (message: string) => void;
   refresh: () => Promise<void>;
-  onRoutines: () => void;
 };
 
 type SavePreferences = (next: Partial<Preferences>) => Promise<void>;
@@ -264,7 +245,6 @@ export function SettingsDialog({
   onTabChange,
   onError,
   refresh,
-  onRoutines,
 }: SettingsDialogProps) {
   const state = useMeta();
   const projects = useDiscoveryProjects();
@@ -292,14 +272,17 @@ export function SettingsDialog({
         aria-labelledby={`settings-page-${value}`}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background data-[state=inactive]:hidden"
       >
-        <header className="border-b bg-background/90 px-5 pt-4 pb-3.5 backdrop-blur-md sm:sticky sm:top-0 sm:z-10 sm:px-8 sm:pt-6 sm:pb-5">
+        <header
+          className={
+            wide
+              ? "sticky top-0 z-10 border-b bg-background/90 px-8 py-5 backdrop-blur-md"
+              : "sr-only"
+          }
+        >
           <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
             <h2 id={`settings-page-${value}`} className="text-lg font-semibold tracking-tight">
               {info.label}
             </h2>
-            <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
-              {info.description}
-            </p>
           </div>
         </header>
         <div className="flex w-full max-w-[46rem] flex-col gap-8 px-5 pt-5 pb-10 sm:px-8 sm:pt-7">
@@ -356,7 +339,7 @@ export function SettingsDialog({
                   .filter((group) => group.pages.some((page) => visiblePages.includes(page)))
                   .map((group) => (
                     <div key={group.label} className="flex flex-col gap-1">
-                      <p className="px-2.5 pb-0.5 text-[0.6875rem] font-medium tracking-wide text-muted-foreground/70 uppercase">
+                      <p className="px-2.5 pb-0.5 text-xs font-medium text-muted-foreground/70">
                         {group.label}
                       </p>
                       <TabsList
@@ -417,7 +400,7 @@ export function SettingsDialog({
               />
             </div>
           </nav>
-          {page("instructions", <GeneralPage open={open} save={save} onRoutines={onRoutines} />)}
+          {page("instructions", <GeneralPage open={open} save={save} />)}
           {page(
             "tot",
             <AppearancePage
@@ -509,22 +492,13 @@ function VersionLine({
   );
 }
 
-function GeneralPage({
-  open,
-  save,
-  onRoutines,
-}: {
-  open: boolean;
-  save: SavePreferences;
-  onRoutines: () => void;
-}) {
+function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
   const { prefs, saved } = usePreferences();
   return (
     <>
       <SettingsSection title="Conversation">
         <SettingsRow
           title={<label htmlFor="detailed-replies">Detailed replies</label>}
-          description="More explanation and context."
           control={
             <Switch
               id="detailed-replies"
@@ -535,7 +509,6 @@ function GeneralPage({
         />
         <SettingsRow
           title={<label htmlFor="progress-updates">Progress updates</label>}
-          description="Short updates during longer work."
           control={
             <Switch
               id="progress-updates"
@@ -547,17 +520,6 @@ function GeneralPage({
         <PushSettings />
       </SettingsSection>
       <InstructionsSection open={open} saved={saved.customInstructions} save={save} />
-      <SettingsSection title="Automation" className="sm:hidden">
-        <SettingsRow
-          title="Routines"
-          description="Scheduled work Tot runs for you."
-          control={
-            <Button size="sm" variant="outline" onClick={onRoutines}>
-              Open
-            </Button>
-          }
-        />
-      </SettingsSection>
     </>
   );
 }
@@ -1028,7 +990,7 @@ function ProvidersPage({
       <SettingsSection title="Model">
         <SettingsRow
           title={<label htmlFor="settings-model">Lead model</label>}
-          description={activeWork ? "Locked while work is running." : "Leads new requests."}
+          description={activeWork ? "Locked while work is running." : undefined}
           control={
             <ModelPicker
               id="settings-model"

@@ -4,7 +4,7 @@ import { setupStage } from "@/lib/setup-stage";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldLabel } from "@/components/ui/field";
 import { ChevronDownIcon } from "@/components/icons";
 import { Companion } from "@/components/companion";
 import {
@@ -28,7 +28,6 @@ type WelcomeProps = {
 export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
   const state = useMeta();
   const stage = setupStage(state);
-  const projectCount = state.discovery?.projects.length ?? 0;
   const expired = Boolean(state.connection && !isConnected(state));
 
   const copy = {
@@ -43,13 +42,12 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       description: "T3 discovery did not finish. Retry it without signing in again.",
     },
     model: {
-      title: "Who should lead the work?",
-      description: `Choose the model that thinks for ${name}. Tot runs work in its own project threads${projectCount ? ` across your ${projectCount} projects` : ""}. You can change this any time.`,
+      title: "Choose a model",
+      description: null,
     },
     ready: {
       title: "What are we working on?",
-      description:
-        "Tell me the outcome you need, in any of your projects. I’ll coordinate the work in Tot and keep you posted.",
+      description: null,
     },
   }[stage];
 
@@ -67,9 +65,11 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
           >
             {copy.title}
           </h2>
-          <p className="mx-auto max-w-md text-[0.95rem] leading-relaxed text-balance text-muted-foreground">
-            {copy.description}
-          </p>
+          {copy.description && (
+            <p className="mx-auto max-w-md text-[0.95rem] leading-relaxed text-balance text-muted-foreground">
+              {copy.description}
+            </p>
+          )}
         </div>
       </header>
       {state.connectionError && stage !== "ready" && (
@@ -116,7 +116,6 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
               size="default"
               className="w-full"
             />
-            <FieldDescription>Models come from Tot’s provider settings.</FieldDescription>
           </Field>
           <RefreshDiscoveryButton onError={onError} onDone={onChanged} variant="ghost" />
         </div>
@@ -124,16 +123,22 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       {stage === "ready" && (
         <div className="grid gap-2 sm:grid-cols-2">
           {[
-            "Look across my projects and tell me what needs attention first.",
-            "Summarize what changed recently in my projects, with evidence.",
-          ].map((text) => (
+            {
+              label: "Review my projects",
+              prompt: "Look across my projects and tell me what needs attention first.",
+            },
+            {
+              label: "Recent changes",
+              prompt: "Summarize what changed recently in my projects, with evidence.",
+            },
+          ].map(({ label, prompt }) => (
             <button
-              key={text}
+              key={label}
               type="button"
               className="tot-card tot-card-interactive focus-ring px-3.5 py-3 text-left text-[0.8125rem] leading-snug text-foreground/85 shadow-xs transition-colors hover:bg-accent hover:text-foreground"
-              onClick={() => onSuggest(text)}
+              onClick={() => onSuggest(prompt)}
             >
-              {text}
+              {label}
             </button>
           ))}
         </div>
