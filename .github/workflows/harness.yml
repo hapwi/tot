@@ -79,6 +79,8 @@ jobs:
           test/chat-request-state.test.ts
           test/outcome-hosts.test.ts
           test/card-summary-performance.test.ts
+          test/chat-browser-grant.test.ts
+          test/chat-attachment-upload.test.ts
           test/chat-idle-connection.test.ts
           test/chat-authorization-recovery.test.ts
           test/worker-update-presentation.test.ts

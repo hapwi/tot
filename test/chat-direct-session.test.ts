@@ -788,3 +788,11 @@ test("uncertainty, disconnect, rejection and closure retain a waiting follow-up 
     f.session.close();
   }
 });
+
+
+test("native upload recovery keeps the draft file key separate from the server attachment identity", () => {
+  const uploaded = { id: "server-image", nativeAttachmentId: "server-image", name: "image.png", url: "", mimeType: "image/png", sizeBytes: 12 };
+  const recovered = attachmentRecovery({ id: "local-draft", name: uploaded.name, url: "blob:preview", photo: uploaded });
+  assert.equal(recovered.id, "local-draft");
+  assert.equal((recovered as typeof uploaded).nativeAttachmentId, "server-image");
+});

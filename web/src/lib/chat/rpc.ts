@@ -69,7 +69,7 @@ export class ChatRpc {
     const post = (path: string) => (this.options.fetch ?? fetch)(
       new URL(path, this.options.origin),
       { method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-        headers: { "x-tot-request": "1" }, signal },
+        headers: { "x-tot-request": "1", "content-type": "application/json" }, body: "{}", signal },
     );
     let response = await post("/api/auth/websocket-ticket");
     if (response.status === 401 && this.options.environmentId) {
