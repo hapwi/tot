@@ -587,13 +587,17 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         if (this.worker.connection()?.owner !== "tot" ||
             this.worker.connection()?.environmentId !== this.store.get("chat-t3-runtime")?.environmentId)
           throw new Error("Managed worktree cleanup is available only in Tot's own connected backend.");
-        const authority = this.source(binding);
+        const authorizationBinding = { ...binding, workId: args.workId ?? binding.workId };
+        const authority = this.source(authorizationBinding);
         await authority.verify();
         authority.assertCurrent();
+        const evidenceWork = typeof args.evidence === "string" && work.request.includes(args.evidence)
+          ? work : this.work(authorizationBinding.workId);
+        const hasCleanupEvidence = evidenceWork && typeof args.evidence === "string" && args.evidence.trim() &&
+          evidenceWork.request.includes(args.evidence) && !this.store.get(`work-kind:${evidenceWork.id}`)?.endsWith("control");
         if (args.target.discardLocalChanges) {
           const key = `managed-discard-authorization:${hash([this.worker.connection()?.environmentId, args.target])}`;
-          if (!this.store.get(key) && (typeof args.evidence !== "string" || !args.evidence.trim() ||
-              !work.request.includes(args.evidence) || this.store.get(`work-kind:${work.id}`)?.endsWith("control")))
+          if (!this.store.get(key) && !hasCleanupEvidence)
             throw new Error("Discarding local files needs explicit user cleanup authorization for this exact target.");
           this.store.set(key, true);
         }
@@ -601,8 +605,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const target = args.target;
         const receiptKey = `remote-cleanup:${hash([this.worker.connection()?.environmentId, target])}`;
         const previous = this.store.get<{ authorized?: boolean; localRemoved?: boolean }>(receiptKey);
-        if (!previous?.authorized && (typeof args.evidence !== "string" || !args.evidence.trim() ||
-            !work.request.includes(args.evidence) || this.store.get(`work-kind:${work.id}`)?.endsWith("control")))
+        if (!previous?.authorized && !hasCleanupEvidence)
           throw new Error("Remote branch cleanup needs the explicit user's cleanup authorization.");
         assertManagedCleanupOwners(this.store, target);
         this.store.set(receiptKey, { ...previous, authorized: true });

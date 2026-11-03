@@ -241,3 +241,67 @@ test("explicit discard refuses a backend that only supports conservative cleanup
   await assert.rejects(cleanupManagedWorktree(f.store, { ...f.target, discardLocalChanges: true }), /explicit-discard cleanup support/);
   assert.deepEqual(f.calls, []);
 });
+
+
+test("explicit discard survives a running worker and resumes with its exact authority after restart", async t => {
+  const f = fixture(t);
+  const target = { ...f.target, discardLocalChanges: true };
+  f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
+  f.result.entries[0] = { path: target.path, outcome: "kept", reason: "owner is running" } as never;
+  await cleanupManagedWorktree(f.store, target);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target }]);
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: target.path,
+    status: "running", activeRunId: "run", pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  const rpc = { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
+  const inspect = async () => ({ expectedHead: target.expectedHead, deliveredCommit: "c".repeat(40) });
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect).reconcile();
+  assert.equal(f.calls.length, 1);
+  thread.status = "completed";
+  thread.activeRunId = null as never;
+  f.result.entries[0] = { path: target.path, outcome: "removed", reason: "Closed out; main synchronized" };
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect).reconcile();
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls[1], ["server.runStorageCleanup", { worktree: target }, { mutation: true, timeoutMs: 300000 }]);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), []);
+});
+
+test("explicit cleanup journals its target before an uncertain native response", async t => {
+  const f = fixture(t);
+  t.mock.method(T3ChatClient.prototype, "request", async () => { throw new Error("connection lost"); });
+  await assert.rejects(cleanupManagedWorktree(f.store, f.target), /connection lost/);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target: f.target }]);
+});
+
+
+test("discard recognizes exact evidence from the accepted original request after a follow-up", async t => {
+  const f = fixture(t);
+  const current = { id: "follow-up", run_id: "run", request: "so its safe to cleanup" };
+  const original = { id: "cleanup-request", run_id: "earlier-run", request: "Remove the merged worktrees including their local files" };
+  f.store.set("provider-input:input", { workId: current.id, assignmentWorkId: original.id } as never);
+  const verified: string[] = [];
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }),
+    work: (id: string) => id === original.id ? original : current,
+    worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
+    source: (binding: { workId: string }) => ({ assertCurrent() {}, verify: async () => { verified.push(binding.workId); } }) };
+  const target = { ...f.target, discardLocalChanges: true };
+  const invoke = (workId?: string) => CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", { target, workId, evidence: original.request });
+  assert.deepEqual(await invoke(), f.result);
+  assert.deepEqual(verified, [original.id]);
+});
+
+test("discard cannot borrow evidence from an unrelated or stopped request", async t => {
+  const f = fixture(t);
+  const current = { id: "current", run_id: "run", request: "continue" };
+  const unrelated = { id: "unrelated", request: "Discard files in a different project" };
+  f.store.set("provider-input:input", { workId: current.id } as never);
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }),
+    work: (id: string) => id === unrelated.id ? unrelated : current,
+    worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
+    source: (binding: { workId: string }) => ({ assertCurrent() { if (binding.workId !== current.id) throw new Error("source is outside accepted scope"); },
+      verify: async () => { if (binding.workId !== current.id) throw new Error("source is outside accepted scope"); } }) };
+  await assert.rejects(CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", {
+    target: { ...f.target, discardLocalChanges: true }, workId: unrelated.id, evidence: unrelated.request,
+  }), /outside accepted scope/);
+  assert.equal(f.calls.length, 0);
+});
