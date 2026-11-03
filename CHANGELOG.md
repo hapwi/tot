@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Renew expired conversation browser access during reconnect without waiting for a reload or resending messages. Show persistent access failures separately from network reconnects while retaining pending messages.
+
 - Show live activity at the bottom of native worker threads, including thinking, tools, waiting and connection synchronization. Clear the indicator when the run ends without displaying private reasoning.
 
 ## 0.9.6 - 2026-11-03

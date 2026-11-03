@@ -37,7 +37,7 @@ function ConnectedChat({
     return new ChatSession(
       environmentId,
       threadId,
-      new ChatRpc({ origin: location.origin }),
+      new ChatRpc({ origin: location.origin, environmentId }),
       localStorage,
     );
   }, [environmentId, threadId]);

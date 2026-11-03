@@ -17,8 +17,11 @@ export class ChatAcceptanceUnknown extends Error {
   }
 }
 
+export class ChatAccessRequired extends Error {}
+
 export type RpcOptions = {
   origin: string;
+  environmentId?: string;
   fetch?: typeof fetch;
   socket?: (url: string) => WebSocket;
   timeoutMs?: number;
@@ -58,22 +61,37 @@ export class ChatRpc {
 
   private async open(): Promise<WebSocket> {
     const generation = this.generation;
-    const response = await (this.options.fetch ?? fetch)(
-      new URL("/api/auth/websocket-ticket", this.options.origin),
-      {
-        method: "POST",
-        credentials: "same-origin",
-        redirect: "error",
-        cache: "no-store",
-        headers: { "x-tot-request": "1" },
-        signal: AbortSignal.any([
-          this.abort.signal,
-          this.connectionAbort.signal,
-          AbortSignal.timeout(this.options.timeoutMs ?? 15000),
-        ]),
-      },
+    const signal = AbortSignal.any([
+      this.abort.signal,
+      this.connectionAbort.signal,
+      AbortSignal.timeout(this.options.timeoutMs ?? 15000),
+    ]);
+    const post = (path: string) => (this.options.fetch ?? fetch)(
+      new URL(path, this.options.origin),
+      { method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "x-tot-request": "1" }, signal },
     );
-    if (!response.ok) throw new Error("Tot could not authorize its conversation connection.");
+    let response = await post("/api/auth/websocket-ticket");
+    if (response.status === 401 && this.options.environmentId) {
+      await response.body?.cancel();
+      const renewed = await post("/api/chat/browser-session");
+      if (!renewed.ok) {
+        await renewed.body?.cancel();
+        if (renewed.status === 401 || renewed.status === 403)
+          throw new ChatAccessRequired(`Device access needs attention (HTTP ${renewed.status}). Check this device's pairing on your Tot host.`);
+        throw new Error(`Tot could not renew its conversation connection (HTTP ${renewed.status}).`);
+      }
+      const browser = await renewed.json();
+      if (browser.environmentId !== this.options.environmentId)
+        throw new ChatAccessRequired("The conversation environment changed. Reload Tot to reconnect.");
+      response = await post("/api/auth/websocket-ticket");
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 401 || response.status === 403)
+        throw new ChatAccessRequired(`Device access needs attention (HTTP ${response.status}). Check this device's pairing on your Tot host.`);
+      throw new Error(`Tot could not authorize its conversation connection (HTTP ${response.status}).`);
+    }
     const ticket = await response.json();
     if (typeof ticket.ticket !== "string" || !ticket.ticket)
       throw new Error("Tot returned an invalid connection ticket.");

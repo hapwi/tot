@@ -110,7 +110,7 @@ export class NativeWebClient {
     )
       throw new Error("Native Tot Code requires a same-origin browser.");
     const binding = this.binding(req);
-    if (!binding) throw new Error("Open Tot Code through its authorized application.");
+    if (!binding) throw Object.assign(new Error("Open Tot Code through its authorized application."), { status: 401 });
     return binding;
   }
   /** Transfer the already uploaded private draft on the host, never back through the browser. */

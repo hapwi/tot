@@ -1,7 +1,7 @@
 import type { ChatCommand, ChatThreadEvent } from "../../../../src/chat/contracts.ts";
 import { applyOrchestrationV2ProjectionEvent, type Projection } from "./projection.ts";
 import { mergeOlderHistoryIntoProjection } from "./history.ts";
-import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
+import { ChatAcceptanceUnknown, ChatAccessRequired, ChatRpc } from "./rpc.ts";
 
 export type ChatThreadState = {
   projection: Projection | null;
@@ -215,6 +215,7 @@ export class ChatThreadStore {
     if (!this.active || generation !== this.generation) return;
     clearTimeout(this.synchronizationTimer);
     this.set({ ...this.state, status: "disconnected", error: error.message });
+    if (error instanceof ChatAccessRequired) return;
     this.timer = setTimeout(
       () => this.connect(),
       Math.min(15000, 500 * 2 ** Math.min(this.failures++, 5)),
