@@ -30,6 +30,7 @@ export class ChatRpc {
   private socket: WebSocket | null = null;
   private connecting: Promise<WebSocket> | null = null;
   private pending = new Map<string, Pending>();
+  private heartbeat: ReturnType<typeof setTimeout> | undefined;
   private counter = 0;
   private closed = false;
   private abort = new AbortController();
@@ -86,6 +87,7 @@ export class ChatRpc {
     socket.addEventListener("message", (event) => this.receive(socket, event));
     socket.addEventListener("close", () => {
       if (this.socket !== socket) return;
+      clearTimeout(this.heartbeat);
       this.probe?.finish(false);
       this.socket = null;
       for (const pending of Array.from(this.pending.values()))
@@ -114,7 +116,20 @@ export class ChatRpc {
     });
     if (generation !== this.generation || this.socket !== socket)
       throw new Error("The conversation connection changed.");
+    this.watchConnection(socket);
     return socket;
+  }
+
+  private watchConnection(socket: WebSocket) {
+    clearTimeout(this.heartbeat);
+    this.heartbeat = setTimeout(() => {
+      if (this.socket !== socket) return;
+      void this.checkConnection(15000).then((live) => {
+        if (this.socket !== socket) return;
+        if (live) this.watchConnection(socket);
+        else this.reset();
+      });
+    }, 5000);
   }
 
   private connect() {
@@ -135,10 +150,8 @@ export class ChatRpc {
       if (typeof event.data !== "string" || event.data.length > 4 * 1024 * 1024)
         throw new Error("Invalid conversation frame.");
       const frame = JSON.parse(event.data);
-      if (frame._tag === "Pong") {
-        if (this.probe?.socket === socket) this.probe.finish(true);
-        return;
-      }
+      this.probe?.finish(true);
+      if (frame._tag === "Pong") return;
       if (frame._tag === "Ping") {
         socket.send(JSON.stringify({ _tag: "Pong" }));
         return;
@@ -238,13 +251,13 @@ export class ChatRpc {
   }
 
   /** Native Effect RPC ping: foreground checks keep healthy subscriptions and sent commands intact. */
-  checkConnection(): Promise<boolean> {
+  checkConnection(timeoutMs = Math.min(this.options.timeoutMs ?? 5000, 5000)): Promise<boolean> {
     const socket = this.socket;
     if (!socket || socket.readyState !== 1) return Promise.resolve(false);
     if (this.probe?.socket === socket) return this.probe.done;
     let finish!: (live: boolean) => void;
     const done = new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => finish(false), Math.min(this.options.timeoutMs ?? 5000, 5000));
+      const timer = setTimeout(() => finish(false), timeoutMs);
       finish = (live) => {
         clearTimeout(timer);
         if (this.probe?.socket === socket) this.probe = null;
@@ -252,13 +265,17 @@ export class ChatRpc {
       };
     });
     this.probe = { socket, done, finish };
-    try { socket.send(JSON.stringify({ _tag: "Ping" })); }
-    catch { finish(false); }
+    try {
+      socket.send(JSON.stringify({ _tag: "Ping" }));
+    } catch {
+      finish(false);
+    }
     return done;
   }
 
   /** A suspended OPEN socket may never close. Retire it without replaying sent mutations. */
   reset() {
+    clearTimeout(this.heartbeat);
     this.probe?.finish(false);
     this.generation++;
     this.connectionAbort.abort();
