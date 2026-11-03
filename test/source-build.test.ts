@@ -5,7 +5,31 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { runtimeSource, stageDesktopSource } from "../scripts/source-build.ts";
+
+test("packaged host recovery executes the bundled TypeScript service after desktop staging", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-packaged-host-start-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "desktop"), output = join(directory, "output");
+  const bundle = join(output, "host with spaces");
+  await mkdir(source);
+  await mkdir(join(bundle, "src"), { recursive: true });
+  await writeFile(join(source, "package.json"), '{"type":"module","main":"host-startup.js"}');
+  for (const name of ["host-startup.ts", "guards.ts", "release-version.ts", "browser-address.ts"])
+    await writeFile(join(source, name), await readFile(new URL(`../desktop/${name}`, import.meta.url), "utf8"));
+  await writeFile(join(bundle, "src/host-service.ts"),
+    'export async function serviceStart(unit: string) { console.log(unit); }');
+  await stageDesktopSource(source, output);
+  const { startHostService } = await import(pathToFileURL(join(output, "host-startup.js")).href);
+  let stdout = "";
+  await startHostService(bundle, async (_file: string, args: string[], options: { cwd: string }) => {
+    const result = await promisify(execFile)(process.execPath, args, options);
+    stdout = result.stdout;
+  });
+  assert.equal(stdout.trim(), "tot-local.service");
+});
 
 test("classic browser scripts retain JavaScript syntax and globals after type erasure", () => {
   const source = runtimeSource('const label: string = "Tot"; globalThis.title = label;');

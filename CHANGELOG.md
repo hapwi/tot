@@ -5,6 +5,7 @@
 ## 0.9.5 (pending publication)
 
 - Allow backend update readiness checks to finish slow private-network inspection before rolling back, with a bounded startup deadline and unchanged release and conversation identity checks.
+- Start the existing backend when reopening Tot after a reboot, preserving its bundled TypeScript service entry point in packaged desktop apps.
 
 ## 0.9.4 - 2026-11-03
 
