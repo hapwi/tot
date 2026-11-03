@@ -97,7 +97,7 @@ export function ComposerImage({ item, removeDisabled, onRemove, onRetry }: Attac
           "size-full object-contain transition-opacity",
           (item.uploading || item.error || isQueued(item)) && "opacity-60",
         )}
-      /> : <span className="flex size-full items-center justify-center px-1 text-center text-xs text-muted-foreground">Reattach image</span>}
+      /> : <span className="flex size-full items-center justify-center px-1 text-center text-xs text-muted-foreground">Preview unavailable</span>}
       <UploadProgress item={item} />
       {item.error && (
         <>
