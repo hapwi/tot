@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createServer } from "vite";
@@ -12,7 +11,7 @@ const { chromium } = createRequire(
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
-  cacheDir: resolve("/tmp/tot-ui-redesign-vite"),
+  cacheDir: resolve("/tmp/tot-prompt-workbench-vite"),
   optimizeDeps: { entries: ["test/fixtures/prompt-workbench-browser.tsx"] },
   define: { "import.meta.env.DEV": "false" },
   plugins: [
@@ -39,7 +38,8 @@ const server = await createServer({
 await server.listen();
 const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
 try {
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  let page = await context.newPage();
   page.setDefaultTimeout(8000);
   const errors: string[] = [];
   page.on("pageerror", (error) => {
@@ -47,37 +47,94 @@ try {
     console.error(error.message);
   });
   const entries: any[] = [];
-  await page.route("**/api/**", async route => {
+  await context.route("**/api/**", async (route) => {
     if (new URL(route.request().url()).pathname === "/api/prompt-stash") {
-      if (route.request().method() === "POST") entries.push(...(route.request().postDataJSON().put ?? []));
+      if (route.request().method() === "POST")
+        entries.push(...(route.request().postDataJSON().put ?? []));
       await route.fulfill({ json: { revision: entries.length, entries } });
-    } else if (new URL(route.request().url()).pathname === "/api/fixture-image.png") await route.fulfill({contentType:"image/png", body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=", "base64")});
+    } else if (new URL(route.request().url()).pathname === "/api/fixture-image.png")
+      await route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=",
+          "base64",
+        ),
+      });
     else await route.fulfill({ json: { personas: [], entries: [] } });
   });
-  for (const [platform, shortcut] of [["MacIntel", "Meta+s"], ["Linux x86_64", "Control+s"]]) {
-    await page.addInitScript(platform => Object.defineProperty(navigator, "platform", {value:platform}), platform);
+  for (const [platform, shortcut] of [
+    ["MacIntel", "Meta+s"],
+    ["Linux x86_64", "Control+s"],
+  ]) {
+    if (platform.startsWith("Linux")) {
+      await page.close();
+      page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      page.on("pageerror", (error) => errors.push(error.message));
+    }
+    await page.addInitScript(
+      (platform) => Object.defineProperty(navigator, "platform", { value: platform }),
+      platform,
+    );
     await page.goto("http://127.0.0.1:5199/__ui-redesign");
     const editor = page.getByTestId("composer-editor");
     await editor.fill(`Isolated ${platform} draft`);
     await editor.press(shortcut);
-    await page.waitForFunction(() => (document.querySelector('[data-testid="composer-editor"]') as HTMLTextAreaElement)?.value === "");
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="composer-editor"]') as HTMLTextAreaElement)
+          ?.value === "",
+    );
     await editor.fill(`Image ${platform} draft`);
-    await page.locator('input[type="file"]').setInputFiles({name:"fixture.png", mimeType:"image/png", buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=", "base64")});
+    await page.locator('input[type="file"]').setInputFiles({
+      name: "fixture.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=",
+        "base64",
+      ),
+    });
     await page.getByRole("button", { name: /^Saved prompts/ }).click();
     await page.getByRole("button", { name: /Save draft/ }).click();
     await page.waitForTimeout(300);
     console.log(platform, "save error:", await page.locator("[data-error]").textContent());
     assert.equal(await editor.inputValue(), "", "image prompt saves and clears draft");
     await page.keyboard.press("Escape");
-    const chat = await page.locator('[data-chat-header-control]').boundingBox();
-    const close = await page.getByRole('button', {name:'Hide work area',exact:true}).boundingBox();
+    await page.getByRole("button", { name: /^Saved prompts/ }).click();
+    await page
+      .getByRole("button", { name: `Restore saved prompt: Image ${platform} draft` })
+      .click();
+    assert.equal(await editor.inputValue(), `Image ${platform} draft`);
+    assert.equal(await page.locator('[data-slot="composer-image"]').count(), 1);
+    await editor.press(shortcut);
+    await page.waitForFunction(
+      () =>
+        (document.querySelector('[data-testid="composer-editor"]') as HTMLTextAreaElement)
+          ?.value === "",
+    );
+    const chat = await page.locator("[data-chat-header-control]").boundingBox();
+    const close = await page
+      .getByRole("button", { name: "Hide work area", exact: true })
+      .boundingBox();
     console.log("Header y", chat?.y, close?.y);
     assert.equal(chat?.y, close?.y, "chat and workbench buttons share top line");
-    await page.screenshot({path:`/tmp/tot-prompt-workbench-${platform}.png`});
+    const imageEntry = entries.find((entry) => entry.prompt === `Image ${platform} draft`);
+    assert.ok(
+      imageEntry?.attachments[0]?.dataUrl.startsWith("data:image/png;base64,"),
+      "saved image reaches fixture host",
+    );
+    await page.evaluate(() => document.documentElement.style.setProperty("--tot-safe-top", "24px"));
+    const safeChat = await page.locator("[data-chat-header-control]").boundingBox();
+    const safeClose = await page
+      .getByRole("button", { name: "Hide work area", exact: true })
+      .boundingBox();
+    assert.equal(safeChat?.y, safeClose?.y, "safe-area alignment");
+    await page.screenshot({ path: `/tmp/tot-prompt-workbench-${platform}.png` });
   }
   assert.deepEqual(errors, []);
-  console.log("PASS: Mac/Linux shortcuts, image save button and header alignment in isolated browser fixture");
-
+  console.log(
+    "PASS: Mac/Linux shortcuts, image save button and header alignment in isolated browser fixture",
+  );
 } finally {
   await browser.close();
   await server.close();

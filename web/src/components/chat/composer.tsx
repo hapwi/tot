@@ -582,8 +582,12 @@ export function DirectComposer({
       savedPhotos
         .filter((photo) => photo.type === "image")
         .map(async (photo) => {
-          const source = photo.url.startsWith("data:image/")
-            ? await fetch(photo.url)
+          const native = photo as NativeDraftPhoto;
+          const nativeAsset = native.nativeAttachmentId && native.environmentId === session.environmentId;
+          if (nativeAsset && new URL(photo.url, location.origin).origin !== location.origin)
+            throw new Error("The attachment preview address changed origin. Your draft is retained.");
+          const source = photo.url.startsWith("data:image/") || nativeAsset
+            ? await fetch(photo.url, { credentials: "same-origin", redirect: "error" })
             : await apiFetch(photo.url);
           if (!source.ok) throw new Error("An image could not be saved; your draft is retained.");
           const blob = await source.blob();
