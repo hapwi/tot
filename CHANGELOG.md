@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+### 0.9.9 candidate
+
 - Reshape chat into an inset conversation pane with a raised prompt and shallow model-control tray. Move working status outside the composer and replace task cards with a quiet activity line while retaining task access and stop controls.
 
 ## 0.9.8 - 2026-11-03
