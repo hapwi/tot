@@ -1,5 +1,5 @@
 import test from "node:test";
-import { nativeMessage, nativeRun } from "./fixtures/native-projection.ts";
+import { nativeMessage, nativeRun, nativeProjection, nativeThread } from "./fixtures/native-projection.ts";
 import type { WorkRow } from "../src/shared/records.ts";
 import assert from "node:assert/strict";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
@@ -487,3 +487,100 @@ test("nested private completion retains scope and waits for its contextual final
   assert.equal(facts.length, 1);
   assert.match(facts[0]!, /Verification finished. Publication remains held./);
 });
+
+for (const status of ["completed", "failed"] as const) {
+  test(`an accepted background receipt recovers its already ${status} run without another write`, async (t) => {
+    const f = await fixture(t);
+    const chat = f.background.coordinator;
+    const control = chat.bindControl(f.control);
+    const session = chat.requireSession();
+    const input = {
+      backend: "tot-t3" as const,
+      id: "accepted-event",
+      workId: control.id,
+      sessionId: session.id,
+      messageId: "event-message",
+      commandId: "existing-command",
+      phase: "accepted" as const,
+      kind: "tool-result" as const,
+      createdAt: "2026-10-25",
+    };
+    f.store.set(`provider-input:${input.id}`, input);
+    f.store.set(`chat-message-work:${session.id}:${input.messageId}`, control.id);
+    f.store.set(`chat-message-input:${session.id}:${input.messageId}`, input.id);
+    chat.saveSession({ ...session, state: "sending", activeInputId: input.id, activeRunId: null });
+    chat.synchronized = true;
+    const run = nativeRun("already-finished", session.threadId, status, {
+      userMessageId: input.messageId,
+    });
+    const answer = nativeMessage("answer", {
+      runId: run.id,
+      text: "The change is partial. The requested release remains blocked.",
+    });
+    let reads = 0;
+    t.mock.method(chat.rpc, "request", async (method: string) => {
+      assert.equal(method, "orchestration.getThreadProjection");
+      reads++;
+      return nativeProjection({
+        thread: nativeThread(session.threadId),
+        runs: [run],
+        messages: [answer],
+      });
+    });
+    t.mock.method(chat, "command", async () => {
+      assert.fail("Recovery must not replay a write");
+    });
+    await f.background.initialize();
+    assert.equal(chat.requireSession().state, "idle");
+    assert.equal(f.store.get(`provider-input:${input.id}`)?.phase, "terminal");
+    assert.equal(f.store.get(`provider-input:${input.id}`)?.status, status);
+    assert.notEqual(chat.work("task").status, "completed");
+    await f.background.initialize();
+    assert.equal(reads, 1);
+  });
+}
+
+for (const guard of ["missing", "nested", "stop", "interruption"] as const) {
+  test(`accepted receipt recovery preserves ${guard} ownership`, async (t) => {
+    const f = await fixture(t);
+    const chat = f.background.coordinator;
+    const control = chat.bindControl(f.control);
+    const session = chat.requireSession();
+    const input = {
+      backend: "tot-t3" as const,
+      id: "accepted-event",
+      workId: control.id,
+      sessionId: session.id,
+      messageId: "event-message",
+      commandId: "existing-command",
+      phase: "accepted" as const,
+      kind: "tool-result" as const,
+      createdAt: "2026-10-25",
+    };
+    f.store.set(`provider-input:${input.id}`, input);
+    f.store.set(`chat-message-work:${session.id}:${input.messageId}`, control.id);
+    f.store.set(`chat-message-input:${session.id}:${input.messageId}`, input.id);
+    chat.saveSession({ ...session, state: "sending", activeInputId: input.id, activeRunId: null });
+    chat.synchronized = true;
+    const run = nativeRun("existing", session.threadId, "waiting", {
+      userMessageId: input.messageId,
+      ...(guard === "nested" ? { delegatedCompletion: { disposition: "open" } as never } : {}),
+    });
+    const read = t.mock.method(chat.rpc, "request", async () => {
+      if (guard === "stop") f.store.set("stop:task", { requestedAt: "2026-10-25" } as never);
+      if (guard === "interruption")
+        chat.saveSession({ ...chat.requireSession(), activeInputId: "new-user-input" });
+      return nativeProjection({
+        thread: nativeThread(session.threadId),
+        runs: guard === "missing" ? [] : [run],
+      });
+    });
+    await f.background.initialize();
+    assert.equal(read.mock.calls.length, 1);
+    assert.notEqual(chat.requireSession().state, "idle");
+    assert.equal(f.store.get("chat-background-result:control"), null);
+    assert.notEqual(chat.work("task").status, "completed");
+    if (guard !== "nested")
+      assert.equal(f.store.get(`provider-input:${input.id}`)?.phase, "accepted");
+  });
+}
