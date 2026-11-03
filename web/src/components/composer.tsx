@@ -36,6 +36,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { ComposerFile, ComposerImage, type DraftPhoto } from "@/components/composer-attachments";
 import { clipboardImages, distinctImages } from "@/lib/clipboard-images";
 import { normalizeImage, prepareImage } from "@/lib/image-preparation";
+import { draftFile } from "@/lib/chat/draft-files";
 import { uploadAttachment } from "@/lib/attachment-upload";
 import { awaitAttachments, attachmentRecovery, completeAttachment } from "@/lib/chat/attachment-draft";
 import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "../../../src/photo-limits.ts";
@@ -444,6 +445,9 @@ export function useAttachmentDraft(
     for (const item of photoRef.current)
       if (item.url.startsWith("blob:") && !next.some(nextItem => nextItem.url === item.url))
         URL.revokeObjectURL(item.url);
+    if (retainQueued) for (const item of photoRef.current)
+      if (!next.some(value => value.id === item.id))
+        void draftFile(PHOTOS_KEY, item.id, "delete").catch(() => {});
     photoRef.current = next;
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
     setPhotos(next);
@@ -453,6 +457,20 @@ export function useAttachmentDraft(
     );
     for (const listener of attachmentListeners.current) listener();
   }
+  useEffect(() => {
+    if (!retainQueued) return;
+    let active = true;
+    void Promise.all(photoRef.current.filter(item => (item.photo as { needsReattach?: boolean })?.needsReattach).map(async item => {
+      const file = await draftFile(PHOTOS_KEY, item.id, "read");
+      if (!active || !file) return;
+      setAttachments(photoRef.current.map(current => current.id === item.id && current.photo === item.photo
+        ? { id: item.id, name: item.name, file, url: URL.createObjectURL(file) }
+        : current));
+    })).then(() => { if (active) void uploadPending(); }).catch(() => {
+      if (active) onError("Saved attachment bytes could not be read. Your draft records are retained.");
+    });
+    return () => { active = false; };
+  }, [PHOTOS_KEY, retainQueued]);
   function removePhoto(id: string) {
     const item = photoRef.current.find((item) => item.id === id);
     transfers.current.get(id)?.();
@@ -573,10 +591,15 @@ export function useAttachmentDraft(
           onError(`T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message.`);
           break;
         }
+        const id = crypto.randomUUID();
+        if (retainQueued) {
+          try { await draftFile(PHOTOS_KEY, id, "write", file); }
+          catch { onError("The attachment is kept in this window, but browser storage could not save its bytes. Keep Tot open until it uploads."); }
+        }
         setAttachments([
           ...photoRef.current,
           {
-            id: crypto.randomUUID(),
+            id,
             name: file.name || "Screenshot.png",
             url: URL.createObjectURL(file),
             file,

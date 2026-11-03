@@ -104,7 +104,21 @@ try {
   assert.equal(await editor.inputValue(), "Reload recovers unsent image text\n\nNew draft after staged image");
   assert.equal(await page.locator('[data-slot="composer-image"]').count(), 1);
   assert.equal(await page.evaluate(() => (window as any).sendFixture.requests.length), 0, "reload cannot dispatch an unfinished upload without its image");
-  assert.equal(await page.getByRole("button", { name: "Send message", exact: true }).isDisabled(), true, "unuploaded files require reattachment after a page reload");
+  await page.waitForFunction(() => !document.querySelector('[data-slot="composer-image"]')?.textContent?.includes("Reattach"));
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="Send message"]')?.hasAttribute("disabled"), undefined, { timeout: 3000 });
+  assert.equal(await page.getByRole("button", { name: "Send message", exact: true }).isDisabled(), false, "retained image bytes can upload after reload without reattachment");
+  const retained = await page.evaluate(async () => {
+    const { draftFile } = await import("/web/src/lib/chat/draft-files.ts");
+    const scope = Object.keys(localStorage).find(key => key.includes("fixture:thread") && key.endsWith(":photos"))!;
+    const [item] = JSON.parse(localStorage.getItem(scope)!);
+    const file = await draftFile(scope, item.id, "read");
+    return { bytes: Array.from(new Uint8Array(await file!.arrayBuffer())), otherScope: Boolean(await draftFile("another-conversation", item.id, "read")) };
+  });
+  assert.deepEqual(retained.bytes, Array.from(png), "reload retains the original file bytes");
+  assert.equal(retained.otherScope, false, "another conversation cannot recover this draft's bytes");
+  await finishUpload!();
+  await page.waitForFunction(() => !document.querySelector('[data-slot="composer-image"] [role="status"]'));
+  assert.equal(await editor.inputValue(), "Reload recovers unsent image text\n\nNew draft after staged image");
   await page.getByRole("button", { name: "Remove reload.png", exact: true }).click();
   await editor.fill("Two attachment message");
   await page.locator('input[type="file"]').setInputFiles([

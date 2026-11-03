@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep unfinished attachment bytes in conversation-scoped browser storage so interrupted uploads can recover after reload without reattachment. Preserve completed uploads when only preview lookup fails, with safe message retry retaining its original send identity.
+- Send browser-grant renewals through the host's JSON boundary so expired authorization can reconnect instead of repeatedly failing with HTTP 400.
+
 - Show image messages immediately with upload feedback and keep the composer available for the next draft. Upload new attachments directly to Tot Chat, retain failed images and drafts, and reconcile reconnects without duplicate sends.
 - Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
 

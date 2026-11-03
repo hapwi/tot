@@ -35,7 +35,8 @@ export function completeAttachment<T extends AttachmentDraft>(item: T, photo: Ph
 
 /** Browser File handles do not survive reload; retain an explicit recovery record until uploaded. */
 export function attachmentRecovery(item: AttachmentDraft): Photo & { needsReattach?: boolean } {
-  return item.photo ?? { ...localAttachment(item), url: "", needsReattach: true };
+  return item.photo ? ("nativeAttachmentId" in item.photo ? { ...item.photo, id: item.id } : item.photo) :
+    { ...localAttachment(item), url: "", needsReattach: true };
 }
 
 /** Join the existing upload queue instead of starting another upload or polling it. */
