@@ -22,3 +22,15 @@ Hapstack's Experience First principle favored a coherent chat and composer over 
 The workflow compared upstream evidence, changed existing presentation, then used isolated browser fixtures for the affected UI. No helper agents or separate general review were used. Source dependencies were installed in the bound worker checkout with the lockfile. Preview caches and screenshots stay in `.tot/ui-redesign`, separate from installed clients and services.
 
 The isolated visual fixture uses production composer, question, message, settings and workbench components with synthetic data. It checks 1280×800, 390×844 and 320×568 layouts, light/dark appearance, independent question forms, draft retention and settings bounds. It does not establish native desktop overlay, iOS keyboard, real approval execution or live provider acceptance. Exact commands and final results belong to the worker handoff, not release metadata.
+
+## Composer structure correction
+
+The installed 0.9.8 desktop client manifest identifies source `98fad1a4`, which includes #384. That refinement was installed when inspected. Its large single-surface composer and embedded working cards still did not match the requested redesign.
+
+Compared the user's Maria screenshot with the actual [#28840 composer capture](https://uploads-production-47e4.up.railway.app/files/b4be967d-bf67-46ae-a810-6fb29a1eecf6/after-composer-dark.png) and `ComposerSurface.tsx` / `ChatComposer.tsx` at PR head `9337d4f508ff547667c416889adb30e6cbe11e72`. Read the other supplied stack PR descriptions for shell, panels and settings context. Preserve T3 attribution in `vendor/t3/LICENSE`.
+
+The correction uses a raised 48px prompt above a shallow 32px model/settings tray. Attachment, stash and send/stop actions sit beside the prompt. Desktop exposes current reasoning/access labels; narrow layouts retain the existing settings popup. Conversation context replaces T3's branch control because Tot's continuing conversation spans projects. A quiet inset pane gives the reading column its own surface while preserving the centered companion. Phones use the full viewport.
+
+Working and project activity now sit outside the tray in a 24px plain status line. The busy companion card loses its duplicate avatar and border. Status announcements, project popovers, pause/resume controls and the header task list retain their existing state logic. Idle leaves the reserved line empty to avoid shifting the editor.
+
+`test/fixtures/check-ui-redesign.ts` captures production composer and activity components with synthetic local session data at desktop, mobile and narrow widths. It checks idle/active/light layouts, task-list access, settings access, retained drafts, multiline limits and overflow. The shell and message content in this fixture are staged. It does not establish installed native-overlay geometry, iOS keyboard handling or real-provider execution. No install or restart is part of this change.

@@ -889,7 +889,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <ShellHeader
               onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
               name={name}
@@ -1041,7 +1041,7 @@ function ShellHeader({
   return (
     <header
       className={cn(
-        "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-1 px-2 pt-2.5",
+        "tot-shell-header pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-1 px-3 pt-2.5",
         macWindowControls && "pl-20",
       )}
     >
@@ -1247,6 +1247,9 @@ function ShellComposerDock({
         className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         {stage === "ready" && <CatchUp />}
+        <WorkSummary>
+          <BackgroundActivity />
+        </WorkSummary>
         <div
           className={cn(
             "tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card",
@@ -1269,14 +1272,10 @@ function ShellComposerDock({
               </AlertAction>
             </Alert>
           )}
-          {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
-              Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
+          {/* Keep the draft mounted before connection without presenting a dead control. */}
           <div
             className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
           >
-            <WorkSummary>
-              <BackgroundActivity />
-            </WorkSummary>
             {directChat ? (
               <DirectComposer
                 editorRef={composerRef}
