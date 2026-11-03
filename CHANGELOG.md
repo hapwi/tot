@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.9.8 - 2026-11-03
+
+Published as [`v0.9.8`](https://github.com/hapwi/tot/releases/tag/v0.9.8) from `98fad1a41ae017c73bef88e72690a84104146a44` by [release workflow run 41618698784](https://github.com/hapwi/tot/actions/runs/41618698784). Release ID `432544018` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
+
+- Refine the chat header, gather questions and approvals into a single composer tray, and unify settings fields, grouped rows and workbench tabs. Keep keyboard focus, touch actions and existing work controls available. Inspired by Maria’s T3 Code redesign.
+
 - Show image messages immediately with upload feedback and keep the composer available for the next draft. Upload new attachments directly to Tot Chat, retain failed images and drafts, and reconcile reconnects without duplicate sends.
 - Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
 

@@ -21,7 +21,7 @@ export function SurfaceHeader({
   return (
     <header
       className={cn(
-        "flex h-11 shrink-0 items-center gap-2.5 border-b border-border/70 px-3",
+        "flex h-11 shrink-0 items-center gap-2.5 border-b border-border/60 bg-muted/40 px-4",
         className,
       )}
     >
@@ -34,7 +34,7 @@ export function SurfaceHeader({
         </span>
       )}
       <div className="flex min-w-0 flex-1 items-baseline gap-2">
-        <h2 id={titleId} className="truncate text-ui font-semibold">
+        <h2 id={titleId} className="truncate text-ui font-medium">
           {title}
         </h2>
         {subtitle && (

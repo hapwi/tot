@@ -344,7 +344,7 @@ export function ComposerToolbar({
     <InputGroupAddon
       align="block-end"
       data-tot-composer-toolbar=""
-      className="cursor-text gap-2 px-3 pt-1 pb-2.5 sm:px-4"
+      className="cursor-text gap-2 px-3 pt-1 pb-3 sm:px-4"
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, [role=dialog]"))
           editorRef.current?.focus();
@@ -1030,7 +1030,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           maxLength={MAX_DRAFT}
           rows={1}
           data-tot-composer-editor=""
-          className="max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed placeholder:text-muted-foreground/80"
+          className="max-h-[min(12rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed placeholder:text-muted-foreground/80"
         />
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar
