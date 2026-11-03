@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refine the chat header, gather questions and approvals into a single composer tray, and unify settings fields, grouped rows and workbench tabs. Keep keyboard focus, touch actions and existing work controls available. Inspired by Maria’s T3 Code redesign.
+
 - Show image messages immediately with upload feedback and keep the composer available for the next draft. Upload new attachments directly to Tot Chat, retain failed images and drafts, and reconcile reconnects without duplicate sends.
 - Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
 

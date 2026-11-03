@@ -933,7 +933,7 @@ export function DirectComposer({
             enterKeyHint={mobile ? "enter" : "send"}
             maxLength={30000}
             placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
-            className="max-h-[min(13rem,32dvh)] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed"
+            className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
             onKeyDown={(event) => {
               if (
                 isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))
