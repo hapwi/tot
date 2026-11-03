@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.9.10 candidate
+## 0.9.10 - 2026-11-03
+
+Published as [`v0.9.10`](https://github.com/hapwi/tot/releases/tag/v0.9.10) from `24eb890db3be67cadba951e0ae59817a95ba2e4e` by [release workflow run 41686666911](https://github.com/hapwi/tot/actions/runs/41686666911). Release ID `433025635` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Match phone PWA header and safe-area colors to the conversation canvas in light and dark themes, including first paint.
 - Use subtle neutral composer focus and compact image, reply and task previews. Bound attachment context independently of the growing draft and give working status an opaque dock so scrolling messages cannot show through it.
