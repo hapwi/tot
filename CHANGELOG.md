@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.7 (pending publication)
+
 - Renew expired conversation browser access during reconnect without waiting for a reload or resending messages. Show persistent access failures separately from network reconnects while retaining pending messages.
 
 - Recognize exact cleanup authorization from the accepted original request after a follow-up, while retaining native source, hold and ownership checks. This fixes a shared cleanup gate across projects, including Tot itself.
