@@ -1027,6 +1027,7 @@ export const ManagedWorktreeCleanup = Schema.Struct({
   expectedHead: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   deliveredCommit: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/)),
   threadIds: Schema.NonEmptyArray(ThreadId),
+  discardLocalChanges: Schema.optionalKey(Schema.Boolean),
 });
 export type ManagedWorktreeCleanup = typeof ManagedWorktreeCleanup.Type;
 

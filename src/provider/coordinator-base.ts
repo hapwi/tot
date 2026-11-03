@@ -590,6 +590,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();
+        if (args.target.discardLocalChanges) {
+          const key = `managed-discard-authorization:${hash([this.worker.connection()?.environmentId, args.target])}`;
+          if (!this.store.get(key) && (typeof args.evidence !== "string" || !args.evidence.trim() ||
+              !work.request.includes(args.evidence) || this.store.get(`work-kind:${work.id}`)?.endsWith("control")))
+            throw new Error("Discarding local files needs explicit user cleanup authorization for this exact target.");
+          this.store.set(key, true);
+        }
         if (!args.cleanupRemoteBranch) return cleanupManagedWorktree(this.store, args.target);
         const target = args.target;
         const receiptKey = `remote-cleanup:${hash([this.worker.connection()?.environmentId, target])}`;

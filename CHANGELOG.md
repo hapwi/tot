@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Allow explicitly authorized exact-target cleanup of verified merged legacy worktrees, including local and ignored files. Preserve active workers, open PRs, explicit holds and changed branch heads; keep routine cleanup conservative.
 - Keep mobile web dialogs within the keyboard and safe-area bounds, including project selection and app/plugin details. Enlarge project-picker touch controls, keep long folder lists scrollable and restore focus when dialogs close.
 
 ## 0.9.1 - 2026-11-02

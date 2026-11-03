@@ -22,7 +22,8 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
     if (ownsTarget) {
       const gate = continuationGate(store, work.id);
       if (gate) throw new Error(gate);
-      if (store.get(`task-review:${work.id}`)?.status === "required" || taskReview(store, work.id))
+      if (!target.discardLocalChanges &&
+          (store.get(`task-review:${store.get(`work-goal:${work.id}`) ?? work.id}`)?.status === "required" || taskReview(store, work.id)))
         throw new Error("Owner still requires task review.");
       if (
         store
@@ -38,7 +39,7 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
       )
         throw new Error("Owner has unresolved input.");
       if (
-        store
+        !target.discardLocalChanges && store
           .get("release-events", [])
           .some(
             (release) =>
@@ -48,10 +49,10 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
           )
       )
         throw new Error("Owner has unresolved shipment closeout.");
-      if (taskCleanups(store, work.id).length)
+      if (!target.discardLocalChanges && taskCleanups(store, work.id).length)
         throw new Error("Owner has unresolved delivery closeout.");
       const handoff = store.db.prepare("SELECT 1 FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.update.kind')='worker-handoff' AND json_extract(value,'$.phase') IN ('pending','dispatching','retry-blocked','uncertain') LIMIT 1").get(work.id);
-      if (handoff) throw new Error("Owner has unresolved result delivery.");
+      if (handoff && !target.discardLocalChanges) throw new Error("Owner has unresolved result delivery.");
       for (const owner of owners) knownOwners.add(owner.threadId);
     }
   }
@@ -68,6 +69,8 @@ export async function cleanupManagedWorktree(store: Store, target: ManagedWorktr
       throw new Error(
         "This Tot backend needs the managed-worktree cleanup update. No removal was attempted.",
       );
+    if (target.discardLocalChanges && descriptor.capabilities?.totManagedWorktreeDiscard !== true)
+      throw new Error("This Tot backend needs explicit-discard cleanup support. No removal was attempted.");
     return await client.request(
       "server.runStorageCleanup",
       { worktree: target },

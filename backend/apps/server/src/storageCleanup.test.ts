@@ -1905,7 +1905,7 @@ it.effect.each(["published", "unpublished", "wrong-source", "wrong-base", "extra
   })),
 );
 
-it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(
+it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "discard-open", "discard-unmerged", "discard-running", "discard-wrong-head", "archived-handoff", "metadata-with-user-file", "clean", "completed-unsettled", "idle-session", "shared-idle", "running", "input", "dirty", "ignored", "changed-head", "unmerged", "unlisted-owner", "other-path", "late-edit", "late-ref", "unrelated", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"] as const)(
   "scoped managed closeout (%s)", scenario => runCleanupTest(Effect.gen(function* () {
     yield* TestClock.setTime(NOW_MS);
     const f = yield* cleanupFixture();
@@ -1922,13 +1922,21 @@ it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "complet
       owners.push({ ...other, branch: "unrelated", worktreePath: `${f.worktree}-other` });
     }
     if (scenario === "completed-unsettled") owners[0] = { ...root, settledAt: null };
-    if (scenario === "running") owners[0] = { ...root, status: "running", activeRunId: RunId.make("new-run") };
+    if (scenario === "running" || scenario === "discard-running") owners[0] = { ...root, status: "running", activeRunId: RunId.make("new-run") };
     if (scenario === "input") owners[0] = { ...root, pendingRuntimeRequest: { kind: "user_input" } as typeof root.pendingRuntimeRequest };
     f.setThreads(owners);
     if (scenario === "idle-session") f.setOpenSessionCwd(f.worktree);
     let head = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
-    if (scenario === "dirty") yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "keep this edit\n");
-    if (scenario === "ignored") yield* f.fs.writeFileString(`${f.worktree}/.env`, "keep audit material\n");
+    if (scenario === "dirty" || scenario === "discard-dirty") yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "keep this edit\n");
+    if (scenario === "discard-untracked") yield* f.fs.writeFileString(`${f.worktree}/local-notes.txt`, "authorized discard");
+    if (scenario === "discard-generated") {
+      yield* f.fs.writeFileString(`${f.repo}/.git/info/exclude`, ".tot/\n");
+      yield* f.fs.makeDirectory(`${f.worktree}/.tot/composer-drop-vite/deps`, { recursive: true });
+      yield* f.fs.writeFileString(`${f.worktree}/.tot/composer-drop-vite/deps/_metadata.json`, "{}");
+      yield* f.fs.makeDirectory(`${f.worktree}/.tot/handoffs/composer-drop`, { recursive: true });
+      yield* f.fs.writeFileString(`${f.worktree}/.tot/handoffs/composer-drop/pr-body.md`, "authorized legacy evidence");
+    }
+    if (scenario === "ignored" || scenario === "discard-ignored") yield* f.fs.writeFileString(`${f.worktree}/.env`, "keep audit material\n");
     if (scenario === "archived-handoff" || scenario === "metadata-with-user-file") {
       yield* f.command(f.repo, ["config", "core.excludesFile", `${f.repo}/.git/info/exclude`]);
       yield* f.fs.writeFileString(`${f.repo}/.git/info/exclude`, ".tot/\n");
@@ -1936,6 +1944,11 @@ it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "complet
       yield* f.fs.writeFileString(`${f.worktree}/.tot/handoffs/result.json`, JSON.stringify({ kind: "handoff-ready", summary: "Unique evidence" }));
       if (scenario === "metadata-with-user-file") yield* f.fs.writeFileString(`${f.worktree}/.tot/unique.txt`, "keep unique work");
     }
+    if (scenario.startsWith("discard-") && scenario !== "discard-unmerged") f.setPullRequest({
+      number: 342, title: "Legacy delivery", url: "https://example.test/pull/342",
+      state: scenario === "discard-open" ? "open" : "merged", headRef: "feature", baseRef: "main",
+      headSha: scenario === "discard-wrong-head" ? "b".repeat(40) : head, updatedAt: null, repositoryKey: null,
+    });
     const newWork = ["unmerged", "undelivered", "squash", "squash-wrong-head", "squash-main-advanced"].includes(scenario);
     if (newWork) {
       yield* f.fs.writeFileString(`${f.worktree}/tracked.txt`, "unmerged\n");
@@ -1957,8 +1970,9 @@ it.effect.each(["archived-handoff", "metadata-with-user-file", "clean", "complet
     const report = yield* f.service.runWorktree({ projectId: root.projectId,
       path: scenario === "other-path" ? `${f.worktree}-unrelated` : f.worktree,
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
-      deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) : [root.id] });
-    const removed = ["archived-handoff", "clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
+      deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) : [root.id],
+      ...(scenario.startsWith("discard-") ? { discardLocalChanges: true } : {}) });
+    const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "archived-handoff", "clean", "completed-unsettled", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
     expect(report.entries).toHaveLength(1);
     expect(report.entries[0]?.outcome, report.entries[0]?.reason).toBe(removed ? "removed" : scenario === "late-edit" || scenario === "late-ref" ? "failed" : "kept");

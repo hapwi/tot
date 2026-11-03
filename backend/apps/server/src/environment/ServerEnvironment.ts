@@ -266,6 +266,7 @@ export const make = Effect.gen(function* () {
       serverBrowser: true,
       totProjectWorkers: true,
       totManagedWorktreeCleanup: true,
+      totManagedWorktreeDiscard: true,
     },
   };
 

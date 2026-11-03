@@ -5,6 +5,7 @@ export interface ManagedWorktreeCleanup {
   expectedHead: string;
   deliveredCommit: string;
   threadIds: string[];
+  discardLocalChanges?: boolean;
 }
 
 export interface ManagedWorktreeCleanupReport {
