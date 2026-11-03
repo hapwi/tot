@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reshape chat into an inset conversation pane with a raised prompt and shallow model-control tray. Move working status outside the composer and replace task cards with a quiet activity line while retaining task access and stop controls.
+
 ## 0.9.8 - 2026-11-03
 
 Published as [`v0.9.8`](https://github.com/hapwi/tot/releases/tag/v0.9.8) from `98fad1a41ae017c73bef88e72690a84104146a44` by [release workflow run 41618698784](https://github.com/hapwi/tot/actions/runs/41618698784). Release ID `432544018` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.

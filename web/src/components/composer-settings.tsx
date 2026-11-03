@@ -194,16 +194,21 @@ export function ComposerSettings({
   }
 
   const optionsDisabled = Boolean(locked) || busy !== null;
+  const reasoning = options.find((option) => /effort|reason/i.test(`${option.id} ${option.label}`));
+  const reasoningLabel = reasoning?.type === "select"
+    ? reasoning.options.find((choice) => choice.id === values[reasoning.id])?.label
+    : undefined;
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <InputGroupButton
           size="icon-sm"
-          className="rounded-full"
+          className="tot-composer-settings w-auto gap-1.5 rounded-md px-1.5 text-xs font-normal"
           aria-label="Run settings"
           title="Run settings"
         >
           <SlidersHorizontalIcon />
+          <span className="hidden sm:inline">{[reasoningLabel, accessValue && runtimeModeLabel(accessValue)].filter(Boolean).join(" · ") || "Settings"}</span>
         </InputGroupButton>
       </PopoverTrigger>
       <PopoverContent

@@ -157,6 +157,57 @@
   box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
   opacity: 1;
 }
+/* T3 redesign PR #28840 separates the raised prompt from its shallow control tray.
+   Tot keeps conversation context here rather than inventing a repository selection. */
+.tot-composer-main[data-slot="input-group"] {
+  background: var(--muted);
+  border-radius: 16px;
+  padding: 3px 3px 0;
+}
+.tot-composer-main textarea[data-slot="input-group-control"] {
+  width: 100%;
+  min-height: 48px;
+  max-height: min(12rem, calc(var(--tot-viewport-height, 100dvh) * 0.32));
+  padding: 13px 112px 11px 12px;
+  border-radius: 13px;
+  background: var(--card);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%), 0 0 0 1px color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+[data-tot-composer-toolbar] {
+  min-height: 32px;
+  padding: 2px 6px;
+  gap: 8px;
+}
+.tot-composer-models {
+  justify-content: flex-end;
+}
+[data-tot-composer-actions] {
+  position: absolute;
+  right: 10px;
+  bottom: 40px;
+}
+.tot-composer-context {
+  white-space: nowrap;
+}
+.tot-composer-tray {
+  background: var(--muted);
+  box-shadow: 0 3px 12px rgb(0 0 0 / 8%);
+}
+.tot-conversation-pane {
+  margin: 8px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--card);
+}
+@media (max-width: 639px) {
+  .tot-conversation-pane {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  .tot-composer-context { display: none; }
+  .tot-composer-models { justify-content: flex-start; }
+}
 /* Keep the target above editor and toolbar without intercepting the drag or moving the draft. */
 .tot-composer-drop-status {
   border-radius: inherit;
@@ -190,7 +241,7 @@
 }
 .tot-composer-models [aria-label="Run settings"] {
   height: 1.75rem;
-  width: 1.75rem;
+  width: auto;
 }
 /* Rest and active geometry switch in one layout, as in T3: animating min-height resized the
    overlay every frame, and each frame re-rendered the shell to move the timeline inset. */
@@ -575,11 +626,10 @@
   animation: tot-activity-in 160ms ease-out both;
 }
 
-/* Reserve one activity row even when empty. Showing or dismissing a working card must not
-   resize the measured composer inset and move the conversation on every animation frame. */
+/* Reserve a quiet status line outside the tray so activity never shifts the editor. */
 .tot-activity-dock {
   grid-template-rows: 1fr;
-  margin-bottom: 0.375rem;
+  margin-bottom: 0;
 }
 
 /* Tot's card grows from zero width so the cards beside it slide over, then lifts into place. */
