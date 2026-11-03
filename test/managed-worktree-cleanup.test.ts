@@ -246,6 +246,7 @@ test("explicit discard refuses a backend that only supports conservative cleanup
 test("explicit discard survives a running worker and resumes with its exact authority after restart", async t => {
   const f = fixture(t);
   const target = { ...f.target, discardLocalChanges: true };
+  f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
   f.result.entries[0] = { path: target.path, outcome: "kept", reason: "owner is running" } as never;
   await cleanupManagedWorktree(f.store, target);
   assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target }]);

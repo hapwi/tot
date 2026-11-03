@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Exact authorized worktree cleanup now survives blocked or interrupted calls and retries after workers finish, including explicit permission to discard local files. Cleanup also continues when PR refresh fails. Active work, holds and unrelated checkouts remain protected.
+
 ## 0.9.6 - 2026-11-03
 
 Published as [`v0.9.6`](https://github.com/hapwi/tot/releases/tag/v0.9.6) from `ca0bbc7e3019dc338577dcfb89c40a6ab90a89f9` by [release workflow run 41575132792](https://github.com/hapwi/tot/actions/runs/41575132792). Release ID `432260891` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
