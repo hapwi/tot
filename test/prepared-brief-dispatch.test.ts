@@ -902,3 +902,28 @@ test("a prepared request continues in a later turn with its original owner and n
   assert.equal(f.store.get("workers:A")?.[0]?.threadId, "worker-A");
   assert.equal(f.store.get("workers:later"), null);
 });
+
+test("explicit independent feedback escapes a prior same-turn focus without moving its worker", async t => {
+  const f = fixture(t, true);
+  await f.dispatch();
+  const prior = f.store.get("workers:A");
+  const row = f.store.get("chat-retained-request:A")!;
+  await f.chat.requestToolCall("session", { action: "focus", workId: "A", revision: row.revision });
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+    feedbackIds: ["B"], projectId: "project", intendedBehavior: "Fix an unrelated launch bug.",
+    context: "Independent work authorized in parallel.", acceptanceCriteria: ["Launch separately."],
+    checkCommands: ["node --test test/project-routing.test.ts"],
+  });
+  assert.equal(brief.assignmentWorkId, "B");
+  t.mock.method(f.chat.worker, "rpc", async (_method: string, args: any) => {
+    f.calls.push(args);
+    return { structuredContent: { threadId: "worker-B", runId: "run-B", projectId: "project", status: "running" } };
+  });
+  await f.bridge.call({ workId: "A", sourceWorkId: "B", coordinatorRunId: "run" },
+    "t3_thread_launch", { projectId: "project", briefId: preparedBriefId(brief) });
+  assert.deepEqual(f.store.get("workers:A"), prior);
+  assert.equal(f.store.get("workers:B")?.[0]?.threadId, "worker-B");
+  assert.equal(f.calls.length, 2);
+  assert.notDeepEqual((f.calls[0] as { arguments: Record<string, unknown> }).arguments.workspaceStrategy,
+    (f.calls[1] as { arguments: Record<string, unknown> }).arguments.workspaceStrategy);
+});

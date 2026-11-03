@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep independent same-turn requests bound to their own workers after another task was focused. Preserve shipment and remaining-work details in proactive replies, and recognize a verified release even when task status is unchanged.
+
 - Align work-area header controls with the inset conversation header and restore saving image prompts from native attachment previews on connected desktop clients.
 
 ## 0.9.10 - 2026-11-03
