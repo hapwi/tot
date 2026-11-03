@@ -480,7 +480,8 @@ test("native browser transport requires its authorized cookie and observes devic
   t.mock.method(pairing, "devices", () => [device]);
   const bridge = new NativeWebClient(store, chat, pairing, new Set(["https://tot.example"]));
   t.after(() => bridge.close());
-  assert.throws(() => bridge.check({ headers: {} }), /authorized/);
+  assert.throws(() => bridge.check({ headers: {} }), error =>
+    error instanceof Error && /authorized/.test(error.message) && "status" in error && error.status === 401);
   const req = new IncomingMessage(new Socket());
   const res = Object.assign(new ServerResponse(req), { req });
   await assert.rejects(
@@ -498,6 +499,11 @@ test("native browser transport requires its authorized cookie and observes devic
     () => bridge.check({ headers: { ...request.headers, origin: "https://other.example" } }),
     /same-origin/,
   );
+  const now = Date.now();
+  const clock = t.mock.method(Date, "now", () => now + 10001);
+  assert.throws(() => bridge.check(request), error =>
+    error instanceof Error && "status" in error && error.status === 401);
+  clock.mock.restore();
   active = false;
   assert.throws(() => bridge.check(request), /authorized/);
 });

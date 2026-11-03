@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Renew expired conversation browser access during reconnect without waiting for a reload or resending messages. Show persistent access failures separately from network reconnects while retaining pending messages.
+
 - Recognize exact cleanup authorization from the accepted original request after a follow-up, while retaining native source, hold and ownership checks. This fixes a shared cleanup gate across projects, including Tot itself.
 
 - Exact authorized worktree cleanup now survives blocked or interrupted calls and retries after workers finish, including explicit permission to discard local files. Cleanup also continues when PR refresh fails. Recognized nested handoff JSON/PNG evidence and metadata-verified Vite dependency caches are archived with byte verification before removal; unknown `.tot` files remain protected. Active work, holds and unrelated checkouts remain protected.
