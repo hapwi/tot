@@ -69,6 +69,11 @@ try {
     assert.equal(await activity.getByText("PRIVATE REASONING").count(), 0);
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await activity.locator('[data-slot="spinner"]').waitFor();
+    const labelBox = await activity.locator("span").boundingBox();
+    assert.ok(
+      labelBox && labelBox.width > 40 && labelBox.height > 0,
+      "activity label remains readable beside the spinner",
+    );
     await mkdir(".tot/handoffs/worker-activity", { recursive: true });
     await page.screenshot({ path: `.tot/handoffs/worker-activity/working-${width}.png` });
     for (const status of ["completed", "failed", "interrupted", "cancelled"]) {

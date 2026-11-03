@@ -20,9 +20,7 @@ export function WorkerActivity() {
         ) : (
           <CircleDotIcon aria-hidden="true" className="size-3.5 shrink-0" />
         )}
-        <span className="min-w-0 truncate" title={activity.label}>
-          {activity.label}
-        </span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{activity.label}</span>
       </div>
     </div>
   );
