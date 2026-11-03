@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { pathToFileURL } from "node:url";
 import { serviceOrigin } from "./guards.ts";
 import { newerVersion, releaseVersion } from "./release-version.ts";
 const exec = promisify(execFile);
@@ -50,12 +51,13 @@ export async function startHostService(
     options: { cwd: string; timeout: number; maxBuffer: number },
   ) => Promise<unknown> = exec,
 ) {
+  const serviceModule = pathToFileURL(join(bundle, "src/host-service.ts")).href;
   await run(
     join(bundle, "bin/node"),
     [
       "--input-type=module",
       "-e",
-      "import { serviceStart } from './src/host-service.ts'; await serviceStart('tot-local.service');",
+      `const { serviceStart } = await import(${JSON.stringify(serviceModule)}); await serviceStart('tot-local.service');`,
     ],
     { cwd: bundle, timeout: 20000, maxBuffer: 16384 },
   );
