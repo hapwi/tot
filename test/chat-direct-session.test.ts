@@ -535,8 +535,16 @@ test("uploading stages the long message and local image before upload or accepta
   assert.equal(f.session.getState().optimistic[0].command.text.length, 28000);
   assert.deepEqual(f.session.getState().optimistic[0].localAttachments, [localImage]);
   assert.equal(f.session.getState().accepted, null);
-  assert.equal(staged, 0, "the composer retains its draft until uploads finish");
-  assert.equal(f.values.size, 0, "a reload during upload recovers the composer, not an uncertain dispatch");
+  assert.equal(staged, 0, "native dispatch waits until the attachments are ready");
+  assert.equal(f.values.size, 1, "the draft is saved before the composer hands off its images");
+  const restored = new ChatSession("environment", "thread", f.rpc, f.storage);
+  assert.equal(restored.getState().pending?.phase, "uploading");
+  await restored.retryPending();
+  assert.equal(f.calls.length, 0, "an unfinished upload cannot retry as a message without attachments");
+  assert.deepEqual(restored.recoverPreparing()?.draft, { text: command.text, photoIds: ["local-photo"] });
+  assert.equal(restored.getState().pending, null);
+  assert.equal(restored.recoverPreparing(), null, "upload recovery runs only once and never dispatches");
+  restored.close();
   assert.equal(f.calls.length, 0);
   await assert.rejects(f.session.send(f.command()), /previous message/);
   const attachment = { type: "image", id: "native-image", name: "fixture.png", mimeType: "image/png", sizeBytes: 68 };
@@ -555,6 +563,23 @@ test("uploading stages the long message and local image before upload or accepta
   assert.equal(f.session.getState().accepted?.messageId, command.messageId);
   assert.equal(f.calls.length, 1);
   f.session.close();
+});
+
+test("closing during attachment preparation retains the recovery receipt and prevents late dispatch", async () => {
+  const f = setup();
+  let finish!: (value: { attachments: MessageCommand["attachments"] }) => void;
+  const sent = f.session.send(f.command(), { text: "Retain image draft", photoIds: ["image"] }, {
+    prepare: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const failed = assert.rejects(sent, /closed while preparing/);
+  f.session.close();
+  finish({ attachments: [{ type: "image", id: "uploaded", name: "fixture.png", mimeType: "image/png", sizeBytes: 68 }] });
+  await failed;
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.values.size, 1);
+  const restored = new ChatSession("environment", "thread", f.rpc, f.storage);
+  assert.equal(restored.recoverPreparing()?.draft?.text, "Retain image draft");
+  restored.close();
 });
 
 test("upload failure retains the draft and image for retry and never becomes uncertain message acceptance", async () => {

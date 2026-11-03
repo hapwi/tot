@@ -7,13 +7,28 @@ export function uploadAttachment(
   file: File,
   onProgress: (progress: number) => void,
 ): { done: Promise<Photo>; abort: () => void } {
+  const target = machineRequest("/api/photos");
+  const transfer = uploadBytes(file, onProgress, target);
+  return { ...transfer, done: transfer.done.then(xhr => {
+    try { return JSON.parse(xhr.responseText) as Photo; }
+    catch { throw new Error("The upload returned an unreadable response. Your original is kept; retry."); }
+  }) };
+}
+
+export function uploadBytes(
+  file: File,
+  onProgress: (progress: number) => void,
+  target: { url: string; headers: Record<string, string>; signal: AbortSignal },
+): { done: Promise<XMLHttpRequest>; abort: () => void } {
   const xhr = new XMLHttpRequest();
   let lastStep = -1;
-  const done = new Promise<Photo>((resolve, reject) => {
-    const target = machineRequest("/api/photos");
+  const done = new Promise<XMLHttpRequest>((resolve, reject) => {
     xhr.open("POST", target.url, true);
     for (const [name, value] of Object.entries(target.headers)) xhr.setRequestHeader(name, value);
-    target.signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    target.signal.throwIfAborted();
+    const cancel = () => xhr.abort();
+    target.signal.addEventListener("abort", cancel, { once: true });
+    xhr.addEventListener("loadend", () => target.signal.removeEventListener("abort", cancel), { once: true });
     xhr.timeout = 5 * 60_000;
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.setRequestHeader("x-tot-request", "1");
@@ -28,20 +43,12 @@ export function uploadAttachment(
       }
     });
     xhr.addEventListener("load", () => {
-      let data: Photo & { error?: string };
-      try {
-        data = JSON.parse(xhr.responseText);
-      } catch {
-        reject(
-          new Error("The upload returned an unreadable response. Your original is kept; retry."),
-        );
-        return;
+      if (xhr.status >= 200 && xhr.status < 300) resolve(xhr);
+      else {
+        let detail: string | undefined;
+        try { detail = JSON.parse(xhr.responseText).error; } catch { /* Non-JSON upload failures use the status below. */ }
+        reject(new Error(detail ?? `Upload rejected (${xhr.status}). Your original is kept; retry.`));
       }
-      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
-      else
-        reject(
-          new Error(data.error ?? `Upload rejected (${xhr.status}). Your original is kept; retry.`),
-        );
     });
     xhr.addEventListener("error", () =>
       reject(new Error("Photo upload lost its connection. Your original is kept; retry.")),

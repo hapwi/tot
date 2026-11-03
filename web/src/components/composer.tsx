@@ -415,6 +415,7 @@ export function useAttachmentDraft(
   onError: (message: string) => void,
   storageKey = "tot:draftPhotos",
   retainQueued = false,
+  upload = uploadAttachment,
 ) {
   const modelIdRef = useRef(modelId);
   useEffect(() => {
@@ -432,12 +433,14 @@ export function useAttachmentDraft(
     }
   });
   const photoRef = useRef(photos);
+  const staged = useRef(new Set<string>());
   const attachmentListeners = useRef(new Set<() => void>());
   const processing = useRef(false);
   const transfers = useRef(new Map<string, () => void>());
   const [readingFiles, setReadingFiles] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   function setAttachments(next: DraftPhoto[]) {
+    next = [...next, ...photoRef.current.filter(item => staged.current.has(item.id) && !next.some(value => value.id === item.id))];
     for (const item of photoRef.current)
       if (item.url.startsWith("blob:") && !next.some(nextItem => nextItem.url === item.url))
         URL.revokeObjectURL(item.url);
@@ -471,7 +474,7 @@ export function useAttachmentDraft(
   );
 
   // Staging is independent of the current run: pasted images never disappear while work runs.
-  // Upload one at a time through the existing signed T3 photo path, retaining failures for retry.
+  // Upload one at a time through the supplied transport, retaining failures for retry.
   async function uploadPending() {
     if (processing.current) return;
     processing.current = true;
@@ -504,7 +507,7 @@ export function useAttachmentDraft(
                 : item,
             ),
           );
-          const transfer = uploadAttachment(prepared, (progress) =>
+          const transfer = upload(prepared, (progress) =>
             setAttachments(
               photoRef.current.map((item) =>
                 item.id === current.id
@@ -566,7 +569,7 @@ export function useAttachmentDraft(
         return false;
       });
       for (const file of await distinctImages(valid)) {
-        if (photoRef.current.length >= MAX_PHOTO_COUNT) {
+        if (photoRef.current.filter(item => !staged.current.has(item.id)).length >= MAX_PHOTO_COUNT) {
           onError(`T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message.`);
           break;
         }
@@ -647,7 +650,20 @@ export function useAttachmentDraft(
     void uploadPending();
   };
   return {
-    photos,
+    photos: photos.filter(item => !staged.current.has(item.id)),
+    stage: (ids: readonly string[]) => {
+      ids.forEach(id => staged.current.add(id));
+      setAttachments([...photoRef.current]);
+    },
+    restore: (ids: readonly string[]) => {
+      ids.forEach(id => staged.current.delete(id));
+      setAttachments([...photoRef.current]);
+    },
+    release: (ids: readonly string[]) => {
+      ids.forEach(id => staged.current.delete(id));
+      setAttachments(photoRef.current.filter(item => !ids.includes(item.id)));
+    },
+    getPhoto: (id: string) => photoRef.current.find(item => item.id === id),
     readingFiles,
     fileInput,
     setAttachments,
