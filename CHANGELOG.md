@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep mobile web dialogs within the keyboard and safe-area bounds, including project selection and app/plugin details. Enlarge project-picker touch controls, keep long folder lists scrollable and restore focus when dialogs close.
+- Add native iPhone composer access to shared saved prompts and workflows, text-only draft saving and confirmed removal. Prevent incomplete restoration of prompts with attachments. Show Tot-owned routines, paused schedules and recent run outcomes in native Settings without changing their state.
 
 ## 0.9.1 - 2026-11-02
 

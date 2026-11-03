@@ -10,6 +10,7 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--everyday-work") { try everydayWork(); return }
         if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
         if CommandLine.arguments.contains("--completion-state") { try completionState(); return }
@@ -22,6 +23,19 @@ struct ProtocolChecks {
         try state()
         companion()
         pairing()
+    }
+
+    static func everydayWork() throws {
+        let decoder = JSONDecoder()
+        let stash = try decoder.decode(SavedPrompt.Stash.self, from: Data(#"{"revision":3,"entries":[{"id":"text","prompt":"Prepare my meeting","attachments":[],"droppedImageNames":[]},{"id":"file","prompt":"Read this","attachments":[{"id":"photo","dataUrl":"/api/photo?id=photo"}],"droppedImageNames":[]},{"id":"drop","prompt":"Review screenshot","attachments":[],"droppedImageNames":["Screenshot.png"]}]}"#.utf8))
+        check(stash.entries?.map(\.canPrepare) == [true, false, false], "Attachment context must never be silently discarded")
+        let catalog = try decoder.decode(RoutineCatalog.self, from: Data(#"{"routines":[{"id":"held","title":"Morning","prompt":"Read updates","timeZone":"America/Phoenix","schedule":{"type":"fixed_time","timeOfDay":"09:00","weekdays":[1,2,3,4,5]},"enabled":false,"nextRunAt":null,"lastRunStatus":"unconfirmed","lastError":"Waiting for receipt","actAs":"research"}],"histories":{"held":[{"id":"run","scheduledFor":"2026-11-02T16:00:00Z","status":"unconfirmed","error":null,"outcome":{"text":"Report","delivered":false}}]}}"#.utf8))
+        check(catalog.routines.first?.enabled == false, "Paused schedules stay paused")
+        check(catalog.routines.first?.schedule.weekdays == [1,2,3,4,5])
+        check(catalog.histories?["held"]?.first?.outcome?.delivered == false, "Unconfirmed delivery must remain distinct")
+        let empty = try decoder.decode(RoutineCatalog.self, from: Data(#"{"routines":[]}"#.utf8))
+        check(empty.routines.isEmpty && empty.histories == nil)
+        print("Everyday work: text-only restoration, attachment safeguards, paused schedules and unconfirmed history passed")
     }
 
     /// The exact string `pairingLink()` in Tot's `desktop/pairing-link.ts` returns for the fixture

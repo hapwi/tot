@@ -13,6 +13,7 @@ struct ComposerView: View {
     @State private var attachmentMenu = false
     @State private var dropTargeted = false
     @State private var settings = false
+    @State private var workflows = false
     @State private var openTask: TaskSheet?
         @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 22
     @State private var focused = false
@@ -85,6 +86,12 @@ struct ComposerView: View {
                 TaskDetailView(taskID: item.id)
                     .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { openTask = nil } } }
+            }.sheetSizing()
+        }
+        .sheet(isPresented: $workflows) {
+            NavigationStack {
+                EverydayWorkflowsView(onPrepared: { workflows = false; focusEditor() })
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { workflows = false } } }
             }.sheetSizing()
         }
         .sheet(isPresented: $settings) { NavigationStack { ComposerSettingsView() }.sheetSizing() }
@@ -218,6 +225,10 @@ struct ComposerView: View {
             Button("Conversation settings", systemImage: "gearshape") { settings = true }
                 .labelStyle(.iconOnly).font(.footnote).foregroundStyle(TotPalette.mutedForeground)
                 .frame(width: 44, height: 44).contentShape(.rect)
+            Button("Saved prompts & workflows", systemImage: "bookmark") { workflows = true }
+                .labelStyle(.iconOnly).font(.footnote).foregroundStyle(TotPalette.mutedForeground)
+                .frame(width: 44, height: 44).contentShape(.rect)
+                .accessibilityIdentifier("tot.saved-prompts")
             Spacer(minLength: 0)
         }
     }

@@ -26,6 +26,7 @@ struct SettingsView: View {
                 }
             }
             Section("Everyday work") {
+                NavigationLink { RoutinesView() } label: { Label("Routines", systemImage: "calendar.badge.clock") }
                 NavigationLink { EverydayWorkflowsView() } label: { Label("Workflows & connections", systemImage: "sparkles") }
             }
             Section("Host & security") {
