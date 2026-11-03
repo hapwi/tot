@@ -874,7 +874,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         threadId: session.threadId,
       });
       const current = this.session();
+      const receipt = this.store.get(`provider-input:${input.id}`);
       if (
+        receipt?.phase !== "accepted" || receipt.runId ||
         projection.thread.id !== session.threadId ||
         current?.id !== session.id ||
         current.epoch !== session.epoch ||

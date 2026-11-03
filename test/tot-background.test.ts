@@ -540,7 +540,7 @@ for (const status of ["completed", "failed"] as const) {
   });
 }
 
-for (const guard of ["missing", "nested", "stop", "interruption"] as const) {
+for (const guard of ["missing", "nested", "stop", "interruption", "stream"] as const) {
   test(`accepted receipt recovery preserves ${guard} ownership`, async (t) => {
     const f = await fixture(t);
     const chat = f.background.coordinator;
@@ -567,6 +567,7 @@ for (const guard of ["missing", "nested", "stop", "interruption"] as const) {
       ...(guard === "nested" ? { delegatedCompletion: { disposition: "open" } as never } : {}),
     });
     const read = t.mock.method(chat.rpc, "request", async () => {
+      if (guard === "stream") f.store.set(`provider-input:${input.id}`, { ...input, runId: "new-run" });
       if (guard === "stop") f.store.set("stop:task", { requestedAt: "2026-10-25" } as never);
       if (guard === "interruption")
         chat.saveSession({ ...chat.requireSession(), activeInputId: "new-user-input" });
