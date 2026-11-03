@@ -1244,7 +1244,7 @@ function ShellComposerDock({
     >
       <div
         data-tot-chat-surface=""
-        className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
+        className="tot-composer-shell tot-composer-stack mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         {stage === "ready" && <CatchUp />}
         <WorkSummary>
