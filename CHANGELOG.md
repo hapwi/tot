@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.9.4
+
 - Allow immediate follow-ups to wait safely for the preceding message receipt while Tot works. Preserve drafts on uncertain delivery and prevent duplicate submissions.
 - Clarify live worker status and read-only follow-up routing in the work area, with a wrapping metadata footer for narrow panes.
 
