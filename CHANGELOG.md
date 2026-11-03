@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.9.5 (pending publication)
+## 0.9.5 - 2026-11-03
+
+Published as [`v0.9.5`](https://github.com/hapwi/tot/releases/tag/v0.9.5) from `5643a4c101a66095210dab78b584c428b7f87e85` by [release workflow run 41574027144](https://github.com/hapwi/tot/actions/runs/41574027144). Release ID `432254888` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Allow backend update readiness checks to finish slow private-network inspection before rolling back, with a bounded startup deadline and unchanged release and conversation identity checks.
 - Start the existing backend when reopening Tot after a reboot, preserving its bundled TypeScript service entry point in packaged desktop apps.
