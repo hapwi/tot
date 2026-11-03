@@ -77,7 +77,7 @@ export function SettingsRow({
   return (
     <div className="flex flex-col gap-3 px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
-        <div className="flex min-w-[min(100%,12rem)] flex-1 flex-col gap-0.5">
+        <div className="flex min-w-[min(100%,8rem)] flex-1 flex-col gap-0.5">
           <div className="text-sm font-medium text-foreground">{title}</div>
           {description && (
             <div className="text-xs leading-relaxed break-words text-muted-foreground">

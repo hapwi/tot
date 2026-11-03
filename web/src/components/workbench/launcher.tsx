@@ -11,12 +11,18 @@ import {
 } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { needsSearch, pickerCopy, useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
+import {
+  needsSearch,
+  pickerCopy,
+  useAddActions,
+  useAddOptions,
+  type AddAction,
+} from "./add-surface-menu";
 import { isDirectAdd, runDirect, type AddContext, type AddKey } from "@/lib/workbench";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
-/** The choices for one tile, anchored to it so the launcher stays in view. */
+/** The choices for one action, anchored to it so the launcher stays in view. */
 function OptionPopover({
   action,
   context,
@@ -79,25 +85,25 @@ function OptionPopover({
   );
 }
 
-const tileClass = cn(
-  "tot-card tot-card-interactive flex min-h-20 w-full flex-col items-start gap-1 p-3 text-left hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-card motion-reduce:transition-none data-[state=open]:bg-accent [&_svg]:size-4",
+const actionClass = cn(
+  "flex min-h-11 w-full flex-col justify-center gap-1 rounded-lg px-3 py-2.5 text-left hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent motion-reduce:transition-none data-[state=open]:bg-accent [&_svg]:size-4",
   focusRing,
 );
 
-function TileFace({ action }: { action: AddAction }) {
+function ActionLabel({ action }: { action: AddAction }) {
   return (
     <>
       <span className="flex w-full items-center gap-2 text-ui font-medium">
         {action.icon}
         <span className="flex-1">{action.label}</span>
-        <Kbd>{action.shortcut}</Kbd>
+        <Kbd className="max-sm:hidden">{action.shortcut}</Kbd>
       </span>
-      <span className="text-xs text-muted-foreground">{action.reason ?? action.hint}</span>
+      {action.reason && <span className="text-xs text-muted-foreground">{action.reason}</span>}
     </>
   );
 }
 
-/** What an empty work area shows: the add actions as a grid, with one-key shortcuts. */
+/** What an empty work area shows: the add actions as a list, with one-key shortcuts. */
 export function Launcher({ context }: { context: AddContext }) {
   const actions = useAddActions(context);
   const [picking, setPicking] = useState<AddKey | null>(null);
@@ -123,24 +129,20 @@ export function Launcher({ context }: { context: AddContext }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" onKeyDown={onKeyDown}>
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-8">
+        <h2 className="px-3 text-sm font-semibold">Work area</h2>
         <div className="flex flex-col gap-1">
-          <h2 className="text-sm font-semibold">Add to the work area</h2>
-          <p className="text-ui text-muted-foreground">
-            Open something beside the chat. Press a letter to choose.
-          </p>
-        </div>
-        <div className="grid grid-cols-2 gap-2">
           {actions.map((action) =>
             action.reason || isDirectAdd(action.key) ? (
               <button
                 key={action.key}
                 type="button"
+                aria-keyshortcuts={action.shortcut}
                 disabled={Boolean(action.reason)}
                 onClick={() => run(action)}
                 autoFocus={action.key === firstAvailable}
-                className={tileClass}
+                className={actionClass}
               >
-                <TileFace action={action} />
+                <ActionLabel action={action} />
               </button>
             ) : (
               <Popover
@@ -153,9 +155,10 @@ export function Launcher({ context }: { context: AddContext }) {
                     type="button"
                     autoFocus={action.key === firstAvailable}
                     aria-haspopup="dialog"
-                    className={tileClass}
+                    aria-keyshortcuts={action.shortcut}
+                    className={actionClass}
                   >
-                    <TileFace action={action} />
+                    <ActionLabel action={action} />
                   </button>
                 </PopoverTrigger>
                 {picking === action.key && (

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
+
 ## 0.9.7 - 2026-11-03
 
 Published as [`v0.9.7`](https://github.com/hapwi/tot/releases/tag/v0.9.7) from `ceeeace03655824dc09e4866d656fd885243c6df` by [release workflow run 41609909421](https://github.com/hapwi/tot/actions/runs/41609909421). Release ID `432483179` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
