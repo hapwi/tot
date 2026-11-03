@@ -195,10 +195,10 @@ export function ComposerAttachments({
     <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-3 pb-0">
       <ul
         aria-label="Attachments"
-        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-wrap items-start gap-2 overflow-x-hidden overflow-y-auto overscroll-contain p-0"
+        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-nowrap items-start gap-2 overflow-x-auto overflow-y-hidden overscroll-contain p-0"
       >
         {photos.map((item) => (
-          <li key={item.id} className="contents">
+          <li key={item.id} className="shrink-0">
             {isDraftImage(item) ? (
               <ComposerImage
                 item={item}
@@ -970,6 +970,18 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         aria-label="Upload photos or files"
         onChange={(event) => void attach(event.target.files)}
       />
+      <div className="tot-composer-previews">
+        {replyTo?.goalWorkId && (
+          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+        )}
+        <ComposerAttachments
+          photos={photos}
+          sending={sending}
+          onRemove={removePhoto}
+          onRetry={retry}
+          onOpen={setViewing}
+        />
+      </div>
       <InputGroup
         data-chat-composer-main-surface
         data-dragging={dragging || undefined}
@@ -983,16 +995,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         )}
       >
         <ComposerDropTarget dragging={dragging} />
-        {replyTo?.goalWorkId && (
-          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
-        )}
-        <ComposerAttachments
-          photos={photos}
-          sending={sending}
-          onRemove={removePhoto}
-          onRetry={retry}
-          onOpen={setViewing}
-        />
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}
         </label>

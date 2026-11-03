@@ -1257,3 +1257,45 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
     transition: none;
   }
 }
+
+/* The dock floats over the timeline. Padding reserves the final messages, but only an
+   opaque surface prevents scrolled messages showing through its activity row. */
+.tot-composer-stack {
+  --ring: oklch(0.6 0 0);
+  background: var(--card);
+  border-radius: 1rem;
+  box-shadow: 0 -1px 0 var(--border), 0 -8px 20px rgb(0 0 0 / 6%);
+  padding-top: 0.375rem;
+}
+.tot-composer-main,
+.tot-composer-previews {
+  --ring: oklch(0.6 0 0);
+}
+.tot-composer-main[data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
+  border-color: color-mix(in srgb, var(--foreground) 28%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent);
+}
+.tot-composer-previews {
+  width: 100%;
+  flex-shrink: 0;
+  min-height: 0;
+  max-height: min(10rem, 25dvh);
+  padding-bottom: 0.625rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.tot-composer-previews:empty {
+  display: none;
+}
+.tot-composer-previews [data-slot="composer-task"] {
+  min-height: 2.25rem;
+}
+.tot-composer-previews [data-slot="composer-reply"] {
+  min-height: 2.75rem;
+}
+
+@media (max-width: 639px) {
+  :root.dark { --background: #111111; }
+  .tot-conversation-pane { background: var(--background); }
+}
