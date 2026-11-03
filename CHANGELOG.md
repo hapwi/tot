@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.10 candidate
+
 - Match phone PWA header and safe-area colors to the conversation canvas in light and dark themes, including first paint.
 - Use subtle neutral composer focus and compact image, reply and task previews. Bound attachment context independently of the growing draft and give working status an opaque dock so scrolling messages cannot show through it.
 
