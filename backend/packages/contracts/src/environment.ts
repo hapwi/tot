@@ -151,6 +151,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   serverBrowser: Schema.optionalKey(Schema.Boolean),
   totProjectWorkers: Schema.optionalKey(Schema.Boolean),
   totManagedWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
+  totManagedWorktreeDiscard: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 
