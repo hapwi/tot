@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Allow immediate follow-ups to wait safely for the preceding message receipt while Tot works. Preserve drafts on uncertain delivery and prevent duplicate submissions.
+- Clarify live worker status and read-only follow-up routing in the work area, with a wrapping metadata footer for narrow panes.
+
 ## 0.9.1 - 2026-11-02
 
 Published as [`v0.9.1`](https://github.com/hapwi/tot/releases/tag/v0.9.1) from `ce67b4cdf7241bac78c878e7d9c5e56baf065df8` by [release workflow run 41537229244](https://github.com/hapwi/tot/actions/runs/41537229244). The release is marked Latest and carries ten assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
