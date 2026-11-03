@@ -2,9 +2,12 @@
 
 ## Unreleased
 
-Candidate: 0.9.3
-
 - Prevent long malformed Markdown in worker cards from blocking summary parsing. Retain full result details and detect silent conversation sockets with periodic liveness checks without resending uncertain commands.
+
+## 0.9.3 - 2026-11-03
+
+Published as [`v0.9.3`](https://github.com/hapwi/tot/releases/tag/v0.9.3) from `b1d2e583b567f0ddb0597ca80b8712ddda48191f` by [release workflow run 41559225472, attempt 2](https://github.com/hapwi/tot/actions/runs/41559225472/attempts/2). Release ID `432154625` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Attempt 1 stopped on transient Mac temporary-state cleanup after startup; its exact-source retry passed. Installation remains separate.
+
 - Recover accepted private coordinator notifications whose terminal run was missed, so completed worker cards receive Tot’s assessment and conversational follow-up. Recovery reads the existing run without replaying writes and preserves nested work, stops and task ownership.
 
 ## 0.9.2 - 2026-11-03
