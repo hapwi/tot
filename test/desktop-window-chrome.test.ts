@@ -6,7 +6,7 @@ import { macWindowChromeCss, windowChrome } from "../desktop/window-chrome.ts";
 test("only the macOS window drops its title bar", () => {
   assert.deepEqual(windowChrome("darwin"), {
     titleBarStyle: "hiddenInset",
-    trafficLightPosition: { x: 16, y: 19 },
+    trafficLightPosition: { x: 24, y: 28 },
   });
   assert.deepEqual(windowChrome("linux"), {});
   assert.deepEqual(windowChrome("win32"), {});
@@ -31,7 +31,13 @@ test("the injected macOS chrome still targets the shell's header and sidebar", a
   ])
     assert.ok(sidebar.includes(marker), marker);
   assert.match(macWindowChromeCss, /header\.pointer-events-none/);
-  assert.match(macWindowChromeCss, /\[data-slot="workbench-header"\] :is\(button,[^}]+-webkit-app-region: no-drag/);
-  assert.match(macWindowChromeCss, /\[data-slot="workbench-header"\] > \* \{\s*align-self: center;\s*padding-top: 0;/);
+  assert.match(
+    macWindowChromeCss,
+    /\[data-slot="workbench-header"\] :is\(button,[^}]+-webkit-app-region: no-drag/,
+  );
+  assert.match(
+    macWindowChromeCss,
+    /\[data-slot="workbench-header"\] > \* \{\s*align-self: center;\s*padding-top: 0;/,
+  );
   assert.match(macWindowChromeCss, /\[role="tablist"\]/);
 });
