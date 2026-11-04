@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { resolve } from "node:path";
+import { createRequire } from "node:module";
+import { createServer } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { macWindowChromeCss, windowChrome } from "../../desktop/window-chrome.ts";
+const { chromium } = createRequire(
+  process.env.TOT_PLAYWRIGHT_PACKAGE ??
+    new URL("../../backend/apps/server/package.json", import.meta.url),
+)("playwright-core");
+const server = await createServer({
+  configFile: false,
+  root: process.cwd(),
+  cacheDir: resolve("/tmp/tot-workbench-pane-vite"),
+  optimizeDeps: { entries: ["test/fixtures/workbench-pane-browser.tsx"] },
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: "pane-fixture",
+      configureServer(vite) {
+        vite.middlewares.use("/__pane", (_req, res, next) => {
+          res.setHeader("content-type", "text/html");
+          void vite
+            .transformIndexHtml(
+              "/__pane",
+              '<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"></head><body><div id="root"></div><script type="module" src="/test/fixtures/workbench-pane-browser.tsx"></script></body></html>',
+            )
+            .then((html) => res.end(html), next);
+        });
+      },
+    },
+  ],
+  resolve: { alias: { "@": resolve("web/src") } },
+  server: { host: "127.0.0.1", port: 5201, strictPort: true, watch: null },
+});
+await server.listen();
+const browser = await chromium.launch({ executablePath: "/usr/bin/chromium", headless: true });
+const output = resolve(process.env.TOT_PANE_OUTPUT ?? ".tot/handoffs/workbench-pane");
+await mkdir(output, { recursive: true });
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
+try {
+  for (const mode of ["linux", "mac", "mac-expanded", "phone"]) {
+    const mac = mode.startsWith("mac"),
+      phone = mode === "phone";
+    const page = await browser.newPage({
+      viewport: { width: phone ? 390 : 1440, height: 900 },
+      hasTouch: phone,
+      isMobile: phone,
+    });
+    page.setDefaultTimeout(8000);
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.addInitScript(
+      ({ mac, png }) => {
+        Object.defineProperty(navigator, "platform", { value: mac ? "MacIntel" : "Linux x86_64" });
+        const snapshot = {
+          version: 2,
+          revision: 1,
+          platform: mac ? "darwin" : "linux",
+          nativePreview: true,
+          capabilities: [],
+          tabs: [
+            {
+              id: "fixture-browser",
+              projectId: null,
+              url: "https://example.test",
+              title: "Fixture page",
+              loading: false,
+              canGoBack: false,
+              canGoForward: false,
+              error: null,
+            },
+          ],
+          activeTabId: "fixture-browser",
+        };
+        const calls: unknown[] = [];
+        Object.assign(window, {
+          paneFixture: { calls },
+          totDesktop: {
+            getState: async () => snapshot,
+            subscribe: () => () => {},
+            command: async () => snapshot,
+            setPreviewBounds: async (input: unknown) => {
+              calls.push(input);
+            },
+            capturePreview: async () => ({ dataUrl: `data:image/png;base64,${png}` }),
+          },
+        });
+      },
+      { mac, png },
+    );
+    await page.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const json =
+        path === "/api/workbench/files"
+          ? {
+              projectId: "fixture",
+              path: "",
+              entries: [{ name: "README.md", path: "README.md", kind: "file", sizeBytes: 200 }],
+              truncated: false,
+            }
+          : path === "/api/workbench/targets"
+            ? { targets: [] }
+            : { personas: [] };
+      return route.fulfill({ json });
+    });
+    for (const light of [false, true]) {
+      await page.goto(
+        `http://127.0.0.1:5201/__pane?${mode.endsWith("expanded") ? "expanded&" : ""}${light ? "light" : ""}`,
+      );
+      if (mac) await page.addStyleTag({ content: macWindowChromeCss });
+      await page.getByRole("heading", { name: "Work area", exact: true }).waitFor();
+      const metrics = await page.evaluate(() => {
+        const pane = (selector: string) => {
+          const el = document.querySelector(selector)!;
+          const r = el.getBoundingClientRect(),
+            s = getComputedStyle(el);
+          return {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+            bg: s.backgroundColor,
+            radius: s.borderTopLeftRadius,
+            border: s.borderTopWidth,
+          };
+        };
+        return { chat: pane(".tot-conversation-pane"), work: pane(".tot-workbench") };
+      });
+      console.log(mode, light ? "light" : "dark", JSON.stringify(metrics));
+      await page.screenshot({ path: `${output}/${mode}-${light ? "light" : "dark"}-launcher.png` });
+      if (process.env.TOT_PANE_BASELINE === "1") {
+        if (mac) {
+          const c = await page
+            .getByRole("button", { name: "Hide work area", exact: true })
+            .boundingBox();
+          console.log(
+            "baseline Mac web center",
+            c!.y + c!.height / 2,
+            "native center",
+            windowChrome("darwin").trafficLightPosition!.y + 7,
+          );
+        }
+        continue;
+      }
+      assert.equal(metrics.work.y, phone ? 0 : 8, "pane top inset");
+      assert.equal(metrics.work.radius, metrics.chat.radius, "matching corner radius");
+      assert.equal(metrics.work.bg, metrics.chat.bg, "matching pane background");
+      assert.equal(metrics.work.border, metrics.chat.border, "matching pane border");
+      assert.equal(metrics.work.height, metrics.chat.height, "matching pane height");
+      if (mac) {
+        const control = await page
+          .getByRole("button", { name: "Hide work area", exact: true })
+          .boundingBox();
+        const pos = windowChrome("darwin").trafficLightPosition!;
+        assert.equal(
+          control!.y + control!.height / 2,
+          pos.y + 7,
+          "native traffic lights and web controls share center",
+        );
+        if (mode.endsWith("expanded")) {
+          const tab = await page.getByRole("tab", { name: "New tab", exact: true }).boundingBox();
+          assert.ok(tab!.x >= pos.x + 60, "tabs clear native lights");
+        }
+      }
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+      await page.getByLabel("Native page preview", { exact: true }).waitFor();
+      await page.waitForFunction(() =>
+        ((window as any).paneFixture.calls as any[]).some((c) => c.visible),
+      );
+      const bounds = await page.evaluate(
+        () => ((window as any).paneFixture.calls as any[]).filter((c) => c.visible).at(-1).bounds,
+      );
+      assert.ok(bounds.x >= metrics.work.x + Number.parseFloat(metrics.work.border));
+      assert.ok(
+        bounds.y + bounds.height <= metrics.work.y + metrics.work.height - (phone ? 0 : 8),
+        "native page leaves pane corner gutter",
+      );
+      await page.screenshot({ path: `${output}/${mode}-${light ? "light" : "dark"}-browser.png` });
+      await page.getByRole("tab", { name: "Demo project", exact: true }).click();
+      await page.getByText("README.md", { exact: true }).waitFor();
+      await page.screenshot({ path: `${output}/${mode}-${light ? "light" : "dark"}-project.png` });
+      if (!phone && !mode.endsWith("expanded")) {
+        const separator = page.getByRole("separator", { name: "Resize work area" });
+        const before = await page.locator(".tot-workbench").boundingBox();
+        await separator.focus();
+        await page.keyboard.press("ArrowLeft");
+        const after = await page.locator(".tot-workbench").boundingBox();
+        assert.equal(after!.width, before!.width + 24, "keyboard resize");
+        const bar = await separator.boundingBox();
+        await page.mouse.move(bar!.x + bar!.width / 2, bar!.y + 100);
+        await page.mouse.down();
+        await page.mouse.move(bar!.x - 40, bar!.y + 100);
+        await page.mouse.up();
+        const dragged = await page.locator(".tot-workbench").boundingBox();
+        assert.ok(dragged!.width > after!.width, "pointer resize");
+        await page
+          .getByRole("button", { name: "Expand over the conversation", exact: true })
+          .click();
+        assert.equal(
+          (await page.locator(".tot-workbench").boundingBox())!.x,
+          8,
+          "expanded pane inset",
+        );
+        await page
+          .getByRole("button", { name: "Restore beside the conversation", exact: true })
+          .click();
+      }
+      assert.equal(
+        await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+        false,
+        "no horizontal overflow",
+      );
+    }
+    assert.deepEqual(errors, [], "no page errors");
+    await page.close();
+  }
+  console.log(
+    "PASS: inset/background/radii, Mac native row and clearance, browser bounds, projects/tabs, pointer/keyboard resize, expand/restore and phone in both themes",
+  );
+} finally {
+  await browser.close();
+  await server.close();
+}
