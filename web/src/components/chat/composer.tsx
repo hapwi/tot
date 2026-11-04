@@ -12,7 +12,6 @@ import { clipboardImages } from "@/lib/clipboard-images";
 import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
-import { closeWorkSummary } from "@/state/ui-store";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { post, type Photo, type TaskReference } from "@/lib/api";
 import { LocalNavigationContext } from "@/lib/local-navigation";
@@ -134,7 +133,6 @@ export function DirectComposer({
         const current = tasksRef.current;
         if (!current.some((item) => item.taskId === value.taskId))
           changeTasks([...current, value]);
-        closeWorkSummary();
         editorRef.current?.focus();
       }
     };

@@ -20,6 +20,7 @@ import { providerLabel } from "@/lib/provider-label";
 import {
   backgroundActivity,
   groupBackgroundActivity,
+  projectWorkActivity,
   type BackgroundActivityItem,
 } from "@/lib/chat/background-activity";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -29,6 +30,9 @@ import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
+import { useWorkSummary, StateMark } from "@/components/work-summary";
+import { useNow } from "@/state/clock";
+import { taskListStatus } from "@/lib/task-presentation";
 import { WorkingCard } from "./working-indicator";
 
 const subscribeNothing = () => () => {};
@@ -45,6 +49,8 @@ export function BackgroundActivity() {
     session?.getState ?? noChat,
   );
   const agents = useAgentList();
+  const tasks = useWorkSummary();
+  const now = useNow(15_000);
   const projects = useDiscoveryProjects();
   const agentsError = useAgentsError();
   const { animate, prefs } = usePreferences();
@@ -125,7 +131,7 @@ export function BackgroundActivity() {
         />
       ))}
       <BackgroundActivityCards
-      rows={rows.filter((row) => !row.id.startsWith("coordinator:"))}
+      rows={projectWorkActivity(rows.filter((row) => !row.id.startsWith("coordinator:")), tasks, projects, now)}
       animate={animate}
       name={name}
       awaiting={awaiting}
@@ -226,6 +232,7 @@ function ActivityCard({
   awaiting: boolean;
   mood?: CompanionMood;
 } & AgentActions) {
+  const navigation = useContext(LocalNavigationContext);
   const label = row.label;
   const warm = useWarmThread();
   const [pending, setPending] = useState<string | null>(null);
@@ -286,7 +293,7 @@ function ActivityCard({
           <PopoverTrigger asChild>
             <button
               type="button"
-              disabled={!row.project && !row.agent}
+              disabled={!row.project && !row.agent && !row.task}
               className="tot-activity-card relative inline-flex h-full min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-md px-1 text-ui-xs transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
               data-motion={animate ? "on" : "off"}
               title={members
@@ -320,7 +327,7 @@ function ActivityCard({
               </span>
               <span
                 role="status"
-                aria-label={`${name}, ${row.project?.title ?? row.title}: ${row.label}${members.length > 1 ? `, ${members.length} threads` : ""}`}
+                aria-label={`${name}, ${row.project?.title ?? row.title}: ${row.label}${members.length > 1 ? `, ${members.length} activities` : ""}`}
                 className={cn(
                   "min-w-0 truncate",
                   row.attention ? "text-(--tot-waiting)" : "text-foreground/80",
@@ -354,19 +361,19 @@ function ActivityCard({
                 ))}
             </button>
           </PopoverTrigger>
-          {(row.project || row.agent) && (
+          {(row.project || row.agent || row.task) && (
             <PopoverContent
               side="top"
               align="start"
               className="w-80 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0"
-              aria-label={`${row.project?.title ?? "Workspace"} threads`}
+              aria-label={`${row.project?.title ?? "Workspace"} activity`}
             >
               <div className="flex h-9 items-center gap-1.5 border-b border-border px-3">
                 <span className="min-w-0 truncate text-sm font-medium">
                   {row.project?.title ?? "Workspace"}
                 </span>
                 <span className="text-xs text-muted-foreground tabular-nums">
-                  {members.length === 1 ? "1 thread" : `${members.length} threads`}
+                  {members.length === 1 ? "1 activity" : `${members.length} activities`}
                 </span>
               </div>
               <ul className="flex max-h-64 flex-col gap-px overflow-y-auto p-1">
@@ -375,21 +382,25 @@ function ActivityCard({
                     key={member.id}
                     className="flex items-center gap-2.5 rounded-md py-1.5 pr-1 pl-2 transition-colors hover:bg-accent"
                   >
-                    <ProviderIcon
-                      driverKind={member.driver}
-                      label={providerLabel(member.driver)}
-                      className="mt-0.5 size-3.5 shrink-0"
-                    />
+                    {member.task && !member.agent ? (
+                      <StateMark state={taskListStatus(member.task).state} className="mt-0.5 size-3.5" />
+                    ) : (
+                      <ProviderIcon
+                        driverKind={member.driver}
+                        label={providerLabel(member.driver)}
+                        className="mt-0.5 size-3.5 shrink-0"
+                      />
+                    )}
                     <div className="min-w-0 flex-1 text-xs">
                       <button
                         type="button"
-                        disabled={!member.agent || !onOpenAgent}
+                        disabled={member.agent ? !onOpenAgent : !member.task || !navigation}
                         onPointerEnter={() => { if (member.agent) warm(member.agent); }}
                         onFocus={() => { if (member.agent) warm(member.agent); }}
                         onClick={() => {
-                          if (!member.agent || !onOpenAgent) return;
                           setOpen(false);
-                          onOpenAgent(member.agent);
+                          if (member.agent) onOpenAgent?.(member.agent);
+                          else if (member.task) navigation?.work(member.task.id);
                         }}
                         className="text-left break-words text-foreground outline-none enabled:hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                       >
@@ -404,6 +415,19 @@ function ActivityCard({
                           />
                         </div>
                       )}
+                      {member.task && (
+                        <button
+                          type="button"
+                          onClick={() => { setOpen(false); navigation?.work(member.task!.id); }}
+                          disabled={!navigation}
+                          aria-label={`Work details for ${member.task.title}, ${taskListStatus(member.task).label}`}
+                          className="mt-1 flex min-h-7 items-center gap-1.5 rounded-sm text-left text-muted-foreground outline-none enabled:hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <StateMark state={taskListStatus(member.task).state} />
+                          {taskListStatus(member.task).label} · Work details
+                        </button>
+                      )}
+                      {member.detail && <p className="mt-0.5 break-words text-muted-foreground">{member.detail}</p>}
                       {member.attention && (
                         <p className="mt-0.5 text-(--tot-waiting)">{member.label}</p>
                       )}

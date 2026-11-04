@@ -48,7 +48,6 @@ import { StateMark, useWorkSummary } from "@/components/work-summary";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useDiscoveryProjects, useKnownProjects, usePendingInputs, useStoreSelector } from "@/state/selectors";
-import { toggleWorkSummary } from "@/state/ui-store";
 import { cn } from "@/lib/utils";
 import { ProjectFavicon } from "@/components/agent-task";
 import type { TaskReport } from "@/lib/chat/worker-update";
@@ -464,7 +463,6 @@ export function CatchUpPanel({
   onOpen,
   onReply,
   onDismiss,
-  onMore,
 }: {
   entries: CatchUpEntry[];
   /** Each task's project, so a row can show that project's icon and name. */
@@ -474,11 +472,11 @@ export function CatchUpPanel({
   onOpen?: (entry: CatchUpEntry) => void;
   onReply: (entry: CatchUpEntry) => void;
   onDismiss: () => void;
-  onMore?: () => void;
 }) {
   const discovered = useKnownProjects();
+  const [showAll, setShowAll] = useState(false);
   if (!entries.length) return null;
-  const visible = entries.slice(0, CATCH_UP_LIMIT);
+  const visible = showAll ? entries : entries.slice(0, CATCH_UP_LIMIT);
   const waiting = entries.filter((entry) => entry.outcome.needsYou).length;
   const failed = entries.filter((entry) => !entry.outcome.needsYou &&
     ["failed", "blocked"].includes(entry.outcome.state)).length;
@@ -572,14 +570,14 @@ export function CatchUpPanel({
           );
         })}
       </ul>
-      {entries.length > visible.length && onMore && (
+      {entries.length > visible.length && (
         <button
           type="button"
           onPointerDown={preserveEditorFocus}
-          onClick={onMore}
+          onClick={() => setShowAll(true)}
           className="h-6 w-fit shrink-0 rounded-md px-2 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
         >
-          {entries.length - visible.length} more in Tasks
+          {entries.length - visible.length} more updates
         </button>
       )}
     </section>
@@ -640,10 +638,6 @@ export function CatchUp() {
         dismiss([entry]);
       }}
       onDismiss={() => dismiss(entries)}
-      onMore={() => {
-        dismiss(entries);
-        toggleWorkSummary();
-      }}
     />
   );
 }
