@@ -11,7 +11,7 @@ export type AttachmentDraft = {
 
 /** Local previews do not wait for either upload, and never become native attachment IDs. */
 export function localAttachment(item: AttachmentDraft): Photo {
-  return item.photo ?? {
+  return item.photo ? { ...item.photo, url: item.url || item.photo.url } : {
     id: item.id, name: item.name, url: item.url,
     type: item.file?.type.startsWith("image/") ? "image" : "file",
     mimeType: item.file?.type ?? "application/octet-stream",

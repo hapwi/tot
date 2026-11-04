@@ -91,6 +91,33 @@ try {
   assert.notEqual(commands[0].commandId, commands[1].commandId);
   assert.equal(commands[1].attachments.length, 0);
 
+  const pastedUpload = new Promise<void>(resolve => { onUpload = resolve; });
+  await editor.fill("Pasted image survives a preview disconnect");
+  await page.evaluate(() => {
+    (window as any).sendFixture.failPreview(true);
+    const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII="), value => value.charCodeAt(0));
+    const file = new File([bytes], "mac-paste.png", { type: "image/png" });
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: {
+      files: [], items: [{ kind: "file", type: "image/png", getAsFile: () => file }], getData: () => "",
+    } });
+    document.querySelector('[data-testid="composer-editor"]')!.dispatchEvent(event);
+  });
+  await page.getByRole("button", { name: "Remove mac-paste.png", exact: true }).waitFor({ timeout: 5000 });
+  await pastedUpload;
+  await finishUpload!();
+  await page.waitForFunction(() => !document.querySelector('[data-slot="composer-image"] [role="status"]'));
+  assert.equal(await page.locator('[data-slot="composer-image"] [role="alert"]').count(), 0, "preview failure must not fail a completed binary upload");
+  assert.equal(await editor.inputValue(), "Pasted image survives a preview disconnect");
+  assert.match(await page.locator('[data-slot="composer-image"] img').getAttribute("src") ?? "", /^blob:/, "the pasted preview stays visible after preview RPC failure");
+  const pastedUploadCount = uploadCount;
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.waitForFunction(() => (window as any).sendFixture.requests.length === 3);
+  assert.equal(uploadCount, pastedUploadCount, "sending a preview-less upload must reuse its binary transfer");
+  assert.equal(await page.evaluate(() => (window as any).sendFixture.requests[2].attachments.length), 1);
+  await page.evaluate(() => { (window as any).sendFixture.accept(); (window as any).sendFixture.failPreview(false); });
+  await page.waitForFunction(() => !(window as any).sendFixture.state().pending);
+
   await editor.fill("Reload recovers unsent image text");
   await page.locator('input[type="file"]').setInputFiles({ name: "reload.png", mimeType: "image/png", buffer: png });
   await page.locator('[data-slot="composer-image"]').waitFor();
@@ -141,5 +168,5 @@ try {
   await page.waitForFunction(() => !(window as any).sendFixture.state().pending);
   assert.equal(await page.evaluate(() => (window as any).sendFixture.requests.length), 1);
   assert.deepEqual(errors, []);
-  console.log("PASS immediate optimistic images, editable next draft, failure restoration, native upload, reconnect, lost-ack no replay, text send, reload recovery and mixed attachments");
+  console.log("PASS item-only paste, preview disconnect without reupload, local image retention, immediate optimistic images, editable next draft, failure restoration, native upload, reconnect, lost-ack no replay, text send, reload recovery and mixed attachments");
 } finally { await browser.close(); await server.close(); }

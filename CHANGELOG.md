@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Give the work area the conversation’s inset pane, border, background and rounded corners, including expanded mode. Align Mac traffic lights with the inset header controls and retain mobile edge-to-edge layout and browser corner clearance.
+- Accept item-only screenshot pastes in native chat and retain the local preview when a completed upload loses its preview connection. Sending reuses the uploaded image.
+- Remove the composer context label, pointer-focus outline and empty activity area. Keep a keyboard focus cue, compact attachment previews and measured activity clearance. Describe initial conversation connection and sync separately from reconnecting.
+
 
 ## 0.9.11 - 2026-11-03
 
