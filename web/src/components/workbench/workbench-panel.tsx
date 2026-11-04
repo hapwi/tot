@@ -211,7 +211,7 @@ export function WorkbenchPanel({
         "tot-workbench flex min-h-0 min-w-0 flex-col",
         overlay
           ? "absolute inset-0 z-20"
-          : "relative w-(--workbench-width) shrink-0 border-l border-border/70",
+          : "relative w-(--workbench-width) shrink-0",
       )}
     >
       {!overlay && (
@@ -239,9 +239,8 @@ export function WorkbenchPanel({
       )}
       <div
         data-slot="workbench-header"
-        className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 pr-2 pl-2 pt-[var(--tot-safe-top)] sm:pt-[calc(var(--tot-safe-top)+9px)] box-content"
+        className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border/60 pr-2 pl-2 pt-[var(--tot-safe-top)] box-content"
       >
-        {/* The desktop chat pane adds an 8px margin and 1px border above its controls. */}
         {/* Center the 32px tabs on the same line as the 28px header controls. */}
         <div className="flex min-w-0 items-center gap-1.5 self-start pt-2">
           <TabStrip
@@ -320,7 +319,7 @@ export function WorkbenchPanel({
           it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
       <div
         className={cn(
-          "relative min-h-0 min-w-0 flex-1 overflow-hidden",
+          "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
       >

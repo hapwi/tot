@@ -16,6 +16,8 @@ import {
   type Surface,
 } from "../../web/src/lib/workbench";
 import type { Project } from "../../web/src/lib/api";
+import { useMediaQuery } from "../../web/src/hooks/use-media-query";
+import { mobileWorkbenchQuery } from "../../web/src/lib/workbench";
 import "../../web/src/index.css";
 
 const params = new URLSearchParams(location.search);
@@ -39,7 +41,7 @@ function Fixture() {
     recent: ["launcher"],
     maximized: params.has("expanded"),
   });
-  const narrow = innerWidth < 768;
+  const narrow = useMediaQuery(mobileWorkbenchQuery);
   const overlay = state.maximized || narrow;
   const add = {
     open: (surface: Surface) => dispatch({ type: "open", surface }),

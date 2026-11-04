@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the work area the conversation’s inset pane, border, background and rounded corners, including expanded mode. Align Mac traffic lights with the inset header controls and retain mobile edge-to-edge layout and browser corner clearance.
+
 ## 0.9.11 - 2026-11-03
 
 Published as [`v0.9.11`](https://github.com/hapwi/tot/releases/tag/v0.9.11) from `32badce5441eca71779b85ed71068202202c6e28` by [release workflow run 41697988454](https://github.com/hapwi/tot/actions/runs/41697988454). Release ID `433094938` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.

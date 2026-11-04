@@ -193,14 +193,19 @@
   background: var(--muted);
   box-shadow: 0 3px 12px rgb(0 0 0 / 8%);
 }
-.tot-conversation-pane {
+.tot-conversation-pane,
+.tot-workbench {
   margin: 8px;
   border: 1px solid var(--border);
   border-radius: 18px;
   background: var(--card);
 }
+.tot-workbench:not([data-overlay]) {
+  margin-left: 0;
+}
 @media (max-width: 639px) {
-  .tot-conversation-pane {
+  .tot-conversation-pane,
+  .tot-workbench {
     margin: 0;
     border: 0;
     border-radius: 0;
@@ -1036,10 +1041,20 @@
 /* Workbench: the work area beside (or over) the conversation. */
 @layer components {
   .tot-workbench {
-    background: var(--tot-bench);
+    --tot-bench: var(--card);
   }
-  .tot-workbench[data-overlay] {
-    box-shadow: 0 1px 0 var(--border);
+  .tot-workbench > [data-slot="workbench-header"] {
+    border-radius: 17px 17px 0 0;
+  }
+  .tot-workbench-content {
+    padding: 0 8px 8px;
+    border-radius: 0 0 17px 17px;
+  }
+  @media (max-width: 639px) {
+    .tot-workbench { --tot-bench: var(--background); }
+    .tot-workbench > [data-slot="workbench-header"],
+    .tot-workbench-content { border-radius: 0; }
+    .tot-workbench-content { padding: 0; }
   }
   .tot-tab {
     color: color-mix(in oklab, var(--foreground) 70%, transparent);
@@ -1297,5 +1312,5 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
 
 @media (max-width: 639px) {
   :root.dark { --background: #111111; }
-  .tot-conversation-pane { background: var(--background); }
+  .tot-conversation-pane, .tot-workbench { background: var(--background); }
 }
