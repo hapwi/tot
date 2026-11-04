@@ -45,7 +45,12 @@ try {
     errors.push(error.message);
     console.error(error.message);
   });
-  await page.route("**/api/**", (route) => route.fulfill({ json: { personas: [], entries: [] } }));
+  await page.addInitScript(() => localStorage.clear());
+  await page.route("**/api/**", (route) => {
+    if (new URL(route.request().url()).pathname === "/api/fixture-image.png")
+      return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=", "base64") });
+    return route.fulfill({ json: { personas: [], entries: [] } });
+  });
   await mkdir(".tot/handoffs/ui-redesign", { recursive: true });
   for (const [name, width, height] of [
     ["desktop", 1440, 920],
@@ -59,6 +64,32 @@ try {
       );
       const editor = page.getByRole("textbox", { name: "Message" });
       await editor.waitFor({ timeout: 15000 });
+      assert.equal(await page.getByText("Conversation", { exact: true }).count(), 0);
+      const dock = page.getByRole("region", { name: "Background activity" });
+      if (state !== "active")
+        assert.equal(await dock.isVisible(), false, "idle activity has no empty region");
+      await editor.click();
+      assert.equal(
+        await page
+          .locator(".tot-composer-main")
+          .evaluate((el) => getComputedStyle(el).outlineStyle),
+        "none",
+      );
+      const trayBorder = await page
+        .locator(".tot-composer-tray")
+        .evaluate((el) => getComputedStyle(el).borderColor);
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Shift+Tab");
+      assert.equal(
+        await editor.evaluate((el) => getComputedStyle(el).outlineStyle),
+        "solid",
+        "keyboard editor focus remains visible",
+      );
+      assert.equal(
+        await page.locator(".tot-composer-tray").evaluate((el) => getComputedStyle(el).borderColor),
+        trayBorder,
+      );
+      await editor.click();
       await page.mouse.move(0, 0);
       await page.waitForTimeout(250);
       await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-${state}.png` });
@@ -96,8 +127,48 @@ try {
       assert.ok(expanded && expanded.height <= 195, "prompt capped to eight lines");
       await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-${state}-expanded.png` });
       await editor.fill("");
+      if (state === "active") {
+        await page
+          .locator('input[type="file"]')
+          .setInputFiles({
+            name: "fixture.png",
+            mimeType: "image/png",
+            buffer: Buffer.from(
+              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=",
+              "base64",
+            ),
+          });
+        await page.locator('[data-slot="composer-image"]').waitFor();
+        assert.equal(
+          await page.locator('.tot-composer-main [data-slot="composer-image"]').count(),
+          0,
+          "preview stays outside the prompt surface",
+        );
+        const preview = await page.locator(".tot-composer-previews").boundingBox();
+        const prompt = await page.locator(".tot-composer-main").boundingBox();
+        assert.ok(
+          preview && prompt && preview.height <= 160 && preview.y + preview.height <= prompt.y,
+          "bounded preview above prompt",
+        );
+        await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-attachments.png` });
+      }
     }
   }
+  await page.goto("http://127.0.0.1:5199/__ui-redesign?cold");
+  const coldEditor = page.getByTestId("composer-editor");
+  await coldEditor.fill("First draft stays here");
+  await page.getByRole("status").filter({ hasText: "Connecting to Tot" }).waitFor();
+  assert.ok(
+    (await page.locator("form").innerText()).includes("Connecting to Tot"),
+    "cold connection is not reconnecting",
+  );
+  await page.evaluate(() => (window as any).connectionFixture.snapshot());
+  assert.ok((await page.locator("form").innerText()).includes("Syncing conversation"));
+  await page.evaluate(() => (window as any).connectionFixture.synchronized());
+  await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
+  await page.evaluate(() => (window as any).connectionFixture.offline());
+  assert.ok((await page.locator("form").innerText()).includes("Reconnecting to Tot"));
+  assert.equal(await coldEditor.inputValue(), "First draft stays here");
   assert.deepEqual(errors, []);
   console.log(
     "PASS: desktop/mobile idle, active, light, multiline cap, task access, settings, retained draft and no overflow. Screenshots in .tot/handoffs/ui-redesign.",

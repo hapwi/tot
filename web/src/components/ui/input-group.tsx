@@ -113,9 +113,27 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<"input">)
   );
 }
 
-function InputGroupTextarea({ className, ...props }: React.ComponentProps<"textarea">) {
+function InputGroupTextarea({
+  className,
+  onKeyUp,
+  onPointerDown,
+  onBlur,
+  ...props
+}: React.ComponentProps<"textarea">) {
   return (
     <Textarea
+      onKeyUp={(event) => {
+        if (event.key === "Tab") event.currentTarget.setAttribute("data-keyboard-focus", "");
+        onKeyUp?.(event);
+      }}
+      onPointerDown={(event) => {
+        event.currentTarget.removeAttribute("data-keyboard-focus");
+        onPointerDown?.(event);
+      }}
+      onBlur={(event) => {
+        event.currentTarget.removeAttribute("data-keyboard-focus");
+        onBlur?.(event);
+      }}
       data-slot="input-group-control"
       className={cn(
         "flex-1 resize-none rounded-none border-0 bg-transparent py-2 shadow-none ring-0 focus-visible:ring-0 disabled:bg-transparent aria-invalid:ring-0 dark:bg-transparent dark:disabled:bg-transparent",
