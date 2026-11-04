@@ -11,7 +11,7 @@ import {
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
-import { TasksMenu, WorkSummary } from "@/components/work-summary";
+import { WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
@@ -980,7 +980,7 @@ function WorkSurface({
   if (!work)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">
-        Open a task from Tasks to see its details.
+        Open project activity to see work details.
       </p>
     );
   return (
@@ -1069,7 +1069,6 @@ function ShellHeader({
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
-        {!disconnected && <TasksMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         <SettingsButton onOpen={onOpenSettings} />
         {!disconnected && !bench.open && (

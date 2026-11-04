@@ -1,5 +1,7 @@
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
-import type { Agent, Project } from "../api.ts";
+import type { Agent, Project, WorkSummaryItem } from "../api.ts";
+
+import { taskListStatus, taskVisible, taskWorking, taskBlocked } from "../task-presentation.ts";
 
 export type BackgroundActivityItem = {
   id: string;
@@ -15,6 +17,7 @@ export type BackgroundActivityItem = {
   startedAt?: string | null;
   completedAt?: string | null;
   agent?: Agent;
+  task?: WorkSummaryItem;
 };
 
 /** Remove only a leading project label, keeping the saved thread title intact. */
@@ -33,7 +36,7 @@ export function activityTitle(title: string, project?: Project) {
     : title;
 }
 
-/** Only regular T3 workers share a project card; their thread identities stay intact. */
+/** Project work shares a card while each task and worker keeps its identity. */
 export function groupBackgroundActivity(rows: readonly BackgroundActivityItem[]) {
   const groups = new Map<
     string,
@@ -46,10 +49,57 @@ export function groupBackgroundActivity(rows: readonly BackgroundActivityItem[])
     const group = groups.get(id);
     if (group) {
       group.members.push(row);
-      if (row.attention && !group.row.attention) group.row = row;
+      if ((row.attention && !group.row.attention) ||
+          (!group.row.attention && row.spinning && !group.row.spinning)) group.row = row;
     } else groups.set(id, { id, row, members: [row] });
   }
   return [...groups.values()];
+}
+
+/** Keep accepted work inspectable when its worker pauses, finishes or has not started. */
+export function projectWorkActivity(
+  rows: readonly BackgroundActivityItem[],
+  tasks: readonly WorkSummaryItem[],
+  projects: readonly Project[],
+  now: number,
+): BackgroundActivityItem[] {
+  const visible = tasks.filter((task) => taskVisible(task, now));
+  const represented = new Set<string>();
+  const result = rows.map((row) => {
+    const agent = row.agent;
+    if (!agent) return row;
+    const task = visible.find((task) => task.threads.some((thread) =>
+      thread.threadId === agent.threadId &&
+      (thread.environmentId ?? null) === (agent.environmentId ?? null)));
+    if (!task) return row;
+    represented.add(task.id);
+    const status = taskListStatus(task);
+    return { ...row, task, detail: task.reason ?? task.next,
+      ...(taskBlocked(task) || status.state === "failed"
+        ? { attention: true, label: `${task.project || "Workspace"} · ${status.label}` }
+        : {}) };
+  });
+  for (const task of visible) {
+    if (represented.has(task.id)) continue;
+    const environments = new Set(task.threads.map((thread) => thread.environmentId ?? null));
+    const candidates = projects.filter((project) => project.id === task.projectId &&
+      (!project.environmentId || environments.has(project.environmentId)));
+    const project = candidates.length === 1 ? candidates[0] : task.projectId ? {
+      id: task.projectId, title: task.project,
+      ...(environments.size === 1 && task.threads[0]?.environmentId
+        ? { environmentId: task.threads[0].environmentId } : {}),
+    } : undefined;
+    const status = taskListStatus(task);
+    result.push({
+      id: `task:${task.id}`, title: task.title, task, project,
+      driver: null, model: null,
+      label: `${task.project || "Workspace"} · ${status.label}`,
+      detail: task.reason ?? task.next,
+      spinning: taskWorking(task),
+      attention: taskBlocked(task) || status.state === "failed",
+    });
+  }
+  return result;
 }
 
 const active = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);

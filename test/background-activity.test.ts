@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import { activityCaption, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity, projectWorkActivity } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
-import type { Agent } from "../web/src/lib/api.ts";
+import type { Agent, WorkSummaryItem } from "../web/src/lib/api.ts";
 
 const child = (input: Partial<ChatSubagent> = {}): ChatSubagent => ({
   id: "child",
@@ -332,4 +332,51 @@ test("foreground activity reports observed provider work instead of guessing fro
   assert.equal(coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Tot is working");
+});
+
+const workTask = (input: Partial<WorkSummaryItem> = {}): WorkSummaryItem => ({
+  id: "task", title: "Fix recovery", project: "Tot", projectId: "tot",
+  state: "held", label: "On hold", reason: "Waiting for approval", next: "Review changes",
+  progress: null, asked: "Fix recovery", updatedAt: "2026-11-04T00:00:00Z",
+  threadId: null, workIds: ["work"], followUps: 0, threads: [],
+  pullRequests: [], shipments: [], remaining: [], ...input,
+});
+
+test("project indicators retain held, queued, review and direct work without live workers", () => {
+  const tasks = ["held", "queued", "ready-to-test", "blocked"].map((state, i) =>
+    workTask({ id: String(i), state: state as WorkSummaryItem["state"] }));
+  const rows = projectWorkActivity([], tasks, [{ id: "tot", title: "Tot" }], Date.now());
+  assert.deepEqual(rows.map(row => row.task?.id), ["0", "1", "2", "3"]);
+  const groups = groupBackgroundActivity(rows);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].row.label, "Tot · Blocked");
+  assert.equal(groups[0].members.length, 4);
+  assert.ok(rows.every(row => !row.spinning && !row.agent));
+});
+
+test("concurrent project workers keep exact identities and task details without duplicate task rows", () => {
+  const agents = [agent({ threadId: "one", projectId: "tot" }), agent({ threadId: "two", projectId: "tot" })];
+  const tasks = agents.map((worker, i) => workTask({ id: String(i), state: "working", threads: [{
+    threadId: worker.threadId, environmentId: worker.environmentId!, link: "", title: worker.title,
+    status: "running", provider: null, model: null,
+  }] }));
+  const rows = backgroundActivity({ children: [], agents, projects: [{ id: "tot", title: "Tot" }], chatLive: true, agentsLive: true });
+  const combined = projectWorkActivity(rows, tasks, [{ id: "tot", title: "Tot" }], Date.now());
+  assert.equal(combined.length, 2);
+  assert.deepEqual(combined.map(row => [row.agent?.threadId, row.task?.id]), [["one", "0"], ["two", "1"]]);
+  const other = workTask({ id: "other", threads: [{ ...tasks[0].threads[0], environmentId: "different" }] });
+  const separate = projectWorkActivity(rows, [other], [], Date.now());
+  assert.equal(separate.length, 3);
+  assert.equal(separate[0].task, undefined);
+  assert.equal(separate[2].task?.id, "other");
+});
+
+test("project indicators respect dismissal and result retention without mutating durable work", () => {
+  const now = Date.parse("2026-11-04T01:00:00Z");
+  const tasks = [workTask({ id: "recent", state: "done", updatedAt: new Date(now).toISOString() }),
+    workTask({ id: "old", state: "done" }),
+    workTask({ id: "dismissed", dismissedAt: new Date(now).toISOString() })];
+  const before = structuredClone(tasks);
+  assert.deepEqual(projectWorkActivity([], tasks, [], now).map(row => row.task?.id), ["recent"]);
+  assert.deepEqual(tasks, before);
 });
