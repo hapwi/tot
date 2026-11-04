@@ -8,6 +8,7 @@ import { PersonaIcon } from "@/components/act-as";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { localAttachment } from "@/lib/chat/attachment-draft";
+import { clipboardImages } from "@/lib/clipboard-images";
 import { uploadChatAttachment } from "@/lib/chat/attachment-upload";
 import { usePreferences } from "@/components/preferences";
 import { useTotStore } from "@/state/tot-store";
@@ -985,7 +986,8 @@ export function DirectComposer({
             }}
             onPaste={(event) => {
               if (busy) return;
-              const files = [...event.clipboardData.files];
+              const clipboardFiles = [...event.clipboardData.files];
+              const files = clipboardFiles.length ? clipboardFiles : clipboardImages(event.clipboardData);
               if (files.length) {
                 event.preventDefault();
                 void attach(files);

@@ -711,6 +711,7 @@ test("upload completion preserves the pasted preview and draft id while persisti
   assert.equal(completed.file, file);
   assert.equal(completed.uploading, false);
   assert.equal(completed.photo, photo);
+  assert.equal(localAttachment({ ...completed, photo: { ...photo, url: "" } }).url, "blob:local-preview", "optimistic images keep their local preview when the server preview is unavailable");
   assert.deepEqual(attachmentRecovery(completed), photo, "reload keeps the host upload, never a dead blob URL");
 });
 

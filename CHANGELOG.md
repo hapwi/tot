@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Accept item-only screenshot pastes in native chat and retain the local preview when a completed upload loses its preview connection. Sending reuses the uploaded image.
 - Remove the composer context label, pointer-focus outline and empty activity area. Keep a keyboard focus cue, compact attachment previews and measured activity clearance. Describe initial conversation connection and sync separately from reconnecting.
 
 
