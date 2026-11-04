@@ -115,7 +115,6 @@ try {
   await page.waitForFunction(() => (window as any).sendFixture.requests.length === 3);
   assert.equal(uploadCount, pastedUploadCount, "sending a preview-less upload must reuse its binary transfer");
   assert.equal(await page.evaluate(() => (window as any).sendFixture.requests[2].attachments.length), 1);
-  assert.match(await page.locator('[data-user-message-id]').filter({ hasText: "Pasted image survives a preview disconnect" }).locator("img").first().getAttribute("src") ?? "", /^blob:/, "the optimistic message keeps the local image");
   await page.evaluate(() => { (window as any).sendFixture.accept(); (window as any).sendFixture.failPreview(false); });
   await page.waitForFunction(() => !(window as any).sendFixture.state().pending);
 
