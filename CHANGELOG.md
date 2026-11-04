@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.9.12
+## 0.9.12 - 2026-11-04
+
+Published as [`v0.9.12`](https://github.com/hapwi/tot/releases/tag/v0.9.12) from `418b8797b309d42045fdf186d25661db5f86900a` by [release workflow run 41909109226](https://github.com/hapwi/tot/actions/runs/41909109226). Release ID `434431583` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Give the work area the conversation’s inset pane, border, background and rounded corners, including expanded mode. Align Mac traffic lights with the inset header controls and retain mobile edge-to-edge layout and browser corner clearance.
 - Accept item-only screenshot pastes in native chat and retain the local preview when a completed upload loses its preview connection. Sending reuses the uploaded image.
