@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept item-only screenshot pastes in native chat and keep completed image uploads usable if their preview connection fails. Preserve the local image and draft without repeating the upload.
+
 - Show image messages immediately with upload feedback and keep the composer available for the next draft. Upload new attachments directly to Tot Chat, retain failed images and drafts, and reconcile reconnects without duplicate sends.
 - Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
 
