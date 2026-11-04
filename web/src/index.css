@@ -139,16 +139,6 @@
   border: 0;
   box-shadow: none;
 }
-.tot-composer-main[data-slot="input-group"]:focus-within {
-  outline: 1px solid var(--ring);
-  outline-offset: 2px;
-}
-.tot-composer-tray:has(.tot-composer-main:focus-within) {
-  border-color: var(--ring);
-}
-.tot-composer-tray .tot-composer-main:focus-within {
-  outline: none;
-}
 .tot-composer-main[data-slot="input-group"] {
   position: relative;
   isolation: isolate;
@@ -626,10 +616,13 @@
   animation: tot-activity-in 160ms ease-out both;
 }
 
-/* Reserve a quiet status line outside the tray so activity never shifts the editor. */
+/* Empty activity contributes no height; the measured dock reserves visible activity. */
 .tot-activity-dock {
   grid-template-rows: 1fr;
   margin-bottom: 0;
+}
+.tot-activity-dock:has([data-slot="composer-activity-row"]:empty) {
+  display: none;
 }
 
 /* Tot's card grows from zero width so the cards beside it slide over, then lifts into place. */
@@ -1258,29 +1251,24 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
   }
 }
 
-/* The dock floats over the timeline. Padding reserves the final messages, but only an
-   opaque surface prevents scrolled messages showing through its activity row. */
+/* Opaque activity prevents scrolled messages painting through the measured dock. */
 .tot-composer-stack {
-  --ring: oklch(0.6 0 0);
   background: var(--card);
-  border-radius: 1rem;
-  box-shadow: 0 -1px 0 var(--border), 0 -8px 20px rgb(0 0 0 / 6%);
-  padding-top: 0.375rem;
-}
-.tot-composer-main,
-.tot-composer-previews {
-  --ring: oklch(0.6 0 0);
 }
 .tot-composer-main[data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
-  border-color: color-mix(in srgb, var(--foreground) 28%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-color: color-mix(in srgb, var(--foreground) 8%, transparent);
+  box-shadow: none;
+}
+.tot-composer-main textarea[data-keyboard-focus]:focus {
+  outline: 2px solid var(--ring);
+  outline-offset: -3px;
 }
 .tot-composer-previews {
   width: 100%;
   flex-shrink: 0;
   min-height: 0;
   max-height: min(10rem, 25dvh);
-  padding-bottom: 0.625rem;
+  padding: 0.5rem 0.5rem 0.375rem;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;

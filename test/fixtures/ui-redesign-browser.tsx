@@ -19,16 +19,27 @@ const projection = () =>
       ? [nativeRun("run", "thread", "running")]
       : [],
   });
+let receive: ((value: unknown) => void) | undefined;
 const rpc = {
   request: async (tag: string) => {
+    if (tag === "attachments.createUploadUrl")
+      return {
+        attachmentId: "fixture-image",
+        relativeUrl: "/api/fixture-upload",
+        expiresAt: Date.now() + 60000,
+      };
+    if (tag === "assets.createUrl")
+      return { relativeUrl: "/api/fixture-image.png", expiresAt: Date.now() + 60000 };
     if (tag === "orchestration.getThreadProjection") return projection();
     throw Error(`Unexpected fixture RPC ${tag}`);
   },
   subscribe: (_tag: string, _input: unknown, item: (value: unknown) => void) => {
-    queueMicrotask(() => {
-      item({ kind: "snapshot", snapshotSequence: 42, projection: projection() });
-      item({ kind: "synchronized" });
-    });
+    receive = item;
+    if (!new URLSearchParams(location.search).has("cold"))
+      queueMicrotask(() => {
+        item({ kind: "snapshot", snapshotSequence: 42, projection: projection() });
+        item({ kind: "synchronized" });
+      });
     return { done: new Promise(() => {}), cancel() {} };
   },
   reset() {},
@@ -36,6 +47,13 @@ const rpc = {
 };
 const session = new ChatSession("fixture", "thread", rpc as never, localStorage);
 session.thread.start();
+Object.assign(window, {
+  connectionFixture: {
+    snapshot: () => receive?.({ kind: "snapshot", snapshotSequence: 42, projection: projection() }),
+    synchronized: () => receive?.({ kind: "synchronized" }),
+    offline: () => session.thread.offline(),
+  },
+});
 const shell = new TotStore();
 Object.assign(shell.getState(), {
   loaded: true,
@@ -123,7 +141,7 @@ function Fixture() {
           </ul>
         </section>
         <div className="tot-composer-dock absolute inset-x-0 bottom-0 px-3 pb-5 sm:px-6">
-          <div className="tot-composer-shell mx-auto flex w-full max-w-[46rem] flex-col gap-2">
+          <div className="tot-composer-shell tot-composer-stack mx-auto flex w-full max-w-[46rem] flex-col gap-2">
             <WorkSummary>
               <WorkingCard
                 visible={active}

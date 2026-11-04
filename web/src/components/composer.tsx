@@ -351,7 +351,6 @@ export function ComposerToolbar({
           editorRef.current?.focus();
       }}
     >
-      <span className="tot-composer-context text-xs text-muted-foreground">Conversation</span>
       <div
         data-slot="composer-model-strip"
         className="tot-composer-models flex min-w-0 flex-1 items-center gap-1"

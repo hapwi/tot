@@ -306,7 +306,13 @@ export function DirectComposer({
       else if (!working) setStopping(null);
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
-  const blocked = state.status !== "live" ? "Reconnecting to Tot…" : null;
+  const blocked = {
+    live: null,
+    connecting: "Connecting to Tot…",
+    synchronizing: "Syncing conversation…",
+    disconnected: "Reconnecting to Tot…",
+    closed: "Conversation unavailable",
+  }[state.status];
   const hasReadyDraft = Boolean(
     !busy &&
     draft.trim().length + photos.length > 0 &&
@@ -705,7 +711,7 @@ export function DirectComposer({
             disabled={retryingSend || state.status !== "live"}
             onClick={() => void retrySend()}
           >
-            {retryingSend ? "Checking…" : state.status !== "live" ? "Reconnecting…" : "Retry send"}
+            {retryingSend ? "Checking…" : blocked ?? "Retry send"}
           </Button>
         </div>
       )}
@@ -792,6 +798,9 @@ export function DirectComposer({
             </ul>
           </PopoverContent>
         </Popover>
+        {blocked && state.pending?.phase !== "unconfirmed" && (
+          <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">{blocked}</p>
+        )}
         <div data-slot="composer-previews" className="tot-composer-previews">
           {reply && (
             <div className="w-full px-3 pt-2.5">
