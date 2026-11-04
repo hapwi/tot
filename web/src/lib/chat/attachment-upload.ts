@@ -20,21 +20,17 @@ export function uploadChatAttachment(session: ChatSession, file: File, onProgres
     transfer = uploadBytes(file, onProgress, { url: target.href, headers: {}, signal: abort.signal });
     await transfer.done;
     abort.signal.throwIfAborted();
-    // A preview is optional after the bytes are stored; the draft keeps its local image.
+    // Upload acknowledgement owns the attachment. Preview failure cannot revoke it.
     const asset = await session.thread.rpc.request("assets.createUrl", {
       resource: { _tag: "attachment", attachmentId: upload.attachmentId, fileName: file.name, mimeType: file.type, disposition: "inline" },
     }).catch(() => null);
     abort.signal.throwIfAborted();
-    let previewUrl = "";
-    if (asset) {
-      const url = new URL(asset.relativeUrl, location.origin);
-      if (asset.relativeUrl.startsWith("/") && url.origin === location.origin)
-        previewUrl = url.href;
-    }
+    const url = asset ? new URL(asset.relativeUrl, location.origin) : null;
+    const preview = asset?.relativeUrl.startsWith("/") && url?.origin === location.origin ? url.href : "";
     return {
       id: upload.attachmentId, nativeAttachmentId: upload.attachmentId, environmentId: session.environmentId,
       type: file.type.startsWith("image/") ? "image" : "file", name: file.name,
-      mimeType: file.type || "application/octet-stream", sizeBytes: file.size, url: previewUrl,
+      mimeType: file.type || "application/octet-stream", sizeBytes: file.size, url: preview,
     };
   })();
   return {

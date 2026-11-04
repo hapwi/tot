@@ -1,7 +1,7 @@
 // T3 Code attachmentUploadQueue.uploadBytes, adapted to Tot's same-origin MCP
 // proxy (MIT, 13aa882c22d584de5388dfce3b3ca413387ba059). See vendor/t3/LICENSE.
 import type { Photo } from "./api";
-import { machineRequest } from "./machines";
+import { machineRequest } from "./machines.ts";
 
 export function uploadAttachment(
   file: File,

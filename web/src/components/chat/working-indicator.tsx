@@ -1,19 +1,18 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { AgentElapsed } from "@/components/agent-task";
-import { Companion } from "@/components/companion";
+import { Loader2Icon } from "@/components/icons";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
 
 const EXIT_MS = 280;
 
-/** A status card above the composer: Tot's own leads, then any working Act As persona. Slides in and out. */
+/** Plain status outside the input. Task details remain available from the header. */
 export function WorkingCard({
   visible,
   name,
   label,
   attention,
   animate,
-  mood,
   avatar,
   startedAt,
 }: {
@@ -57,9 +56,9 @@ export function WorkingCard({
         <div
           role={visible ? "status" : undefined}
           aria-label={visible ? `${name}: ${label}` : undefined}
-          className="inline-flex h-7 items-center gap-1.5 tot-card rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
+          className="inline-flex h-6 items-center gap-1.5 pr-2 text-ui-xs whitespace-nowrap"
         >
-          {avatar ?? <Companion className="size-6 shrink-0" mood={mood} label={name} />}
+          {avatar ?? <Loader2Icon aria-hidden className={cn("size-3 shrink-0 text-muted-foreground", animate && "animate-spin motion-reduce:animate-none")} />}
           <span
             className={cn(
               "truncate",

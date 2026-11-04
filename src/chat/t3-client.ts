@@ -122,6 +122,8 @@ export class T3ChatClient {
       "--label",
       "Tot chat backend",
       "--json",
+      "--log-level",
+      "error",
       ...scopes.flatMap((scope) => ["--scope", scope]),
     ];
     const { stdout } = await run(runtime.executable, args, { timeout: 15000, maxBuffer: 65536 });
@@ -194,6 +196,8 @@ export class T3ChatClient {
         "--label",
         label,
         "--json",
+        "--log-level",
+        "error",
       ],
       { timeout: 15000, maxBuffer: 500000 },
     );

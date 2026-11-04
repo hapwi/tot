@@ -583,8 +583,12 @@ export function DirectComposer({
       savedPhotos
         .filter((photo) => photo.type === "image")
         .map(async (photo) => {
-          const source = photo.url.startsWith("data:image/")
-            ? await fetch(photo.url)
+          const native = photo as NativeDraftPhoto;
+          const nativeAsset = native.nativeAttachmentId && native.environmentId === session.environmentId;
+          if (nativeAsset && new URL(photo.url, location.origin).origin !== location.origin)
+            throw new Error("The attachment preview address changed origin. Your draft is retained.");
+          const source = photo.url.startsWith("data:image/") || nativeAsset
+            ? await fetch(photo.url, { credentials: "same-origin", redirect: "error" })
             : await apiFetch(photo.url);
           if (!source.ok) throw new Error("An image could not be saved; your draft is retained.");
           const blob = await source.blob();
@@ -789,17 +793,12 @@ export function DirectComposer({
             </ul>
           </PopoverContent>
         </Popover>
-        <InputGroup
-          data-chat-composer-main-surface
-          data-dragging={dragging || undefined}
-          className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
-        >
-          <ComposerDropTarget dragging={dragging} />
+        <div data-slot="composer-previews" className="tot-composer-previews">
           {reply && (
             <div className="w-full px-3 pt-2.5">
               <div
                 data-slot="composer-reply"
-                className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-muted py-1 pr-1 pl-2.5"
+                className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 py-1 pr-1 pl-2.5"
               >
                 <button
                   type="button"
@@ -811,11 +810,14 @@ export function DirectComposer({
                   }
                 >
                   <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
-                  <span className="shrink-0 text-xs font-medium text-foreground">
-                    Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"} {prefs.nickname || "Tot"}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
-                    {replyExcerpt(reply)}
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="truncate text-[11px] text-muted-foreground">
+                      Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"}{" "}
+                      {prefs.nickname || "Tot"}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
+                      {replyExcerpt(reply)}
+                    </span>
                   </span>
                 </button>
                 <Button
@@ -870,12 +872,12 @@ export function DirectComposer({
           )}
           {/* A reply already names the card it answers; its lone task stays attached without a second chip. */}
           {tasks.length > 0 && !(reply && tasks.length === 1) && (
-            <div className="flex w-full flex-wrap gap-1.5 px-3 pt-2.5">
+            <div className="flex w-full flex-nowrap gap-1.5 overflow-x-auto px-3 pt-2.5">
               {tasks.map((task) => (
                 <div
                   key={task.taskId}
                   data-slot="composer-task"
-                  className="flex w-fit max-w-full items-center gap-2 rounded-lg border border-border bg-muted py-1 pr-1 pl-2.5"
+                  className="flex w-fit max-w-full shrink-0 items-center gap-2 rounded-lg border border-border bg-muted/40 py-1 pr-1 pl-2.5"
                 >
                   <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
                   <button
@@ -915,6 +917,13 @@ export function DirectComposer({
             onRemove={removeReference}
             onRetry={retry}
           />
+        </div>
+        <InputGroup
+          data-chat-composer-main-surface
+          data-dragging={dragging || undefined}
+          className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
+        >
+          <ComposerDropTarget dragging={dragging} />
           <label htmlFor="composer" className="sr-only">
             Message {prefs.nickname || "Tot"}
           </label>
@@ -934,7 +943,7 @@ export function DirectComposer({
             enterKeyHint={mobile ? "enter" : "send"}
             maxLength={30000}
             placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
-            className="max-h-[min(13rem,32dvh)] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed"
+            className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
             onKeyDown={(event) => {
               if (
                 isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))

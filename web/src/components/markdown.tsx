@@ -215,7 +215,7 @@ export const Markdown = memo(function Markdown({
   return (
     <div
       className={cn(
-        "tot-chat-markdown flex min-w-0 flex-col gap-3 text-sm leading-relaxed text-foreground [overflow-wrap:anywhere] [word-break:break-word]",
+        "tot-chat-markdown flex min-w-0 flex-col gap-3 text-body text-foreground [overflow-wrap:anywhere] [word-break:break-word]",
         className,
       )}
       {...props}

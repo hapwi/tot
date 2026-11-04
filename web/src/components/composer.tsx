@@ -36,6 +36,7 @@ import { ModelPicker } from "@/components/model-picker";
 import { ComposerFile, ComposerImage, type DraftPhoto } from "@/components/composer-attachments";
 import { clipboardImages, distinctImages } from "@/lib/clipboard-images";
 import { normalizeImage, prepareImage } from "@/lib/image-preparation";
+import { draftFile } from "@/lib/chat/draft-files";
 import { uploadAttachment } from "@/lib/attachment-upload";
 import { awaitAttachments, attachmentRecovery, completeAttachment } from "@/lib/chat/attachment-draft";
 import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "../../../src/photo-limits.ts";
@@ -195,10 +196,10 @@ export function ComposerAttachments({
     <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-3 pb-0">
       <ul
         aria-label="Attachments"
-        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-wrap items-start gap-2 overflow-x-hidden overflow-y-auto overscroll-contain p-0"
+        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-nowrap items-start gap-2 overflow-x-auto overflow-y-hidden overscroll-contain p-0"
       >
         {photos.map((item) => (
-          <li key={item.id} className="contents">
+          <li key={item.id} className="shrink-0">
             {isDraftImage(item) ? (
               <ComposerImage
                 item={item}
@@ -273,7 +274,7 @@ function ComposerSendButton({
       size="icon-sm"
       data-action={stopAction ? "stop" : "send"}
       className={cn(
-        "size-7 rounded-full transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
+        "size-8 rounded-lg transition-[background-color,color,opacity] disabled:opacity-100 [&_svg:not([class*=size-])]:size-4",
         tone,
       )}
       disabled={stopAction ? stopping : !canSend}
@@ -344,12 +345,13 @@ export function ComposerToolbar({
     <InputGroupAddon
       align="block-end"
       data-tot-composer-toolbar=""
-      className="cursor-text gap-2 px-3 pt-1 pb-2.5 sm:px-4"
+      className="cursor-text gap-2 px-3 pt-1 pb-3 sm:px-4"
       onClick={(event) => {
         if (!(event.target as HTMLElement).closest("button, [role=dialog]"))
           editorRef.current?.focus();
       }}
     >
+      <span className="tot-composer-context text-xs text-muted-foreground">Conversation</span>
       <div
         data-slot="composer-model-strip"
         className="tot-composer-models flex min-w-0 flex-1 items-center gap-1"
@@ -444,6 +446,9 @@ export function useAttachmentDraft(
     for (const item of photoRef.current)
       if (item.url.startsWith("blob:") && !next.some(nextItem => nextItem.url === item.url))
         URL.revokeObjectURL(item.url);
+    if (retainQueued) for (const item of photoRef.current)
+      if (!next.some(value => value.id === item.id))
+        void draftFile(PHOTOS_KEY, item.id, "delete").catch(() => {});
     photoRef.current = next;
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
     setPhotos(next);
@@ -453,6 +458,20 @@ export function useAttachmentDraft(
     );
     for (const listener of attachmentListeners.current) listener();
   }
+  useEffect(() => {
+    if (!retainQueued) return;
+    let active = true;
+    void Promise.all(photoRef.current.filter(item => (item.photo as { needsReattach?: boolean })?.needsReattach).map(async item => {
+      const file = await draftFile(PHOTOS_KEY, item.id, "read");
+      if (!active || !file) return;
+      setAttachments(photoRef.current.map(current => current.id === item.id && current.photo === item.photo
+        ? { id: item.id, name: item.name, file, url: URL.createObjectURL(file) }
+        : current));
+    })).then(() => { if (active) void uploadPending(); }).catch(() => {
+      if (active) onError("Saved attachment bytes could not be read. Your draft records are retained.");
+    });
+    return () => { active = false; };
+  }, [PHOTOS_KEY, retainQueued]);
   function removePhoto(id: string) {
     const item = photoRef.current.find((item) => item.id === id);
     transfers.current.get(id)?.();
@@ -573,10 +592,15 @@ export function useAttachmentDraft(
           onError(`T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message.`);
           break;
         }
+        const id = crypto.randomUUID();
+        if (retainQueued) {
+          try { await draftFile(PHOTOS_KEY, id, "write", file); }
+          catch { onError("The attachment is kept in this window, but browser storage could not save its bytes. Keep Tot open until it uploads."); }
+        }
         setAttachments([
           ...photoRef.current,
           {
-            id: crypto.randomUUID(),
+            id,
             name: file.name || "Screenshot.png",
             url: URL.createObjectURL(file),
             file,
@@ -969,6 +993,18 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         aria-label="Upload photos or files"
         onChange={(event) => void attach(event.target.files)}
       />
+      <div className="tot-composer-previews">
+        {replyTo?.goalWorkId && (
+          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+        )}
+        <ComposerAttachments
+          photos={photos}
+          sending={sending}
+          onRemove={removePhoto}
+          onRetry={retry}
+          onOpen={setViewing}
+        />
+      </div>
       <InputGroup
         data-chat-composer-main-surface
         data-dragging={dragging || undefined}
@@ -982,16 +1018,6 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         )}
       >
         <ComposerDropTarget dragging={dragging} />
-        {replyTo?.goalWorkId && (
-          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
-        )}
-        <ComposerAttachments
-          photos={photos}
-          sending={sending}
-          onRemove={removePhoto}
-          onRetry={retry}
-          onOpen={setViewing}
-        />
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}
         </label>
@@ -1030,7 +1056,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
           maxLength={MAX_DRAFT}
           rows={1}
           data-tot-composer-editor=""
-          className="max-h-[min(13rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-10 px-4 pt-3 pb-1 text-sm leading-relaxed placeholder:text-muted-foreground/80"
+          className="max-h-[min(12rem,calc(var(--tot-viewport-height,100dvh)*0.32))] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed placeholder:text-muted-foreground/80"
         />
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar
