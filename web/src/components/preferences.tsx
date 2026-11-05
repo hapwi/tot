@@ -46,10 +46,11 @@ export function PreferencesProvider({
   const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
   const dark = prefs.theme === "dark" || (prefs.theme !== "light" && systemDark);
 
+  const phone = useMediaQuery("(max-width: 639px)");
   useEffect(() => {
     const apply = () => {
       const root = document.documentElement;
-      const background = dark ? "#000000" : "#fcfcfc";
+      const background = dark ? (phone ? "#111111" : "#000000") : "#fcfcfc";
       root.classList.toggle("dark", dark);
       root.style.colorScheme = dark ? "dark" : "light";
       // iOS's translucent status bar samples the page behind the fixed shell.
@@ -59,6 +60,9 @@ export function PreferencesProvider({
         meta.removeAttribute("media");
         meta.setAttribute("content", background);
       });
+      document
+        .querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+        ?.setAttribute("content", dark ? "black-translucent" : "default");
       document
         .querySelector('link[rel="manifest"]')
         ?.setAttribute("href", dark ? "/manifest.webmanifest" : "/manifest-light.webmanifest");
@@ -70,7 +74,7 @@ export function PreferencesProvider({
       window.removeEventListener("pageshow", apply);
       document.removeEventListener("visibilitychange", apply);
     };
-  }, [dark]);
+  }, [dark, phone]);
 
   // index.html reads this before React loads, so a reload paints the saved look without a flash.
   useEffect(() => {

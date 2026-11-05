@@ -889,7 +889,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <ShellHeader
               onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
               name={name}
@@ -1041,7 +1041,7 @@ function ShellHeader({
   return (
     <header
       className={cn(
-        "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-1 px-2 pt-2.5",
+        "tot-shell-header pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-1 px-3 pt-2.5",
         macWindowControls && "pl-20",
       )}
     >
@@ -1058,13 +1058,13 @@ function ShellHeader({
         aria-hidden
         className={cn(
           // Phones lack room for a centered companion beside the controls, so it sits at the leading edge.
-          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 flex-col items-center max-sm:top-1 max-sm:left-1 max-sm:translate-x-0 max-sm:flex-row max-sm:gap-1.5",
+          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 items-center gap-2 max-sm:top-1 max-sm:left-1 max-sm:translate-x-0 max-sm:flex-row max-sm:gap-1.5",
           showWelcome && "invisible",
         )}
       >
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)] max-sm:hidden" />
         <HeaderCompanion working={working} />
-        <span className="-mt-0.5 text-sm font-bold tracking-tight max-sm:mt-0">{name}</span>
+        <span className="text-sm font-medium tracking-tight">{name}</span>
       </div>
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
@@ -1102,7 +1102,7 @@ function ShellHeader({
 
 /** Its own component, so mood timers re-render only the companion. */
 function HeaderCompanion({ working }: { working: boolean }) {
-  return <Companion className="size-16 max-sm:size-10" mood={useCompanionMood(working)} />;
+  return <Companion className="size-9 max-sm:size-10" mood={useCompanionMood(working)} />;
 }
 
 function ShellStage({
@@ -1244,53 +1244,59 @@ function ShellComposerDock({
     >
       <div
         data-tot-chat-surface=""
-        className="tot-composer-shell mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
+        className="tot-composer-shell tot-composer-stack mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         {stage === "ready" && <CatchUp />}
-        <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
-        {directChat && <ChatApprovals onError={showNotice} />}
-        {notice && (
-          <Alert
-            variant="destructive"
-            role="alert"
-            className="pointer-events-auto max-h-32 min-h-0 overflow-y-auto"
-          >
-            <AlertDescription>{notice}</AlertDescription>
-            <AlertAction>
-              <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismissNotice}>
-                <XIcon />
-              </Button>
-            </AlertAction>
-          </Alert>
-        )}
-        {/* The dock sits on the composer's straight top edge: a shared seam, no overlap.
-            Before T3 connects it stays mounted but hidden, keeping any saved draft without a dead control. */}
+        <WorkSummary>
+          <BackgroundActivity />
+        </WorkSummary>
         <div
-          className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
-        >
-          <WorkSummary>
-            <BackgroundActivity />
-          </WorkSummary>
-          {directChat ? (
-            <DirectComposer
-              editorRef={composerRef}
-              attachRef={attachRef}
-              onSubmitted={onSubmitted}
-              onError={showNotice}
-            />
-          ) : (
-            <Composer
-              ref={composerRef}
-              attachRef={attachRef}
-              name={name}
-              onError={showNotice}
-              onSent={onSent}
-              sendMessage={store.send}
-              onSubmitted={onSubmitted}
-              replyTo={replyTo}
-              onClearReply={onClearReply}
-            />
+          className={cn(
+            "tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card",
+            stage === "connect" && !directChat && !pendingInputs.length && !notice && "hidden",
           )}
+        >
+          <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
+          {directChat && <ChatApprovals onError={showNotice} />}
+          {notice && (
+            <Alert
+              variant="destructive"
+              role="alert"
+              className="pointer-events-auto max-h-32 min-h-0 overflow-y-auto"
+            >
+              <AlertDescription>{notice}</AlertDescription>
+              <AlertAction>
+                <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismissNotice}>
+                  <XIcon />
+                </Button>
+              </AlertAction>
+            </Alert>
+          )}
+          {/* Keep the draft mounted before connection without presenting a dead control. */}
+          <div
+            className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
+          >
+            {directChat ? (
+              <DirectComposer
+                editorRef={composerRef}
+                attachRef={attachRef}
+                onSubmitted={onSubmitted}
+                onError={showNotice}
+              />
+            ) : (
+              <Composer
+                ref={composerRef}
+                attachRef={attachRef}
+                name={name}
+                onError={showNotice}
+                onSent={onSent}
+                sendMessage={store.send}
+                onSubmitted={onSubmitted}
+                replyTo={replyTo}
+                onClearReply={onClearReply}
+              />
+            )}
+          </div>
         </div>
       </div>
     </div>

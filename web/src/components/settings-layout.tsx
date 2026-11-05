@@ -59,7 +59,14 @@ export function SettingsSectionHeader({
 /** The raised surface settings rows sit on; rows inside are separated by hairlines. */
 export function SettingsCard({ children, className }: { children: ReactNode; className?: string }) {
   return (
-    <div className={cn("tot-card overflow-hidden [&>*+*]:border-t", className)}>{children}</div>
+    <div
+      className={cn(
+        "overflow-hidden rounded-xl border bg-card [&>*+*]:border-t [&>*+*]:border-border/60",
+        className,
+      )}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -75,7 +82,7 @@ export function SettingsRow({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 px-4 py-3.5">
+    <div className="flex flex-col gap-3 px-4 py-4">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
         <div className="flex min-w-[min(100%,8rem)] flex-1 flex-col gap-0.5">
           <div className="text-sm font-medium text-foreground">{title}</div>
@@ -109,7 +116,7 @@ export function SettingsEmpty({
   return (
     <div
       className={cn(
-        "flex flex-col items-center gap-4 rounded-xl border border-dashed px-5 py-8 text-center",
+        "flex flex-col items-center gap-4 rounded-xl bg-muted/60 px-5 py-8 text-center",
         className,
       )}
     >

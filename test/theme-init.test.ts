@@ -7,7 +7,7 @@ import { runInNewContext } from "node:vm";
 const source = runtimeSource(
   readFileSync(new URL("../src/theme-init.ts", import.meta.url), "utf8"),
 );
-function boot(saved: string | null, systemDark: boolean, unavailable = false) {
+function boot(saved: string | null, systemDark: boolean, unavailable = false, phone = false) {
   const classes: Record<string, boolean> = {};
   const style: Partial<CSSStyleDeclaration> = {},
     dataset: Record<string, string> = {};
@@ -21,7 +21,8 @@ function boot(saved: string | null, systemDark: boolean, unavailable = false) {
     },
   };
   const metas: Record<string, string>[] = [{}, {}],
-    manifest: Record<string, string> = {};
+    manifest: Record<string, string> = {},
+    statusBar: Record<string, string> = {};
   const element = (attributes: Record<string, string>) => ({
     setAttribute(name: string, value: string) {
       attributes[name] = value;
@@ -37,16 +38,16 @@ function boot(saved: string | null, systemDark: boolean, unavailable = false) {
         return saved;
       },
     },
-    matchMedia: () => ({ matches: systemDark }),
+    matchMedia: (query: string) => ({ matches: query.includes("max-width") ? phone : systemDark }),
     document: {
       documentElement: root,
       head: { append() {} },
       createElement: () => ({}),
       querySelectorAll: () => metas.map(element),
-      querySelector: () => element(manifest),
+      querySelector: (query: string) => element(query.includes("status-bar") ? statusBar : manifest),
     },
   });
-  return { root, metas, manifest, classes };
+  return { root, metas, manifest, classes, statusBar };
 }
 
 for (const [theme, systemDark, dark] of [
@@ -80,3 +81,13 @@ test("invalid or unavailable saved preferences still paint the system theme", ()
     assert.equal(boot(saved, false, unavailable).root.style.backgroundColor, "#fcfcfc");
   }
 });
+
+for (const dark of [true, false]) {
+  test(`phone first paint matches the ${dark ? "dark" : "light"} thread and status contrast`, () => {
+    const result = boot(JSON.stringify({ theme: dark ? "dark" : "light" }), !dark, false, true);
+    const background = dark ? "#111111" : "#fcfcfc";
+    assert.equal(result.root.style.backgroundColor, background);
+    assert.deepEqual(result.metas, [{ content: background }, { content: background }]);
+    assert.equal(result.statusBar.content, dark ? "black-translucent" : "default");
+  });
+}

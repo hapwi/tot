@@ -16,12 +16,14 @@ const messages: ReturnType<typeof nativeMessage>[] = [];
 let accept: (() => void) | undefined;
 let reject: ((error: Error) => void) | undefined;
 let uploads = 0;
+let failPreview = false;
 const rpc = {
   request: async (tag: string, input: unknown) => {
     if (tag === "attachments.createUploadUrl") {
       const id = `image-${++uploads}`;
       return { attachmentId: id, relativeUrl: `/api/attachments/upload/${id}`, expiresAt: Date.now() + 3600000 };
     }
+    if (tag === "assets.createUrl" && failPreview) throw new Error("Preview connection lost");
     if (tag === "assets.createUrl") return { relativeUrl: "/fixture/image.png", expiresAt: Date.now() + 3600000 };
     if (tag === "orchestration.dispatchCommand") {
       requests.push(input);
@@ -45,6 +47,7 @@ const shell = new TotStore();
 Object.assign(shell.getState(), { loaded: true, meta: { coordinator: { backend: "tot-t3", selection: { modelId: "fixture" }, composerCatalog: { providers: [], projects: [] } }, selection: null } });
 Object.assign(window, { sendFixture: {
   requests, state: () => session.getState(), accept: () => accept?.(),
+  failPreview: (value: boolean) => { failPreview = value; },
   loseAcknowledgement: () => {
     const command = requests.at(-1) as { messageId: string; text: string; attachments: never[] };
     messages.push(nativeMessage(command.messageId, { threadId: "thread", role: "user", text: command.text, attachments: command.attachments }));

@@ -43,6 +43,7 @@ function fixture(t: test.TestContext, renewalStatus = 200, renewedEnvironment = 
       assert.equal(options?.credentials, "same-origin");
       assert.equal(new Headers(options?.headers).get("x-tot-request"), "1");
       if (new URL(String(url)).pathname === "/api/chat/browser-session") {
+        assert.equal(new Headers(options?.headers).get("content-type"), "application/json", "the host JSON boundary must accept the renewal request");
         renewals++;
         authorized = renewalStatus === 200;
         return Response.json({ environmentId: renewedEnvironment, threadId: "main-thread" }, { status: renewalStatus });

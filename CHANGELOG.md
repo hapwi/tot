@@ -4,6 +4,45 @@
 
 - Keep the iPhone PWA composer in document coordinates during native keyboard focus scrolling, and retain visible bounds through keyboard dismissal instead of expanding the shell on blur. Physical iPhone acceptance remains pending.
 
+## 0.9.12 - 2026-11-04
+
+Published as [`v0.9.12`](https://github.com/hapwi/tot/releases/tag/v0.9.12) from `418b8797b309d42045fdf186d25661db5f86900a` by [release workflow run 41909109226](https://github.com/hapwi/tot/actions/runs/41909109226). Release ID `434431583` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
+
+- Give the work area the conversation’s inset pane, border, background and rounded corners, including expanded mode. Align Mac traffic lights with the inset header controls and retain mobile edge-to-edge layout and browser corner clearance.
+- Accept item-only screenshot pastes in native chat and retain the local preview when a completed upload loses its preview connection. Sending reuses the uploaded image.
+- Remove the composer context label, pointer-focus outline and empty activity area. Keep a keyboard focus cue, compact attachment previews and measured activity clearance. Describe initial conversation connection and sync separately from reconnecting.
+
+
+## 0.9.11 - 2026-11-03
+
+Published as [`v0.9.11`](https://github.com/hapwi/tot/releases/tag/v0.9.11) from `32badce5441eca71779b85ed71068202202c6e28` by [release workflow run 41697988454](https://github.com/hapwi/tot/actions/runs/41697988454). Release ID `433094938` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
+
+- Keep unfinished attachment bytes in conversation-scoped browser storage so interrupted uploads can recover after reload without reattachment. Preserve completed uploads when only preview lookup fails, with safe message retry retaining its original send identity.
+- Send browser-grant renewals through the host's JSON boundary so expired authorization can reconnect instead of repeatedly failing with HTTP 400. Suppress CLI maintenance logs in pairing-grant JSON output so grant renewal can parse its credential.
+
+- Keep independent same-turn requests bound to their own workers after another task was focused. Preserve shipment and remaining-work details in proactive replies, and recognize a verified release even when task status is unchanged.
+
+- Align work-area header controls with the inset conversation header and restore saving image prompts from native attachment previews on connected desktop clients.
+
+## 0.9.10 - 2026-11-03
+
+Published as [`v0.9.10`](https://github.com/hapwi/tot/releases/tag/v0.9.10) from `24eb890db3be67cadba951e0ae59817a95ba2e4e` by [release workflow run 41686666911](https://github.com/hapwi/tot/actions/runs/41686666911). Release ID `433025635` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
+
+- Match phone PWA header and safe-area colors to the conversation canvas in light and dark themes, including first paint.
+- Use subtle neutral composer focus and compact image, reply and task previews. Bound attachment context independently of the growing draft and give working status an opaque dock so scrolling messages cannot show through it.
+
+## 0.9.9 - 2026-11-03
+
+Published as [`v0.9.9`](https://github.com/hapwi/tot/releases/tag/v0.9.9) from `979f801b08264b70a34d3fedd50fa19f63d3e6b5` by [release workflow run 41623916352](https://github.com/hapwi/tot/actions/runs/41623916352). Release ID `432581211` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
+
+- Reshape chat into an inset conversation pane with a raised prompt and shallow model-control tray. Move working status outside the composer and replace task cards with a quiet activity line while retaining task access and stop controls.
+
+## 0.9.8 - 2026-11-03
+
+Published as [`v0.9.8`](https://github.com/hapwi/tot/releases/tag/v0.9.8) from `98fad1a41ae017c73bef88e72690a84104146a44` by [release workflow run 41618698784](https://github.com/hapwi/tot/actions/runs/41618698784). Release ID `432544018` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
+
+- Refine the chat header, gather questions and approvals into a single composer tray, and unify settings fields, grouped rows and workbench tabs. Keep keyboard focus, touch actions and existing work controls available. Inspired by Maria’s T3 Code redesign.
+
 - Show image messages immediately with upload feedback and keep the composer available for the next draft. Upload new attachments directly to Tot Chat, retain failed images and drafts, and reconcile reconnects without duplicate sends.
 - Simplify welcome, settings and work-area layouts with concise actions and less repeated copy. Keep connection errors, unavailable-action reasons, accessible labels and task details.
 

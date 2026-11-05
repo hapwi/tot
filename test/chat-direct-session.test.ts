@@ -711,6 +711,7 @@ test("upload completion preserves the pasted preview and draft id while persisti
   assert.equal(completed.file, file);
   assert.equal(completed.uploading, false);
   assert.equal(completed.photo, photo);
+  assert.equal(localAttachment({ ...completed, photo: { ...photo, url: "" } }).url, "blob:local-preview", "optimistic images keep their local preview when the server preview is unavailable");
   assert.deepEqual(attachmentRecovery(completed), photo, "reload keeps the host upload, never a dead blob URL");
 });
 
@@ -787,4 +788,12 @@ test("uncertainty, disconnect, rejection and closure retain a waiting follow-up 
     assert.equal(f.calls.length, 1);
     f.session.close();
   }
+});
+
+
+test("native upload recovery keeps the draft file key separate from the server attachment identity", () => {
+  const uploaded = { id: "server-image", nativeAttachmentId: "server-image", name: "image.png", url: "", mimeType: "image/png", sizeBytes: 12 };
+  const recovered = attachmentRecovery({ id: "local-draft", name: uploaded.name, url: "blob:preview", photo: uploaded });
+  assert.equal(recovered.id, "local-draft");
+  assert.equal((recovered as typeof uploaded).nativeAttachmentId, "server-image");
 });
