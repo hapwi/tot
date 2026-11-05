@@ -111,7 +111,7 @@ test("accepted dispatch publishes its project card immediately, before inventory
   let agents = currentAgents(store, cached.agents as never);
   assert.deepEqual(agents.map(agent => agent.threadId).sort(), ["other", "worker"]);
   assert.equal(agents.find(agent => agent.threadId === "worker")!.startedAt, null, "dispatch time never masquerades as provider start time");
-  const cards = backgroundActivity({ children: [], agents, chatLive: true, agentsLive: true });
+  const cards = backgroundActivity({ children: [], agents, chatStatus: "live" as const, agentsLive: true });
   assert.deepEqual(groupBackgroundActivity(cards).map(group => group.row.label).sort(), ["Working in Other", "Working in Tot"]);
   store.set("workers:assignment", [{ ...store.get("workers:assignment")![0], runId: "run", status: "running", startedAt: "2026-11-02T10:00:27Z" }]);
   agents = currentAgents(store, cached.agents as never);
@@ -125,7 +125,7 @@ test("worker timing retains the run start while completion and stop remove activ
   store.put("work", { id: "owner", project_id: "tot", coordinator_id: "chat", request: "Fix", prompt: "", status: "running", created_at: "2026-11-02", updated_at: "2026-11-02" });
   const worker = { threadId: "worker", runId: "run", environmentId: "native", projectId: "tot", status: "running", startedAt: "2026-11-02T10:00:27Z" };
   store.set("workers:owner", [worker]);
-  const cards = () => backgroundActivity({ children: [], agents: currentAgents(store, []), chatLive: true, agentsLive: true });
+  const cards = () => backgroundActivity({ children: [], agents: currentAgents(store, []), chatStatus: "live" as const, agentsLive: true });
   assert.equal(cards()[0]?.startedAt, worker.startedAt);
   store.set("workers:owner", [{ ...worker, status: "completed" }]);
   assert.deepEqual(cards(), []);

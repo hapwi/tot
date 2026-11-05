@@ -65,7 +65,7 @@ export function BackgroundActivity() {
     projects,
     chatEnvironmentId: session?.environmentId,
     latestRunId: projection?.runs.at(-1)?.id,
-    chatLive: chat?.status === "live",
+    chatStatus: chat?.status ?? "connecting",
     agentsLive: !agentsError,
     coordinator:
       run || local

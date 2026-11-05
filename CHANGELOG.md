@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve an unfinished conversation sync across foreground events. Reprobe heartbeats whose deadlines elapsed during page suspension before disconnecting, while retaining dead-socket recovery and uncertain-send protection. Show connecting and syncing activity separately from connection loss. Physical iPhone acceptance remains pending.
+
 - Keep the iPhone PWA composer in document coordinates during native keyboard focus scrolling, and retain visible bounds through keyboard dismissal instead of expanding the shell on blur. Physical iPhone acceptance remains pending.
 
 ## 0.9.12 - 2026-11-04
