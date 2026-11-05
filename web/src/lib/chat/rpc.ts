@@ -275,7 +275,22 @@ export class ChatRpc {
     if (this.probe?.socket === socket) return this.probe.done;
     let finish!: (live: boolean) => void;
     const done = new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => finish(false), timeoutMs);
+      let deadline = Date.now() + timeoutMs;
+      const expired = () => {
+        // iOS freezes timers with the page. A late callback needs a fresh observation window.
+        if (Date.now() > deadline + 1000 && this.socket === socket && socket.readyState === 1) {
+          deadline = Date.now() + timeoutMs;
+          timer = setTimeout(expired, timeoutMs);
+          try {
+            socket.send(JSON.stringify({ _tag: "Ping" }));
+          } catch {
+            finish(false);
+          }
+          return;
+        }
+        finish(false);
+      };
+      let timer = setTimeout(expired, timeoutMs);
       finish = (live) => {
         clearTimeout(timer);
         if (this.probe?.socket === socket) this.probe = null;

@@ -154,6 +154,8 @@ export class ChatThreadStore {
 
   resume = async () => {
     if (!this.active) return;
+    // Startup pageshow and repeated wake events must share the bounded sync attempt.
+    if (this.state.status === "connecting" || this.state.status === "synchronizing") return;
     const generation = this.generation;
     if (this.state.status === "live" && await this.rpc.checkConnection()) return;
     if (this.active && generation === this.generation) this.reconnect();
