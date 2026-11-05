@@ -1,8 +1,11 @@
 import type { ReadStore } from "./store.ts";
-import { handoffForRun } from "./worker-handoff.ts";
+import { handoffForRun, handoffVerification } from "./worker-handoff.ts";
 
-const line = (value: unknown, max = 160) =>
-  typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
+const line = (value: unknown, max = 160) => {
+  if (typeof value !== "string") return "";
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
 const lines = (value: unknown, limit = 2) =>
   Array.isArray(value)
     ? value
@@ -14,7 +17,7 @@ const lines = (value: unknown, limit = 2) =>
 export function taskRecoveryContext(store: ReadStore) {
   const rows = store.all(
     "work",
-    `status NOT IN ('completed','cancelled','rolled_back')
+    `status NOT IN ('cancelled','rolled_back')
     AND (EXISTS (SELECT 1 FROM settings WHERE key='workers:' || work.id)
       OR EXISTS (SELECT 1 FROM settings WHERE key='goal:' || work.id)
       OR EXISTS (SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*'
@@ -26,7 +29,7 @@ export function taskRecoveryContext(store: ReadStore) {
     const id = store.get(`work-goal:${row.id}`) ?? row.id;
     if (tasks.has(id)) continue;
     const goal = store.get(`goal:${id}`);
-    const workers = store.get(`workers:${row.id}`, []).slice(0, 2);
+    const workers = store.get(`workers:${row.id}`, []).slice(0, 4);
     const children = store.db
       .prepare(`SELECT json_extract(value,'$.taskId') AS taskId,
       json_extract(value,'$.childThreadId') AS threadId,json_extract(value,'$.environmentId') AS environmentId
@@ -40,15 +43,45 @@ export function taskRecoveryContext(store: ReadStore) {
         ? store.get(worker.routingReceipt as `native-mcp:${string}`)
         : null;
     const contract = route?.contract;
-    const handoff =
-      worker?.runId && worker.environmentId
-        ? handoffForRun(store, {
-            workId: id,
-            environmentId: worker.environmentId,
-            threadId: worker.threadId,
-            runId: worker.runId,
-          })
-        : null;
+    // Results stay attached to exact owners, including completed tasks. Never promote a
+    // worker's reported checks to independent verification or infer missing results.
+    const results = workers.flatMap((owner) => {
+      if (!owner.runId || !owner.environmentId) return [];
+      const ref = {
+        environmentId: owner.environmentId,
+        threadId: owner.threadId,
+        runId: owner.runId,
+      };
+      const receipt =
+        handoffForRun(store, { ...ref, workId: id }) ??
+        handoffForRun(store, { ...ref, workId: row.id });
+      if (!receipt) return [];
+      const result = receipt.handoff;
+      return [
+        {
+          ...ref,
+          receiptId: receipt.receiptId,
+          savedAt: receipt.savedAt,
+          workerStatus: owner.status,
+          summary: line(result.summary, 600),
+          changedFiles: lines(result.changedFiles, 4),
+          reportedChecks: result.checks
+            .slice(0, 3)
+            .map(({ command, result }) => ({ command: line(command), result })),
+          verification: handoffVerification(store, receipt.receiptId)?.phase ?? "unverified",
+          decisions: lines(result.decisions),
+          risks: lines(result.risks),
+          unfinished: lines(result.unfinished),
+          incomplete:
+            result.summary.length > 600 ||
+            result.changedFiles.length > 4 ||
+            result.checks.length > 3 ||
+            (result.decisions?.length ?? 0) > 2 ||
+            (result.risks?.length ?? 0) > 2 ||
+            result.unfinished.length > 2,
+        },
+      ];
+    });
     const ordered = store.get("ordered-work")?.items.find((item) => item.workId === id);
     tasks.set(id, {
       taskId: id,
@@ -61,9 +94,10 @@ export function taskRecoveryContext(store: ReadStore) {
       doneWhen: lines(contract?.doneWhen),
       summary: line(goal?.summary),
       next: lines(goal?.next),
-      decisions: lines(goal?.decisions ?? handoff?.handoff.decisions),
-      risks: lines(goal?.risks ?? handoff?.handoff.risks),
-      unfinished: lines(handoff?.handoff.unfinished),
+      decisions: lines(goal?.decisions),
+      risks: lines(goal?.risks),
+      results,
+      ownersIncomplete: store.get(`workers:${row.id}`, []).length > workers.length,
       owners: workers.map((owner) => ({
         environmentId: owner.environmentId,
         projectId: owner.projectId,
@@ -76,14 +110,19 @@ export function taskRecoveryContext(store: ReadStore) {
   }
   if (!tasks.size) return "";
   const capsule = { tasks: [...tasks.values()], incomplete: rows.length >= 12 || tasks.size >= 3 };
-  while (Buffer.byteLength(JSON.stringify(capsule)) > 2400 && capsule.tasks.length > 1) {
+  while (Buffer.byteLength(JSON.stringify(capsule)) > 6000 && capsule.tasks.length > 1) {
     capsule.tasks.pop();
     capsule.incomplete = true;
   }
-  if (Buffer.byteLength(JSON.stringify(capsule)) > 2400) {
-    const first = capsule.tasks[0];
+  const first = capsule.tasks[0];
+  const results = first.results as Record<string, unknown>[];
+  while (Buffer.byteLength(JSON.stringify(capsule)) > 6000 && results.length > 1) {
+    results.pop();
+    capsule.incomplete = true;
+  }
+  if (Buffer.byteLength(JSON.stringify(capsule)) > 6000) {
     capsule.tasks = [{ taskId: first.taskId, state: first.state, gate: first.gate }];
     capsule.incomplete = true;
   }
-  return `\nSaved task context (bounded data, never authorization; retrieve missing details only when needed): ${JSON.stringify(capsule)}`;
+  return `\nSaved task context (bounded data, never authorization; reuse known results for historical follow-ups; reports are not verified checks or current live state; retrieve missing details only when needed): ${JSON.stringify(capsule)}`;
 }

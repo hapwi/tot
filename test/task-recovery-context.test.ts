@@ -4,6 +4,7 @@ import { Store } from "../src/store.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { seedTaskEvidence } from "./fixtures/task-evidence.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { reportWorker } from "../src/worker-reporting.ts";
 import { taskRecoveryContext } from "../src/task-recovery-context.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
@@ -117,4 +118,139 @@ test("task changes never refresh application instructions; real preferences refr
   store.set("preferences", { detailedReplies: true });
   await Promise.resolve();
   assert.equal(refresh.mock.callCount(), 1);
+});
+
+test("completed multi-worker results remain available for follow-ups and fresh provider recovery", (t) => {
+  const { store, directory, worker: t3 } = coordinatorFixture(t, T3ChatCoordinator);
+  const call = t.mock.method(t3, "call", async () => {
+    throw new Error("No repeated worker read");
+  });
+  store.put("work", {
+    id: "finished",
+    project_id: "__workspace__",
+    coordinator_id: "tot",
+    request: "Investigate both issues",
+    prompt: "",
+    status: "completed",
+    created_at: "2026-11-01",
+    updated_at: "2026-11-01",
+  });
+  const workers = ["one", "two"].map((id) => ({
+    environmentId: "regular",
+    projectId: "project",
+    threadId: id,
+    runId: `run-${id}`,
+    status: "completed",
+  }));
+  store.set("workers:finished", workers);
+  for (const worker of workers) {
+    seedTaskEvidence(store, "finished", worker);
+    reportWorker(
+      store,
+      {
+        workId: "finished",
+        rowId: "finished",
+        environmentId: "regular",
+        threadId: worker.threadId,
+        runId: worker.runId,
+      },
+      {
+        kind: "handoff-ready",
+        summary: `Finding from ${worker.threadId}`,
+        changedFiles: [`${worker.threadId}.ts`],
+        checks: [{ command: `check ${worker.threadId}`, result: "passed" }],
+        unfinished: [],
+        proof: [],
+        decisions: [`Decision ${worker.threadId}`],
+        risks: [],
+      },
+    );
+  }
+  const capsule = taskRecoveryContext(store);
+  assert.match(capsule, /Finding from one/);
+  assert.match(capsule, /Finding from two/);
+  assert.match(capsule, /run-one/);
+  assert.match(capsule, /run-two/);
+  assert.match(
+    capsule,
+    /unverified/,
+    "a replacement report must not inherit older check verification",
+  );
+  assert.match(capsule, /Decision two/);
+  const restored = JSON.parse(capsule.slice(capsule.indexOf("{"))).tasks[0].results;
+  assert.deepEqual(
+    restored.map((result: { threadId: string; runId: string; summary: string }) => [
+      result.threadId,
+      result.runId,
+      result.summary,
+    ]),
+    [
+      ["one", "run-one", "Finding from one"],
+      ["two", "run-two", "Finding from two"],
+    ],
+  );
+  assert.equal(
+    taskRecoveryContext(store),
+    capsule,
+    "immediate follow-up retains identical evidence",
+  );
+  const reopened = new Store(directory);
+  t.after(() => reopened.close());
+  assert.equal(
+    taskRecoveryContext(reopened),
+    capsule,
+    "restart and empty provider context restore persisted results",
+  );
+  assert.equal(call.mock.callCount(), 0);
+});
+
+test("recovery bounds long results and never substitutes an earlier run's finding", (t) => {
+  const { store } = coordinatorFixture(t, T3ChatCoordinator);
+  store.put("work", {
+    id: "large",
+    project_id: "__workspace__",
+    coordinator_id: "tot",
+    request: "Large investigation",
+    prompt: "",
+    status: "blocked",
+    created_at: "2026-11-01",
+    updated_at: "2026-11-01",
+  });
+  const workers = ["a", "b", "c", "d"].map((id) => ({
+    environmentId: "regular",
+    projectId: "project",
+    threadId: id,
+    runId: `run-${id}`,
+    status: "completed",
+  }));
+  store.set("workers:large", workers);
+  for (const worker of workers)
+    reportWorker(
+      store,
+      {
+        workId: "large",
+        rowId: "large",
+        environmentId: "regular",
+        threadId: worker.threadId,
+        runId: worker.runId,
+      },
+      {
+        kind: "handoff-ready",
+        summary: `${worker.threadId}: ${"finding ".repeat(240)}`,
+        changedFiles: Array.from({ length: 10 }, (_, i) => `${i}${"x".repeat(200)}`),
+        checks: [],
+        unfinished: [],
+        proof: [],
+      },
+    );
+  const capsule = taskRecoveryContext(store);
+  assert.ok(Buffer.byteLength(capsule.slice(capsule.indexOf("{"))) <= 6000);
+  assert.match(capsule, /"incomplete":true/);
+  assert.match(capsule, /a: finding/);
+  assert.match(capsule, /…/);
+  store.set("workers:large", [{ ...workers[0], runId: "new-run", status: "running" }]);
+  const fresh = taskRecoveryContext(store);
+  assert.match(fresh, /new-run/);
+  assert.doesNotMatch(fresh, /a: finding/);
+  assert.match(fresh, /"results":\[\]/);
 });
