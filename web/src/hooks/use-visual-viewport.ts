@@ -16,6 +16,7 @@ export function useVisualViewport() {
     const preventPageZoom = (event: Event) => {
       if (mobile.matches && event.cancelable) event.preventDefault();
     };
+    let keyboardOpen = false;
     let frame = 0;
     let settledFrame = 0;
     const apply = () => {
@@ -23,9 +24,6 @@ export function useVisualViewport() {
       if (viewport.scale > 1.01) {
         return;
       }
-      // The standalone shell stays in document coordinates during focus. Keep that document
-      // at its origin; following Safari's focus scroll moves the caret and causes another pan.
-      if (standalone.matches && window.scrollY) window.scrollTo(0, 0);
       // clientHeight is the layout viewport. Safari can change innerHeight during
       // keyboard/resume transitions; it is not a second bound on the visual viewport.
       const bounds = visualViewportBounds(root.clientHeight, viewport.height, viewport.offsetTop);
@@ -34,7 +32,10 @@ export function useVisualViewport() {
         focused?.tagName === "TEXTAREA" ||
         focused?.tagName === "INPUT" ||
         (focused instanceof HTMLElement && focused.isContentEditable);
-      const keyboard = bounds.keyboard && editing;
+      // Focus can leave the editor before the keyboard animation restores the viewport.
+      // Keep its measured bounds until that transition ends, including toolbar focus changes.
+      const keyboard = bounds.keyboard && (editing || keyboardOpen);
+      keyboardOpen = Boolean(keyboard);
       root.toggleAttribute("data-keyboard", Boolean(keyboard));
       if (!keyboard) {
         // Clear Safari's leftover document focus scroll when returning to the resting shell.
@@ -43,10 +44,16 @@ export function useVisualViewport() {
         // Do not shrink it to the shorter visual viewport or move the composer above that area.
         root.style.removeProperty("--tot-viewport-height");
         root.style.removeProperty("--tot-viewport-top");
+        root.style.removeProperty("--tot-document-top");
         return;
       }
       root.style.setProperty("--tot-viewport-height", `${bounds.height}px`);
       root.style.setProperty("--tot-viewport-top", `${bounds.top}px`);
+      // Only WebKit standalone uses an absolute shell. Portalled fixed dialogs still need
+      // layout coordinates, so keep their offset separate from the document position.
+      if (standalone.matches && window.CSS?.supports("-webkit-touch-callout", "none")) {
+        root.style.setProperty("--tot-document-top", `${window.scrollY + bounds.top}px`);
+      }
     };
     const schedule = () => {
       cancelAnimationFrame(frame);
@@ -86,6 +93,7 @@ export function useVisualViewport() {
       document.removeEventListener("gesturechange", preventPageZoom);
       root.style.removeProperty("--tot-viewport-height");
       root.style.removeProperty("--tot-viewport-top");
+      root.style.removeProperty("--tot-document-top");
       root.removeAttribute("data-keyboard");
     };
   }, []);
