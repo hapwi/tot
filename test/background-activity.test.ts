@@ -49,7 +49,7 @@ const input = {
   agents: [agent()],
   latestRunId: "parent-run",
   chatEnvironmentId: "chat-env",
-  chatLive: true,
+  chatStatus: "live" as const,
   agentsLive: true,
 };
 
@@ -186,7 +186,7 @@ test("questions, interruptions, failures and disconnects remain explicit", () =>
     assert.equal(rows.length, 1);
     assert.equal(rows[0]!.spinning, false);
   }
-  const offline = backgroundActivity({ ...input, chatLive: false, agentsLive: false });
+  const offline = backgroundActivity({ ...input, chatStatus: "disconnected", agentsLive: false });
   assert.ok(offline.every((row) => row.label === "Connection lost" && !row.spinning));
   const waiting = backgroundActivity({
     ...input,
@@ -333,3 +333,15 @@ test("foreground activity reports observed provider work instead of guessing fro
   assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Tot is working");
 });
+
+for (const chatStatus of ["connecting", "synchronizing", "disconnected"] as const) {
+  test(`conversation activity distinguishes ${chatStatus} from transport loss`, () => {
+    const rows = backgroundActivity({ ...input, agents: [], chatStatus,
+      coordinator: { id: "main", title: "Tot", driver: null, model: "test", status: "running" } });
+    assert.equal(rows.length, 2);
+    const expected = chatStatus === "connecting" ? "Connecting conversation"
+      : chatStatus === "synchronizing" ? "Syncing conversation" : "Connection lost";
+    assert.deepEqual(rows.map(row => row.label), [expected, expected]);
+    assert.ok(rows.every(row => row.attention === (chatStatus === "disconnected")));
+  });
+}

@@ -1,3 +1,4 @@
+import type { ChatThreadState } from "./thread.ts";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { Agent, Project } from "../api.ts";
 
@@ -82,8 +83,10 @@ export function coordinatorActivityCaption(latest?: { type: string; status?: str
   return `${name.trim() || "Tot"} is working`;
 }
 
-function presentation(status: string, title: string, connected: boolean, needsAnswer = false) {
-  if (!connected) return { label: "Connection lost", spinning: false, attention: true };
+function presentation(status: string, title: string, connection: ChatThreadState["status"], needsAnswer = false) {
+  if (connection === "connecting" || connection === "synchronizing")
+    return { label: connection === "connecting" ? "Connecting conversation" : "Syncing conversation", spinning: true, attention: false };
+  if (connection !== "live") return { label: "Connection lost", spinning: false, attention: true };
   if (needsAnswer) return { label: "Needs your answer", spinning: false, attention: true };
   if (status === "failed") return { label: "Hit a problem", spinning: false, attention: true };
   if (status === "interrupted") return { label: "Interrupted", spinning: false, attention: true };
@@ -102,7 +105,7 @@ export function backgroundActivity(input: {
   projects?: readonly Project[];
   chatEnvironmentId?: string;
   latestRunId?: string | null;
-  chatLive: boolean;
+  chatStatus: ChatThreadState["status"];
   agentsLive: boolean;
   coordinator?: {
     id: string;
@@ -127,7 +130,7 @@ export function backgroundActivity(input: {
     )
       continue;
     const title = child.title?.trim() || "Background task";
-    const state = presentation(child.status, title, input.chatLive);
+    const state = presentation(child.status, title, input.chatStatus);
     rows.push({
       id: `child:${child.id}`,
       title,
@@ -138,7 +141,7 @@ export function backgroundActivity(input: {
       startedAt: child.startedAt,
       completedAt: child.completedAt,
       ...state,
-      ...(!state.attention ? { label: activityCaption({ title, progress: child.progress }) } : {}),
+      ...(input.chatStatus === "live" && !state.attention ? { label: activityCaption({ title, progress: child.progress }) } : {}),
     });
   }
   for (const agent of input.agents) {
@@ -167,7 +170,7 @@ export function backgroundActivity(input: {
     const state = presentation(
       agent.status,
       agent.role === "research" ? "Research" : agent.title,
-      input.agentsLive,
+      input.agentsLive ? "live" : "disconnected",
       agent.attention === "question",
     );
     rows.push({
@@ -202,8 +205,8 @@ export function backgroundActivity(input: {
       driver: coordinator.driver,
       model: coordinator.model,
       detail: null,
-      ...presentation(coordinator.status, coordinator.title, input.chatLive),
-      ...(input.chatLive
+      ...presentation(coordinator.status, coordinator.title, input.chatStatus),
+      ...(input.chatStatus === "live"
         ? {
             label: coordinatorActivityCaption(coordinator.latest, coordinator.title),
           }
