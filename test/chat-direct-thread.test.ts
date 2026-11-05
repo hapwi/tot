@@ -478,3 +478,50 @@ test("a retired ticket attempt cannot replace a newer foreground connection", as
   assert.equal(sockets.length, 1);
   rpc.close();
 });
+
+for (const withSnapshot of [false, true]) {
+  test(`foreground events preserve an in-progress ${withSnapshot ? "replay" : "initial connection"}`, async (t) => {
+    const { rpc, sockets } = connection();
+    const store = new ChatThreadStore("thread", rpc);
+    t.after(() => store.close());
+    store.start();
+    await tick();
+    const socket = sockets[0];
+    const request = socket.sent[0];
+    if (withSnapshot) socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
+    await store.resume();
+    await store.resume();
+    await tick();
+    assert.equal(sockets.length, 1, "pageshow/focus must not retire an unfinished subscription");
+    assert.equal(socket.readyState, 1);
+    socket.receive({ _tag: "Chunk", requestId: request.id,
+      values: [...(withSnapshot ? [] : [snapshot(42)]), { kind: "synchronized" }] });
+    assert.equal(store.getState().status, "live");
+  });
+}
+
+for (const responds of [false, true]) {
+  test(`a suspended heartbeat reprobes and ${responds ? "retains a healthy stream" : "retires a silent stream"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+    const { rpc, sockets } = connection();
+    const store = new ChatThreadStore("thread", rpc);
+    t.after(() => store.close());
+    store.start();
+    await tick();
+    const socket = sockets[0];
+    socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+    t.mock.timers.tick(5000);
+    assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+    t.mock.timers.setTime(66000);
+    t.mock.timers.tick(1);
+    await tick();
+    assert.equal(socket.readyState, 1, "time spent suspended does not establish transport failure");
+    assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 2);
+    if (responds) socket.receive({ _tag: "Pong" });
+    t.mock.timers.tick(15000);
+    await tick();
+    assert.equal(store.getState().status, responds ? "live" : "disconnected");
+    assert.equal(socket.readyState, responds ? 1 : 3);
+    assert.equal(sockets.length, 1);
+  });
+}
