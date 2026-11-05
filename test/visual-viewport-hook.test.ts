@@ -36,12 +36,15 @@ function mount(mobile = true, standalone = mobile) {
     removeAttribute: (name: string) => attributes.delete(name),
   };
   const viewport = { ...events(), height: 844, offsetTop: 0, scale: 1 };
+  const scrolls: number[] = [];
   const window = {
     ...events(),
     visualViewport: viewport,
+    CSS: { supports: () => true },
     scrollY: 0,
     matchMedia: (query: string) => ({ matches: query === "(display-mode: standalone)" ? standalone : mobile }),
     scrollTo: (_x: number, y: number) => {
+      scrolls.push(y);
       window.scrollY = y;
     },
   };
@@ -75,6 +78,7 @@ function mount(mobile = true, standalone = mobile) {
   });
   return {
     styles,
+    scrolls,
     attributes,
     viewport,
     document,
@@ -158,7 +162,7 @@ test("standalone resting safe-area and stale keyboard measurements cannot lift t
   app.cleanup();
 });
 
-test("standalone focus scrolling never feeds back into the absolute composer's keyboard position", () => {
+test("standalone absolute bounds follow document coordinates without forcing focus scroll", () => {
   const app = mount();
   app.document.activeElement = { tagName: "TEXTAREA" };
   app.viewport.height = 500;
@@ -168,7 +172,9 @@ test("standalone focus scrolling never feeds back into the absolute composer's k
     app.window.dispatch("scroll");
     app.frame();
     app.frame();
-    assert.equal(app.window.scrollY, 0);
+    assert.equal(app.window.scrollY, scroll);
+    assert.equal(app.scrolls.length, 0, "never fight native focus scrolling");
+    assert.equal(app.styles.get("--tot-document-top"), `${scroll + 344}px`);
     assert.equal(app.styles.get("--tot-viewport-top"), "344px");
     assert.equal(app.styles.get("--tot-viewport-height"), "500px");
   }
@@ -178,5 +184,29 @@ test("standalone focus scrolling never feeds back into the absolute composer's k
   app.frame();
   app.frame();
   assert.equal(app.styles.has("--tot-viewport-height"), false, "the full CSS document resumes, not the shortened visual height");
+  app.cleanup();
+});
+
+
+test("blur retains visible bounds until the keyboard finishes dismissing", () => {
+  const app = mount();
+  app.document.activeElement = { tagName: "TEXTAREA" };
+  app.viewport.height = 500;
+  app.document.dispatch("focusin");
+  app.frame();
+  app.frame();
+  app.document.activeElement = null;
+  app.document.dispatch("focusout");
+  app.frame();
+  app.frame();
+  assert.equal(app.styles.get("--tot-viewport-height"), "500px");
+  assert.ok(app.attributes.has("data-keyboard"));
+  app.viewport.height = 844;
+  app.viewport.dispatch("resize");
+  app.frame();
+  app.frame();
+  assert.equal(app.styles.has("--tot-viewport-height"), false);
+  assert.equal(app.styles.has("--tot-document-top"), false);
+  assert.equal(app.attributes.has("data-keyboard"), false);
   app.cleanup();
 });

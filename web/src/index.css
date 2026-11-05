@@ -545,10 +545,9 @@
     height: var(--tot-viewport-height);
     padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
   }
-  /* The standalone document must extend with its shell. A fixed frame is clipped at Safari's
-     shorter layout viewport even when its CSS height includes the status-bar extent. Keep the
-     same absolute containing block during focus; the hook normalizes document focus scroll
-     instead of feeding scrollY back into the composer's position. T3 root sizing: vendor/t3/LICENSE. */
+  /* The standalone document extends into the status-bar area. Its absolute shell follows
+     document coordinates during native focus scrolling; fixed dialogs use layout coordinates.
+     T3 root sizing attribution: vendor/t3/LICENSE. */
   @media (display-mode: standalone) {
     @supports (-webkit-touch-callout: none) {
       :root {
@@ -563,6 +562,7 @@
       }
       .tot-viewport {
         position: absolute;
+        top: var(--tot-document-top, 0px);
       }
     }
   }

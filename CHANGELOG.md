@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the iPhone PWA composer in document coordinates during native keyboard focus scrolling, and retain visible bounds through keyboard dismissal instead of expanding the shell on blur. Physical iPhone acceptance remains pending.
+
 ## 0.9.12 - 2026-11-04
 
 Published as [`v0.9.12`](https://github.com/hapwi/tot/releases/tag/v0.9.12) from `418b8797b309d42045fdf186d25661db5f86900a` by [release workflow run 41909109226](https://github.com/hapwi/tot/actions/runs/41909109226). Release ID `434431583` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
