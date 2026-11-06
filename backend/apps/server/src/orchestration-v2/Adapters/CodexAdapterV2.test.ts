@@ -3353,6 +3353,42 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
+  it.effect("Tot migrates an idle OpenAI conversation through a history-preserving HTTP fork", () =>
+    Effect.scoped(Effect.gen(function* () {
+      const scenario = "tot-http-fork", nativeThreadId = "native-tot-http-source";
+      const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId: "unused", prompt: "unused" }).slice(0, 5);
+      const thread = (preamble[4] as unknown as { frame: { result: { thread: Record<string, unknown> } } }).frame.result.thread;
+      const transport = { modelProvider: "tot_openai_http", config: {
+        ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+        model_provider: "tot_openai_http",
+        "model_providers.tot_openai_http": { name: "OpenAI", wire_api: "responses", requires_openai_auth: true,
+          supports_websockets: false, supports_standalone_web_search: true },
+      } };
+      const transcript = makeCodexReplayTranscript({ scenario, entries: [
+        ...preamble,
+        { type: "expect_outbound", label: "config", frame: { id: 3, method: "config/read", params: { includeLayers: false } } },
+        { type: "emit_inbound", label: "config", frame: { id: 3, result: { config: { model_provider: "tot_openai_http" } } } },
+        { type: "expect_outbound", label: "metadata", frame: { id: 4, method: "thread/read", params: { threadId: nativeThreadId, includeTurns: false } } },
+        { type: "emit_inbound", label: "metadata", frame: { id: 4, result: { thread } } },
+        { type: "expect_outbound", label: "fork", frame: { id: 5, method: "thread/fork", params: { threadId: nativeThreadId, excludeTurns: true, ...transport } } },
+        { type: "emit_inbound", label: "fork", frame: { id: 5, result: { thread: { id: "native-tot-http-fork", updatedAt: 1782622450 } } } },
+      ] });
+      const harness = yield* makeCodexReplayHarness(transcript);
+      const previous = process.env.TOT_CHAT_GATEWAY_URL;
+      process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:1";
+      const resumed = yield* harness.runtime.resumeThread({
+        threadId: ThreadId.make("tot-chat:fixture"), providerThread: harness.providerThread,
+        modelSelection: CODEX_TEST_MODEL_SELECTION, runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      }).pipe(Effect.ensuring(Effect.sync(() => {
+        if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+        else process.env.TOT_CHAT_GATEWAY_URL = previous;
+      })));
+      assert.equal(resumed.id, harness.providerThread.id);
+      assert.equal(resumed.nativeThreadRef?.nativeId, "native-tot-http-fork");
+      assert.equal(harness.events.filter(event => event.type === "turn.started").length, 0);
+    }).pipe(Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer)))),
+  );
+
   it.effect("resumes a provider thread without requesting or decoding its history", () =>
     Effect.scoped(
       Effect.gen(function* () {

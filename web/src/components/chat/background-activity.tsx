@@ -53,7 +53,8 @@ export function BackgroundActivity() {
     ["queued", "preparing", "starting", "running", "waiting"].includes(item.status),
   );
   const provider = projection?.providerThreads.find((item) => item.id === run?.providerThreadId);
-  const latest = projection?.turnItems.findLast(item => item.runId === run?.id &&
+  const latest = projection?.turnItems.findLast(item => item.runId === run?.id && item.type === "error" && item.retry && item.status === "running") ??
+    projection?.turnItems.findLast(item => item.runId === run?.id &&
     !["user_message", "checkpoint"].includes(item.type));
   const model = run?.modelSelection.model;
   const local = Boolean(chat && chatWorking(chat));
@@ -78,7 +79,8 @@ export function BackgroundActivity() {
             request:
               projection?.messages.find((item) => item.id === run?.userMessageId)?.text ?? "",
             latest: latest ? { type: latest.type,
-              status: typeof latest.status === "string" ? latest.status : undefined } : undefined,
+              status: typeof latest.status === "string" ? latest.status : undefined,
+              retry: latest.type === "error" ? latest.retry : undefined } : undefined,
           }
         : undefined,
   });
@@ -89,23 +91,18 @@ export function BackgroundActivity() {
   const personas = usePersonas();
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  if (coordinator && local && !run) Object.assign(coordinator, { label: `${name} is working` });
-  // One steady card while Tot is busy with any of the user's messages. It leaves once Tot's
-  // answer is the newest item and nothing else is sending or queued, so back-to-back messages
-  // do not make it disappear and reappear for each one. Gates have their own controls.
-  const newest = projection?.turnItems.findLast((item) => item.type !== "checkpoint");
-  const waiting =
-    Boolean(chat?.pending) ||
-    Boolean(chat?.optimistic.length) ||
-    Boolean(projection?.runs.some((item) => item.status === "queued"));
-  const answered = newest?.type === "assistant_message" && !waiting;
-  const working = Boolean(coordinator && (run || local) && !awaiting && !answered);
+  if (coordinator && local && !run && chat?.status === "live") Object.assign(coordinator, {
+    label: chat?.pending?.phase === "sending" ? "Sending your message" : "Received · waiting for the model",
+  });
+  // A worker/persona result or a progress reply must not hide an active main turn.
+  const working = Boolean(coordinator && (run || local) && !awaiting);
   return (
     <>
       {/* Tot's own card always comes first, ahead of project work. */}
       <WorkingCard
         visible={working}
         name={name}
+        startedAt={run?.startedAt ?? run?.requestedAt ?? chat?.pending?.submittedAt}
         label={coordinator?.label ?? `${name} is working`}
         attention={coordinator?.attention ?? false}
         animate={animate}

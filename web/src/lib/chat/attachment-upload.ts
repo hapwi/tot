@@ -18,12 +18,15 @@ export function uploadChatAttachment(session: ChatSession, file: File, onProgres
     if (!upload.relativeUrl.startsWith("/") || target.origin !== location.origin)
       throw new Error("The attachment upload address changed origin.");
     transfer = uploadBytes(file, onProgress, { url: target.href, headers: {}, signal: abort.signal });
-    await transfer.done;
+    let transferError: unknown;
+    try { await transfer.done; } catch (error) { transferError = error; }
     abort.signal.throwIfAborted();
-    // Upload acknowledgement owns the attachment. Preview failure cannot revoke it.
+    // The server may have stored the bytes before the upload acknowledgement was lost.
+    // Verify that exact asset before asking the user to upload it again.
     const asset = await session.thread.rpc.request("assets.createUrl", {
       resource: { _tag: "attachment", attachmentId: upload.attachmentId, fileName: file.name, mimeType: file.type, disposition: "inline" },
     }).catch(() => null);
+    if (transferError && !asset) throw transferError;
     abort.signal.throwIfAborted();
     const url = asset ? new URL(asset.relativeUrl, location.origin) : null;
     const preview = asset?.relativeUrl.startsWith("/") && url?.origin === location.origin ? url.href : "";

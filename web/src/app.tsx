@@ -1041,7 +1041,7 @@ function ShellHeader({
   return (
     <header
       className={cn(
-        "tot-shell-header pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex items-start gap-1 px-3 pt-2.5",
+        "tot-shell-header pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex h-[52px] items-center gap-1 px-3",
         macWindowControls && "pl-20",
       )}
     >

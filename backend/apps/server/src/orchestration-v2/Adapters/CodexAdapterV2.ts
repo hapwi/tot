@@ -1,3 +1,5 @@
+import * as Predicate from "effect/Predicate";
+import { isTotCodexConversation, totCodexHttpTransport, totCodexLaunchArgs, TOT_CODEX_HTTP_PROVIDER } from "../../totCodexTransport.ts";
 import { publicAssistantImages, persistAssistantImages } from "../assistantImages.ts";
 import {
   totChatAdditionalContext,
@@ -1738,6 +1740,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
             })
           : undefined;
+        const launchArgs = totCodexLaunchArgs({
+          isolated: coordinatorHome !== undefined,
+          customConfig: coordinatorHome !== undefined && (yield* fileSystem.exists(`${coordinatorHome}/config.toml`)),
+          launchArgs: sessionSettings.launchArgs,
+          environment: sessionEnvironment,
+        });
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
@@ -1746,7 +1754,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings:
             coordinatorHome === undefined
               ? sessionSettings
-              : { ...sessionSettings, homePath: coordinatorHome },
+              : { ...sessionSettings, homePath: coordinatorHome, launchArgs },
           environment:
             coordinatorHome === undefined
               ? sessionEnvironment
@@ -1823,6 +1831,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             yield* Ref.set(initialized, true);
           }),
         );
+        const totTransport = Effect.fn("CodexAdapterV2.totTransport")(function* (threadId: string | null | undefined) {
+          if (!isTotCodexConversation(threadId)) return { config: {} } as ReturnType<typeof totCodexHttpTransport>;
+          // Read effective configuration, including profiles. Custom providers and endpoints
+          // keep their routing; managed token-sharing already uses HTTP.
+          const response = yield* client.raw.request("config/read", { includeLayers: false });
+          const config = Predicate.isObject(response) && Predicate.isObject(response.config) ? response.config : {};
+          if (config.model_provider !== TOT_CODEX_HTTP_PROVIDER) return { config: {} };
+          return totCodexHttpTransport(
+            config.model_provider,
+            Boolean(config.openai_base_url || config.chatgpt_base_url || sessionEnvironment?.OPENAI_BASE_URL),
+          );
+        });
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -6441,6 +6461,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ),
           );
 
+        const threadHasPendingBackgroundWork = (providerThread: OrchestrationV2ProviderThread) =>
+            Effect.gen(function* () {
+              const contexts = [
+                ...(yield* Ref.get(activeTurns)).values(),
+                ...(yield* Ref.get(settledTurns)).values(),
+              ];
+              const roots = contexts.filter(
+                (context) => context.providerThread.id === providerThread.id,
+              );
+              for (const context of contexts) {
+                if (!roots.some((root) => context === root || isDescendantCodexTurn(context, root)))
+                  continue;
+                if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
+                if (
+                  context.subagent !== null &&
+                  (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
+                )
+                  return true;
+              }
+              return false;
+            });
+
         const mcpAppsError = (detail: string) => (cause: unknown) =>
           new ProviderAdapter.ProviderAdapterProtocolError({
             driver: CODEX_PROVIDER,
@@ -6533,40 +6575,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             return false;
           }),
-          hasPendingBackgroundWorkForThread: (providerThread) =>
-            Effect.gen(function* () {
-              const contexts = [
-                ...(yield* Ref.get(activeTurns)).values(),
-                ...(yield* Ref.get(settledTurns)).values(),
-              ];
-              const roots = contexts.filter(
-                (context) => context.providerThread.id === providerThread.id,
-              );
-              for (const context of contexts) {
-                if (!roots.some((root) => context === root || isDescendantCodexTurn(context, root)))
-                  continue;
-                if (yield* turnHasRetainedBackgroundWork(context.nativeTurnId)) return true;
-                if (
-                  context.subagent !== null &&
-                  (yield* Ref.get(activeTurns)).has(context.nativeTurnId)
-                )
-                  return true;
-              }
-              return false;
-            }),
+          hasPendingBackgroundWorkForThread: threadHasPendingBackgroundWork,
           ensureThread: (threadInput) =>
             ensureInitialized.pipe(
               Effect.andThen(mcpSessions.read(threadInput.threadId)),
-              Effect.flatMap((mcpSession) =>
-                client.request(
-                  "thread/start",
-                  codexThreadRuntimeParams({
-                    mcpSession,
-                    modelSelection: threadInput.modelSelection,
-                    runtimePolicy: threadInput.runtimePolicy,
-                  }),
-                ),
-              ),
+              Effect.flatMap((mcpSession) => Effect.gen(function* () {
+                const params = codexThreadRuntimeParams({
+                  mcpSession, modelSelection: threadInput.modelSelection, runtimePolicy: threadInput.runtimePolicy,
+                });
+                const transport = yield* totTransport(threadInput.threadId);
+                return yield* client.request("thread/start", { ...params, ...transport,
+                  config: { ...params.config, ...transport.config } });
+              })),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
                   appThreadId: threadInput.threadId,
@@ -6589,41 +6609,39 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           resumeThread: (threadInput) =>
             Effect.gen(function* () {
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
-              // excludeTurns is not in the generated request schema yet.
-              const resume = client.raw.request("thread/resume", {
-                threadId: nativeThreadId,
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  mcpSession: yield* readMcpSession(
-                    threadInput.threadId ?? threadInput.providerThread.appThreadId,
-                  ),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+              yield* ensureInitialized;
+              const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
+              const params = codexThreadRuntimeParams({
+                mcpSession: yield* readMcpSession(appThreadId),
+                ...(threadInput.modelSelection === undefined ? {} : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined ? {} : { runtimePolicy: threadInput.runtimePolicy }),
               });
-              const response = yield* ensureInitialized.pipe(
-                Effect.andThen(
-                  resume.pipe(
-                    Effect.catchTags({
-                      CodexAppServerRequestError: (cause) => {
-                        if (
-                          !/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(
-                            cause.errorMessage,
-                          )
-                        ) {
-                          return Effect.fail(cause);
-                        }
-                        return client.raw
-                          .request("thread/unarchive", { threadId: nativeThreadId })
-                          .pipe(Effect.andThen(resume));
-                      },
-                    }),
-                  ),
-                ),
+              let transport = yield* totTransport(appThreadId);
+              let nativeMethod = "thread/resume";
+              if (transport.modelProvider) {
+                const saved = yield* client.request("thread/read", { threadId: nativeThreadId, includeTurns: false });
+                if (saved.thread.modelProvider === "openai" && saved.thread.status.type !== "inProgress" &&
+                  !(yield* threadHasPendingBackgroundWork(threadInput.providerThread))) {
+                  // Codex rejects changing a saved provider on resume after a restart. Its native
+                  // fork copies history without running a turn, and persists the new provider.
+                  // The app conversation and selected model stay the same; the source is retained.
+                  nativeMethod = "thread/fork";
+                } else if (saved.thread.modelProvider !== TOT_CODEX_HTTP_PROVIDER) {
+                  transport = { config: {} };
+                }
+              }
+              const resume = client.raw.request(nativeMethod, {
+                threadId: nativeThreadId, excludeTurns: true, ...params, ...transport,
+                config: { ...params.config, ...transport.config },
+              });
+              const response = yield* resume.pipe(
+                Effect.catchTags({
+                  CodexAppServerRequestError: (cause) => {
+                    if (!/\bsession \S+ is archived\b|\bcodex unarchive\b/i.test(cause.errorMessage))
+                      return Effect.fail(cause);
+                    return client.raw.request("thread/unarchive", { threadId: nativeThreadId }).pipe(Effect.andThen(resume));
+                  },
+                }),
                 Effect.flatMap(decodeCodexResumeMetadata),
               );
               return {

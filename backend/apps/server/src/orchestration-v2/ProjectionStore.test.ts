@@ -6046,3 +6046,24 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 });
+
+for (const [name, layer] of [["sqlite", layerTest], ["memory", ProjectionStore.layerMemory]] as const) {
+  it.effect(`${name} bounds the newest detached assistant outcomes independently of user turns`, () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = yield* addRolledBackRecoveryCandidate(`tot-outcomes-${name}`);
+      for (let index = 0; index < 8; index++) {
+        const now = DateTime.makeUnsafe(1800000000000 + index);
+        yield* store.apply({ id: EventId.make(`fact-event-${index}`), type: "message.updated", threadId, occurredAt: now,
+          payload: { id: MessageId.make(`fact-${index}`), threadId, runId: null, nodeId: null,
+            role: index === 7 ? "user" : "assistant", createdBy: index === 7 ? "user" : "agent",
+            creationSource: "server", text: `Outcome ${index}`, attachments: [], streaming: false, createdAt: now, updatedAt: now },
+        });
+      }
+      const records = yield* store.getThreadRecords(threadId, ["messages"], {
+        messageRoles: ["assistant"], messageRunIds: [null], messageLimit: 3,
+      });
+      assert.deepEqual(records.messages.map(message => message.text).sort(), ["Outcome 4", "Outcome 5", "Outcome 6"]);
+    }).pipe(Effect.provide(layer)),
+  );
+}

@@ -1,3 +1,4 @@
+import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
@@ -217,8 +218,8 @@ const personaThreads = new PersonaThreads(chatProvider, actAs);
 actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
-chatProvider.onActAsInvoke = (id, text, messageId) =>
-  void personaThreads.send(id, text, messageId, messageId).catch((error) => console.error("Act As delivery failed:", error));
+chatProvider.onActAsInvoke = (id, text, messageId, attachments) =>
+  void personaThreads.send(id, text, messageId, messageId, attachments).catch((error) => console.error("Act As delivery failed:", error));
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
@@ -701,16 +702,18 @@ const server = createServer(async (req, res) => {
         const messageId = typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId) ? input.messageId : null;
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
+        const attachments = (Array.isArray(input.attachments) ? input.attachments : []) as ChatMessage["attachments"];
         workArea.bind(messageId, input.clientToken, access);
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll("<", "\\u003c");
         const recorded = await chatProvider.recordFact({
           messageId,
           text: `${text}\n\n<tot-act-as>${note}</tot-act-as>`,
+          attachments,
           attempt: 1,
           role: "user",
         });
         if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
-        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId));
+        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId, attachments));
       }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))

@@ -1,3 +1,4 @@
+import { totConversationInput } from "../totConversationContext.ts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   MessageId,
@@ -349,6 +350,9 @@ export const layer: Layer.Layer<
               cause: "The persisted steering message or target run is missing.",
             });
           }
+          const text = yield* totConversationInput(projections, input.threadId,
+            projectComposerContextForProvider({ text: message.text, records: message.context?.records ?? [] }),
+          );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -357,10 +361,7 @@ export const layer: Layer.Layer<
               providerTurnId: loaded.providerTurn.id,
               message: {
                 messageId: message.id,
-                text: projectComposerContextForProvider({
-                  text: message.text,
-                  records: message.context?.records ?? [],
-                }),
+                text,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

@@ -602,6 +602,12 @@ test("registered personas have native browser tools with exact per-request devic
   assert.deepEqual(managed.map((call) => call.slice(0, 3)), [
     ["device-one", threadId, "preview_list"], ["device-one", threadId, "preview_close"],
   ]);
+  // Routine occurrences retain the exact device even after the old request binding expires.
+  f.store.set("work-client:input", null);
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
+  await f.invoke("tot_browser_open", {}, claims);
+  assert.equal(routed.at(-1)?.[0], "device-one");
+  routed.pop();
   // A queued request from another computer must not redirect the currently running persona.
   f.store.set("work-client:other-input", { browserClientId: "device-two" });
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "queued-message", "other-input");

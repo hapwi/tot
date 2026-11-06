@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Avoid repeated Codex WebSocket reconnect loops in Tot’s isolated main and background conversations by using HTTP streaming for the default OpenAI route. Move idle existing histories through a native fork that survives restart, preserving the selected model and app conversation; retain custom provider routes and in-flight work.
+- Give Tot bounded, dated context from worker and persona outcomes on new messages and follow-ups. Relay persona progress during work, keep final replies separate, and preserve persona dispatch identity when acknowledgement is lost.
+- Carry the scheduling request’s browser binding into persona routines and retain the exact device after request records expire. Explain missing bindings and sign-in or connection recovery with concrete next steps.
+- Show received/waiting and provider reconnection states with elapsed time. Keep active chat status visible when a worker result arrives, and separate recovery guidance from technical diagnostics.
+- Deliver composer images to persona threads, retain uploads whose acknowledgements were lost after storage, and avoid unnecessary decoding of bounded PNG/JPEG originals. Align Work Area controls with the closed conversation header.
+
 - Automatically remove verified merged remote branches after Tot-owned worktree closeout, with durable retries and protection for active owners and dependent PRs. Allow main to fast-forward while preserving ignored local configuration, and check current handoff delivery instead of stale report copies.
 - Show accepted Hapstack worker guidance delivery in Settings, and ask workers to name the workflow they actually applied. Keep registered worker branches intact for automatic cleanup.
 

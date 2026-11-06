@@ -1,3 +1,4 @@
+import { providerRecovery } from "@/lib/chat/provider-recovery";
 import { useCallback, useEffect, useState } from "react";
 import { ChevronRightIcon, CircleDotIcon } from "@/components/icons";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -41,8 +42,8 @@ export function isActivityItem(item: TurnItem): boolean {
 function label(item: TurnItem): string {
   if (item.type === "error") {
     if (item.retry && item.status === "running")
-      return `Reconnecting${item.retry.maxAttempts ? ` ${item.retry.attempt}/${item.retry.maxAttempts}` : ""}…`;
-    return item.failure.code === "serverOverloaded" ? "Model at capacity" : item.failure.message;
+      return `${providerRecovery(item.failure, true)?.title ?? "Reconnecting"}${item.retry.maxAttempts ? ` ${item.retry.attempt}/${item.retry.maxAttempts}` : ""}…`;
+    return providerRecovery(item.failure, false)?.title ?? item.failure.message;
   }
   const title = item.title?.trim();
   if (title) return title;
@@ -152,19 +153,22 @@ function Detail({ row }: { row: Row }) {
     return () => stream.cancel();
   }, [session, row.sourceThreadId, row.sourceItemId, row.item.type, row.item.status]);
   const item = full ?? row.item;
+  const recovery = item.type === "error" ? providerRecovery(item.failure, Boolean(item.retry && item.status === "running")) : null;
   const text =
-    item.type === "error" ? item.failure.message :
+    item.type === "error" ? recovery?.detail ?? item.failure.message :
     "text" in item ? format(item.text) : item.type === "proposed_plan" ? item.markdown : "";
   const input = "input" in item ? format(item.input) : "";
   const result = output ?? ("output" in item ? format(item.output) : "");
   return (
     <div className="min-w-0 py-2 text-foreground">
       {text && <Markdown text={text} />}{" "}
-      {item.type === "error" && <p className="mt-1 text-xs text-muted-foreground">
+      {item.type === "error" && <details className="mt-1 text-xs text-muted-foreground">
+        <summary className="cursor-pointer">Connection details</summary>
+        {recovery && <p>{item.failure.message}</p>}
         {item.failure.code ? `Code: ${item.failure.code} · ` : ""}Type: {item.failure.class}
         {"resetAt" in item.failure && typeof item.failure.resetAt === "string" &&
           Number.isFinite(Date.parse(item.failure.resetAt)) && ` · Resets ${new Date(item.failure.resetAt).toLocaleString()}`}
-      </p>}
+      </details>}
       {input && (
         <pre className="max-h-56 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-words">
           {input}
