@@ -73,11 +73,13 @@ try {
     const promptBox = await page.locator(".tot-composer-main").boundingBox();
     assert.ok(ownBox && promptBox && ownBox.height === 28 && ownBox.y + ownBox.height <= promptBox.y, "individual card above input");
     assert.equal(await own.evaluate(el => getComputedStyle(el).borderTopWidth), "1px");
+    assert.notEqual(await page.locator('[data-slot="tot-working-card"]').evaluate(el => getComputedStyle(el).transitionDuration), "0s", "motion-enabled cards retain their entrance/exit transition");
     const project = page.getByRole("button").filter({ hasText: "Working in Project 0" });
     await project.click();
     await page.getByRole("dialog", { name: "Project 0 threads" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Project task 0", exact: true }).count(), 1);
-    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Project task 0", exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => (window as any).openedThread), { id: "worker-0", environmentId: "worker-env" });
     await page.getByRole("button", { name: "Pause Project task 0", exact: true }).first().click();
     await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
     assert.deepEqual(pauses.at(-1), { threadId: "worker-0", runId: "run-0", environmentId: "worker-env" });

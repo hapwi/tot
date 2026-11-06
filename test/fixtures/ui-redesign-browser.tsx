@@ -4,6 +4,7 @@ import { DirectComposer } from "../../web/src/components/chat/composer";
 import { WorkSummary, TasksMenu } from "../../web/src/components/work-summary";
 import { WorkingCard } from "../../web/src/components/chat/working-indicator";
 import { BackgroundActivity, BackgroundActivityCards } from "../../web/src/components/chat/background-activity";
+import { LocalNavigationContext } from "../../web/src/lib/local-navigation";
 import { Companion } from "../../web/src/components/companion";
 import { ThreadConversationProvider } from "../../web/src/components/chat/chat-context";
 import { PreferencesProvider } from "../../web/src/components/preferences";
@@ -214,7 +215,12 @@ createRoot(document.getElementById("root")!).render(
     >
       <TooltipProvider>
         <ThreadConversationProvider session={session}>
-          <Fixture />
+          <LocalNavigationContext.Provider value={{
+            thread: (id, environmentId) => Object.assign(window, { openedThread: { id, environmentId } }),
+            preview: async () => {}, activity: () => {}, work: () => {}, refine: () => {},
+          }}>
+            <Fixture />
+          </LocalNavigationContext.Provider>
         </ThreadConversationProvider>
       </TooltipProvider>
     </PreferencesProvider>
