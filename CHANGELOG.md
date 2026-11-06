@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Restore compact individual activity cards above the composer in a horizontally scrollable row, with entrance/exit motion and reduced-motion support. Keep conversation syncing in the composer only, while retaining connection errors and project controls.
+
 ## 0.9.13 - 2026-11-06
 
 Published as [`v0.9.13`](https://github.com/hapwi/tot/releases/tag/v0.9.13) from `0a4dbc12852723809192891dce47a95ca9bf5957` by [release workflow run 42156528319](https://github.com/hapwi/tot/actions/runs/42156528319). Release ID `436066019` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.

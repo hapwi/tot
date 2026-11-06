@@ -338,10 +338,21 @@ for (const chatStatus of ["connecting", "synchronizing", "disconnected"] as cons
   test(`conversation activity distinguishes ${chatStatus} from transport loss`, () => {
     const rows = backgroundActivity({ ...input, agents: [], chatStatus,
       coordinator: { id: "main", title: "Tot", driver: null, model: "test", status: "running" } });
+    if (chatStatus === "synchronizing") {
+      assert.deepEqual(rows, [], "the composer owns the conversation sync announcement");
+      return;
+    }
     assert.equal(rows.length, 2);
     const expected = chatStatus === "connecting" ? "Connecting conversation"
-      : chatStatus === "synchronizing" ? "Syncing conversation" : "Connection lost";
+      : "Connection lost";
     assert.deepEqual(rows.map(row => row.label), [expected, expected]);
     assert.ok(rows.every(row => row.attention === (chatStatus === "disconnected")));
   });
 }
+
+test("independent project work remains visible while the conversation synchronizes", () => {
+  const rows = backgroundActivity({ ...input, chatStatus: "synchronizing" });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, "agent:worker-env:worker-thread");
+  assert.equal(rows[0].label, "Working on details");
+});

@@ -281,13 +281,13 @@ function ActivityCard({
     );
   return (
     <li className="flex shrink-0 list-none flex-col items-start gap-1">
-      <div className="inline-flex h-6 min-w-0 items-center">
+      <div className="inline-flex h-7 min-w-0 items-center tot-card rounded-lg">
         <Popover open={open} onOpenChange={setOpen}>
           <PopoverTrigger asChild>
             <button
               type="button"
               disabled={!row.project && !row.agent}
-              className="tot-activity-card relative inline-flex h-full min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-md px-1 text-ui-xs transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
+              className="tot-activity-card relative inline-flex h-full min-w-0 max-w-[min(22rem,calc(100vw-12rem))] shrink-0 items-center gap-1.5 rounded-lg px-2 text-ui-xs transition-colors enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none!"
               data-motion={animate ? "on" : "off"}
               title={members
                 .map((member) =>
