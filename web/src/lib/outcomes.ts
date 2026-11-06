@@ -1,7 +1,7 @@
 // What a finished task hands back, and what changed while the user was away. Everything here is
 // derived from the service's durable task summary and open pending inputs; nothing is inferred.
 import type { PendingInput, WorkSummaryItem, WorkSummaryState } from "./api.ts";
-import { taskWorking } from "./task-presentation.ts";
+import { taskWorking, taskRemaining } from "./task-presentation.ts";
 
 export type OutcomeLink =
   | { kind: "pull-request"; url: string; label: string; detail: string; title: string }
@@ -162,7 +162,7 @@ export function taskOutcome(
   const waiting = [
     ...questions.map((input) => input.questions[0]?.question || input.title),
     ...(review ? [review] : []),
-    ...item.remaining.filter((entry) => entry.gate === "check").map((entry) => entry.title),
+    ...taskRemaining(item).filter((entry) => entry.gate === "check").map((entry) => entry.title),
   ].filter((text, index, all) => text && all.indexOf(text) === index);
   // A verified shipment is already in the service's label and links; otherwise say plainly that
   // reviewable or merged work has not shipped.
@@ -191,7 +191,7 @@ export function taskOutcome(
           : (item.activity ?? item.result),
     ),
     waiting,
-    remaining: item.remaining.filter((entry) => entry.gate !== "check").map((entry) => entry.title),
+    remaining: taskRemaining(item).filter((entry) => entry.gate !== "check").map((entry) => entry.title),
     links: [
       ...item.pullRequests.slice(0, 3).map((pr): OutcomeLink => ({
         kind: "pull-request",
@@ -216,7 +216,7 @@ export function taskOutcome(
       item.state === "needs-input" ||
       questions.length > 0 ||
       (item.state === "ready-to-test" && item.review?.kind === "decision") ||
-      item.remaining.some((entry) => entry.gate === "check"),
+      taskRemaining(item).some((entry) => entry.gate === "check"),
     output: taskOutput(item, previews),
   };
 }

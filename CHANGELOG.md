@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep conversation task-status labels from blanking the page when cleanup remains pending. Preserve task details, worker access and cleanup reasons with older hosts.
+
 - Restore compact individual activity cards above the composer in a horizontally scrollable row, with entrance/exit motion and reduced-motion support. Keep conversation syncing in the composer only, while retaining connection errors and project controls.
 
 ## 0.9.13 - 2026-11-06

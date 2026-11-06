@@ -8,7 +8,7 @@ import {
 } from "@/components/icons";
 import { relativeTime, type WorkSummaryItem } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
-import { taskReference, taskWorking, taskStatus } from "@/lib/task-presentation";
+import { taskReference, taskWorking, taskStatus, taskRemaining } from "@/lib/task-presentation";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { StateMark } from "@/components/work-summary";
@@ -97,7 +97,7 @@ function TaskRemaining({ remaining }: { remaining: WorkSummaryItem["remaining"] 
   return (
     <Section title="Plan" count={remaining.length}>
       <ul className="flex flex-col">
-        {keyedItems(remaining, (item) => `${item.title}\u0000${item.gate}`).map(
+        {keyedItems(taskRemaining({ remaining }), (item) => `${item.title}\u0000${item.gate}`).map(
           ({ key, item }) => (
             <li key={key} className="flex min-h-8 items-start gap-2 py-1 text-ui">
               <CircleDashedIcon

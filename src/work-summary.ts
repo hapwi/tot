@@ -858,7 +858,7 @@ export function workSummary(
       Object.assign(item, {
         label: "Merged; cleanup pending",
         reason: statuses[0]!.reason,
-        remaining: [...new Set(statuses.map((status) => status.reason))],
+        remaining: [...new Set(statuses.map((status) => status.reason))].map((title) => ({ title, gate: "cleanup" })),
       });
   }
   for (const item of items) item.dismissedAt = userTaskDismissal(store, item.id)?.recordedAt ?? null;

@@ -302,3 +302,10 @@ test("catch-up uses one short honest state while retaining shipment and pending 
   assert.equal(catchUpStatus({ ...done, needsYou: true }), "Needs you");
   assert.equal(catchUpStatus({ ...done, state: "ready-to-test" }), "Ready for review");
 });
+
+
+test("legacy cleanup reasons remain visible in task outcomes", () => {
+  const outcome = taskOutcome(item({remaining: ["Repository or branch changed", {title: "Confirm the result", gate: "check"}]}))!;
+  assert.deepEqual(outcome.remaining, ["Repository or branch changed"]);
+  assert.deepEqual(outcome.waiting, ["Confirm the result"]);
+});
