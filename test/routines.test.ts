@@ -440,6 +440,7 @@ test("a persona-bound routine runs in the persona's thread, not Tot's", async (t
   assert.equal(f.calls.length, 0);
   assert.equal(persona.length, 1);
   assert.equal(persona[0]!.actAs, "fantasy-manager");
+  assert.equal(persona[0]!.sourceWorkId, "user-source", "scheduled browser work retains its requesting device source");
   const unbound = f.scheduler.command({ action: "update", id: routine.id, actAs: "", evidence: "x" }, "user-source") as Routine;
   assert.equal(unbound.actAs, undefined);
 });

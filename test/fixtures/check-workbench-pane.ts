@@ -227,6 +227,13 @@ try {
           assert.ok(tab!.x >= pos.x + 60, "tabs clear native lights");
         }
       }
+      const openToggle = await hide.boundingBox();
+      await hide.click();
+      const show = page.getByRole("button", { name: "Show work area", exact: true });
+      const closedToggle = await show.boundingBox();
+      assert.equal(openToggle!.x, closedToggle!.x, "work area toggle keeps its horizontal position");
+      assert.equal(openToggle!.y, closedToggle!.y, "work area toggle keeps its vertical position");
+      await show.click();
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
       await page.getByLabel("Native page preview", { exact: true }).waitFor();
       await page.waitForFunction(() =>
@@ -273,7 +280,14 @@ try {
       if (!phone) {
         const original = page.viewportSize()!;
         await page.setViewportSize({ width: 900, height: 700 });
-        await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+        const openToggle = await hide.boundingBox();
+      await hide.click();
+      const show = page.getByRole("button", { name: "Show work area", exact: true });
+      const closedToggle = await show.boundingBox();
+      assert.equal(openToggle!.x, closedToggle!.x, "work area toggle keeps its horizontal position");
+      assert.equal(openToggle!.y, closedToggle!.y, "work area toggle keeps its vertical position");
+      await show.click();
+      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
         await page.waitForFunction(() => {
           const host = document
             .querySelector('[aria-label="Native page preview"]')

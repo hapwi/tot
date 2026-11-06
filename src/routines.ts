@@ -17,6 +17,7 @@ export type RunStatus =
 export type RoutineRun = {
   id: string;
   routineId: string;
+  sourceWorkId?: string;
   title: string;
   prompt: string;
   timeZone: string;
@@ -432,6 +433,7 @@ export class RoutineScheduler {
           run = {
             id: `routine-run-${digest([routine.id, scheduledFor])}`,
             routineId: routine.id,
+            sourceWorkId: routine.sourceWorkId,
             title: routine.title,
             prompt: specialistRoutinePrompt(this.store, routine.id, routine.prompt),
             ...(routine.actAs ? { actAs: routine.actAs } : {}),

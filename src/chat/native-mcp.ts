@@ -324,11 +324,21 @@ export class NativeMcp {
         provider?.providerSessionId === claims.runtimeProviderSessionId;
     });
     const personaInput = run?.userMessageId
-      ? this.chat.store.get<{ sourceWorkId?: string }>(
+      ? this.chat.store.get<{ sourceWorkId?: string; route?: BrowserRoute }>(
           `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
         )
       : undefined;
-    if (personaInput?.sourceWorkId) return this.browserRoute(personaInput.sourceWorkId);
+    if (personaInput?.sourceWorkId) {
+      const source = personaInput.sourceWorkId;
+      const hasClient = this.chat.store.get(`work-client:${source}`) || this.chat.engine?.workArea?.clientFor(source);
+      const route = hasClient ? this.browserRoute(source) : (this.storedRoute(personaInput.route) ?? this.browserRoute(source));
+      // Preserve exact provenance for future routine turns, even after request records expire.
+      if (route.binding !== "unresolved") {
+        this.chat.store.set(`persona-browser-input:${projection.thread.id}:${run!.userMessageId}`, { sourceWorkId: source, route });
+        this.chat.store.set(`persona-browser-route-source:${projection.thread.id}:${source}`, route);
+      }
+      return route;
+    }
     const key = `desktop-browser-thread:${projection.thread.id}`;
     const current = this.storedRoute(this.chat.store.get(key));
     if (current && current.binding !== "unresolved") return current;
@@ -351,13 +361,20 @@ export class NativeMcp {
   bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string) {
     const source = sourceWorkId ?? this.chat.store.get<string>(`persona-browser-source:${threadId}`);
     if (sourceWorkId) this.chat.store.set(`persona-browser-source:${threadId}`, sourceWorkId);
-    if (source) this.chat.store.set(`persona-browser-input:${threadId}:${messageId}`, { sourceWorkId: source });
+    if (source) {
+      const current = this.browserRoute(source);
+      const route = current.binding === "unresolved" && !this.chat.store.get(`work-client:${source}`)
+        ? this.storedRoute(this.chat.store.get(`persona-browser-route-source:${threadId}:${source}`)) ?? current
+        : current;
+      this.chat.store.set(`persona-browser-input:${threadId}:${messageId}`, { sourceWorkId: source, route });
+      if (route.binding !== "unresolved") this.chat.store.set(`persona-browser-route-source:${threadId}:${source}`, route);
+    }
     else this.chat.store.set(`desktop-browser-thread:${threadId}`, { binding: "unresolved" });
   }
   private browserClient(route: BrowserRoute) {
     if (route.binding === "unresolved")
       throw new Error(
-        "The requesting computer's Tot browser is unresolved. No host browser or other device was used.",
+        "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep the original task pending and continue it there. This does not establish a site login problem; no other device was used.",
       );
     return route.binding === "device" ? route.clientId : null;
   }

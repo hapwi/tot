@@ -42,6 +42,8 @@ try {
   await page.goto("http://127.0.0.1:5198/__attachment-send");
   const editor = page.getByTestId("composer-editor");
   await editor.waitFor();
+  // Failed byte storage must also fail verification of the newly minted asset.
+  await page.evaluate(() => { (window as any).sendFixture.failPreview(true); });
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=", "base64");
   await editor.fill("Image fixture draft");
   await page.locator('input[type="file"]').setInputFiles({ name: "fixture.png", mimeType: "image/png", buffer: png });
@@ -62,6 +64,7 @@ try {
   assert.equal(await page.evaluate(() => (window as any).sendFixture.requests.length), 0, "upload failure never dispatches a message");
   assert.equal(uploadCount, 1, "one binary upload, no second private-draft/adoption hop");
   uploadStatus = 200;
+  await page.evaluate(() => { (window as any).sendFixture.failPreview(false); });
   await page.getByRole("button", { name: "Retry fixture.png", exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('[data-slot="composer-image"] [role="alert"]'));
   await page.getByRole("button", { name: "Send message", exact: true }).click();

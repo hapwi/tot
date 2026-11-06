@@ -342,3 +342,63 @@ test("persona feed publishes preparation, reported start and completion without 
   assert.deepEqual(threads.activity("fantasy"), { working: false, startedAt: null });
   assert.notEqual(feed.snapshot().personasRevision, started);
 });
+
+test("persona progress arrives during work and final delivery excludes the opening acknowledgement", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-progress-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store);
+  actAs.save(persona); actAs.bindThread("fantasy", "persona-thread");
+  store.set("act-as-pending:fantasy", [{ threadId: "persona-thread", messageId: "input", at: "2026-11-06" }]);
+  let status = "running";
+  const items = [
+    { id: "ack", type: "assistant_message", runId: "run", text: "I’ll inspect your roster.", streaming: false },
+    { id: "browser", type: "dynamic_tool", runId: "run", text: "", streaming: false },
+  ];
+  const facts: { messageId: string; text: string }[] = [];
+  const threads = new PersonaThreads({ store,
+    rpc: { request: async () => ({ runs: [{ id: "run", userMessageId: "input", status }], turnItems: items }) },
+    recordFact: async (fact: typeof facts[number]) => { facts.push(fact); return fact; },
+  } as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const check = () => (threads as unknown as { check(): Promise<void> }).check();
+  await check(); await check();
+  assert.equal(facts.length, 1);
+  assert.match(facts[0]!.messageId, /^act-as-progress:/);
+  assert.equal(threads.working("fantasy"), true);
+  items.push({ id: "final", type: "assistant_message", runId: "run", text: "Sleeper is showing its sign-in page. Sign in in that browser, then tell me to continue.", streaming: false });
+  status = "completed";
+  await check();
+  assert.equal(facts.length, 2);
+  assert.doesNotMatch(facts[1]!.text, /I’ll inspect/);
+  assert.match(facts[1]!.text, /Sign in/);
+});
+
+test("persona dispatch retries keep the same identity and image attachments after an uncertain acknowledgement", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-image-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store);
+  actAs.save(persona); actAs.bindThread("fantasy", "persona-thread");
+  store.set("act-as-skill:fantasy", actAs.get("fantasy").updatedAt);
+  const commands: { messageId: string; attachments: unknown[]; text: string }[] = [];
+  const threads = new PersonaThreads({ store,
+    requireSession: () => ({ selection: {} }), modelSelection: () => ({}),
+    nativeMcp: { bindPersonaBrowser() {} },
+    rpc: { request: async () => ({ runs: [], turnItems: [] }) },
+    command: async (command: typeof commands[number]) => {
+      commands.push(command);
+      if (commands.length === 1) throw new Error("Connection lost after acceptance");
+    },
+  } as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const image = { type: "image" as const, id: "uploaded-image", name: "roster.png", mimeType: "image/png", sizeBytes: 80 };
+  await assert.rejects(threads.send("fantasy", "Review this", "source", "device-request", [image]), /Connection lost/);
+  const accepted = await threads.send("fantasy", "Review this", "source", "device-request", [image]);
+  const duplicate = await threads.send("fantasy", "Review this", "source", "device-request", [image]);
+  assert.equal(commands.length, 2);
+  assert.equal(commands[0]!.messageId, commands[1]!.messageId);
+  assert.deepEqual(commands[1]!.attachments, [image]);
+  assert.equal(duplicate.messageId, accepted.messageId);
+  assert.match(commands[1]!.text, /For a confirmed sign-in page/);
+  await threads.send("fantasy", "Continue", "next-source", "device-request");
+  assert.equal(commands[2]!.text, "Continue", "unchanged recovery instructions are not repeated");
+});

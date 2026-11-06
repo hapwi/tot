@@ -1,11 +1,11 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import type { ChatCommand } from "./contracts.ts";
+import type { ChatCommand, ChatMessage } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 
-type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null };
-type Item = { type: string; runId?: string | null; streaming?: boolean; text?: unknown };
+type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[] };
+type Item = { id?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown };
 type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
@@ -64,6 +64,7 @@ export class PersonaThreads {
           run.actAs!,
           `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}):\n${run.prompt}`,
           `routine:${run.id}`,
+          run.sourceWorkId,
         );
         if ("messageId" in sent && sent.messageId) this.main.store.set(`act-as-routine:${run.id}`, sent.messageId);
       },
@@ -120,11 +121,12 @@ export class PersonaThreads {
   }
 
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
-  async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string) {
+  async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = []) {
     if (sourceMessageId) {
       const key = `act-as-delivered:${sourceMessageId}`;
-      if (this.main.store.get(key)) return { delivered: true, duplicate: true };
-      this.main.store.set(key, true);
+      const delivered = this.main.store.get<{ messageId?: string } | boolean>(key);
+      if (delivered) return { delivered: true, duplicate: true,
+        ...(typeof delivered === "object" ? delivered : {}) };
     }
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
@@ -133,13 +135,17 @@ export class PersonaThreads {
     try {
       const threadId = await this.thread(id);
       const briefed = this.main.store.get<string>(`act-as-skill:${id}`);
+      const skill = this.actAs.brief(persona);
+      const skillVersion = createHash("sha256").update(skill).digest("hex");
       const brief =
-        briefed === persona.updatedAt
+        briefed === skillVersion
           ? ""
-          : `${briefed ? "Your skill was updated. Follow this version from now on.\n\n" : ""}${this.actAs.brief(persona)}`;
+          : `${briefed ? "Your skill was updated. Follow this version from now on.\n\n" : ""}${skill}`;
       const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
       const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
-      const messageId = randomUUID();
+      const messageId = sourceMessageId
+        ? `persona:${createHash("sha256").update(JSON.stringify([id, sourceMessageId])).digest("hex")}`
+        : randomUUID();
       this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
       await this.main.command({
         type: "message.dispatch",
@@ -147,17 +153,18 @@ export class PersonaThreads {
         messageId,
         threadId,
         text: brief + text,
-        attachments: [],
+        attachments,
         createdBy: "user",
         creationSource: "server",
         modelSelection: this.main.modelSelection(session.selection),
         dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
       } as unknown as ChatCommand);
-      this.main.store.set(`act-as-skill:${id}`, persona.updatedAt);
+      this.main.store.set(`act-as-skill:${id}`, skillVersion);
       this.main.store.set(`act-as-pending:${id}`, [
-        ...this.pending(id),
+        ...this.pending(id).filter(item => item.messageId !== messageId),
         { threadId, messageId, at: new Date().toISOString() } satisfies Pending,
       ]);
+      if (sourceMessageId) this.main.store.set(`act-as-delivered:${sourceMessageId}`, { messageId });
       this.actAs.changed();
       this.watch();
       return {
@@ -223,12 +230,27 @@ export class PersonaThreads {
               item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item));
             this.actAs.changed();
           }
-          if (!FINISHED.includes(run.status)) continue;
-          const reply = itemsOf(projection)
-            .filter((item) => item.type === "assistant_message" && item.runId === run.id && !item.streaming && typeof item.text === "string")
-            .map((item) => String(item.text).trim())
-            .filter(Boolean)
-            .join("\n\n");
+          const items = itemsOf(projection).filter(item => item.runId === run.id);
+          const replies = items.filter(item => item.type === "assistant_message" &&
+            !item.streaming && typeof item.text === "string" && item.text.trim());
+          if (!FINISHED.includes(run.status)) {
+            // Relay settled progress once another item follows it. The last message may be
+            // the final answer whose run-completed event has not arrived yet.
+            for (const item of replies) {
+              if (!item.id || items.at(-1) === item || pending.progressIds?.includes(item.id)) continue;
+              const relayed = await this.main.recordFact({
+                messageId: `act-as-progress:${run.id}:${item.id}`,
+                text: `[[act-as:${id}]]\n\n${String(item.text).trim()}`, attempt: 1,
+              }).catch(() => null);
+              if (!relayed) break;
+              pending.progressIds = [...(pending.progressIds ?? []), item.id];
+              this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(saved =>
+                saved.messageId === pending.messageId ? { ...saved, progressIds: pending.progressIds } : saved));
+            }
+            continue;
+          }
+          // Earlier commentary is progress, not part of the completed outcome.
+          const reply = String(replies.at(-1)?.text ?? "").trim();
           const text =
             run.status === "completed"
               ? reply || `${name} finished without a reply.`

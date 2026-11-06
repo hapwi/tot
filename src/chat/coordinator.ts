@@ -32,7 +32,7 @@ import type { T3 } from "../t3.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import { errorMessage, isRecord } from "../shared/json.ts";
 import { nativeModelSelection, coordinatorEvent, coordinatorTurnItem } from "./contracts.ts";
-import type { PublicChatMessage } from "./contracts.ts";
+import type { ChatMessage, PublicChatMessage } from "./contracts.ts";
 import { taskReference } from "../autonomous-coordination.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
 import { blocksChatRun } from "./request-state.ts";
@@ -129,7 +129,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   backgroundCoordinator?: T3ChatCoordinator;
   readonly background: boolean;
   /** Delivers a /command message to its Act As persona's own thread. */
-  onActAsInvoke?: (personaId: string, text: string, messageId: string) => void;
+  onActAsInvoke?: (personaId: string, text: string, messageId: string, attachments: ChatMessage["attachments"]) => void;
   onBackgroundResult?: (workId: string, text: string, messageId: string) => void;
 
   constructor(
@@ -1826,7 +1826,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const note = JSON.parse(actAsNote[1]!) as { invoke?: unknown };
         if (typeof note.invoke === "string") {
           const invoke = note.invoke;
-          queueMicrotask(() => this.onActAsInvoke?.(invoke, reference.text, message.id));
+          queueMicrotask(() => this.onActAsInvoke?.(invoke, reference.text, message.id, message.attachments ?? []));
         }
       } catch {
         /* A malformed note is ordinary text for Tot. */

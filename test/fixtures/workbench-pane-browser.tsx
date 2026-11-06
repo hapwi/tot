@@ -7,7 +7,7 @@ import { ProjectSurfaceView } from "../../web/src/components/workbench/project-s
 import { PreferencesProvider } from "../../web/src/components/preferences";
 import { TooltipProvider } from "../../web/src/components/ui/tooltip";
 import { Button } from "../../web/src/components/ui/button";
-import { SettingsIcon } from "../../web/src/components/icons";
+import { SettingsIcon, PanelRightOpenIcon } from "../../web/src/components/icons";
 import { TotStore, TotStoreContext } from "../../web/src/state/tot-store";
 import {
   surfaces,
@@ -54,10 +54,11 @@ function Fixture() {
     <div className="tot-viewport flex overflow-hidden bg-background">
       <main className="relative flex min-w-0 flex-1 overflow-hidden">
         <div className="tot-conversation-pane relative flex min-w-0 flex-1 flex-col overflow-hidden">
-          <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] flex items-start justify-end gap-1 px-3 pt-2.5">
+          <header className="pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] flex h-[52px] items-center justify-end gap-1.5 px-3">
             <Button variant="floating" size="floating" aria-label="Conversation settings">
               <SettingsIcon />
             </Button>
+            {!state.open && <Button variant="floating" size="floating" aria-label="Show work area" onClick={() => dispatch({ type: "open", surface: surfaces.launcher() })}><PanelRightOpenIcon /></Button>}
           </header>
           <section className="mx-auto w-full max-w-[46rem] px-6 pt-24 text-sm">
             <p className="text-xs text-muted-foreground">Conversation</p>

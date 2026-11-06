@@ -180,6 +180,7 @@ export function DirectComposer({
     records: unknown[];
   } | null>(null);
   const pasteAsTextUntil = useRef(0);
+  const personaSend = useRef<{ signature: string; messageId: string } | null>(null);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const personas = usePersonas();
   // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
@@ -444,18 +445,27 @@ export function DirectComposer({
     // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
     const typed = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(draft)?.[1]?.toLowerCase();
     const target = personas.find((persona) => persona.id === (invoked && invoked !== "actas" ? invoked : typed));
-    if (target && !photos.length) {
+    if (target) {
       const text = (invoked ? draft : draft.replace(new RegExp(`(^|\\s)/${target.id}\\b\\s*`, "i"), "$1")).trim();
       try {
         setBusy(true);
+        const photoIds = photos.map(photo => photo.id);
+        const signature = JSON.stringify([target.id, text, photoIds]);
+        if (personaSend.current?.signature !== signature)
+          personaSend.current = { signature, messageId: crypto.randomUUID() };
+        const prepared = await attachments.readyPhotos(photoIds);
+        const uploaded = await Promise.all(prepared.map(nativeAttachment));
         await post("/api/act-as/message", {
-          id: target.id, text: text || draft.trim(), messageId: crypto.randomUUID(),
+          id: target.id, text: text || draft.trim() || "Review these attachments.", messageId: personaSend.current.messageId,
+          attachments: uploaded,
           clientToken: await totClientToken(),
         });
         flushDraft();
         update("");
         changeTasks([]);
         changeRecords([]);
+        attachments.release(photoIds);
+        personaSend.current = null;
         setInvoked(null);
         nudgePersonas();
         onSubmitted();

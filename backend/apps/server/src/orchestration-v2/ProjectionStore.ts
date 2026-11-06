@@ -293,7 +293,9 @@ export interface ProjectionRecordFilter {
   readonly messageRoles?: ReadonlyArray<OrchestrationV2ConversationMessage["role"]>;
   readonly turnItemRunId?: RunId;
   readonly messageIds?: ReadonlyArray<MessageId>;
-  readonly messageRunIds?: ReadonlyArray<RunId>;
+  readonly messageRunIds?: ReadonlyArray<RunId | null>;
+  /** Return only the newest matching messages, keeping reads bounded. */
+  readonly messageLimit?: number;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly runIds?: ReadonlyArray<RunId>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
@@ -3217,8 +3219,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 WHERE thread_id = ${threadId}
                   ${filter?.messageIds === undefined ? sql`` : sql`AND message_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageIds)}))`}
                   ${filter?.messageRoles === undefined ? sql`` : sql`AND role IN (SELECT value FROM json_each(${encodeIdList(filter.messageRoles)}))`}
-                  ${filter?.messageRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds)}))`}
-                ORDER BY created_at ASC, message_id ASC
+                  ${filter?.messageRunIds === undefined ? sql`` : sql`AND (run_id IN (SELECT value FROM json_each(${encodeIdList(filter.messageRunIds.filter((id): id is RunId => id !== null))})) OR (${filter.messageRunIds.includes(null) ? 1 : 0} = 1 AND run_id IS NULL))`}
+                ${filter?.messageLimit === undefined
+                  ? sql`ORDER BY created_at ASC, message_id ASC`
+                  : sql`ORDER BY created_at DESC, message_id DESC LIMIT ${Math.max(1, Math.min(100, filter.messageLimit))}`}
               `
               : sql<PayloadRow>`
                 SELECT payload_json FROM orchestration_v2_projection_messages AS message
@@ -6431,10 +6435,11 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             messages: projection.messages.filter(
               (row) =>
                 (filter?.messageRunIds === undefined ||
-                  (row.runId !== null && filter.messageRunIds.includes(row.runId))) &&
+                  filter.messageRunIds.includes(row.runId)) &&
                 (filter?.messageIds === undefined || filter.messageIds.includes(row.id)) &&
                 (filter?.messageRoles === undefined || filter.messageRoles.includes(row.role)),
-            ),
+            ).sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id))
+              .slice(filter?.messageLimit === undefined ? 0 : -Math.max(1, Math.min(100, filter.messageLimit))),
             runs:
               filter?.runIds === undefined
                 ? projection.runs

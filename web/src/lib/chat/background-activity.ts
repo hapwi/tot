@@ -61,7 +61,7 @@ export function activityCaption(input: {
   request?: string;
   title?: string;
   progress?: string | null;
-  latest?: { type: string; status?: string; toolName?: string | null };
+  latest?: { type: string; status?: string; toolName?: string | null; retry?: unknown };
 }): string {
   const intent = `${input.request ?? ""} ${input.title ?? ""}`.slice(0, 800);
   const introducing =
@@ -77,7 +77,9 @@ export function activityCaption(input: {
 }
 
 /** Intent is not evidence that the provider has begun inspecting or working. */
-export function coordinatorActivityCaption(latest?: { type: string; status?: string }, name = "Tot") {
+export function coordinatorActivityCaption(latest?: { type: string; status?: string; retry?: unknown }, name = "Tot") {
+  if (latest?.type === "error" && latest.retry && latest.status === "running") return "Reconnecting to the model";
+  if (!latest) return "Received · waiting for the model";
   if (latest?.type === "reasoning" && ["running", "in_progress"].includes(latest.status ?? ""))
     return "Thinking";
   return `${name.trim() || "Tot"} is working`;
@@ -114,7 +116,7 @@ export function backgroundActivity(input: {
     model: string;
     status: string;
     request?: string;
-    latest?: { type: string; status?: string; toolName?: string | null };
+    latest?: { type: string; status?: string; toolName?: string | null; retry?: unknown };
   };
 }): BackgroundActivityItem[] {
   const rows: BackgroundActivityItem[] = [];
