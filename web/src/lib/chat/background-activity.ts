@@ -124,6 +124,7 @@ export function backgroundActivity(input: {
     ),
   );
   for (const child of input.children) {
+    if (input.chatStatus === "synchronizing") continue;
     if (
       !active.has(child.status) &&
       !(terminalAttention.has(child.status) && child.runId && child.runId === input.latestRunId)
@@ -198,7 +199,7 @@ export function backgroundActivity(input: {
   }
   // The main conversation and its independent workers can execute at the same time.
   const coordinator = input.coordinator;
-  if (coordinator && active.has(coordinator.status) && coordinator.latest?.type !== "assistant_message") {
+  if (input.chatStatus !== "synchronizing" && coordinator && active.has(coordinator.status) && coordinator.latest?.type !== "assistant_message") {
     rows.unshift({
       id: `coordinator:${coordinator.id}`,
       title: coordinator.title,

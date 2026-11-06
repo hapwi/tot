@@ -3,7 +3,8 @@ import { createRoot } from "react-dom/client";
 import { DirectComposer } from "../../web/src/components/chat/composer";
 import { WorkSummary, TasksMenu } from "../../web/src/components/work-summary";
 import { WorkingCard } from "../../web/src/components/chat/working-indicator";
-import { BackgroundActivityCards } from "../../web/src/components/chat/background-activity";
+import { BackgroundActivity, BackgroundActivityCards } from "../../web/src/components/chat/background-activity";
+import { LocalNavigationContext } from "../../web/src/lib/local-navigation";
 import { Companion } from "../../web/src/components/companion";
 import { ThreadConversationProvider } from "../../web/src/components/chat/chat-context";
 import { PreferencesProvider } from "../../web/src/components/preferences";
@@ -55,6 +56,17 @@ Object.assign(window, {
   },
 });
 const shell = new TotStore();
+const activity = new URLSearchParams(location.search).has("activity");
+if (activity) {
+  Object.assign(shell.getState(), { agents: { agents: Array.from({ length: 4 }, (_, i) => ({
+    environmentId: "worker-env", threadId: `worker-${i}`, title: `Project task ${i}`,
+    projectId: `project-${i}`, projectTitle: `Project ${i}`, providerInstanceId: "codex",
+    driverKind: "codex", model: "fixture-model", status: "running", ownedByTot: true,
+    runId: `run-${i}`, startedAt: new Date().toISOString(),
+  })), paused: [], errors: [], projectActivity: [] } });
+  shell.loadAgents = async () => {};
+  shell.refresh = async () => {};
+}
 Object.assign(shell.getState(), {
   loaded: true,
   meta: {
@@ -143,6 +155,7 @@ function Fixture() {
         <div className="tot-composer-dock absolute inset-x-0 bottom-0 px-3 pb-5 sm:px-6">
           <div className="tot-composer-shell tot-composer-stack mx-auto flex w-full max-w-[46rem] flex-col gap-2">
             <WorkSummary>
+              {activity ? <BackgroundActivity /> : <>
               <WorkingCard
                 visible={active}
                 name="Tot"
@@ -175,6 +188,7 @@ function Fixture() {
                 awaiting={false}
                 mood="working"
               />
+              </>}
             </WorkSummary>
             <div className="tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card">
               <DirectComposer
@@ -196,12 +210,17 @@ createRoot(document.getElementById("root")!).render(
     <PreferencesProvider
       saved={{
         theme: new URLSearchParams(location.search).has("light") ? "light" : "dark",
-        motion: false,
+        motion: activity,
       }}
     >
       <TooltipProvider>
         <ThreadConversationProvider session={session}>
-          <Fixture />
+          <LocalNavigationContext.Provider value={{
+            thread: (id, environmentId) => Object.assign(window, { openedThread: { id, environmentId } }),
+            preview: async () => {}, activity: () => {}, work: () => {}, refine: () => {},
+          }}>
+            <Fixture />
+          </LocalNavigationContext.Provider>
         </ThreadConversationProvider>
       </TooltipProvider>
     </PreferencesProvider>
