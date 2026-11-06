@@ -26,7 +26,7 @@ export function workflowGuidance(workflow: WorkflowPin) {
   if (!workflow.enabled)
     return "Hapstack is OFF. Do not invoke or inject optional Hapstack workflows. Preserve normal tools and user/repository rules.";
   const bundle = workflow.bundle;
-  return `Hapstack is ON for relevant engineering tasks. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically for relevant engineering work, then only the applicable playbook. Name the applied workflow briefly in your progress or result so Tot can report its use; never claim steps you did not perform. Ordinary conversation and simple status replies need no workflow lookup. Prefer this exact app-managed pin over independently installed local skills; keep an active task on its recorded pin. User/repository instructions, permissions and explicit stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
+  return `Hapstack is ON for relevant engineering tasks. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically for relevant engineering work, then only the applicable playbook. Ordinary conversation and simple status replies need no workflow lookup. Prefer this exact app-managed pin over independently installed local skills; keep an active task on its recorded pin. User/repository instructions, permissions and explicit stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
 }
 export function requestWorkflow(
   store: Store,
@@ -71,5 +71,7 @@ export function workerWorkflowContext(
         initialized.bundle.commit === workflow.bundle.commit &&
         initialized.bundle.entryPath === workflow.bundle.entryPath));
   if (same) return message;
-  return withWorkflowContext(message, workflow) + handoff;
+  return withWorkflowContext(message, workflow) + handoff + (workflow.enabled
+    ? "\nName the workflow you actually applied in your progress or result; never claim unperformed steps."
+    : "");
 }
