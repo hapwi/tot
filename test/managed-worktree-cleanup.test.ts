@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { CoordinatorBase } from "../src/provider/coordinator-base.ts";
-import { cleanupManagedWorktree } from "../src/managed-worktree-cleanup.ts";
+import { cleanupManagedWorktree, cleanupManagedRemoteBranch } from "../src/managed-worktree-cleanup.ts";
 import { MergedWorktreeCleanup, inspectCheckout } from "../src/merged-worktree-cleanup.ts";
 
 function fixture(t: test.TestContext) {
@@ -28,6 +28,50 @@ function fixture(t: test.TestContext) {
   t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => { calls.push(args); return result; });
   return { store, target, result, calls, unsupported: () => { supported = false; } };
 }
+
+test("automatic remote closeout retries after restart without repeating successful local removal", async t => {
+  const f = fixture(t);
+  f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
+  const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
+  let attempts = 0;
+  const remove = async (target: typeof f.target) => {
+    assert.deepEqual(target, f.target);
+    if (++attempts === 1) throw new Error("GitHub unavailable");
+  };
+  const create = () => new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, remove);
+  await create().reconcile();
+  assert.equal(f.calls.length, 1);
+  assert.match(f.store.get<any>("managed-closeout-worker-status:owned:thread").reason, /remote branch retained: GitHub unavailable/);
+  assert.equal(f.store.get<any[]>("managed-closeout-pending")?.length, 1);
+  await create().reconcile();
+  assert.equal(attempts, 1, "failed network calls have a bounded retry");
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now + 300_001);
+  await create().reconcile();
+  assert.equal(attempts, 2);
+  assert.equal(f.calls.length, 1, "local cleanup was already confirmed");
+  assert.deepEqual(f.store.get("managed-closeout-pending"), []);
+});
+
+test("remote closeout rechecks native bindings and holds before deleting", async t => {
+  const f = fixture(t);
+  const snapshot = { threads: [] as any[], archivedThreads: [] as any[], projects: [{ id: "project", workspaceRoot: "/repo" }] };
+  const rpc = { shellSnapshot: async () => snapshot };
+  let removed = 0;
+  const remove = async (_root: string, _branch: string, _head: string, assertCurrent: () => void) => {
+    assertCurrent();
+    removed++;
+    return { status: "removed", branch: "feature", expectedHead: f.target.expectedHead, repository: "fixture/repo" };
+  };
+  snapshot.archivedThreads.push({ projectId: "project", branch: "feature" });
+  await assert.rejects(cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove), /native thread still uses/);
+  snapshot.archivedThreads = [];
+  await cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove);
+  assert.equal(removed, 1);
+  f.store.set("stop:implementation", true as never);
+  await assert.rejects(cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove), /Explicitly stopped/);
+  assert.equal(removed, 1);
+});
 
 test("managed cleanup never calls an older backend's global sweep", async (t) => {
   const f = fixture(t);
@@ -78,6 +122,18 @@ test("routine cleanup refuses an unrecorded owner", async (t) => {
   assert.equal(f.calls.length, 0);
 });
 
+test("cleanup follows current handoff delivery instead of its initial report copy", async t => {
+  const f = fixture(t);
+  const key = "worker-wake:report-handoff";
+  f.store.set("worker-report:handoff", {
+    key, phase: "pending", event: { workId: "implementation", update: { kind: "worker-handoff" } },
+  });
+  f.store.set(key, { phase: "retry-blocked" } as never);
+  await assert.rejects(cleanupManagedWorktree(f.store, f.target), /unresolved result delivery/);
+  f.store.set(key, { phase: "delivered" } as never);
+  assert.deepEqual(await cleanupManagedWorktree(f.store, f.target), f.result);
+});
+
 for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "external", "changed-head", "private-files", "shared-unknown"] as const) {
   test(`automatic merged worktree closeout (${scenario})`, async (t) => {
     const f = fixture(t);
@@ -96,11 +152,11 @@ for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "exter
     const inspect = async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit });
     if (scenario === "private-files" || scenario === "changed-head" || scenario === "open")
       f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: scenario } as never;
-    const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect);
+    const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {});
     await Promise.all([service.reconcile(), service.reconcile()]);
     const shouldCall = ["merged", "no-own-pr", "open", "changed-head", "private-files"].includes(scenario);
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
-    const restarted = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect);
+    const restarted = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {});
     await restarted.reconcile();
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
     if (shouldCall) assert.deepEqual(f.calls[0], ["server.runStorageCleanup", { worktree: f.target }, { mutation: true, timeoutMs: 300000 }]);
@@ -126,7 +182,7 @@ test("automatic closeout retries a retained target after checkout and bindings d
   const f = fixture(t);
   f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
   const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
-  const service = new MergedWorktreeCleanup(f.store, rpc as never);
+  const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, async () => {});
   await service.reconcile();
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
@@ -142,7 +198,7 @@ test("partial cleanup retains exact target and concrete obstruction across resta
     reason: "Worktree removed; main checkout has unmerged local commits",
   } as never;
   const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
-  await new MergedWorktreeCleanup(f.store, rpc as never).reconcile();
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, async () => {}).reconcile();
   assert.equal(f.calls.length, 1);
   assert.equal(f.store.get<any[]>("managed-closeout-pending")?.length, 1);
   assert.match(
@@ -153,7 +209,7 @@ test("partial cleanup retains exact target and concrete obstruction across resta
   const clock = Date.now();
   t.mock.method(Date, "now", () => clock + 300001);
   f.result.entries[0] = { path: f.target.path, outcome: "removed", reason: "Closed out" };
-  await new MergedWorktreeCleanup(f.store, rpc as never).reconcile();
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, async () => {}).reconcile();
   assert.equal(f.calls.length, 2);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
 });
@@ -255,12 +311,12 @@ test("explicit discard survives a running worker and resumes with its exact auth
   const rpc = { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
     projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
   const inspect = async () => ({ expectedHead: target.expectedHead, deliveredCommit: "c".repeat(40) });
-  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect).reconcile();
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {}).reconcile();
   assert.equal(f.calls.length, 1);
   thread.status = "completed";
   thread.activeRunId = null as never;
   f.result.entries[0] = { path: target.path, outcome: "removed", reason: "Closed out; main synchronized" };
-  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect).reconcile();
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {}).reconcile();
   assert.equal(f.calls.length, 2);
   assert.deepEqual(f.calls[1], ["server.runStorageCleanup", { worktree: target }, { mutation: true, timeoutMs: 300000 }]);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);

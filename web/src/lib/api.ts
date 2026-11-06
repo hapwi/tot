@@ -215,6 +215,11 @@ export type RoutinesResponse = ReturnType<
 >;
 /** The Hapstack bundle Tot pins for new requests, and its automatic update check. */
 export type HapstackInfo = {
+  usage?: {
+    workerCount: number;
+    lastSuppliedAt: string | null;
+    lastVersion: string | null;
+  };
   name?: string;
   version?: string;
   commit?: string;

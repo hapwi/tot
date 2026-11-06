@@ -270,6 +270,7 @@ export class HapstackUpdates {
       update.lastSuccessfulAt ?? (update.status === "up_to_date" ? update.lastChecked : null);
     return {
       ...active,
+      usage: this.usage(),
       update: {
         status: "unchecked",
         ...update,
@@ -281,6 +282,25 @@ export class HapstackUpdates {
           Date.now() - Date.parse(lastSuccessfulAt) >= HAPSTACK_CHECK_MS,
         checkIntervalMs: HAPSTACK_CHECK_MS,
       },
+    };
+  }
+  private usage() {
+    const receipts = this.store.db.prepare(`
+      SELECT json_extract(value, '$.environmentId') AS environmentId,
+        json_extract(value, '$.accepted.threadId') AS threadId,
+        json_extract(value, '$.createdAt') AS suppliedAt,
+        json_extract(value, '$.workflow.bundle.version') AS version
+      FROM settings
+      WHERE (key GLOB 'native-mcp:*' OR key GLOB 'project-route:*')
+        AND json_extract(value, '$.phase') = 'accepted'
+        AND json_extract(value, '$.workflow.enabled') = 1
+        AND json_extract(value, '$.accepted.threadId') IS NOT NULL
+      ORDER BY json_extract(value, '$.createdAt') DESC
+    `).all();
+    return {
+      workerCount: new Set(receipts.map(row => JSON.stringify([row.environmentId, row.threadId]))).size,
+      lastSuppliedAt: typeof receipts[0]?.suppliedAt === "string" ? receipts[0].suppliedAt : null,
+      lastVersion: typeof receipts[0]?.version === "string" ? receipts[0].version : null,
     };
   }
   check() {

@@ -1993,6 +1993,8 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
 it.effect.each([
   "branch-failure",
   "main-dirty",
+  "main-ignored",
+  "main-ignored-collision",
   "main-active",
   "main-ahead",
   "fast-forward",
@@ -2037,8 +2039,17 @@ it.effect.each([
         yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "local edit");
       if (scenario === "main-ahead")
         yield* f.command(f.repo, ["commit", "--allow-empty", "-m", "unmerged local"]);
+      if (scenario === "main-ignored" || scenario === "main-ignored-collision")
+        yield* f.fs.writeFileString(`${f.repo}/.env`, "keep private configuration");
       let published = head;
-      if (scenario === "fast-forward") {
+      if (scenario === "main-ignored-collision") {
+        yield* f.fs.writeFileString(`${f.worktree}/.env`, "tracked upstream file");
+        yield* f.command(f.worktree, ["add", "-f", ".env"]);
+        yield* f.command(f.worktree, ["commit", "-m", "track previously ignored path"]);
+        published = (yield* f.command(f.worktree, ["rev-parse", "HEAD"])).stdout.trim();
+        yield* f.command(f.repo, ["push", "origin", `${published}:refs/heads/main`]);
+      }
+      if (scenario === "fast-forward" || scenario === "main-ignored") {
         published = (yield* f.command(f.repo, [
           "commit-tree",
           "HEAD^{tree}",
@@ -2053,8 +2064,8 @@ it.effect.each([
         projectId: owner.projectId,
         path: f.worktree,
         branch: "feature",
-        expectedHead: head,
-        deliveredCommit: head,
+        expectedHead: scenario === "main-ignored-collision" ? published : head,
+        deliveredCommit: scenario === "main-ignored-collision" ? published : head,
         threadIds: [owner.id],
       };
       if (scenario === "different-repository") {
@@ -2069,8 +2080,14 @@ it.effect.each([
     }
     const first = yield* f.service.runWorktree(target);
       expect(first.entries[0]?.outcome).toBe(
-        scenario === "fast-forward" ? "removed" : scenario === "branch-failure" ? "failed" : "kept",
+        scenario === "fast-forward" || scenario === "main-ignored" ? "removed" : scenario === "branch-failure" || scenario === "main-ignored-collision" ? "failed" : "kept",
       );
+      if (scenario === "main-ignored" || scenario === "main-ignored-collision")
+        expect(yield* f.fs.readFileString(`${f.repo}/.env`)).toBe("keep private configuration");
+      if (scenario === "main-ignored-collision") {
+        expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(head);
+        return;
+      }
       if (scenario === "different-repository" || scenario === "protected-default") {
         expect(yield* f.fs.exists(f.worktree)).toBe(true);
         return;

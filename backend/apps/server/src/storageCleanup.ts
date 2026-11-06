@@ -699,7 +699,7 @@ const make = Effect.gen(function* () {
           if (yield* branchChanged(workspaceRoot, main))
             return "main checkout is on another branch";
           const dirty = yield* localChangesReason(workspaceRoot, {
-            worktreeKeepWhen: "any-local-files",
+            worktreeKeepWhen: "uncommitted-changes",
           } as WorktreeCleanupRules);
           if (dirty) return `main checkout ${dirty}`;
           yield* git.fetchRemoteTrackingBranch({
@@ -719,7 +719,7 @@ const make = Effect.gen(function* () {
           if (yield* branchChanged(workspaceRoot, main))
             return "main checkout branch changed during fetch";
           const finalChanges = yield* localChangesReason(workspaceRoot, {
-            worktreeKeepWhen: "any-local-files",
+            worktreeKeepWhen: "uncommitted-changes",
           } as WorktreeCleanupRules);
           if (finalChanges) return `main checkout ${finalChanges}`;
           yield* cleanupGit(

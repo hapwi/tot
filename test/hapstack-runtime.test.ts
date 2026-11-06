@@ -170,6 +170,8 @@ test("managed workflow is injected automatically, carried by native worker calls
     }).message,
   };
   await bridge.call(binding, "t3_thread_launch", launch);
+  assert.equal(manager.view().usage.workerCount, 1);
+  assert.equal(manager.view().usage.lastVersion, "0.5.0");
   assert.ok(sent[0].arguments.message.includes(originalPin.commit));
   assert.ok(sent[0].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[0].arguments.message.includes(commit));
@@ -186,6 +188,7 @@ test("managed workflow is injected automatically, carried by native worker calls
     threadId: "worker",
     message: brief.message,
   });
+  assert.equal(manager.view().usage.workerCount, 1, "follow-ups do not inflate the worker count");
   assert.ok(sent[1].arguments.message.startsWith(brief.content));
   assert.ok(!sent[1].arguments.message.includes("tot-workflow-context"));
   assert.equal(sent[1].arguments.message, brief.content, "accepted workers receive only changed context");
