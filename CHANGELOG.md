@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.9.13 - pending publication
+## 0.9.13 - 2026-11-06
+
+Published as [`v0.9.13`](https://github.com/hapwi/tot/releases/tag/v0.9.13) from `0a4dbc12852723809192891dce47a95ca9bf5957` by [release workflow run 42156528319](https://github.com/hapwi/tot/actions/runs/42156528319). Release ID `436066019` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Preserve an unfinished conversation sync across foreground events. Reprobe heartbeats whose deadlines elapsed during page suspension before disconnecting, while retaining dead-socket recovery and uncertain-send protection. Show connecting and syncing activity separately from connection loss. Physical iPhone acceptance remains pending.
 
