@@ -26,7 +26,7 @@ export function workflowGuidance(workflow: WorkflowPin) {
   if (!workflow.enabled)
     return "Hapstack is OFF. Do not invoke or inject optional Hapstack workflows. Preserve normal tools and user/repository rules.";
   const bundle = workflow.bundle;
-  return `Hapstack is ON for relevant engineering tasks. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically for relevant engineering work, then only the applicable playbook. Ordinary conversation and simple status replies need no workflow lookup. Prefer this exact app-managed pin over independently installed local skills; keep an active task on its recorded pin. User/repository instructions, permissions and explicit stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
+  return `Hapstack is ON for engineering work. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically, then the applicable playbook. Ordinary chat/status needs no workflow. Prefer this app-managed pin over local skills; retain active task pins. User/repository rules, permissions and stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
 }
 export function requestWorkflow(
   store: Store,
