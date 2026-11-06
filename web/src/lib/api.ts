@@ -466,7 +466,8 @@ export type WorkSummaryItem = {
   nextWake?: { at: string; timeZone: string; reason: string; status: string } | null;
   activity?: string | null;
   result?: string | null;
-  remaining: { title: string; gate: string }[];
+  /** Older hosts return cleanup reasons as plain strings. */
+  remaining: ({ title: string; gate: string } | string)[];
   /** The verified result's open review: a device check, decision or user test. */
   review?: { kind: string; needs: string } | null;
 };

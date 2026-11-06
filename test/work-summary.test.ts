@@ -412,3 +412,13 @@ test("a task whose worker run was stopped shows Stopped instead of waiting on a 
     assert.equal(task(store, "login").label, "Stopped", status);
   }
 });
+
+
+test("cleanup-pending tasks retain structured remaining scope", t => {
+  const { store } = fixture(t);
+  store.set("pull-request-cards", [{id: "merged", workId: "login", state: "merged", source: "github_live"}] as never);
+  store.set("managed-closeout-worker-status:regular:login-thread", {outcome: "retained", reason: "Repository or branch changed"} as never);
+  const item = task(store, "login");
+  assert.equal(item.label, "Merged; cleanup pending");
+  assert.deepEqual(item.remaining, [{title: "Repository or branch changed", gate: "cleanup"}]);
+});

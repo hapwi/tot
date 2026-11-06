@@ -49,3 +49,7 @@ export const taskReference = (item: WorkSummaryItem): TaskReference => ({
   title: item.current ?? item.title,
   threadIds: item.threads.map((thread) => thread.threadId),
 });
+
+/** Preserve plain cleanup reasons from hosts predating structured remaining scope. */
+export const taskRemaining = (item: Pick<WorkSummaryItem, "remaining">) =>
+  item.remaining.map((entry) => typeof entry === "string" ? { title: entry, gate: "" } : entry);
