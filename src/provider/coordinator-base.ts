@@ -1,7 +1,6 @@
-import { cleanupRemoteBranch } from "../remote-branch-cleanup.ts";
 import { specialistCommand } from "../specialists.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
-import { cleanupManagedWorktree, assertManagedCleanupOwners } from "../managed-worktree-cleanup.ts";
+import { cleanupManagedWorktree, cleanupManagedRemoteBranch, assertManagedCleanupOwners } from "../managed-worktree-cleanup.ts";
 import type { ActAs } from "../act-as.ts";
 import { taskRunReceipt } from "../task-run-receipt.ts";
 import { workerResultRead } from "../worker-result-read.ts";
@@ -614,18 +613,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           if (!result.entries.some(entry => entry.path === target.path && entry.outcome === "removed")) return result;
           this.store.set(receiptKey, { authorized: true, localRemoved: true });
         }
-        const project = this.worker.catalog()?.projects.find(project => project.id === target.projectId);
-        if (!project?.workspaceRoot) throw new Error("The project root is unavailable; remote branch retained.");
         const client = new T3ChatClient(this.store);
         try {
-          const shell = await client.shellSnapshot();
-          if ([...shell.threads, ...shell.archivedThreads].some(thread => thread.projectId === target.projectId &&
-              (thread.branch === target.branch || thread.worktreePath === target.path)))
-            throw new Error("A native thread still uses this branch or checkout; remote branch retained.");
-          return await cleanupRemoteBranch(project.workspaceRoot, target.branch, target.expectedHead, () => {
-            authority.assertCurrent();
-            assertManagedCleanupOwners(this.store, target);
-          });
+          return await cleanupManagedRemoteBranch(this.store, client, target, () => authority.assertCurrent());
         } finally { client.close(); }
       }
       const release = closeoutSubjects(this.store).find((release) => release.id === args.releaseId);

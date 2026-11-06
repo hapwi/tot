@@ -1050,7 +1050,7 @@ function HapstackPage({
     <SettingsSection title="Workflow bundle">
       <SettingsRow
         title={<label htmlFor="hapstack">Use Hapstack</label>}
-        description="Engineering workflows for new requests, kept up to date by Tot."
+        description="Supplies pinned workflow guidance to project workers. Ordinary chat does not run an engineering workflow."
         control={
           <Switch
             id="hapstack"
@@ -1100,6 +1100,14 @@ function HapstackPage({
               </Button>
             )
           }
+        />
+      )}
+      {hapstack?.usage && (
+        <SettingsRow
+          title="Worker guidance"
+          description={hapstack.usage.workerCount > 0
+            ? `Supplied to ${hapstack.usage.workerCount} project ${hapstack.usage.workerCount === 1 ? "worker" : "workers"}${hapstack.usage.lastVersion ? `; last supplied version ${hapstack.usage.lastVersion}` : ""}. This confirms delivery of guidance, not completion of every workflow step.`
+            : "No accepted project worker has received Hapstack guidance yet."}
         />
       )}
     </SettingsSection>

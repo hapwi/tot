@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 const execute = promisify(execFile);
 type Run = (command: string, args: string[]) => Promise<string>;
 
-/** Only an explicitly requested remote ref whose exact head was merged into the live default. */
+/** Only a selected delivered remote ref whose exact head was merged into the live default. */
 export async function cleanupRemoteBranch(
   root: string,
   branch: string,

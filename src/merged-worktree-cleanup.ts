@@ -4,12 +4,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Store } from "./store.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
-import { cleanupManagedWorktree } from "./managed-worktree-cleanup.ts";
+import { cleanupManagedWorktree, cleanupManagedRemoteBranch } from "./managed-worktree-cleanup.ts";
 import { errorMessage } from "./shared/json.ts";
 
 type Target = import("./shared/managed-worktree-cleanup.ts").ManagedWorktreeCleanup;
 type Pending = { environmentId: string; target: Target };
-type Receipt = { outcome: "removed" | "kept" | "failed"; reason: string; checkedAt: number };
+type Receipt = { outcome: "removed" | "kept" | "failed"; reason: string; checkedAt: number; localRemoved?: boolean };
 const sha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
@@ -49,17 +49,20 @@ export class MergedWorktreeCleanup {
   private rpc: Pick<T3ChatClient, "shellSnapshot">;
   private notify: () => void;
   private inspect: typeof inspectCheckout;
+  private removeRemote: (target: Target) => Promise<unknown>;
 
   constructor(
     store: Store,
     rpc: Pick<T3ChatClient, "shellSnapshot">,
     notify: () => void = () => {},
     inspect = inspectCheckout,
+    removeRemote: (target: Target) => Promise<unknown> = (target) => cleanupManagedRemoteBranch(store, rpc, target),
   ) {
     this.store = store;
     this.rpc = rpc;
     this.notify = notify;
     this.inspect = inspect;
+    this.removeRemote = removeRemote;
   }
 
   reconcile() {
@@ -106,7 +109,7 @@ export class MergedWorktreeCleanup {
         item.target.projectId === requested.projectId &&
         JSON.stringify([...item.target.threadIds].sort()) === JSON.stringify([...requested.threadIds].sort()))?.target ?? requested;
       const key = `merged-worktree-cleanup:${createHash("sha256")
-        .update(JSON.stringify([environmentId, { ...target, deliveredCommit: undefined }, "commit-delivery-v3"]))
+        .update(JSON.stringify([environmentId, { ...target, deliveredCommit: undefined }, "commit-delivery-v4"]))
         .digest("hex")}`;
       const previous = store.get<Receipt>(key);
       if (
@@ -125,13 +128,26 @@ export class MergedWorktreeCleanup {
         store.set("managed-closeout-pending", [...saved, { environmentId, target }]);
       let receipt: Receipt;
       try {
-        const result = await cleanupManagedWorktree(store, target);
-        const entry = result.entries.find((entry) => entry.path === target.path);
+        const entry = previous?.localRemoved
+          ? { outcome: "removed" as const, reason: "Delivered checkout closed out." }
+          : (await cleanupManagedWorktree(store, target)).entries.find((entry) => entry.path === target.path);
         receipt = {
           outcome: entry?.outcome ?? "failed",
           reason: entry?.reason ?? "No exact cleanup result was returned.",
           checkedAt: Date.now(),
+          localRemoved: entry?.outcome === "removed",
         };
+        if (receipt.localRemoved) {
+          // Persist native success before the network call so a remote retry never repeats removal.
+          store.set(key, { ...receipt, outcome: "kept", reason: "Remote branch cleanup pending.", target });
+          try {
+            await this.removeRemote(target);
+            receipt.reason = "Delivered worktree and local/remote branches removed; main synchronized.";
+          } catch (error) {
+            receipt.outcome = "kept";
+            receipt.reason = `Worktree removed; remote branch retained: ${errorMessage(error)}`;
+          }
+        }
       } catch (error) {
         receipt = { outcome: "kept", reason: errorMessage(error), checkedAt: Date.now() };
       }

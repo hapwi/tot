@@ -3,6 +3,32 @@ import { T3ChatClient } from "./chat/t3-client.ts";
 import type { ManagedWorktreeCleanup } from "./shared/managed-worktree-cleanup.ts";
 import { taskReview, taskCleanups } from "./task-lifecycle.ts";
 import { continuationGate } from "./autonomous-coordination.ts";
+import { cleanupRemoteBranch } from "./remote-branch-cleanup.ts";
+
+/** Revalidate native ownership after local closeout, before deleting the delivered remote ref. */
+export async function cleanupManagedRemoteBranch(
+  store: Store,
+  rpc: Pick<T3ChatClient, "shellSnapshot">,
+  target: ManagedWorktreeCleanup,
+  assertCurrent = () => {},
+  remove = cleanupRemoteBranch,
+) {
+  const assertOwners = () => {
+    assertCurrent();
+    if (store.get("connection")?.owner !== "tot" ||
+        store.get("connection")?.environmentId !== store.get("chat-t3-runtime")?.environmentId)
+      throw new Error("The owning Tot backend changed; remote branch retained.");
+    assertManagedCleanupOwners(store, target);
+  };
+  assertOwners();
+  const shell = await rpc.shellSnapshot();
+  const project = shell.projects.find(project => project.id === target.projectId);
+  if (!project?.workspaceRoot) throw new Error("The project root is unavailable; remote branch retained.");
+  if ([...shell.threads, ...shell.archivedThreads].some(thread => thread.projectId === target.projectId &&
+      (thread.branch === target.branch || thread.worktreePath === target.path)))
+    throw new Error("A native thread still uses this branch or checkout; remote branch retained.");
+  return remove(project.workspaceRoot, target.branch, target.expectedHead, assertOwners);
+}
 
 /** An advertised, path-scoped native operation. Never fall back to the old global sweep. */
 export function assertManagedCleanupOwners(store: Store, target: ManagedWorktreeCleanup) {
@@ -51,7 +77,12 @@ export function assertManagedCleanupOwners(store: Store, target: ManagedWorktree
         throw new Error("Owner has unresolved shipment closeout.");
       if (!target.discardLocalChanges && taskCleanups(store, work.id).length)
         throw new Error("Owner has unresolved delivery closeout.");
-      const handoff = store.db.prepare("SELECT 1 FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.update.kind')='worker-handoff' AND json_extract(value,'$.phase') IN ('pending','dispatching','retry-blocked','uncertain') LIMIT 1").get(work.id);
+      const handoff = store.db.prepare("SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.update.kind')='worker-handoff' AND json_extract(value,'$.phase') IN ('pending','dispatching','retry-blocked','uncertain')").all(work.id).some(row => {
+        const report = JSON.parse(String(row.value)) as { key?: string; phase: string };
+        // Report copies retain their initial phase. The wake owns current delivery state.
+        const phase = report.key ? store.get<{ phase: string }>(report.key)?.phase ?? report.phase : report.phase;
+        return ["pending", "dispatching", "retry-blocked", "uncertain"].includes(phase);
+      });
       if (handoff && !target.discardLocalChanges) throw new Error("Owner has unresolved result delivery.");
       for (const owner of owners) knownOwners.add(owner.threadId);
     }

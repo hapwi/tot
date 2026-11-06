@@ -562,6 +562,7 @@ export function changeTopics(table: string, key = "") {
   return table === "work" || SUMMARY_SOURCES.test(key) ? [...topics, "workSummary"] : topics;
 }
 function feedTopics(table: string, key: string) {
+  if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack"];
   if (key === "act-as-revision") return ["personas"];
   if (table === "messages") return ["messages"];
   if (table === "work") return ["work", "messages"];
