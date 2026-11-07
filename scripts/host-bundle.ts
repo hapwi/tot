@@ -13,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { join, dirname, relative } from "node:path";
 import { sourceIdentity } from "../src/source-identity.ts";
+import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 
 /** Copy clean program files, never the machine's data, environment, provider homes or configuration. */
@@ -29,6 +30,7 @@ export async function stageHostBundle(root: string, output: string) {
       "scripts",
       "desktop",
       "vendor/hapstack",
+      "network/tailnet",
       "package.json",
       "package-lock.json",
       "public",
@@ -60,6 +62,7 @@ export async function stageHostBundle(root: string, output: string) {
       "desktop/browser-address.ts",
       "desktop/download-security.ts",
       "vendor/hapstack",
+      "network/tailnet",
       "package.json",
       "package-lock.json",
       "public",
@@ -81,6 +84,7 @@ export async function stageHostBundle(root: string, output: string) {
     join(output, "bin/Node-LICENSE.txt"),
   );
   await chmod(join(output, "bin/node"), 0o755);
+  buildTailnet(root, join(output, "bin/tot-tailnet"));
   execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
     cwd: output,
     stdio: "inherit",

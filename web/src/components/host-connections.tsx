@@ -37,6 +37,7 @@ type Host = {
     currentDeviceId?: string | null;
     network: PrivateNetworkStatus | null;
     networkManaged: boolean;
+    builtinNetwork?: PrivateNetworkStatus | null;
   };
   devices: {
     deviceId: string;
@@ -53,8 +54,11 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
   const [label, setLabel] = useState("My device");
   const [access, setAccess] = useState("control");
   const [clientOrigin, setClientOrigin] = useState("");
+  const [modeDraft, setMode] = useState<"embedded" | "system" | null>(null);
+  const [hostnameDraft, setHostname] = useState<string | null>(null);
+  const mode = modeDraft ?? data?.host.network?.mode ?? "system";
   const [portDraft, setPort] = useState<string | null>(null);
-  const port = portDraft ?? String(data?.host.network?.port ?? 8443);
+  const port = mode === "embedded" ? "443" : portDraft ?? String(data?.host.network?.mode === "embedded" ? 8443 : data?.host.network?.port ?? 8443);
   const [busy, setBusy] = useState(false);
   const [invitation, setInvitation] = useState<PairingInvitation | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -102,7 +106,15 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
     setNow(Date.now());
     setCopied(null);
   }
-  const network = data?.host.network;
+  const savedMode = data?.host.network?.mode ?? "system";
+  const network = mode === "embedded" ? data?.host.builtinNetwork ?? data?.host.network
+    : mode === savedMode ? data?.host.network : { available: true, enabled: false, address: null, port: 8443, error: null };
+  const deviceName = hostnameDraft ?? data?.host.builtinNetwork?.hostname ?? "tot";
+  useEffect(() => {
+    if (!data?.host.canManageHost || !data.host.builtinNetwork?.enabled) return;
+    const timer = setInterval(() => void loadSetting<Host>(settingsSources.machines).catch(() => {}), 3000);
+    return () => clearInterval(timer);
+  }, [data?.host.canManageHost, data?.host.builtinNetwork?.enabled]);
   const remoteReady = data?.host.endpoint.startsWith("https:");
   const link = invitation ? pairingLink(invitation) : "";
   const expired = invitation ? now >= invitation.expiresAt : false;
@@ -119,7 +131,9 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
     if (saved?.deviceId === deviceId) forgetMachine(saved);
     else location.reload();
   }
-  const tailscaleDescription = !network
+  const tailscaleDescription = mode === "embedded"
+    ? network?.error ?? (network?.state === "ready" ? `Connected at ${network.address}` : network?.enabled ? "Connecting Tot to your tailnet…" : "Give Tot its own private address. No Tailscale installation is needed on this host.")
+    : !network
     ? "Loading…"
     : network.enabled
       ? network.address && network.address !== data?.host.endpoint
@@ -164,16 +178,16 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         />
         {manageHost ? (
           <SettingsRow
-            title="Tailscale HTTPS"
+            title="Private connection"
             description={tailscaleDescription}
             control={
               <Switch
                 aria-label="Enable Tailscale HTTPS"
                 checked={network?.enabled ?? false}
-                disabled={busy || !network?.available || data?.host.networkManaged}
+                disabled={busy || (!network?.available && !network?.enabled) || data?.host.networkManaged}
                 onCheckedChange={(enabled) =>
                   void action(async () => {
-                    await post("/api/machines/network", { enabled, port: Number(port) });
+                    await post("/api/machines/network", { enabled, port: Number(port), mode, hostname: deviceName });
                     setInvitation(null);
                     await load();
                   })
@@ -181,7 +195,25 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
               />
             }
           >
-            {network?.available && !network.enabled && !data?.host.networkManaged && (
+            {!data?.host.networkManaged && (
+              <div className="flex flex-col gap-3">
+                <ToggleGroup type="single" value={mode} disabled={busy || data?.host.network?.enabled} onValueChange={value => {
+                  if (value === "embedded" || value === "system") { setMode(value); setPort(null); }
+                }} aria-label="Private connection mode">
+                  <ToggleGroupItem value="embedded">Built into Tot</ToggleGroupItem>
+                  <ToggleGroupItem value="system">Computer’s Tailscale</ToggleGroupItem>
+                </ToggleGroup>
+                {mode === "embedded" && <Field>
+                  <FieldLabel htmlFor="tot-tailnet-name">Tot device name</FieldLabel>
+                  <Input id="tot-tailnet-name" value={deviceName} disabled={busy || network?.enabled} maxLength={63} onChange={event => setHostname(event.target.value)} />
+                  <FieldDescription>Appears as a separate device on your tailnet. Changing connection mode or address requires pairing your devices again.</FieldDescription>
+                </Field>}
+                {mode === "embedded" && network?.authUrl && <a href={network.authUrl} target="_blank" rel="noreferrer" className="text-sm underline">Sign in to Tailscale</a>}
+                {mode === "embedded" && network?.state === "needs_https" && <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noreferrer" className="text-sm underline">Open Tailscale DNS settings</a>}
+                {mode === "embedded" && network?.state === "needs_approval" && <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noreferrer" className="text-sm underline">Approve Tot in Tailscale</a>}
+              </div>
+            )}
+            {mode === "system" && network?.available && !network.enabled && !data?.host.networkManaged && (
               <div className="flex items-center gap-3">
                 <FieldLabel htmlFor="tot-tailscale-port" className="text-xs font-normal">
                   HTTPS port

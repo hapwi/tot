@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add optional built-in Tailscale hosting: Tot joins as its own persistent private device with an HTTPS address, local sign-in and recovery guidance. Preserve existing Serve connections and paired-device permissions; connecting devices continue to use Tailscale.
+
 - Avoid repeated Codex WebSocket reconnect loops in Tot’s isolated main and background conversations by using HTTP streaming for the default OpenAI route. Move idle existing histories through a native fork that survives restart, preserving the selected model and app conversation; retain custom provider routes and in-flight work.
 - Give Tot bounded, dated context from worker and persona outcomes on new messages and follow-ups. Relay persona progress during work, keep final replies separate, and preserve persona dispatch identity when acknowledgement is lost.
 - Carry the scheduling request’s browser binding into persona routines and retain the exact device after request records expire. Explain missing bindings and sign-in or connection recovery with concrete next steps.

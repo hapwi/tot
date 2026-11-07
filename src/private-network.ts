@@ -21,6 +21,10 @@ type ServeConfig = {
   AllowFunnel?: Record<string, boolean>;
 };
 export type PrivateNetworkStatus = {
+  mode?: "system" | "embedded";
+  state?: import("./builtin-tailnet.ts").TailnetState;
+  hostname?: string;
+  authUrl?: string | null;
   available: boolean;
   address: string | null;
   port: number;

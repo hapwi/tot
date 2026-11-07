@@ -2,6 +2,8 @@
 
 Tot's Vercel project serves static React assets. Your running Tot service owns memory, projects, messages, settings, T3 OAuth, and provider access. There is no cloud application backend or tenant database.
 
+For the unreleased built-in host connection and compatibility with existing Serve setups, see [private networking](private-network.md). Connecting devices continue to use Tailscale and Tot pairing.
+
 ## Set up the host
 
 On first host setup, paste your regular T3 Code instance’s MCP URL and approve access in T3. This connection is saved on the Tot host and reused by every paired device. A local URL such as `http://127.0.0.1:3773/mcp` works when T3 runs on the Tot host; an HTTPS address explicitly approved on the host can point to another reachable T3 instance.

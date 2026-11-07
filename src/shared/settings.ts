@@ -474,7 +474,7 @@ export interface Settings {
   };
   "pairing:instanceId": string;
   "pairing:devices": PairedDevice[];
-  "private-network": { endpoint: string; port: number; enabled: boolean };
+  "private-network": { endpoint: string; port: number; enabled: boolean; mode?: "system" | "embedded"; hostname?: string };
   [key: `chat-card-display:${string}`]: {
     workId: string;
     pullRequests: string[];
