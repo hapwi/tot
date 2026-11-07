@@ -3,8 +3,15 @@ import { totChatApplicationInstructions } from "@t3tools/provider-core/server/ru
 // Coordinators dispatch through MCP. Project workers and research children keep
 // native execution; their IDs never match this app-owned coordinator boundary.
 export function totChatCoordinatorConfig(threadId?: string): Record<string, boolean> {
-  return process.env.TOT_CHAT_GATEWAY_URL && /^(tot-chat|tot-background):/.test(threadId ?? "")
-    ? { "features.shell_tool": false, "tools.update_plan.enabled": false } : {};
+  if (!process.env.TOT_CHAT_GATEWAY_URL || !/^(tot-chat|tot-background|tot-persona):/.test(threadId ?? ""))
+    return {};
+  return {
+    // T3 PR #31149 (MIT): OpenAI reasoning summaries must not block the next tool step.
+    // Codex gates this to OpenAI; other provider routes retain their existing behavior.
+    "features.concurrent_reasoning_summaries": true,
+    ...(/^(tot-chat|tot-background):/.test(threadId ?? "")
+      ? { "features.shell_tool": false, "tools.update_plan.enabled": false } : {}),
+  };
 }
 
 // Tot customizes application instructions, never the provider's base policy.

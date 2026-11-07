@@ -147,21 +147,20 @@
   box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
   opacity: 1;
 }
-/* T3 redesign PR #28840 separates the raised prompt from its shallow control tray.
-   Tot keeps conversation context here rather than inventing a repository selection. */
+/* One composer surface keeps recovery, the prompt and controls in the same panel. */
 .tot-composer-main[data-slot="input-group"] {
-  background: var(--muted);
+  background: var(--card);
   border-radius: 16px;
-  padding: 3px 3px 0;
+  padding: 0;
 }
 .tot-composer-main textarea[data-slot="input-group-control"] {
   width: 100%;
   min-height: 48px;
   max-height: min(12rem, calc(var(--tot-viewport-height, 100dvh) * 0.32));
   padding: 13px 112px 11px 12px;
-  border-radius: 13px;
-  background: var(--card);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 12%), 0 0 0 1px color-mix(in srgb, var(--foreground) 5%, transparent);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 [data-tot-composer-toolbar] {
   min-height: 32px;
@@ -180,7 +179,7 @@
   white-space: nowrap;
 }
 .tot-composer-tray {
-  background: var(--muted);
+  background: var(--card);
   box-shadow: 0 3px 12px rgb(0 0 0 / 8%);
 }
 .tot-conversation-pane,

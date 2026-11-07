@@ -158,7 +158,9 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   isTotCoordinatorRuntime,
+  isTotPersonaRuntime,
   totCoordinatorCodexHome,
+  totPersonaCodexHome,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import { prepareCodexCoordinatorHome } from "../../provider/Drivers/CodexCoordinatorHome.ts";
 
@@ -1723,13 +1725,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
         const sessionSettings = resolvedRuntime?.config ?? adapterOptions.settings;
         const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
-        // Tot's coordinator runs as its own harness: its own Codex home, without the user's
-        // global AGENTS.md, config, skills or plugins. Project threads keep the user's home.
-        const coordinatorHome = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId)
+        // Personas must not inherit connected T3 plugins whose browser tools act outside their
+        // thread. The isolated home retains logins and native history; project workers keep theirs.
+        const coordinator = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId);
+        const coordinatorHome = (coordinator || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId))
           ? yield* Effect.try({
               try: () =>
                 prepareCodexCoordinatorHome({
-                  coordinatorHome: totCoordinatorCodexHome(),
+                  coordinatorHome: coordinator ? totCoordinatorCodexHome() : totPersonaCodexHome(input.threadId!),
                   sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME,
                 }),
               catch: (cause) =>
@@ -1741,7 +1744,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             })
           : undefined;
         const launchArgs = totCodexLaunchArgs({
-          isolated: coordinatorHome !== undefined,
+          // Keep existing persona provider routes resumable; HTTP migration is coordinator-only.
+          isolated: coordinator,
           customConfig: coordinatorHome !== undefined && (yield* fileSystem.exists(`${coordinatorHome}/config.toml`)),
           launchArgs: sessionSettings.launchArgs,
           environment: sessionEnvironment,

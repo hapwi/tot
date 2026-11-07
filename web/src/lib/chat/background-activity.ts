@@ -76,10 +76,9 @@ export function activityCaption(input: {
   return "Working through it";
 }
 
-/** Intent is not evidence that the provider has begun inspecting or working. */
+/** Keep normal startup quiet, like T3's working row; distinguish observed thinking and recovery. */
 export function coordinatorActivityCaption(latest?: { type: string; status?: string; retry?: unknown }, name = "Tot") {
   if (latest?.type === "error" && latest.retry && latest.status === "running") return "Reconnecting to the model";
-  if (!latest) return "Received · waiting for the model";
   if (latest?.type === "reasoning" && ["running", "in_progress"].includes(latest.status ?? ""))
     return "Thinking";
   return `${name.trim() || "Tot"} is working`;
