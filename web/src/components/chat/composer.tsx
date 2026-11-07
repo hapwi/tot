@@ -1,3 +1,4 @@
+import { SendRecovery } from "./send-recovery";
 import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
@@ -709,22 +710,7 @@ export function DirectComposer({
         </p>
       )}
       {state.pending?.phase === "unconfirmed" && (
-        <div
-          role="status"
-          className="tot-card mb-2 flex items-center justify-between gap-3 p-3 text-xs shadow-(--tot-shadow-popover)"
-        >
-          <span>
-            Connection interrupted. Your message is saved.
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={retryingSend || state.status !== "live"}
-            onClick={() => void retrySend()}
-          >
-            {retryingSend ? "Checking…" : blocked ?? "Retry send"}
-          </Button>
-        </div>
+        <SendRecovery status={state.status} checking={retryingSend} onRetry={() => void retrySend()} />
       )}
       {photos.some((photo) => (photo.photo as NativeDraftPhoto | undefined)?.needsReattach) && (
         <p role="status" className="mb-2 text-xs text-muted-foreground">

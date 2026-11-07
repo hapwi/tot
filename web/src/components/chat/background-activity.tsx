@@ -91,9 +91,6 @@ export function BackgroundActivity() {
   const personas = usePersonas();
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  if (coordinator && local && !run && chat?.status === "live") Object.assign(coordinator, {
-    label: chat?.pending?.phase === "sending" ? "Sending your message" : "Received · waiting for the model",
-  });
   // A worker/persona result or a progress reply must not hide an active main turn.
   const working = Boolean(coordinator && (run || local) && !awaiting);
   return (

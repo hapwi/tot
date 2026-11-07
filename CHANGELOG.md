@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Let supported Codex OpenAI conversations continue tool work without waiting for detailed reasoning summaries to finish. Summary sections may arrive together or end early; model and reasoning-effort selections stay unchanged.
+
+- Keep Codex personas on Tot’s scoped browser tools instead of inheriting external T3 plugin sessions. Preserve existing native history, shared sign-in, persona execution tools and the requesting device’s tab ownership.
+
+- Unify the composer into one surface and show saved-message recovery as a compact inline status. Offer Retry send only after the connection returns.
+
+- Keep ordinary message submission and model startup under the simple working indicator, without cycling through sending and waiting labels. Preserve thinking, connection recovery and uncertain-delivery feedback.
+
 ## 0.10.0 - 2026-11-07
 
 Published as [`v0.10.0`](https://github.com/hapwi/tot/releases/tag/v0.10.0) from `4a335f0bbd135710955738b24f43fca3ec9f801e` by [release workflow run 42351891753](https://github.com/hapwi/tot/actions/runs/42351891753). Release ID `437416990` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.

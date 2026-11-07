@@ -5,7 +5,7 @@ import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { routeTotCoordinatorSessions } from "./coordinatorRouting.ts";
-import { isTotCoordinatorRuntime, totCoordinatorConfigFolder } from "./runtimeInstructions.ts";
+import { isTotCoordinatorRuntime, isTotPersonaRuntime, totCoordinatorConfigFolder, totCoordinatorCodexHome, totPersonaCodexHome } from "./runtimeInstructions.ts";
 
 let root = "";
 const saved = { ...process.env };
@@ -31,6 +31,19 @@ describe("Tot coordinator isolation", () => {
     assert.isFalse(isTotCoordinatorRuntime("/some/project", "project-thread"));
     delete process.env.TOT_CHAT_GATEWAY_URL;
     assert.isFalse(isTotCoordinatorRuntime(workspace, "tot-chat:main"));
+  });
+
+  it("isolates personas without giving them coordinator restrictions or adopting project workers", () => {
+    const workspace = path.join(root, "workspace");
+    assert.isTrue(isTotPersonaRuntime(workspace, "tot-persona:fantasy"));
+    assert.isFalse(isTotCoordinatorRuntime(workspace, "tot-persona:fantasy"));
+    assert.isFalse(isTotPersonaRuntime(workspace, "thread:delegated-task:1"));
+    assert.isFalse(isTotPersonaRuntime("/some/project", "tot-persona:fantasy"));
+    assert.notEqual(totPersonaCodexHome("tot-persona:fantasy"), totCoordinatorCodexHome());
+    assert.notEqual(totPersonaCodexHome("tot-persona:fantasy"), totPersonaCodexHome("tot-persona:research"));
+    assert.equal(totPersonaCodexHome("tot-persona:fantasy"), totPersonaCodexHome("tot-persona:fantasy"));
+    delete process.env.TOT_CHAT_GATEWAY_URL;
+    assert.isFalse(isTotPersonaRuntime(workspace, "tot-persona:fantasy"));
   });
 
   it("gives each provider an empty Tot-owned config folder", () => {

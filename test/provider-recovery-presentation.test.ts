@@ -8,6 +8,6 @@ test("stream disconnects show saved-input recovery without incorrectly asking fo
   assert.match(providerRecovery(failure, true)!.detail, /message is saved/);
   assert.doesNotMatch(providerRecovery(failure, false)!.detail, /sign in/i);
   assert.equal(coordinatorActivityCaption({ type: "error", status: "running", retry: { attempt: 2 } }), "Reconnecting to the model");
-  assert.equal(coordinatorActivityCaption(), "Received · waiting for the model");
+  assert.equal(coordinatorActivityCaption(), "Tot is working");
   assert.match(providerRecovery({ class: "permission_error", message: "401 Unauthorized" }, false)!.detail, /Settings → Providers/);
 });

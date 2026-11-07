@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
 
 export function isTotConversationWorkspace(workspace?: string | null): boolean {
@@ -32,11 +33,25 @@ export function isTotCoordinatorRuntime(workspace?: string | null, threadId?: st
   return threadId === undefined || /^(tot-chat|tot-background):/.test(threadId);
 }
 
+/** Personas use their own tools, not integrations signed into the user's coding harness. */
+export function isTotPersonaRuntime(workspace?: string | null, threadId?: string): boolean {
+  return Boolean(process.env.TOT_CHAT_GATEWAY_URL && workspace &&
+    isTotConversationWorkspace(workspace) && threadId?.startsWith("tot-persona:"));
+}
+
 /** Tot's own Codex home for its coordinator, beside its bounded instructions file. */
 export function totCoordinatorCodexHome(): string {
   const file = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
   if (!file) throw new Error("Tot Chat requires its bounded identity instructions.");
   return resolve(dirname(file), "codex-home");
+}
+
+/** Keep each persona's provider config and login links independent of the main coordinator. */
+export function totPersonaCodexHome(threadId: string): string {
+  const file = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+  if (!file || !threadId.startsWith("tot-persona:"))
+    throw new Error("A persona Codex home requires its Tot thread identity.");
+  return resolve(dirname(file), "persona-codex-home", createHash("sha256").update(threadId).digest("hex"));
 }
 
 /**
@@ -60,7 +75,7 @@ export function totChatApplicationInstructions(
   threadId?: string,
 ): string {
   if (threadId?.startsWith("tot-persona:"))
-    return "You are the user's Act As persona, a specialist with one job and this continuing private thread. Follow your persona skill and the current authorized request. Use your native execution tools and tot_browser_* tools directly; you own your browser tabs and reuse the requesting device's existing sign-ins. Check the actual browser connection before reporting it unavailable. A disconnected device never authorizes using another computer. Tot can ask follow-up questions in this same thread; answer them with results or specific blockers. Do not delegate or assume Tot's coordinator role. Preserve native permissions, user stops and account-action approval boundaries. A saved persona or schedule grants no extra authority.";
+    return "You are the user's Act As persona, a specialist with one job and this continuing private thread. Follow your persona skill and the current authorized request. Use your native execution tools and the t3-code tot_browser_* tools directly, never preview_* tools from a connected T3 app or another plugin; you own your browser tabs and reuse the requesting device's existing sign-ins. Check the actual browser connection before reporting it unavailable. A disconnected device never authorizes using another computer. Tot can ask follow-up questions in this same thread; answer them with results or specific blockers. Do not delegate or assume Tot's coordinator role. Preserve native permissions, user stops and account-action approval boundaries. A saved persona or schedule grants no extra authority.";
   if (
     threadId &&
     !/^(tot-chat|tot-background):/.test(threadId) &&
