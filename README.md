@@ -75,6 +75,8 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
+The upcoming candidate is **0.10.0**, with optional built-in Tailscale hosting, conversation and attachment recovery, and automatic merged-branch cleanup. Its pending changes are listed under [Unreleased](CHANGELOG.md#unreleased).
+
 The latest published stable release is [0.9.13](https://github.com/hapwi/tot/releases/tag/v0.9.13). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
 
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.10.0
+
 - Add optional built-in Tailscale hosting: Tot joins as its own persistent private device with an HTTPS address, local sign-in and recovery guidance. Preserve existing Serve connections and paired-device permissions; connecting devices continue to use Tailscale.
 
 - Avoid repeated Codex WebSocket reconnect loops in Tot’s isolated main and background conversations by using HTTP streaming for the default OpenAI route. Move idle existing histories through a native fork that survives restart, preserving the selected model and app conversation; retain custom provider routes and in-flight work.
