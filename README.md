@@ -75,10 +75,9 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
-The upcoming candidate is **0.10.0**, with optional built-in Tailscale hosting, conversation and attachment recovery, and automatic merged-branch cleanup. Its pending changes are listed under [Unreleased](CHANGELOG.md#unreleased).
+The latest published stable release is [0.10.0](https://github.com/hapwi/tot/releases/tag/v0.10.0). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
 
-The latest published stable release is [0.9.13](https://github.com/hapwi/tot/releases/tag/v0.9.13). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
-
+- Optional built-in Tailscale hosting gives the Tot host its own private HTTPS address. Connecting devices keep using Tailscale and pair with the same host. See [private connections](docs/private-network.md).
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.
 - Tot owns recurring routines in its database and scheduler. Ask for an interval or a timezone-aware daily or weekday schedule. Routines have run history and pause/resume controls; occurrences run in Tot chat rather than creating T3 scheduled tasks.
 - Tot owns its provider configuration in **Providers** settings. Existing settings and sign-ins are retained; ongoing mirroring from regular T3 is stopped. A listed model still needs usable authentication on the selected Tot host.
@@ -99,7 +98,7 @@ Long conversations load in bounded pages and restore compact snapshots while kee
 
 Tot has versioned desktop downloads. On supported desktop platforms, choose whether this computer hosts Tot or connects to an existing Tot. The host keeps the conversation and private state and runs Tot's configured provider. A published package does not prove setup on your device.
 
-1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from the [0.9.13 release](https://github.com/hapwi/tot/releases/tag/v0.9.13). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
+1. Obtain the matching Linux x64 AppImage or Apple Silicon Mac client from the [0.10.0 release](https://github.com/hapwi/tot/releases/tag/v0.10.0). The repository and downloads may require access. Intel Mac and universal builds are unsupported.
 2. Choose **Host on this computer** or **Connect to existing Tot** during desktop onboarding. Linux and Apple Silicon Mac can host locally or connect to an existing Tot. Web and phone connect to the chosen host's conversation and private state; they do not need another backend or their own provider installation.
 3. Configure a usable provider on the Tot host and select Tot's model. Provider configuration and authentication are distinct. A remote regular-T3 connection does not supply remote provider execution or transferable logins.
 4. Open **Settings → Projects** to add repository folders on the Tot host. The desktop folder picker is available on the host computer; remote clients enter a host-folder path. Existing connected local T3 repositories import automatically on activation, with retry and per-folder errors in Projects settings.
