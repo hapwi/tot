@@ -1,0 +1,43 @@
+name: Private host connection
+on:
+  pull_request:
+    paths:
+      - 'network/tailnet/**'
+      - 'src/builtin-tailnet.ts'
+      - 'src/private-network.ts'
+      - 'scripts/tailnet-build.ts'
+      - 'scripts/host-bundle.ts'
+      - 'test/builtin-tailnet*.test.ts'
+      - '.github/workflows/tailnet.yml'
+permissions:
+  contents: read
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: network/tailnet/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Private transport regression checks
+        run: go test -mod=readonly -timeout 30s ./...
+        working-directory: network/tailnet
+      - name: Helper lifecycle and remote authorization
+        run: node --test test/builtin-tailnet.test.ts test/paired-desktop.test.ts
+      - name: Build packaged helper and notices
+        run: node scripts/tailnet-build.ts
+      - name: Compile the supported Mac transport
+        run: go build -mod=readonly -trimpath -o /tmp/tot-tailnet-mac .
+        working-directory: network/tailnet
+        env:
+          GOOS: darwin
+          GOARCH: arm64
+          CGO_ENABLED: '0'

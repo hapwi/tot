@@ -8,6 +8,7 @@ import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app
 import { HostAppUpdates } from "./host-app-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { PrivateNetwork } from "./private-network.ts";
+import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
 import { writeEvent } from "./event-stream.ts";
 import {
@@ -131,6 +132,35 @@ let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
 if (savedNetwork?.enabled) pairing.requireRemoteDevices = true;
+function setNetworkOrigin(next: string) {
+  allowedOrigins.delete(publicOrigin);
+  allowedHosts.delete(new URL(publicOrigin).host);
+  publicOrigin = next;
+  for (const value of [origin, `http://localhost:${port}`, publicOrigin]) {
+    allowedOrigins.add(value);
+    allowedHosts.add(new URL(value).host);
+  }
+  pairing.endpoint = publicOrigin;
+  pairing.requireRemoteDevices = true;
+}
+const builtinTailnet = new BuiltinTailnet({ dataDir, origin, onStatus(value) {
+  const saved = store.get("private-network");
+  if (!process.env.TOT_PUBLIC_ORIGIN && saved?.enabled && saved.mode === "embedded" && value.state === "ready" && value.address) {
+    if (saved.endpoint !== value.address) store.set("private-network", { ...saved, endpoint: value.address });
+    setNetworkOrigin(value.address);
+  }
+} });
+function networkMode() {
+  return store.get("private-network")?.mode ?? (savedNetwork || process.env.TOT_PUBLIC_ORIGIN ? "system" : "embedded");
+}
+function builtinNetworkStatus() {
+  const saved = store.get("private-network");
+  return { ...builtinTailnet.status, mode: "embedded" as const, port: 443,
+    hostname: saved?.hostname ?? tailnetHostname(pairing.instanceId),
+    available: builtinTailnet.available, enabled: saved?.mode === "embedded" && saved.enabled,
+    error: builtinTailnet.available ? builtinTailnet.status.error : "This installation does not include built-in Tailscale. Use this computer’s Tailscale or install a Tot package with private networking." };
+}
+
 await pairing.control(dataDir);
 const connections = new Connections(store, { ownedProjects: true });
 const t3 = connections.worker;
@@ -629,8 +659,9 @@ const server = createServer(async (req, res) => {
           platform: process.platform,
           endpoint: publicOrigin,
           networkManaged: Boolean(process.env.TOT_PUBLIC_ORIGIN),
+          builtinNetwork: hostControls ? builtinNetworkStatus() : null,
           network: hostControls
-            ? await privateNetwork.status(
+            ? networkMode() === "embedded" ? builtinNetworkStatus() : await privateNetwork.status(
                 store.get("private-network")?.port ??
                   (publicOrigin.startsWith("https:")
                     ? Number(new URL(publicOrigin).port || 443)
@@ -810,14 +841,15 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { error: "Configure Tailscale from Tot on its host computer." });
         if (networkBusy)
           return json(res, 409, { error: "Tailscale setup is already in progress." });
-        if (typeof input.enabled !== "boolean" || typeof input.port !== "number")
+        if (typeof input.enabled !== "boolean" || typeof input.port !== "number" || (input.mode !== undefined && input.mode !== "embedded" && input.mode !== "system"))
           return json(res, 400, {
             error: "Choose whether to enable Tailscale and its HTTPS port.",
           });
         const previous = store.get("private-network");
-        if (previous?.enabled && previous.port !== input.port)
+        const mode = input.mode ?? "system";
+        if (previous?.enabled && (previous.port !== input.port || (previous.mode ?? "system") !== mode))
           return json(res, 409, {
-            error: "Turn off the current Tot listener before changing its port.",
+            error: "Turn off the current Tot listener before changing its connection mode or port.",
           });
         if (process.env.TOT_PUBLIC_ORIGIN)
           return json(res, 409, {
@@ -827,19 +859,21 @@ const server = createServer(async (req, res) => {
         networkBusy = true;
         try {
           pairing.requireRemoteDevices = true;
-          const endpoint = await privateNetwork.configure(input.enabled, input.port);
-          const nextOrigin = input.enabled ? endpoint : origin;
-          store.set("private-network", { endpoint, port: input.port, enabled: input.enabled });
-          allowedOrigins.delete(publicOrigin);
-          allowedHosts.delete(new URL(publicOrigin).host);
-          publicOrigin = nextOrigin;
-          // Keep local host access available while changing remote access.
-          for (const value of [origin, `http://localhost:${port}`, publicOrigin]) {
-            allowedOrigins.add(value);
-            allowedHosts.add(new URL(value).host);
+          if (mode === "embedded") {
+            const deviceName = typeof input.hostname === "string" ? input.hostname.trim() : previous?.hostname ?? tailnetHostname(pairing.instanceId);
+            if (input.port !== 443 || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(deviceName))
+              return json(res, 400, { error: "Use port 443 and a device name with 1–63 lowercase letters, numbers or hyphens." });
+            if (previous?.enabled && previous.hostname !== deviceName)
+              return json(res, 409, { error: "Turn off private networking before changing Tot’s device name. A new address requires pairing devices again." });
+            if (input.enabled) builtinTailnet.start(deviceName);
+            else await builtinTailnet.stop();
+            store.set("private-network", { mode, hostname: deviceName, port: 443, enabled: input.enabled, endpoint: previous?.mode === mode ? previous.endpoint : origin });
+            if (!input.enabled) setNetworkOrigin(origin);
+          } else {
+            const endpoint = await privateNetwork.configure(input.enabled, input.port);
+            store.set("private-network", { endpoint, port: input.port, enabled: input.enabled, mode });
+            setNetworkOrigin(input.enabled ? endpoint : origin);
           }
-          pairing.endpoint = publicOrigin;
-          pairing.requireRemoteDevices = true;
           return json(res, 200, { ok: true });
         } finally {
           networkBusy = false;
@@ -1917,6 +1951,10 @@ try {
 privateSettlement.start();
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
+  if (!process.env.TOT_PUBLIC_ORIGIN && savedNetwork?.enabled && savedNetwork.mode === "embedded") {
+    try { builtinTailnet.start(savedNetwork.hostname ?? tailnetHostname(pairing.instanceId)); }
+    catch (error) { console.error(errorMessage(error)); }
+  }
   engine.recover();
   if (chatProvider.active() && chatProvider.session()?.state === "idle")
     void chatProvider
@@ -2053,6 +2091,7 @@ const pullRequestRefresh = setInterval(async () => {
   }
 }, 60000);
 function close() {
+  void builtinTailnet.stop();
   mergedWorktreeCleanup.close();
   stopEnvironments();
   environmentStreams.close();

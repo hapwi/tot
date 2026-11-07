@@ -148,3 +148,7 @@ Tot remains the single assistant the user talks to. Substantial independent rese
 Each background assignment keeps its original request identity, bounded context and result evidence. A later unrelated message does not replace it; related corrections retain the same owner. Accepted child work stays unfinished until Tot reports the result or a real blocker. Tot synthesizes results in the main conversation, while the existing activity controls remain available for inspection. Ordinary replies need no delegation; project implementation retains the separate Tot project-worker route and its existing authority gates.
 
 Efficiency is part of this contract: ordinary replies stay direct, child briefs carry only relevant context, independent project outcomes use separate authorized Tot project threads, and accepted dispatch replays reuse their durable receipts. Native completion events wake Tot without polling loops. Existing stop, approval and workspace-conflict gates remain authoritative.
+
+## Private host and connected devices
+
+One computer hosts Tot's durable conversation, providers, projects and work. Other devices are clients that control the same Tot. Optional built-in Tailscale gives the host a separate persistent private HTTPS address and in-app setup/recovery. Existing system Tailscale Serve connections stay supported. Connecting a client does not register an execution machine or grant local tool access; additional computers used for work require explicit execution registration and permissions. See [private networking](private-network.md).
