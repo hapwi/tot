@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.10.0
+## 0.10.0 - 2026-11-07
+
+Published as [`v0.10.0`](https://github.com/hapwi/tot/releases/tag/v0.10.0) from `4a335f0bbd135710955738b24f43fca3ec9f801e` by [release workflow run 42351891753](https://github.com/hapwi/tot/actions/runs/42351891753). Release ID `437416990` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Add optional built-in Tailscale hosting: Tot joins as its own persistent private device with an HTTPS address, local sign-in and recovery guidance. Preserve existing Serve connections and paired-device permissions; connecting devices continue to use Tailscale.
 
