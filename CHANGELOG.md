@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.10.1
+## 0.10.1 - 2026-11-09
+
+Published as [`v0.10.1`](https://github.com/hapwi/tot/releases/tag/v0.10.1) from `d5f5c77ba7118ce337cee3699745e85f7674c8d8` by [release workflow run 42693453547](https://github.com/hapwi/tot/actions/runs/42693453547). Release ID `439607856` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Let supported Codex OpenAI conversations continue tool work without waiting for detailed reasoning summaries to finish. Summary sections may arrive together or end early; model and reasoning-effort selections stay unchanged.
 
