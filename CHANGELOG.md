@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add host-owned watches for visible Tot project threads, with explicit watch/watch-all controls, persistent observations, batched result/question reports and receipt-safe retry. Keep assigned jobs on their existing automatic task-report path and revoke watch delivery when the conversation changes or is paused.
+- Let Tot rename, pin, snooze, settle, archive and mark project threads unread through scoped native controls, without changing task completion or execution.
+
 ## 0.11.1 - 2026-11-09
 
 Published as [`v0.11.1`](https://github.com/hapwi/tot/releases/tag/v0.11.1) from `76a8425efd008209e226ee6f0d557c4db0b8f28a` by [release workflow run 42711694272](https://github.com/hapwi/tot/actions/runs/42711694272). Release ID `439707617` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
