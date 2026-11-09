@@ -112,9 +112,9 @@ export function buildRuntimeInstructions(runtime: {
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
   const native = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images and videos in your response using Markdown with absolute file paths.</runtime_info>\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return process.env.TOT_CHAT_GATEWAY_URL
-    ? `${native}\n\n${totChatApplicationInstructions(runtime.workspace, runtime.threadId)}`
-    : native;
+  if (!process.env.TOT_CHAT_GATEWAY_URL) return native;
+  const identity = `<runtime_info>You are running in Tot through the ${harness} harness${modelInfo}${effortInfo}. Tot is a standalone application with its own host, conversation, project threads and browser tools. Use Tot's available tools for this request. Never route new work or browser access through the separate T3 Code application. Historical external work keeps its original identity. You can embed images and videos in your response using Markdown with absolute file paths.</runtime_info>`;
+  return `${identity}\n\n${totChatApplicationInstructions(runtime.workspace, runtime.threadId)}`;
 }
 
 function toSingleLine(value: string): string {

@@ -5,7 +5,7 @@ import { afterEach, assert, beforeEach, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { routeTotCoordinatorSessions } from "./coordinatorRouting.ts";
-import { isTotCoordinatorRuntime, isTotPersonaRuntime, totCoordinatorConfigFolder, totCoordinatorCodexHome, totPersonaCodexHome } from "./runtimeInstructions.ts";
+import { buildRuntimeInstructions, isTotCoordinatorRuntime, isTotPersonaRuntime, totCoordinatorConfigFolder, totCoordinatorCodexHome, totPersonaCodexHome } from "./runtimeInstructions.ts";
 
 let root = "";
 const saved = { ...process.env };
@@ -23,6 +23,21 @@ afterEach(() => {
 });
 
 describe("Tot coordinator isolation", () => {
+  it("gives all Tot roles their own app identity without external T3 PR instructions", () => {
+    fs.writeFileSync(process.env.TOT_CHAT_INSTRUCTIONS_FILE!, "Tot coordinator policy.");
+    for (const [threadId, workspace] of [
+      ["tot-chat:main", path.join(root, "workspace")],
+      ["tot-persona:fantasy", path.join(root, "workspace")],
+      ["project-thread", "/some/project"],
+    ]) {
+      const instructions = buildRuntimeInstructions({ harness: "Codex", threadId, workspace });
+      assert.include(instructions, "You are running in Tot through the Codex harness");
+      assert.notInclude(instructions, "you are running in T3 Code");
+      assert.notInclude(instructions, "<pull_request_linking>");
+      assert.notInclude(instructions, "T3 Code wakes you");
+    }
+  });
+
   it("identifies only Tot's own conversation threads in its workspace", () => {
     const workspace = path.join(root, "workspace");
     assert.isTrue(isTotCoordinatorRuntime(workspace, "tot-chat:main"));
