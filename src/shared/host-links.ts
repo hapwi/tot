@@ -15,6 +15,7 @@ export type TotHostLinkView = Omit<
   "accessToken" | "deviceId" | "origin" | "scopes"
 > & { control: boolean; available: boolean };
 export const fleetOperations = [
+  "capabilities",
   "projects",
   "threads",
   "thread",
@@ -22,6 +23,9 @@ export const fleetOperations = [
   "question",
   "answer",
   "organize",
+  "requests",
+  "request",
+  "respond",
 ] as const;
 export type FleetOperation = (typeof fleetOperations)[number];
 export interface FleetRequest {
@@ -37,9 +41,11 @@ export interface FleetRequest {
   cursor?: number;
   clientRequestId?: string;
   callerMode?: string;
+  providerId?: string;
+  decision?: "accept" | "decline" | "cancel";
 }
 export const fleetChangesState = (operation: FleetOperation) =>
-  operation === "answer" || operation === "organize";
+  operation === "answer" || operation === "organize" || operation === "respond";
 
 /** Minimal project-thread observations, never a provider transcript or private coordinator shell. */
 export type FleetWatchThread = import("../chat/thread-watches.ts").WatchThread;

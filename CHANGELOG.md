@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Discover each paired Tot host's actual providers, sign-in/readiness state, models and supported options without exposing provider configuration or credentials.
+- Inspect pending native requests and respond to a single live approval with a fresh fingerprint and durable receipt. Require Full access for acceptance, preserve one-time decisions, and leave login secrets, permanent/session grants and ended runs to their existing controls.
+
 - Watch project threads automatically across paired Tot hosts using a separate host event stream. Preserve per-host baselines, cursors, attribution and exact report receipts across disconnects and restarts; pause or unwatch without interrupting the main conversation.
 - Commit chunked peer snapshots only when complete, stop streams when grants are revoked, and prevent an older in-flight enrollment from undoing unwatch-all.
 

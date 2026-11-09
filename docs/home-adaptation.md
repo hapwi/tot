@@ -28,7 +28,13 @@ Settings → Projects → Linked Tot hosts pairs one host to another through Tot
 
 `tot_hosts` lists the local host and saved peer identities. `tot_host_thread` provides a fixed set of project/thread reads, ordinary pending-question reads/answers and thread organization. Each call pins the peer instance and native environment; failed or changed identities never fall back to local operations. The receiver validates the current pairing grant and filters private coordinator workspaces. Read grants cannot write. Coordinator changes also check the actual access/Plan mode and the target thread's access ceiling.
 
-Question answers require a fresh schema hash and a stable client request ID. Accepted answers retain their receipts after the question resolves. Uncertain answers are not sent a second time. Secret input and permission approvals are outside this interface. Organization changes reuse stable native command IDs and do not hide active work or pending questions.
+Question answers require a fresh schema hash and a stable client request ID. Accepted answers retain their receipts after the question resolves. Uncertain answers are not sent a second time. Secret input remains user-only. Organization changes reuse stable native command IDs and do not hide active work or pending questions.
+
+`capabilities` lists the host's provider identities and actual readiness/sign-in state. Pass `providerId` and paginate to inspect its native model and option metadata. Provider homes, executable configuration, environment variables and credentials are excluded. A provider/host identity change invalidates the read; discovery selects or changes no model.
+
+`requests` lists pending native requests on a visible project thread. `request` reads one exact approval and its fresh fingerprint. `respond` accepts an offered one-time decision with a stable client request ID. Acceptance requires Full access in the caller, a current control grant, an intact prompt and the original live run/response channel. Session-wide/permanent decisions are unavailable. Login requests direct the user to the owning Tot account controls without exposing a secret form. Uncertain responses retry the identical saved native command, even if the request has since resolved.
+
+Fleet operations require the owned Tot backend connection to match its native environment. A retained external T3 connection cannot act as a fallback during startup or reconnection.
 
 The link supports inspecting, managing and watching existing peer threads. It does not enable remote job launches, arbitrary RPC forwarding or execution controls. Those execution paths still need canonical task ownership and durable result routing before activation. Only isolated local test servers have exercised the link flow so far; no user's devices were paired or changed during development.
 
@@ -42,9 +48,7 @@ Unscoped `read` includes peer watch status. Unscoped `unwatch_all` clears local 
 
 ## Remaining adaptation work
 
-- Add paired-host model/capability discovery. Host links do not yet authorize job launches or expose a generic RPC proxy.
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
-- Add permission-request handling beyond ordinary user-input questions, retaining Tot's selected access mode, task limits and user-only secret handling.
 - Hold former coordinator queues after revoking their grant when adding a new reset/disable lifecycle. The current pause path already requires an idle conversation with no accepted unfinished work.
 - Further bound delegated-task ownership/result reads using exact task IDs, without replacing Tot's host coordination with renderer state.
 

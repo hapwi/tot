@@ -71,6 +71,7 @@ jobs:
           test/chat-direct-thread.test.ts
           test/thread-watches.test.ts
           test/host-links.test.ts
+          test/host-approvals.test.ts
           test/peer-watches.test.ts
           test/host-watch-stream.test.ts
           test/composer-key.test.ts

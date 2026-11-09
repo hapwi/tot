@@ -22,6 +22,14 @@ const endpoint = "https://peer.tailnet.ts.net";
 function fixture(t: test.TestContext) {
   const fixture = coordinatorFixture(t, T3ChatCoordinator);
   const chat = fixture.coordinator;
+  fixture.store.set("connection", {
+    owner: "tot",
+    environmentId: "peer-environment",
+    endpoint: "http://127.0.0.1:1",
+    token: "fixture",
+    credentialId: "fixture",
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  });
   t.mock.method(chat.rpc, "runtime", () => ({
     environmentId: "peer-environment",
     workspace: "/private",
@@ -468,6 +476,17 @@ test("host tools enforce the coordinator's actual Plan/access modes before forwa
     assert.fail("must not forward a blocked mutation");
   });
   const input = { hostId: "peer", operation: "answer", threadId: "thread", requestId: "question" };
+  await assert.rejects(
+    callHostTool(
+      chat,
+      "tot_host_thread",
+      { ...input, operation: "respond", decision: "accept" },
+      nativeProjection({
+        thread: nativeThread("coordinator", { runtimeMode: "auto-accept-edits" }),
+      }),
+    ),
+    /requires Full access/,
+  );
   await assert.rejects(
     callHostTool(chat, "tot_host_thread", input, nativeProjection()),
     /Allow edits/,
