@@ -25,6 +25,7 @@ export class TotHostFleet {
       environmentId: this.chat.rpc.runtime().environmentId,
       operations: fleetOperations,
       execution: false,
+      watchProtocol: "tot-watch-v1",
     };
   }
   async invoke(input: unknown, actorId: string, canControl: boolean, assertCurrent = () => {}) {

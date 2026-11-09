@@ -57,8 +57,9 @@ export function TotHostLinksSettings({
   return (
     <SettingsSection title="Linked Tot hosts">
       <FieldDescription>
-        Connect Tot hosts for project status, questions and thread organization. Starting jobs on
-        these hosts is not available yet. Your desktop's saved host connections remain separate.
+        Connect Tot hosts for project status, questions, automatic watches and thread organization.
+        Starting jobs on these hosts is not available yet. Your desktop's saved host connections
+        remain separate.
       </FieldDescription>
       {view?.hosts.map((host) => (
         <SettingsRow

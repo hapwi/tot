@@ -12,6 +12,10 @@ import { nativeThread, nativeProjection } from "./fixtures/native-projection.ts"
 import type { WatchedThread } from "../src/chat/thread-watches.ts";
 import type { FleetRequest } from "../src/shared/host-links.ts";
 import { callHostTool } from "../src/chat/host-tools.ts";
+import { serveHostWatch } from "../src/host-watch-stream.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
+import type { ChatMethods } from "../src/shared/chat-contracts.ts";
+import type { FleetWatchEvent } from "../src/shared/host-links.ts";
 
 const origin = "https://main.tailnet.ts.net";
 const endpoint = "https://peer.tailnet.ts.net";
@@ -60,6 +64,32 @@ async function peer(t: test.TestContext, access = "control") {
       const url = new URL(req.url ?? "/", endpoint);
       const grant = await pairing.guard(req, res, url);
       if (!grant) return;
+      if (url.pathname === "/api/fleet/events") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        const subscription = serveHostWatch(
+          chat,
+          url.searchParams.get("environmentId")!,
+          url.searchParams.has("afterSequence")
+            ? Number(url.searchParams.get("afterSequence"))
+            : undefined,
+          (event) => {
+            if (res.writableLength > 1_000_000) res.end();
+            else res.write(`data: ${JSON.stringify(event)}\n\n`);
+          },
+          () => res.end(),
+          () => {
+            if (
+              !pairing.active(
+                pairing.devices().find((device) => device.deviceId === grant.device?.deviceId),
+              )
+            )
+              throw new Error("Revoked watch grant");
+          },
+        );
+        res.once("close", () => subscription.close());
+        pairing.stream(grant.device, res);
+        return;
+      }
       let result: unknown;
       if (req.method === "GET" && url.pathname === "/api/fleet") result = fleet.descriptor();
       else {
@@ -103,7 +133,7 @@ async function peer(t: test.TestContext, access = "control") {
   const fetchImpl: typeof fetch = (input, init) => {
     const target = new URL(String(input));
     assert.equal(target.origin, endpoint);
-    return fetch(`http://127.0.0.1:${port}${target.pathname}`, {
+    return fetch(`http://127.0.0.1:${port}${target.pathname}${target.search}`, {
       ...init,
       headers: { ...init?.headers, Host: target.host },
     });
@@ -138,6 +168,67 @@ test("Tot hosts pair through the supported grant flow, keep credentials off view
   );
 });
 
+test("read-only peer watches authenticate, filter private activity, and close on grant revocation", async (t) => {
+  type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
+  const handlers: ((event: ShellEvent) => void)[] = [];
+  t.mock.method(T3ChatClient.prototype, "request", async (_name, _input, options) => {
+    handlers.push(options.onItem);
+    return new Promise(() => {});
+  });
+  const { links, pairing } = await peer(t, "read");
+  const id = links.records()[0]!.id;
+  const baseline = await links.watchSnapshot(id);
+  assert.deepEqual(
+    baseline.threads.map((thread) => thread.id),
+    ["thread"],
+  );
+  assert.equal(baseline.snapshotSequence, 10);
+  const frames: FleetWatchEvent[] = [];
+  let ready!: () => void, changed!: () => void, ended!: () => void;
+  const initial = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const update = new Promise<void>((resolve) => {
+    changed = resolve;
+  });
+  const disconnected = new Promise<void>((resolve) => {
+    ended = resolve;
+  });
+  const subscription = links.subscribe(
+    id,
+    baseline.snapshotSequence,
+    (event) => {
+      frames.push(event);
+      if (event.kind === "snapshot-end") ready();
+      if (event.kind === "thread") changed();
+    },
+    () => ended(),
+  );
+  t.after(() => subscription.close());
+  await initial;
+  handlers.at(-1)!({
+    kind: "thread.updated",
+    sequence: 11,
+    location: "active",
+    thread: shell("coordinator", "private"),
+  });
+  handlers.at(-1)!({
+    kind: "thread.updated",
+    sequence: 12,
+    location: "active",
+    thread: { ...shell("thread", "project"), status: "failed", lastError: "Worker failed" },
+  });
+  await update;
+  assert.ok(!JSON.stringify(frames).includes("coordinator"));
+  assert.ok(frames.some((frame) => frame.kind === "cursor" && frame.sequence === 11));
+  assert.ok(
+    frames.some((frame) => frame.kind === "thread" && frame.thread.lastError === "Worker failed"),
+  );
+  pairing.revoke(pairing.devices()[0]!.deviceId);
+  await disconnected;
+  await assert.rejects(links.watchSnapshot(id), /revoked or expired/);
+});
+
 test("read-only host links cannot mutate and revoked grants fail without fallback", async (t) => {
   const { links, pairing } = await peer(t, "read");
   const host = links.view().hosts[0]!;
@@ -153,6 +244,25 @@ test("read-only host links cannot mutate and revoked grants fail without fallbac
   pairing.revoke(pairing.devices()[0]!.deviceId);
   await assert.rejects(links.call(host.id, { operation: "threads" }), /grant expired, was revoked/);
   assert.equal(links.records().length, 1, "failure retains the exact host reference");
+});
+
+test("large peer snapshots flush bounded chunks before the slow-client budget is exceeded", async (t) => {
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  const { links, chat } = await peer(t, "read");
+  const baseline = await chat.rpc.shellSnapshot();
+  const threads = Array.from({ length: 1200 }, (_, index) => ({
+    ...shell(`thread-${index}`, "project"),
+    latestVisibleMessage: {
+      id: `reply-${index}`,
+      role: "assistant" as const,
+      text: "x".repeat(1000),
+      updatedAt: "2026-11-09T00:00:00Z",
+    },
+  }));
+  t.mock.method(chat.rpc, "shellSnapshot", async () => ({ ...baseline, threads }));
+  const snapshot = await links.watchSnapshot(links.records()[0]!.id);
+  assert.equal(snapshot.threads.length, 1200);
+  assert.equal(snapshot.threads.at(-1)?.id, "thread-1199");
 });
 
 test("removing a host revokes its grant on the peer", async (t) => {
