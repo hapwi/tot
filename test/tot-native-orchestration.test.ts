@@ -187,6 +187,7 @@ function fixture(t: test.TestContext) {
     name?: string,
     args: Record<string, unknown> = {},
     overrides: Record<string, unknown> = {},
+    method = name ? "tools/call" : "tools/list",
   ) => {
     const claims = Buffer.from(
       JSON.stringify({
@@ -210,7 +211,7 @@ function fixture(t: test.TestContext) {
     await chat.handleMcp(
       req as Parameters<typeof chat.handleMcp>[0],
       res as unknown as Parameters<typeof chat.handleMcp>[1],
-      { id: 1, method: name ? "tools/call" : "tools/list", params: { name, arguments: args } },
+      { id: 1, method, params: { name, arguments: args } },
     );
     return result;
   };
@@ -1418,4 +1419,27 @@ test("an accepted browser request never follows a window that reconnects as anot
   f.chat.engine = { workArea: { clientFor: () => null } } as never;
   assert.equal((await f.invoke("tot_browser_open", {})).result.isError, true,
     "an expired legacy binding with unknown device provenance stays unresolved");
+});
+
+
+test("persona browser discovery does not wait for its provider projection during MCP startup", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "fantasy", name: "Fantasy", instructions: "Review the team." });
+  const threadId = "tot-persona:startup";
+  actAs.bindThread("fantasy", threadId);
+  let projectionReads = 0;
+  t.mock.method(f.chat.rpc, "request", async () => {
+    projectionReads++;
+    throw new Error("Provider resume is waiting for MCP initialization.");
+  });
+  const claims = { threadId };
+  assert.equal((await f.invoke(undefined, {}, claims, "initialize")).result.serverInfo.name, "tot-chat");
+  const listed = await f.invoke(undefined, {}, claims);
+  assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.equal(projectionReads, 0, "startup cannot reenter the provider-backed conversation reader");
+  assert.equal((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
+  assert.equal(projectionReads, 1, "an actual action still requires live scope verification");
+  actAs.delete("fantasy");
+  assert.equal((await f.invoke(undefined, {}, claims)).result.isError, true);
 });

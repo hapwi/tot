@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-Candidate: 0.11.0
+Candidate: 0.11.1
+
+- Keep persona browser-tool discovery independent of provider-backed conversation reads during startup, avoiding a circular startup wait. Preserve live scope, account and device checks for every action.
+
+## 0.11.0 - 2026-11-09
+
+Published as [`v0.11.0`](https://github.com/hapwi/tot/releases/tag/v0.11.0) from `bbc86017dd9911cb73301d8e8f32864779ffa17c` by [release workflow run 42708007741](https://github.com/hapwi/tot/actions/runs/42708007741). Release ID `439698625` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Use a Tot-owned synchronization lifecycle adapted from the reference client: allow slow snapshot replay, preserve healthy sockets when a subscription stalls, resume saved cursors and avoid reconnecting merely because the page was asleep.
 - Combine the composer’s model and reasoning-effort choices in one searchable popup. Keep the popup open while choosing, show supported effort levels beside the models and retain keyboard navigation and saved choices.
