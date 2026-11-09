@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.11.1
+## 0.11.1 - 2026-11-09
+
+Published as [`v0.11.1`](https://github.com/hapwi/tot/releases/tag/v0.11.1) from `76a8425efd008209e226ee6f0d557c4db0b8f28a` by [release workflow run 42711694272](https://github.com/hapwi/tot/actions/runs/42711694272). Release ID `439707617` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.
 
 - Keep loaded chat usable while history catches up on an authenticated live connection. Send and echo new messages without waiting for the replay marker, while preserving initial-load, disconnect and uncertain-delivery guards.
 
