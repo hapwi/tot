@@ -15,7 +15,7 @@ export const hostTools: McpTool[] = [
   {
     name: "tot_host_thread",
     description:
-      "Read projects, threads and ordinary pending questions on an exact paired Tot host (or hostId:local). Read question first and retain schemaHash to answer under the current request's existing authority. Never answer passwords, login tokens or permission approvals here. Changes require the selected access mode and default interaction mode, plus the remote host's control grant. Use stable clientRequestId for answer/organize and reconcile uncertain receipts instead of resending. This does not launch, resume, interrupt, complete or delete work. Organization supports pin/unpin/snooze/unsnooze/settle/unsettle/archive/unarchive/mark_unread. Paginate projects/threads with cursor; thread reads return bounded messages and recent runs. New execution stays on Tot's contract-bound project path.",
+      "Inspect an exact paired Tot host (or hostId:local): capabilities lists providers; providerId pages actual models/options and readiness. projects/threads/thread read project work. questions/question/answer handle ordinary questions. requests/request/ respond inspect native requests and answer a single live permission approval: read request first, retain schemaHash, then choose accept/decline/cancel with stable clientRequestId. Accept requires Full access and existing task authority; session-wide/permanent grants and secrets stay unavailable. Changes need the selected access/Plan mode and remote control grant. Reconcile uncertain receipts without resending under a new ID. Organization supports pin/unpin/snooze/unsnooze/settle/unsettle/archive/unarchive/mark_unread. This does not launch, resume, interrupt, complete or delete work. New execution stays on Tot's contract-bound project path.",
     inputSchema: {
       type: "object",
       properties: {
@@ -31,6 +31,8 @@ export const hostTools: McpTool[] = [
         snoozedUntil: { type: "string" },
         clientRequestId: { type: "string" },
         cursor: { type: "integer", minimum: 0 },
+        providerId: { type: "string" },
+        decision: { enum: ["accept", "decline", "cancel"] },
       },
       required: ["hostId", "operation"],
       additionalProperties: false,
@@ -80,6 +82,13 @@ export async function callHostTool(
     current.thread.interactionMode === "default";
   if (fleetChangesState(input.operation as FleetRequest["operation"]) && !control)
     throw new Error("Host changes require Allow edits or Full access, outside Plan mode.");
+  if (
+    input.operation === "respond" &&
+    input.decision === "accept" &&
+    (current.thread.runtimeMode !== "full-access" ||
+      session.selection.runtimeMode !== "full-access")
+  )
+    throw new Error("Accepting an approval requires Full access in this Tot conversation.");
   const request = { ...input };
   delete request.hostId;
   request.callerMode = current.thread.runtimeMode;

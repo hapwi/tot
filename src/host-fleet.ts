@@ -4,6 +4,8 @@ import type { FleetRequest } from "./shared/host-links.ts";
 import { fleetChangesState, fleetOperations } from "./shared/host-links.ts";
 import { isRecord } from "./shared/json.ts";
 import type { ChatCommand } from "./chat/contracts.ts";
+import { hostCapabilities } from "./host-capabilities.ts";
+import { hostRequests, approvalCommand, type HostApproval } from "./host-approvals.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const text = (value: unknown, name: string) => {
@@ -35,32 +37,63 @@ export class TotHostFleet {
     const environmentId = this.descriptor().environmentId;
     if (request.environmentId !== environmentId)
       throw new Error("The requested Tot environment changed. No other host was used.");
+    const check = () => {
+      assertCurrent();
+      if (this.descriptor().environmentId !== environmentId)
+        throw new Error("The Tot operation environment changed. No other host was used.");
+      const connection = this.chat.worker.connection();
+      if (connection?.owner !== "tot" || connection.environmentId !== environmentId)
+        throw new Error(
+          "Tot's owned project connection is not ready. Retry after host initialization; the separate T3 app was not used.",
+        );
+    };
+    check();
     const mutation = fleetChangesState(request.operation);
     if (mutation && !canControl)
       throw new Error(
         "This Tot host grant allows reading only. Control access is required for changes.",
       );
+    if (request.operation === "respond") {
+      if (!["accept", "decline", "cancel"].includes(String(request.decision)))
+        throw new Error(
+          "Choose a one-time decision. Session-wide and permanent grants are unavailable here.",
+        );
+      if (request.decision === "accept" && request.callerMode !== "full-access")
+        throw new Error(
+          "Accepting an approval requires Full access in the calling Tot conversation.",
+        );
+    }
     const key = mutation
       ? (`host-fleet-receipt:${hash([actorId, environmentId, text(request.clientRequestId, "clientRequestId")])}` as const)
       : null;
     const fingerprint = hash(request);
     const previous = key
-      ? this.chat.store.get<{ fingerprint: string; phase: string; result?: unknown }>(key)
+      ? this.chat.store.get<{
+          fingerprint: string;
+          phase: string;
+          result?: unknown;
+          command?: ChatCommand;
+        }>(key)
       : null;
     if (previous && previous.fingerprint !== fingerprint)
       throw new Error(
         "That clientRequestId belongs to a different operation. Preserve its receipt.",
       );
     if (previous?.phase === "accepted") {
-      assertCurrent();
+      check();
       return previous.result;
     }
     if (previous && request.operation === "answer")
       throw new Error(
         "The earlier answer's acceptance is uncertain. Read that exact pending question before any further action; no second answer was sent.",
       );
+    const cursor = request.cursor ?? 0;
+    if (!Number.isSafeInteger(cursor) || cursor < 0)
+      throw new Error("Use a nonnegative page cursor.");
+    if (request.operation === "capabilities")
+      return hostCapabilities(this.chat, request.providerId, cursor, check);
     const snapshot = await this.chat.rpc.shellSnapshot();
-    assertCurrent();
+    check();
     if (this.descriptor().environmentId !== environmentId)
       throw new Error("The Tot backend changed while reading its state.");
     const projects = snapshot.projects.filter(
@@ -72,19 +105,14 @@ export class TotHostFleet {
     const threads = [...snapshot.threads, ...snapshot.archivedThreads].filter(
       (thread) => projectIds.has(thread.projectId) && !thread.deletedAt,
     );
-    const cursor = request.cursor ?? 0;
-    if (!Number.isSafeInteger(cursor) || cursor < 0)
-      throw new Error("Use a nonnegative page cursor.");
     if (request.operation === "projects")
       return {
         environmentId,
-        projects: projects
-          .slice(cursor, cursor + 30)
-          .map((project) => ({
-            id: project.id,
-            title: project.title,
-            workspaceRoot: project.workspaceRoot,
-          })),
+        projects: projects.slice(cursor, cursor + 30).map((project) => ({
+          id: project.id,
+          title: project.title,
+          workspaceRoot: project.workspaceRoot,
+        })),
         nextCursor: cursor + 30 < projects.length ? cursor + 30 : null,
       };
     if (request.operation === "threads") {
@@ -97,17 +125,15 @@ export class TotHostFleet {
       );
       return {
         environmentId,
-        threads: rows
-          .slice(cursor, cursor + 30)
-          .map((thread) => ({
-            threadId: thread.id,
-            projectId: thread.projectId,
-            title: thread.title,
-            status: thread.status,
-            runId: thread.latestRunId,
-            pendingRequest: thread.pendingRuntimeRequest,
-            archived: Boolean(thread.archivedAt),
-          })),
+        threads: rows.slice(cursor, cursor + 30).map((thread) => ({
+          threadId: thread.id,
+          projectId: thread.projectId,
+          title: thread.title,
+          status: thread.status,
+          runId: thread.latestRunId,
+          pendingRequest: thread.pendingRuntimeRequest,
+          archived: Boolean(thread.archivedAt),
+        })),
         nextCursor: cursor + 30 < rows.length ? cursor + 30 : null,
       };
     }
@@ -125,6 +151,55 @@ export class TotHostFleet {
         modes.indexOf(thread.runtimeMode) > modes.indexOf(request.callerMode))
     )
       throw new Error("This thread's access mode exceeds the calling Tot conversation's mode.");
+    if (["requests", "request", "respond"].includes(request.operation)) {
+      if (previous?.command && request.operation === "respond") {
+        const command = previous.command;
+        if (
+          command.type !== "runtime-request.respond" ||
+          command.threadId !== threadId ||
+          command.requestId !== request.requestId ||
+          command.decision !== request.decision
+        )
+          throw new Error("The retained approval receipt does not match this exact response.");
+        check();
+        const result = {
+          environmentId,
+          threadId,
+          requestId: request.requestId,
+          decision: request.decision,
+          ...(await this.chat.command(command)),
+        };
+        this.chat.store.set(key!, { ...previous, phase: "accepted", result });
+        return result;
+      }
+      const view = await hostRequests(
+        this.chat,
+        threadId,
+        request.operation === "requests" ? undefined : text(request.requestId, "requestId"),
+        cursor,
+        check,
+      );
+      check();
+      if (request.operation !== "respond") return { ...view, environmentId, threadId };
+      const command = approvalCommand(
+        threadId,
+        view as HostApproval,
+        request.decision,
+        request.schemaHash,
+        `tot-fleet:${hash([actorId, environmentId, request.clientRequestId])}`,
+      );
+      this.chat.store.set(key!, { fingerprint, phase: "dispatching", command });
+      check();
+      const result = {
+        environmentId,
+        threadId,
+        requestId: request.requestId,
+        decision: request.decision,
+        ...(await this.chat.command(command)),
+      };
+      this.chat.store.set(key!, { fingerprint, phase: "accepted", command, result });
+      return result;
+    }
     if (request.operation === "thread") {
       const result = await this.chat.worker.call("t3_thread_read", {
         threadId,
@@ -133,18 +208,18 @@ export class TotHostFleet {
         runLimit: 5,
         maxCharsPerItem: 1200,
       });
-      assertCurrent();
+      check();
       return { ...result, environmentId };
     }
     if (request.operation === "questions") {
       const result = await this.chat.worker.call("t3_pending_request_list", { threadId });
-      assertCurrent();
+      check();
       return { ...result, environmentId, threadId };
     }
     let question: Awaited<ReturnType<typeof this.question>> | undefined;
     if (["question", "answer"].includes(request.operation)) {
       question = await this.question(threadId, text(request.requestId, "requestId"));
-      assertCurrent();
+      check();
       if (request.operation === "question") return { environmentId, threadId, ...question };
       if (request.schemaHash !== question.schemaHash)
         throw new Error("The question changed. Read its current schema before answering.");
@@ -162,7 +237,7 @@ export class TotHostFleet {
         throw new Error("Use bounded text or choice answers for this exact question.");
     }
     const clientRequestId = text(request.clientRequestId, "clientRequestId");
-    assertCurrent();
+    check();
     this.chat.store.set(key!, { fingerprint, phase: "dispatching" });
     let result: unknown;
     if (request.operation === "answer") {
@@ -225,7 +300,7 @@ export class TotHostFleet {
             "Choose a supported organization action. Deletion, model changes and execution are unavailable here.",
           );
       }
-      assertCurrent();
+      check();
       result = { environmentId, threadId, ...(await this.chat.command(command)) };
     }
     this.chat.store.set(key!, { fingerprint, phase: "accepted", result });
