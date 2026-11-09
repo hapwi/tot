@@ -3223,12 +3223,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const invocationInput = !child && session.activeInputId
         ? this.store.get(`provider-input:${session.activeInputId}`) : null;
       let assertInvocation = this.nativeMcp.invocationGuard(claims);
-      const childProjection = child
-        ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
-        : undefined;
       const registeredPersona = () => Boolean(child && this.actAs?.list().some(
         (persona) => this.actAs!.threadOf(persona.id) === claims.threadId,
       ));
+      // A registered persona may be resuming its provider while MCP initializes. Reading its
+      // provider-backed projection here can wait on that same resume and exhaust MCP startup.
+      // Signed credentials + exact registration suffice for transport/catalog metadata; every
+      // action still resolves and verifies the live projection, provider, run and device below.
+      const childProjection = child &&
+        (body.method === "tools/call" || (body.method === "tools/list" && !registeredPersona()))
+        ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
+        : undefined;
       assertInvocation();
       if (body.id == null) return reply(202);
       let result;
