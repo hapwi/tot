@@ -22,11 +22,21 @@ Tot adapts the active-caller read approach from [upstream PR #33295](https://git
 
 Workspace AGENTS.md and CLAUDE.md refreshes replace only Tot's marked compatibility hint. Existing user text, headings and whitespace remain outside that section. The previous generated hint migrates without duplicating it. Incomplete or duplicated markers leave the file unchanged and report the issue. Concurrent refreshes use separate temporary files. Native application instructions remain a separate generated artifact.
 
+## Paired Tot hosts and ordinary questions
+
+Settings → Projects → Linked Tot hosts pairs one host to another through Tot's existing invitation and device-grant flow. Create the invitation on the peer for the primary host's exact displayed address. Credentials remain in private host state; the desktop's existing saved-device credentials are not copied or replaced. Removal revokes the grant at the peer before dropping the local link.
+
+`tot_hosts` lists the local host and saved peer identities. `tot_host_thread` provides a fixed set of project/thread reads, ordinary pending-question reads/answers and thread organization. Each call pins the peer instance and native environment; failed or changed identities never fall back to local operations. The receiver validates the current pairing grant and filters private coordinator workspaces. Read grants cannot write. Coordinator changes also check the actual access/Plan mode and the target thread's access ceiling.
+
+Question answers require a fresh schema hash and a stable client request ID. Accepted answers retain their receipts after the question resolves. Uncertain answers are not sent a second time. Secret input and permission approvals are outside this interface. Organization changes reuse stable native command IDs and do not hide active work or pending questions.
+
+This initial link supports inspecting and managing existing peer threads. It does not enable remote job launches, arbitrary RPC forwarding, execution controls or automatic cross-host watches. Those execution paths still need canonical task ownership and durable result routing before activation. Only isolated local test servers have exercised the link flow so far; no user's devices were paired or changed during development.
+
 ## Remaining adaptation work
 
-- Pair Tot hosts for host-owned cross-machine project/thread operations. Use Tot's supported pairing grants, explicit host identity, fixed operations and revocation; keep browser credentials in their current owner until a supported host grant exists. Do not route new work into the separate T3 app.
+- Extend paired-host reads and controls to automatic cross-host watches and model/capability discovery. The initial host link does not authorize job launches or expose a generic RPC proxy.
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
-- Add Home-style pending-request inspection and answers while retaining Tot's selected access mode, task limits and user-only secret handling.
+- Add permission-request handling beyond ordinary user-input questions, retaining Tot's selected access mode, task limits and user-only secret handling.
 - Hold former coordinator queues after revoking their grant when adding a new reset/disable lifecycle. The current pause path already requires an idle conversation with no accepted unfinished work.
 - Further bound delegated-task ownership/result reads using exact task IDs, without replacing Tot's host coordination with renderer state.
 

@@ -101,6 +101,8 @@ import { ProviderPlugins } from "./provider-plugins.ts";
 import type { ExtensionRequest } from "./shared/provider-plugins.ts";
 import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.ts";
 import { EnvironmentStreams } from "./environment-streams.ts";
+import { TotHostLinks } from "./host-links.ts";
+import { TotHostFleet } from "./host-fleet.ts";
 import { resolveCompanionSave } from "./shared/companion.ts";
 import {
   readMedia,
@@ -190,6 +192,10 @@ const shipmentCleanup = new ShipmentCleanup(store, t3, notify);
 const taskLifecycle = new TaskLifecycle(store, t3);
 const nativeProvider = new ProviderCoordinator(store, t3, dataDir, origin, notify);
 const chatProvider = new T3ChatCoordinator(store, t3, dataDir, origin, notify);
+const hostLinks = new TotHostLinks(store, () => publicOrigin);
+const hostFleet = new TotHostFleet(chatProvider);
+chatProvider.hostLinks = hostLinks;
+chatProvider.hostFleet = hostFleet;
 const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc, () => notify(["work", "agents"]));
 const projects = new TotProjects(store, t3, chatProvider.rpc);
 const backgroundWork = new BackgroundWork(chatProvider, dataDir, origin, notify);
@@ -559,6 +565,14 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
+    if (url.pathname === "/api/host-links" && req.method === "GET") return json(res, 200, hostLinks.view());
+    if (url.pathname === "/api/fleet") {
+      if (req.method === "GET") return json(res, 200, hostFleet.descriptor());
+      if (req.method !== "POST") return json(res, 405, { error: "Use a supported Tot host operation." });
+      if (!access.device && (!hostControls || req.headers["x-tot-request"] !== "1")) return json(res, 403, { error: "Open Tot on an authorized device for host operations." });
+      const assertGrant = () => { if (access.device && !pairing.active(pairing.devices().find(device => device.deviceId === access.device!.deviceId))) throw new Error("This Tot host grant was revoked."); };
+      return json(res, 200, await hostFleet.invoke(await body(req), access.device?.deviceId ?? "host", deviceControls, assertGrant));
+    }
     if (url.pathname.startsWith("/api/app-connections")) {
       if (!deviceControls) return json(res, 403, { error: "Apps & connections requires full control access on this Tot device." });
       res.setHeader("Cache-Control", "private, no-store");
@@ -878,6 +892,12 @@ const server = createServer(async (req, res) => {
         } finally {
           networkBusy = false;
         }
+      }
+      if (url.pathname === "/api/host-links/connect" || url.pathname === "/api/host-links/remove") {
+        if (!deviceControls) return json(res, 403, { error: "Managing Tot host links requires full control access." });
+        const assertGrant = () => { if (access.device && !pairing.active(pairing.devices().find(device => device.deviceId === access.device!.deviceId))) throw new Error("This Tot device grant was revoked."); };
+        const result = url.pathname.endsWith("/connect") ? await hostLinks.connect(input.link, assertGrant) : await hostLinks.remove(String(input.id));
+        return json(res, 200, result);
       }
       if (url.pathname === "/api/machines/invite" || url.pathname === "/api/machines/revoke") {
         if (!deviceControls)

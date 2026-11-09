@@ -1,0 +1,379 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { TotHostLinks } from "../src/host-links.ts";
+import { TotHostFleet } from "../src/host-fleet.ts";
+import { Pairing, PAIRING_SCOPES } from "../src/pairing.ts";
+import { pairingLink } from "../desktop/pairing-link.ts";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
+import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { nativeThread, nativeProjection } from "./fixtures/native-projection.ts";
+import type { WatchedThread } from "../src/chat/thread-watches.ts";
+import type { FleetRequest } from "../src/shared/host-links.ts";
+import { callHostTool } from "../src/chat/host-tools.ts";
+
+const origin = "https://main.tailnet.ts.net";
+const endpoint = "https://peer.tailnet.ts.net";
+function fixture(t: test.TestContext) {
+  const fixture = coordinatorFixture(t, T3ChatCoordinator);
+  const chat = fixture.coordinator;
+  t.mock.method(chat.rpc, "runtime", () => ({
+    environmentId: "peer-environment",
+    workspace: "/private",
+  }));
+  t.mock.method(chat.rpc, "shellSnapshot", async () => ({
+    schemaVersion: 1,
+    snapshotSequence: 10,
+    projects: [
+      { id: "project", title: "Project", workspaceRoot: "/project" },
+      { id: "private", title: "Private", workspaceRoot: "/private" },
+    ],
+    threads: [shell("thread", "project"), shell("coordinator", "private")],
+    archivedThreads: [],
+  }));
+  const fleet = new TotHostFleet(chat);
+  return { ...fixture, fleet, chat };
+}
+function shell(id: string, projectId: string): WatchedThread {
+  return {
+    ...nativeThread(id, { projectId, runtimeMode: "full-access" }),
+    latestRunId: "run",
+    activeRunId: null,
+    status: "completed",
+    pendingRuntimeRequest: null,
+    latestVisibleMessage: null,
+    latestUserMessageAt: null,
+    hasActionableProposedPlan: false,
+    itemCount: 1,
+    visibleItemCount: 1,
+    settledOverride: null,
+    settledAt: null,
+  };
+}
+async function peer(t: test.TestContext, access = "control") {
+  const { store, fleet, chat } = fixture(t);
+  const pairing = new Pairing(store, { endpoint, localOrigins: new Set() });
+  pairing.requireRemoteDevices = true;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? "/", endpoint);
+      const grant = await pairing.guard(req, res, url);
+      if (!grant) return;
+      let result: unknown;
+      if (req.method === "GET" && url.pathname === "/api/fleet") result = fleet.descriptor();
+      else {
+        let body = "";
+        for await (const bytes of req) body += bytes;
+        result = await fleet.invoke(
+          JSON.parse(body),
+          grant.device?.deviceId ?? "host",
+          Boolean(
+            grant.device && PAIRING_SCOPES.every((scope) => grant.device!.scopes.includes(scope)),
+          ),
+          () => {
+            if (
+              !pairing.active(
+                pairing.devices().find((device) => device.deviceId === grant.device?.deviceId),
+              )
+            )
+              throw new Error("Revoked grant");
+          },
+        );
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify(result));
+    } catch (error) {
+      res.writeHead((error as { status?: number }).status ?? 400, {
+        "content-type": "application/json",
+      });
+      res.end(JSON.stringify({ error: error instanceof Error ? error.message : "Request failed" }));
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+        pairing.close();
+      }),
+  );
+  const port = (server.address() as AddressInfo).port;
+  const fetchImpl: typeof fetch = (input, init) => {
+    const target = new URL(String(input));
+    assert.equal(target.origin, endpoint);
+    return fetch(`http://127.0.0.1:${port}${target.pathname}`, {
+      ...init,
+      headers: { ...init?.headers, Host: target.host },
+    });
+  };
+  const primary = coordinatorFixture(t, T3ChatCoordinator);
+  const links = new TotHostLinks(primary.store, () => origin, fetchImpl);
+  const invitation = pairingLink(pairing.approve({ origin, label: "Peer host", access }));
+  await links.connect(invitation);
+  return { links, pairing, chat, fleet, invitation };
+}
+
+test("Tot hosts pair through the supported grant flow, keep credentials off views, and exclude private threads", async (t) => {
+  const { links, pairing } = await peer(t);
+  const host = links.view().hosts[0]!;
+  assert.equal(host.control, true);
+  assert.equal(host.environmentId, "peer-environment");
+  assert.ok(!JSON.stringify(links.view()).includes(links.require(host.id).accessToken));
+  assert.equal(pairing.devices()[0]?.origin, origin);
+  assert.equal(
+    (await links.call(host.id, { operation: "projects" })).projects instanceof Array,
+    true,
+  );
+  const result = await links.call(host.id, { operation: "threads" });
+  assert.deepEqual(
+    (result.threads as { threadId: string }[]).map((thread) => thread.threadId),
+    ["thread"],
+  );
+  await assert.rejects(links.call(host.id, { operation: "thread", threadId: "coordinator" }));
+  await assert.rejects(
+    links.call(host.id, { operation: "threads", environmentId: "different" }),
+    /does not belong/,
+  );
+});
+
+test("read-only host links cannot mutate and revoked grants fail without fallback", async (t) => {
+  const { links, pairing } = await peer(t, "read");
+  const host = links.view().hosts[0]!;
+  await assert.rejects(
+    links.call(host.id, {
+      operation: "organize",
+      action: "pin",
+      threadId: "thread",
+      clientRequestId: "pin",
+    }),
+    /read-only/,
+  );
+  pairing.revoke(pairing.devices()[0]!.deviceId);
+  await assert.rejects(links.call(host.id, { operation: "threads" }), /grant expired, was revoked/);
+  assert.equal(links.records().length, 1, "failure retains the exact host reference");
+});
+
+test("removing a host revokes its grant on the peer", async (t) => {
+  const { links, pairing } = await peer(t);
+  await links.remove(links.records()[0]!.id);
+  assert.equal(links.records().length, 0);
+  assert.notEqual(pairing.devices()[0]?.revokedAt, null);
+});
+
+test("a pairing revoked by the local source before save cleans up its new peer grant", async (t) => {
+  const { links, pairing } = await peer(t);
+  const primary = coordinatorFixture(t, T3ChatCoordinator);
+  const fresh = new TotHostLinks(primary.store, () => origin, links.fetch);
+  const link = pairingLink(pairing.approve({ origin, label: "Another grant", access: "control" }));
+  await assert.rejects(
+    fresh.connect(link, () => {
+      throw new Error("Local source revoked");
+    }),
+    /Local source revoked/,
+  );
+  assert.equal(fresh.records().length, 0);
+  assert.notEqual(pairing.devices().at(-1)?.revokedAt, null);
+});
+
+test("host identity changes and locally removed grants invalidate replies already in flight", async (t) => {
+  const { links } = await peer(t);
+  const id = links.records()[0]!.id;
+  const changedIdentity = new TotHostLinks(
+    links.store,
+    () => origin,
+    async (input, init) => {
+      const response = await links.fetch(input, init);
+      const headers = new Headers(response.headers);
+      headers.set("x-tot-instance", "replacement-host");
+      return new Response(response.body, { status: response.status, headers });
+    },
+  );
+  await assert.rejects(changedIdentity.call(id, { operation: "threads" }), /identity changed/);
+  const removedGrant = new TotHostLinks(
+    links.store,
+    () => origin,
+    async (input, init) => {
+      const response = await links.fetch(input, init);
+      links.store.set("tot-host-links", []);
+      return response;
+    },
+  );
+  await assert.rejects(removedGrant.call(id, { operation: "threads" }), /unavailable or expired/);
+});
+
+test("a pairing invitation for another origin is refused before consuming the grant", async (t) => {
+  const { store } = fixture(t);
+  const pairing = new Pairing(store, { endpoint, localOrigins: new Set() });
+  t.after(() => pairing.close());
+  const links = new TotHostLinks(
+    store,
+    () => origin,
+    async () => {
+      assert.fail("no request should leave this host");
+    },
+  );
+  const link = pairingLink(
+    pairing.approve({ origin: "https://other.tailnet.ts.net", access: "control" }),
+  );
+  await assert.rejects(links.connect(link), /exact address/);
+});
+
+test("fleet organization retries the same command, rejects payload reuse and never hides active work", async (t) => {
+  const { chat, fleet } = fixture(t);
+  const commands: unknown[] = [];
+  t.mock.method(chat, "command", async (command) => {
+    commands.push(command);
+    if (commands.length === 1) throw new Error("uncertain response");
+    return { sequence: 20 };
+  });
+  const request: FleetRequest = {
+    environmentId: "peer-environment",
+    operation: "organize",
+    threadId: "thread",
+    action: "pin",
+    clientRequestId: "pin-thread",
+  };
+  await assert.rejects(
+    fleet.invoke({ operation: "launch", environmentId: "peer-environment" }, "paired-host", true),
+    /supported Tot host operation/,
+  );
+  await assert.rejects(fleet.invoke(request, "paired-host", true), /uncertain response/);
+  await fleet.invoke(request, "paired-host", true);
+  await fleet.invoke(request, "paired-host", true);
+  assert.equal(commands.length, 2);
+  assert.deepEqual(commands[0], commands[1]);
+  await assert.rejects(
+    fleet.invoke({ ...request, action: "unpin" }, "paired-host", true),
+    /different operation/,
+  );
+  await assert.rejects(
+    fleet.invoke(
+      { ...request, clientRequestId: "narrow", callerMode: "auto-accept-edits" },
+      "paired-host",
+      true,
+    ),
+    /exceeds/,
+  );
+  const snapshot = await chat.rpc.shellSnapshot();
+  t.mock.method(chat.rpc, "shellSnapshot", async () => ({
+    ...snapshot,
+    threads: [{ ...shell("thread", "project"), status: "running", activeRunId: "run" }],
+  }));
+  await assert.rejects(
+    fleet.invoke(
+      { ...request, clientRequestId: "archive", action: "archive" },
+      "paired-host",
+      true,
+    ),
+    /Keep active work/,
+  );
+  assert.equal(commands.length, 2);
+});
+
+test("question answers require a fresh schema and retain their acceptance receipt after resolution", async (t) => {
+  const { chat, fleet } = fixture(t);
+  let answered = 0;
+  t.mock.method(chat.worker, "call", async (name) => {
+    if (name === "t3_pending_request_list") return { requestIds: answered ? [] : ["question"] };
+    if (name === "t3_pending_request_read")
+      return {
+        requestId: "question",
+        questions: [{ id: "q", question: "Which branch?", options: [] }],
+      };
+    if (name === "t3_pending_request_respond") {
+      answered++;
+      return { sequence: 50 };
+    }
+    assert.fail("unexpected tool");
+  });
+  const base = { environmentId: "peer-environment", threadId: "thread", requestId: "question" };
+  const question = (await fleet.invoke(
+    { ...base, operation: "question" },
+    "paired-host",
+    false,
+  )) as { schemaHash: string };
+  const answer = {
+    ...base,
+    operation: "answer",
+    schemaHash: question.schemaHash,
+    answers: { q: "main" },
+    clientRequestId: "answer-question",
+  };
+  await assert.rejects(
+    fleet.invoke({ ...answer, schemaHash: "stale" }, "paired-host", true),
+    /question changed/,
+  );
+  const receipt = await fleet.invoke(answer, "paired-host", true);
+  assert.deepEqual(await fleet.invoke(answer, "paired-host", true), receipt);
+  assert.equal(answered, 1);
+});
+
+test("an uncertain question answer is never sent twice", async (t) => {
+  const { chat, fleet } = fixture(t);
+  let attempts = 0;
+  t.mock.method(chat.worker, "call", async (name) => {
+    if (name === "t3_pending_request_list") return { requestIds: ["question"] };
+    if (name === "t3_pending_request_read") return { requestId: "question", questions: [] };
+    attempts++;
+    throw new Error("connection lost");
+  });
+  const base = { environmentId: "peer-environment", threadId: "thread", requestId: "question" };
+  const question = (await fleet.invoke(
+    { ...base, operation: "question" },
+    "paired-host",
+    true,
+  )) as { schemaHash: string };
+  const answer = {
+    ...base,
+    operation: "answer",
+    schemaHash: question.schemaHash,
+    answers: {},
+    clientRequestId: "answer",
+  };
+  await assert.rejects(fleet.invoke(answer, "paired-host", true), /connection lost/);
+  await assert.rejects(fleet.invoke(answer, "paired-host", true), /acceptance is uncertain/);
+  assert.equal(attempts, 1);
+});
+
+test("host tools enforce the coordinator's actual Plan/access modes before forwarding", async (t) => {
+  const { chat, store, fleet } = fixture(t);
+  store.set("coordinator-backend", "tot-t3");
+  store.set("chat-current-session", "main");
+  store.set("chat-session:main", {
+    id: "main",
+    epoch: "epoch",
+    environmentId: "main-env",
+    threadId: "coordinator",
+    activeInputId: "input",
+    selection: { runtimeMode: "full-access" },
+  });
+  store.set("provider-input:input", { workId: "request" });
+  t.mock.method(chat, "work", () => ({ id: "request", run_id: "run" }));
+  t.mock.method(chat, "source", () => ({ verify: async () => ({}), assertCurrent() {} }));
+  chat.hostLinks = new TotHostLinks(store, () => origin);
+  chat.hostFleet = fleet;
+  t.mock.method(chat.hostLinks, "call", async () => {
+    assert.fail("must not forward a blocked mutation");
+  });
+  const input = { hostId: "peer", operation: "answer", threadId: "thread", requestId: "question" };
+  await assert.rejects(
+    callHostTool(chat, "tot_host_thread", input, nativeProjection()),
+    /Allow edits/,
+  );
+  await assert.rejects(
+    callHostTool(
+      chat,
+      "tot_host_thread",
+      input,
+      nativeProjection({
+        thread: nativeThread("coordinator", {
+          runtimeMode: "full-access",
+          interactionMode: "plan",
+        }),
+      }),
+    ),
+    /Plan mode/,
+  );
+});

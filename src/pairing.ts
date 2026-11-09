@@ -32,6 +32,10 @@ export const PAIRING_SCOPES = [
   "work:manage",
 ];
 const writes: Record<string, string> = {
+  "/api/host-links/connect": "settings:write",
+  "/api/host-links/remove": "settings:write",
+  // The fleet handler separately verifies control grants for every mutation.
+  "/api/fleet": "read",
   // Browser registration/events and the control stream also pass the server's full-control check.
   "/api/desktop-browser": "agents:operate",
   "/api/desktop-browser/stream": "agents:operate",
@@ -119,6 +123,8 @@ const writes: Record<string, string> = {
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
+  "/api/host-links",
+  "/api/fleet",
   "/api/app-connections",
   "/api/state/delta",
   "/api/host-app-update",

@@ -41,6 +41,7 @@ import { Companion } from "@/components/companion";
 import { HostConnections } from "@/components/host-connections";
 import { ProjectSettings } from "@/components/project-settings";
 import { WorkerEnvironments } from "@/components/worker-environments";
+import { TotHostLinksSettings } from "@/components/tot-host-links";
 import { HostUpdateSettings } from "@/components/host-update-settings";
 import { ModelPicker } from "@/components/model-picker";
 import { usePreferences } from "@/components/preferences";
@@ -456,6 +457,7 @@ function ProjectsPage({ onError }: { onError: (message: string) => void }) {
   return (
     <>
       <ProjectSettings onError={onError} />
+      <TotHostLinksSettings manage={machines?.host.canManageDevices ?? false} onError={onError} />
       <WorkerEnvironments manage={machines?.host.canManageDevices ?? false} onError={onError} />
     </>
   );
