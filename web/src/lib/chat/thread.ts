@@ -9,8 +9,15 @@ export type ChatThreadState = {
   sequence: number;
   status: "connecting" | "synchronizing" | "live" | "disconnected" | "closed";
   error: string | null;
+  connected?: boolean;
   history: { cursor: string | null; hasMore: boolean; latestLocalTurnOrdinal: number | null };
 };
+
+/** Loaded history may catch up independently of a healthy authenticated RPC connection. */
+export function canSendChatMessage(state: ChatThreadState) {
+  return Boolean(state.projection && (state.status === "live" ||
+    (state.status === "synchronizing" && state.connected === true)));
+}
 
 /** Snapshot and replay share one subscription, so there is no fetch/subscribe race. */
 export class ChatThreadStore {
@@ -19,16 +26,24 @@ export class ChatThreadStore {
     sequence: 0,
     status: "connecting",
     error: null,
+    connected: false,
     history: { cursor: null, hasMore: false, latestLocalTurnOrdinal: null },
   };
   private listeners = new Set<() => void>();
   private readonly sync: ThreadSync;
+  private readonly releaseConnection: () => void;
 
   readonly threadId: string;
   readonly rpc: ChatRpc;
   constructor(threadId: string, rpc: ChatRpc) {
     this.threadId = threadId;
     this.rpc = rpc;
+    this.releaseConnection = rpc.subscribeConnection?.((connected) => {
+      if (this.state.status === "closed") return;
+      this.set({ ...this.state, connected,
+        ...(!connected && this.state.status === "live" ? { status: "disconnected" as const } : {}),
+      });
+    }) ?? (() => {});
     this.sync = new ThreadSync(rpc, {
       status: () => this.state.status,
       connect: (current, progress) => this.connect(current, progress),
@@ -174,7 +189,8 @@ export class ChatThreadStore {
   }
 
   dispatch(command: ChatCommand) {
-    if (this.state.status !== "live")
+    if (this.state.status !== "live" &&
+        !(command.type === "message.dispatch" && canSendChatMessage(this.state)))
       return Promise.reject(new Error("Wait for Tot to reconnect before sending."));
     if (command.threadId !== this.threadId)
       return Promise.reject(new Error("The command belongs to another conversation."));
@@ -208,6 +224,7 @@ export class ChatThreadStore {
   stop() { this.sync.stop(); }
 
   close() {
+    this.releaseConnection();
     this.stop();
     this.rpc.close();
     this.set({ ...this.state, status: "closed" });
