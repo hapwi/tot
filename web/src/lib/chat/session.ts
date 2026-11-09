@@ -1,7 +1,7 @@
 import type { Photo } from "../api.ts";
 import type { ChatCommand, ChatProjection } from "../../../../src/chat/contracts.ts";
 import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
-import { ChatThreadStore, type ChatThreadState } from "./thread.ts";
+import { canSendChatMessage, ChatThreadStore, type ChatThreadState } from "./thread.ts";
 
 export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
@@ -239,7 +239,7 @@ export class ChatSession {
           const check = () => {
             if (
               this.closed ||
-              this.state.status !== "live" ||
+              !canSendChatMessage(this.state) ||
               this.state.pending?.phase === "unconfirmed"
             ) {
               release();
@@ -279,7 +279,7 @@ export class ChatSession {
     }
     if (this.closed || this.state.pending)
       throw new Error("Check the previous message's acceptance before sending again.");
-    if (this.thread.getState().status !== "live")
+    if (!canSendChatMessage(this.thread.getState()))
       throw new Error("Wait for Tot to reconnect before sending.");
     let dispatched = false;
     try {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ChatRpc, ChatAcceptanceUnknown } from "../web/src/lib/chat/rpc.ts";
-import { ChatThreadStore } from "../web/src/lib/chat/thread.ts";
+import { canSendChatMessage, ChatThreadStore } from "../web/src/lib/chat/thread.ts";
 import { nativeAttempt, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 import type { ChatThreadEvent } from "../src/chat/contracts.ts";
 
@@ -576,4 +576,39 @@ test("a synchronization deadline elapsed during sleep gets a fresh observation w
   assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1);
   socket.receive({ _tag: "Chunk", requestId: request.id, values: [{ kind: "synchronized" }] });
   assert.equal(store.getState().status, "live");
+});
+
+
+test("a loaded conversation can send through its authenticated socket before replay completes", async (t) => {
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.receive(snapshot(42));
+  assert.equal(canSendChatMessage(store.getState()), false);
+  store.start();
+  await tick();
+  assert.equal(store.getState().status, "synchronizing");
+  assert.equal(canSendChatMessage(store.getState()), true);
+  const command = { type: "message.dispatch", commandId: "new-command", messageId: "new-message",
+    threadId: "thread", text: "Continue", attachments: [], createdBy: "user", creationSource: "web",
+    deliveryIntent: "auto", dispatchMode: { type: "start_immediately" } } as const;
+  const sent = store.dispatch(command);
+  await tick();
+  const request = sockets[0].sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  assert.equal((request.payload as typeof command).deliveryIntent, "auto");
+  sockets[0].receive({ _tag: "Exit", requestId: request.id, exit: { _tag: "Success", value: { sequence: 43 } } });
+  await sent;
+  assert.equal(store.getState().status, "synchronizing", "sending does not pretend replay is complete");
+  await assert.rejects(store.dispatch({ type: "thread.archive", commandId: "archive", threadId: "thread" }), /reconnect/);
+  sockets[0].close();
+  assert.equal(canSendChatMessage(store.getState()), false);
+});
+
+test("an open connection without initial conversation data cannot send", async (t) => {
+  const { rpc } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start(); await tick();
+  assert.equal(store.getState().connected, true);
+  assert.equal(canSendChatMessage(store.getState()), false);
 });

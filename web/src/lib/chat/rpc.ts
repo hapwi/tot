@@ -34,6 +34,7 @@ export class ChatRpc {
   private connecting: Promise<WebSocket> | null = null;
   private pending = new Map<string, Pending>();
   private heartbeat: ReturnType<typeof setTimeout> | undefined;
+  private connectionListeners = new Set<(connected: boolean) => void>();
   private counter = 0;
   private closed = false;
   private abort = new AbortController();
@@ -44,6 +45,15 @@ export class ChatRpc {
   private readonly options: RpcOptions;
   constructor(options: RpcOptions) {
     this.options = options;
+  }
+
+  isConnected() { return this.socket?.readyState === 1; }
+  subscribeConnection(listener: (connected: boolean) => void) {
+    this.connectionListeners.add(listener);
+    return () => { this.connectionListeners.delete(listener); };
+  }
+  private connectionChanged() {
+    for (const listener of this.connectionListeners) listener(this.isConnected());
   }
 
   /** Read-only first display, using T3's bounded HTTP route and existing browser grant. */
@@ -108,6 +118,7 @@ export class ChatRpc {
       clearTimeout(this.heartbeat);
       this.probe?.finish(false);
       this.socket = null;
+      this.connectionChanged();
       for (const pending of Array.from(this.pending.values()))
         pending.finish(
           pending.mutation ? new ChatAcceptanceUnknown() : new Error("Tot Chat disconnected."),
@@ -135,6 +146,7 @@ export class ChatRpc {
     if (generation !== this.generation || this.socket !== socket)
       throw new Error("The conversation connection changed.");
     this.watchConnection(socket);
+    this.connectionChanged();
     return socket;
   }
 
@@ -316,6 +328,7 @@ export class ChatRpc {
     this.connecting = null;
     const socket = this.socket;
     this.socket = null;
+    this.connectionChanged();
     for (const pending of Array.from(this.pending.values()))
       pending.finish(
         pending.mutation

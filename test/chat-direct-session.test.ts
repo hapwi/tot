@@ -24,7 +24,9 @@ function setup() {
   };
   const calls: { tag: string; input: unknown }[] = [];
   let request: (tag: string, input: unknown) => Promise<unknown> = async () => ({ sequence: 2 });
+  let connectionChanged: ((connected: boolean) => void) | undefined;
   const rpc = {
+    subscribeConnection: (listener: (connected: boolean) => void) => { connectionChanged = listener; return () => { connectionChanged = undefined; }; },
     request: (tag: string, input: unknown) => {
       calls.push({ tag, input });
       return request(tag, input);
@@ -49,6 +51,7 @@ function setup() {
     });
   return {
     session,
+    connected: (value: boolean) => connectionChanged?.(value),
     rpc,
     storage,
     values,
@@ -796,4 +799,24 @@ test("native upload recovery keeps the draft file key separate from the server a
   const recovered = attachmentRecovery({ id: "local-draft", name: uploaded.name, url: "blob:preview", photo: uploaded });
   assert.equal(recovered.id, "local-draft");
   assert.equal((recovered as typeof uploaded).nativeAttachmentId, "server-image");
+});
+
+
+test("message staging remains immediate during connected history replay, without bypassing uncertainty", async () => {
+  const f = setup();
+  f.session.thread.receive({kind:"snapshot",snapshotSequence:2,projection:nativeProjection()});
+  f.connected(true);
+  assert.equal(f.session.getState().status,"synchronizing");
+  const command=f.command();
+  const sent=f.session.send(command);
+  assert.equal(f.session.getState().optimistic.at(-1)?.command.messageId,command.messageId);
+  await sent;
+  assert.equal(f.calls.filter(call=>call.tag==="orchestration.dispatchCommand").length,1);
+  f.request(async () => { throw new ChatAcceptanceUnknown(); });
+  await assert.rejects(f.session.send(f.command()), ChatAcceptanceUnknown);
+  assert.equal(f.session.getState().pending?.phase,"unconfirmed");
+  const count=f.calls.length;
+  await assert.rejects(f.session.send(f.command()), /previous message/);
+  assert.equal(f.calls.length,count,"uncertain delivery never authorizes a second send");
+  f.session.close();
 });

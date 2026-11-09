@@ -1,3 +1,4 @@
+import { canSendChatMessage } from "@/lib/chat/thread";
 import { SendRecovery } from "./send-recovery";
 import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
@@ -309,7 +310,8 @@ export function DirectComposer({
       else if (!working) setStopping(null);
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
-  const blocked = {
+  const messageReady = canSendChatMessage(state);
+  const blocked = messageReady ? null : {
     live: null,
     connecting: "Connecting to Tot…",
     synchronizing: "Syncing conversation…",
@@ -1047,7 +1049,7 @@ export function DirectComposer({
             uploading={Boolean(readingFiles)}
             blocked={blocked}
             sending={busy}
-            starting={state.status !== "live"}
+            starting={!messageReady}
             onAttach={() => fileInput.current?.click()}
             stopAction={Boolean(working && !draft.trim() && !photos.length)}
             stopping={Boolean(stopping)}

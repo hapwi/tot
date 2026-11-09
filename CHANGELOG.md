@@ -4,6 +4,8 @@
 
 Candidate: 0.11.1
 
+- Keep loaded chat usable while history catches up on an authenticated live connection. Send and echo new messages without waiting for the replay marker, while preserving initial-load, disconnect and uncertain-delivery guards.
+
 - Keep persona browser-tool discovery independent of provider-backed conversation reads during startup, avoiding a circular startup wait. Preserve live scope, account and device checks for every action.
 
 ## 0.11.0 - 2026-11-09
