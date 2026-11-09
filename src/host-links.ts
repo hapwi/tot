@@ -6,6 +6,12 @@ import { validateRemoteEndpoint } from "./shared/environments.ts";
 import { readPairingLink } from "../desktop/pairing-link.ts";
 import type { TotHostLink, TotHostLinkView, FleetRequest } from "./shared/host-links.ts";
 import { fleetChangesState } from "./shared/host-links.ts";
+import type { FleetWatchEvent } from "./shared/host-links.ts";
+import {
+  readHostWatch,
+  WatchSnapshotBuffer,
+  type FleetWatchSnapshot,
+} from "./host-watch-stream.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const control = (record: TotHostLink) =>
@@ -301,5 +307,81 @@ export class TotHostLinks {
       this.records().filter((saved) => saved.id !== id),
     );
     return this.view();
+  }
+  subscribe(
+    id: string,
+    afterSequence: number | undefined,
+    onItem: (event: FleetWatchEvent) => void,
+    onEnd: (reason: string) => void,
+    assertCurrent = () => {},
+  ) {
+    const record = this.require(id);
+    const url = new URL("/api/fleet/events", record.endpoint);
+    url.searchParams.set("environmentId", record.environmentId);
+    if (afterSequence !== undefined) url.searchParams.set("afterSequence", String(afterSequence));
+    const current = () => {
+      this.assertCurrent(record);
+      assertCurrent();
+    };
+    return readHostWatch(
+      async (signal) => {
+        current();
+        const response = await this.fetch(url, {
+          headers: this.headers(record),
+          signal,
+          redirect: "error",
+        }).catch((error) => {
+          if (signal.aborted) throw error;
+          throw new Error(
+            "The Tot host watch could not connect. Check Tailscale and that Tot is running on the peer.",
+          );
+        });
+        if (response.headers.get("x-tot-instance") !== record.instanceId) {
+          await response.body?.cancel();
+          throw new Error("The Tot host watch identity changed. No other host was used.");
+        }
+        current();
+        return response;
+      },
+      record.environmentId,
+      current,
+      onItem,
+      onEnd,
+    );
+  }
+  watchSnapshot(id: string, assertCurrent = () => {}): Promise<FleetWatchSnapshot> {
+    return new Promise((resolve, reject) => {
+      const buffer = new WatchSnapshotBuffer();
+      let subscription: { close(): void } | undefined;
+      const timer = setTimeout(() => {
+        subscription?.close();
+        reject(
+          new Error(
+            "The Tot host did not finish its watch snapshot. Check its connection and try again.",
+          ),
+        );
+      }, 15000);
+      try {
+        subscription = this.subscribe(
+          id,
+          undefined,
+          (event) => {
+            const snapshot = buffer.accept(event);
+            if (!snapshot) return;
+            clearTimeout(timer);
+            subscription?.close();
+            resolve(snapshot);
+          },
+          (reason) => {
+            clearTimeout(timer);
+            reject(new Error(reason));
+          },
+          assertCurrent,
+        );
+      } catch (error) {
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
   }
 }

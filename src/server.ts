@@ -103,6 +103,7 @@ import { handleEnvironmentRequest, watchEnvironments } from "./environment-api.t
 import { EnvironmentStreams } from "./environment-streams.ts";
 import { TotHostLinks } from "./host-links.ts";
 import { TotHostFleet } from "./host-fleet.ts";
+import { serveHostWatch } from "./host-watch-stream.ts";
 import { resolveCompanionSave } from "./shared/companion.ts";
 import {
   readMedia,
@@ -566,6 +567,22 @@ const server = createServer(async (req, res) => {
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
     if (url.pathname === "/api/host-links" && req.method === "GET") return json(res, 200, hostLinks.view());
+    if (url.pathname === "/api/fleet/events" && req.method === "GET") {
+      const environmentId = url.searchParams.get("environmentId");
+      const afterSequence = url.searchParams.has("afterSequence") ? Number(url.searchParams.get("afterSequence")) : undefined;
+      if (!environmentId || environmentId !== hostFleet.descriptor().environmentId || afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) return json(res, 400, { error: "Choose the exact Tot watch environment and cursor." });
+      const assertGrant = () => { if (access.device && !pairing.active(pairing.devices().find(device => device.deviceId === access.device!.deviceId))) throw new Error("This Tot host watch grant was revoked."); };
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+      const subscription = serveHostWatch(chatProvider, environmentId, afterSequence, event => {
+        if (res.writableLength > 1_000_000) { res.end(); return; }
+        writeEvent(res, `data: ${JSON.stringify(event)}\n\n`);
+      }, () => res.end(), assertGrant);
+      const heartbeat = setInterval(() => { try { assertGrant(); writeEvent(res, ": heartbeat\n\n"); } catch { res.end(); } }, 15000);
+      heartbeat.unref();
+      res.once("close", () => { clearInterval(heartbeat); subscription.close(); });
+      pairing.stream(access.device, res);
+      return;
+    }
     if (url.pathname === "/api/fleet") {
       if (req.method === "GET") return json(res, 200, hostFleet.descriptor());
       if (req.method !== "POST") return json(res, 405, { error: "Use a supported Tot host operation." });

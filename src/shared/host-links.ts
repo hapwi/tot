@@ -40,3 +40,11 @@ export interface FleetRequest {
 }
 export const fleetChangesState = (operation: FleetOperation) =>
   operation === "answer" || operation === "organize";
+
+/** Minimal project-thread observations, never a provider transcript or private coordinator shell. */
+export type FleetWatchThread = import("../chat/thread-watches.ts").WatchThread;
+export type FleetWatchEvent = { environmentId: string; sequence: number } & (
+  | { kind: "snapshot-start" | "snapshot-end" | "cursor" }
+  | { kind: "snapshot-part"; threads: FleetWatchThread[]; archived: boolean }
+  | { kind: "thread"; thread: FleetWatchThread; archived: boolean }
+);

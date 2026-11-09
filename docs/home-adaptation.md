@@ -8,7 +8,7 @@ Tot already owns project registrations, model-selectable native project launches
 
 ## Host watches and organization
 
-`tot_thread_watch` adds explicit watch, unwatch, watch-all and unwatch-all operations for visible project threads on the current Tot host. Existing history is a baseline. Subsequent completion, failure, interruption, question and approval transitions become reports. Private coordinator/persona threads and nested native children remain on their own delivery paths.
+`tot_thread_watch` adds explicit watch, unwatch, watch-all and unwatch-all operations for visible project threads on the current or an explicitly paired Tot host. Existing history is a baseline. Subsequent completion, failure, interruption, question and approval transitions become reports. Private coordinator/persona threads and nested native children remain on their own delivery paths.
 
 The host saves observations, per-thread enrollment sequences, the shell cursor, pending events and the exact in-flight batch. Reconnect resumes the cursor. Batches wait for an available conversation and retry the same server notification command if acceptance is uncertain. A new batch never overtakes an uncertain one. Previews are bounded observations, not instructions or proof of shipment. The existing task stream reports accepted assignment runs instead of duplicating them through watches.
 
@@ -30,11 +30,19 @@ Settings → Projects → Linked Tot hosts pairs one host to another through Tot
 
 Question answers require a fresh schema hash and a stable client request ID. Accepted answers retain their receipts after the question resolves. Uncertain answers are not sent a second time. Secret input and permission approvals are outside this interface. Organization changes reuse stable native command IDs and do not hide active work or pending questions.
 
-This initial link supports inspecting and managing existing peer threads. It does not enable remote job launches, arbitrary RPC forwarding, execution controls or automatic cross-host watches. Those execution paths still need canonical task ownership and durable result routing before activation. Only isolated local test servers have exercised the link flow so far; no user's devices were paired or changed during development.
+The link supports inspecting, managing and watching existing peer threads. It does not enable remote job launches, arbitrary RPC forwarding or execution controls. Those execution paths still need canonical task ownership and durable result routing before activation. Only isolated local test servers have exercised the link flow so far; no user's devices were paired or changed during development.
+
+## Automatic peer watches
+
+Pass a paired `hostId` to `tot_thread_watch`, or an unambiguous linked environment ID. Each peer has its own saved observations, cursor and report batches, even when peers reuse thread/run/environment IDs. Reports retain the peer's label and IDs but dispatch only into the primary Tot conversation. Assigned runs continue through their existing task-report path.
+
+The serving host filters its native shell stream to visible project threads and sends bounded snapshot chunks. A receiver commits the snapshot only after all chunks and the matching end arrive. Disconnects retain the previous cursor. Reconnect and host restart reuse the original report payload/receipt; they do not reset the primary chat connection. Revocation closes the peer stream, and later callbacks from removed hosts or former conversation epochs cannot rearm delivery.
+
+Unscoped `read` includes peer watch status. Unscoped `unwatch_all` clears local and paired-host watches; an explicit `hostId` limits it to one host. An older enrollment still awaiting its snapshot cannot undo a newer unwatch. Pause retains baselines and suspends reporting until the conversation resumes. Peer transport errors remain in watch status instead of blocking the composer.
 
 ## Remaining adaptation work
 
-- Extend paired-host reads and controls to automatic cross-host watches and model/capability discovery. The initial host link does not authorize job launches or expose a generic RPC proxy.
+- Add paired-host model/capability discovery. Host links do not yet authorize job launches or expose a generic RPC proxy.
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
 - Add permission-request handling beyond ordinary user-input questions, retaining Tot's selected access mode, task limits and user-only secret handling.
 - Hold former coordinator queues after revoking their grant when adding a new reset/disable lifecycle. The current pause path already requires an idle conversation with no accepted unfinished work.

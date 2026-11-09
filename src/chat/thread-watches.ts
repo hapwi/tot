@@ -10,9 +10,22 @@ type Snapshot = Extract<
   { kind: "snapshot" }
 >["snapshot"];
 export type WatchedThread = Snapshot["threads"][number];
+export type WatchThread = Pick<
+  WatchedThread,
+  | "id"
+  | "projectId"
+  | "title"
+  | "latestRunId"
+  | "status"
+  | "pendingRuntimeRequest"
+  | "latestVisibleMessage"
+  | "lastError"
+>;
 export type WatchOwner = { id: string; epoch: string; threadId: string; environmentId: string };
 type Observation = { runId: string | null; status: string; requestId: string | null };
 export type WatchEvent = Observation & {
+  hostId?: string;
+  hostLabel?: string;
   id: string;
   threadId: string;
   environmentId: string;
@@ -36,7 +49,7 @@ export type ThreadWatchState = {
 };
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const sameOwner = (a: WatchOwner | null, b: WatchOwner) => Boolean(a && digest(a) === digest(b));
-const observed = (thread: WatchedThread): Observation => ({
+const observed = (thread: WatchThread): Observation => ({
   runId: thread.latestRunId,
   status: thread.status,
   requestId: thread.pendingRuntimeRequest?.id ?? null,
@@ -46,13 +59,17 @@ export const threadWatchTools: McpTool[] = [
   {
     name: "tot_thread_watch",
     description:
-      "Watch or unwatch Tot threads across projects on this host. watch_all watches existing and future visible project threads; unwatch_all revokes watches and undelivered reports. Read lists saved watches. Known history is a baseline, not new work. Host-owned watches survive closing the app and host restarts. Assigned project jobs already report automatically; they are not reported twice. Watching never resumes, approves, completes or launches work. These watches track this host only; inspect paired hosts with tot_host_thread. Automatic remote watches are not available yet.",
+      "Watch or unwatch visible project threads on this or an explicitly paired Tot host. Choose hostId from tot_hosts, or omit for local. watch_all watches existing/future threads on that host. Unscoped read includes peer watch status; unscoped unwatch_all revokes all local/peer watches and pending reports. History is a baseline. Host-owned watches survive closing the desktop and host restarts; peers reconnect with saved cursors and exact report receipts. Assigned jobs retain their automatic task-report path. Watching never resumes, approves, completes or launches work. A peer disconnect never resets the main conversation.",
     inputSchema: {
       type: "object",
       properties: {
         action: { enum: ["read", "watch", "unwatch", "watch_all", "unwatch_all"] },
         threadId: { type: "string" },
         environmentId: { type: "string" },
+        hostId: {
+          type: "string",
+          description: "local or an exact paired hostId from tot_hosts. Omit for this host.",
+        },
       },
       required: ["action"],
       additionalProperties: false,
@@ -92,33 +109,43 @@ export const threadWatchTools: McpTool[] = [
 ];
 
 /** Storage and transition logic is transport-independent; callbacks always recheck the owner. */
-export class ThreadWatches {
+export class ThreadWatches<T extends WatchThread = WatchedThread> {
   readonly store: Store;
   readonly current: () => WatchOwner | null;
-  readonly visible: (thread: WatchedThread) => boolean;
-  readonly managed: (thread: WatchedThread) => boolean;
+  readonly visible: (thread: T) => boolean;
+  readonly managed: (thread: T) => boolean;
+  readonly namespace: string;
+  readonly attribution: Pick<WatchEvent, "hostId" | "hostLabel">;
   constructor(
     store: Store,
     current: () => WatchOwner | null,
-    visible: (thread: WatchedThread) => boolean,
-    managed: (thread: WatchedThread) => boolean,
+    visible: (thread: T) => boolean,
+    managed: (thread: T) => boolean,
+    namespace = "",
+    attribution: Pick<WatchEvent, "hostId" | "hostLabel"> = {},
   ) {
     this.store = store;
     this.current = current;
     this.visible = visible;
     this.managed = managed;
+    this.namespace = namespace;
+    this.attribution = attribution;
   }
   key(owner: WatchOwner) {
-    return `chat-thread-watches:${owner.id}` as const;
+    return `chat-thread-watches:${owner.id}${this.namespace ? `:${this.namespace}` : ""}` as const;
   }
   state(owner: WatchOwner): ThreadWatchState {
     const saved = this.store.get(this.key(owner));
-    if (saved && sameOwner(saved.owner, owner)) return saved;
+    if (saved && sameOwner(saved.owner, owner)) {
+      Object.setPrototypeOf(saved.threads, null);
+      if (saved.since) Object.setPrototypeOf(saved.since, null);
+      return saved;
+    }
     return {
       owner,
       all: false,
       excluded: [],
-      threads: {},
+      threads: Object.create(null),
       pending: [],
       batch: null,
       initialized: false,
@@ -145,7 +172,12 @@ export class ThreadWatches {
       error: state.error,
     };
   }
-  configure(owner: WatchOwner, action: string, threadId?: string, snapshot?: Snapshot) {
+  configure(
+    owner: WatchOwner,
+    action: string,
+    threadId?: string,
+    snapshot?: { threads: T[]; snapshotSequence: number },
+  ) {
     const state = this.state(owner);
     if (action === "read") return this.view(owner);
     if (action === "unwatch_all") {
@@ -175,7 +207,7 @@ export class ThreadWatches {
     if (!snapshot || !["watch", "watch_all"].includes(action))
       throw new Error("Read a current Tot thread snapshot before adding a watch.");
     if (!state.all && !Object.keys(state.threads).length) state.cursor = snapshot.snapshotSequence;
-    state.since ??= {};
+    state.since ??= Object.create(null);
     const candidates = snapshot.threads.filter((thread) => this.visible(thread));
     if (action === "watch") {
       const thread = candidates.find((thread) => thread.id === threadId);
@@ -200,7 +232,7 @@ export class ThreadWatches {
     this.save(owner, state);
     return this.view(owner);
   }
-  observe(owner: WatchOwner, threads: WatchedThread[], sequence?: number) {
+  observe(owner: WatchOwner, threads: T[], sequence?: number) {
     if (!sameOwner(this.current(), owner)) return;
     const state = this.state(owner);
     if (
@@ -242,13 +274,14 @@ export class ThreadWatches {
               : "interrupted"
           : null;
       if (!kind) continue;
-      const id = digest([owner.epoch, thread.id, next, kind]);
+      const id = digest([this.namespace, owner.epoch, thread.id, next, kind]);
       if (
         state.pending.some((event) => event.id === id) ||
         state.batch?.events.some((event) => event.id === id)
       )
         continue;
       state.pending.push({
+        ...this.attribution,
         ...next,
         id,
         environmentId: owner.environmentId,
@@ -270,7 +303,7 @@ export class ThreadWatches {
       state.batch ??
       (state.pending.length
         ? {
-            id: digest([owner, state.pending.slice(0, 8).map((event) => event.id)]),
+            id: digest([this.namespace, owner, state.pending.slice(0, 8).map((event) => event.id)]),
             events: state.pending.slice(0, 8),
           }
         : null);
