@@ -525,3 +525,24 @@ for (const responds of [false, true]) {
     assert.equal(sockets.length, 1);
   });
 }
+
+
+test("a busy host has fifteen seconds to answer a foreground probe without resynchronizing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const { rpc, sockets } = connection(15000);
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start();
+  await tick();
+  const socket = sockets[0];
+  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  const state = store.getState();
+  const resumed = store.resume();
+  t.mock.timers.tick(6000);
+  await tick();
+  assert.equal(socket.readyState, 1, "a busy host must not be disconnected after five seconds");
+  socket.receive({ _tag: "Pong" });
+  await resumed;
+  assert.equal(store.getState(), state);
+  assert.equal(sockets.length, 1);
+});

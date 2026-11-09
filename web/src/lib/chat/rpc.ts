@@ -269,7 +269,7 @@ export class ChatRpc {
   }
 
   /** Native Effect RPC ping: foreground checks keep healthy subscriptions and sent commands intact. */
-  checkConnection(timeoutMs = Math.min(this.options.timeoutMs ?? 5000, 5000)): Promise<boolean> {
+  checkConnection(timeoutMs = Math.min(this.options.timeoutMs ?? 15000, 15000)): Promise<boolean> {
     const socket = this.socket;
     if (!socket || socket.readyState !== 1) return Promise.resolve(false);
     if (this.probe?.socket === socket) return this.probe.done;
