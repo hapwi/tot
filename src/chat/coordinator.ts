@@ -69,6 +69,8 @@ import { stopRun } from "../run-stop.ts";
 import { publicChatActivity } from "./activity.ts";
 import { LiveThread } from "./live.ts";
 import { WorkerMcp } from "./worker-mcp.ts";
+import { ThreadWatchHost } from "./thread-watch-host.ts";
+import { threadWatchTools } from "./thread-watches.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -123,6 +125,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   rpc;
   live;
   workerMcp;
+  threadWatchHost;
   instructionUnsubscribe;
   nativeMcp;
   appConnections?: AppConnections;
@@ -145,6 +148,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.rpc = new T3ChatClient(store);
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
+    this.threadWatchHost = new ThreadWatchHost(this);
     this.instructionUnsubscribe = store.subscribe((table, key) => {
       if (
         table !== "settings" ||
@@ -1012,6 +1016,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return args;
   }
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (threadWatchTools.some(tool => tool.name === name))
+      return this.threadWatchHost.call(name, args, projection);
     if (name === "tot_prepare_brief" && isRecord(args)) {
       const session = this.requireSession(sessionId);
       const input = this.store.get(`provider-input:${session.activeInputId}`);
@@ -1238,6 +1244,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         new Error("The Tot Chat conversation became busy, unverified or stopped before dispatch."),
         { nonAccepted: true },
       );
+    const watchReport = eventBatch?.find(event => isRecord(event) && event.kind === "tot-thread-report");
+    if (isRecord(watchReport) && !this.threadWatchHost.canDeliver(String(watchReport.batchId), {
+      id: session.id, epoch: session.epoch, threadId: session.threadId, environmentId: session.environmentId,
+    })) throw Object.assign(new Error("This thread watch was revoked before dispatch."), { nonAccepted: true });
     const messageId = eventBatch
       ? `tot-event:${hash(eventBatch)}${retry ? `:retry-${hash(previous.commandId).slice(0, 12)}` : ""}`
       : work.id;
@@ -1267,6 +1277,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const requestReview = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-request-review",
       ) as { text: string } | undefined;
+      const threadReport = eventBatch?.find(
+        (event) => isRecord(event) && event.kind === "tot-thread-report",
+      ) as { text: string } | undefined;
       const routine = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-routine",
       ) as { title: string; prompt: string; scheduledFor: string; timeZone: string } | undefined;
@@ -1277,6 +1290,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId,
         text: requestReview
           ? requestReview.text
+          : threadReport
+            ? threadReport.text
           : routine
             ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\nUse Tot's own records and regular T3 tools when needed. Preserve existing permissions, stops and approval gates; this notification grants no additional authority.`
             : eventBatch
@@ -1296,6 +1311,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             outcome: "updated",
             summary: requestReview
               ? "Unfinished request check"
+              : threadReport
+                ? "Watched thread update"
               : routine
                 ? `Tot routine: ${routine.title}`
                 : "Project work update",
@@ -3272,6 +3289,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,
+                  ...(!this.background ? threadWatchTools : []),
                   ...coordinatorTools.filter(
                     (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),
                   ),
@@ -3370,6 +3388,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           );
         if (
           params.name === requestTool.name ||
+          threadWatchTools.some((tool) => tool.name === params.name) ||
           coordinatorTools.some((tool) => tool.name === params.name)
         ) {
           const value =
@@ -3494,6 +3513,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   close() {
     this.instructionUnsubscribe?.();
+    this.threadWatchHost.close();
     this.closed = true;
     this.rpc.close();
   }

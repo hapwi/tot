@@ -2051,6 +2051,7 @@ const recovery = setInterval(() => {
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));
   environmentStreams.tick();
+  void chatProvider.threadWatchHost.tick().catch(() => {});
   void pendingInputs.refresh();
   void push.poll().catch(() => {});
   if (clients.size && connections.clients().some((client) => client.connection()))
