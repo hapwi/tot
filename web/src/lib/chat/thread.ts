@@ -1,7 +1,8 @@
+import { ThreadSync } from "./sync.ts";
 import type { ChatCommand, ChatThreadEvent } from "../../../../src/chat/contracts.ts";
 import { applyOrchestrationV2ProjectionEvent, type Projection } from "./projection.ts";
 import { mergeOlderHistoryIntoProjection } from "./history.ts";
-import { ChatAcceptanceUnknown, ChatAccessRequired, ChatRpc } from "./rpc.ts";
+import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
 
 export type ChatThreadState = {
   projection: Projection | null;
@@ -21,18 +22,18 @@ export class ChatThreadStore {
     history: { cursor: null, hasMore: false, latestLocalTurnOrdinal: null },
   };
   private listeners = new Set<() => void>();
-  private active = false;
-  private generation = 0;
-  private failures = 0;
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private synchronizationTimer: ReturnType<typeof setTimeout> | undefined;
-  private stream: { cancel: () => void } | undefined;
+  private readonly sync: ThreadSync;
 
   readonly threadId: string;
   readonly rpc: ChatRpc;
   constructor(threadId: string, rpc: ChatRpc) {
     this.threadId = threadId;
     this.rpc = rpc;
+    this.sync = new ThreadSync(rpc, {
+      status: () => this.state.status,
+      connect: (current, progress) => this.connect(current, progress),
+      disconnected: (error) => this.set({ ...this.state, status: "disconnected", error: error.message }),
+    });
   }
 
   getState = () => this.state;
@@ -54,8 +55,7 @@ export class ChatThreadStore {
     const state = this.state;
     if (item.kind === "synchronized") {
       if (!state.projection) throw new Error("Tot synchronized without its conversation snapshot.");
-      clearTimeout(this.synchronizationTimer);
-      this.failures = 0;
+      this.sync.synchronized();
       this.set({ ...state, status: "live", error: null });
       return;
     }
@@ -136,50 +136,12 @@ export class ChatThreadStore {
     });
   };
 
-  start() {
-    if (this.active) return;
-    this.active = true;
-    this.connect();
-  }
+  start() { this.sync.start(); }
+  reconnect = () => this.sync.reconnect();
+  resume = () => this.sync.resume();
+  offline = () => this.sync.offline();
 
-  reconnect = () => {
-    if (!this.active) return;
-    this.generation++;
-    clearTimeout(this.timer);
-    clearTimeout(this.synchronizationTimer);
-    this.stream?.cancel();
-    this.rpc.reset();
-    this.connect();
-  };
-
-  resume = async () => {
-    if (!this.active) return;
-    // Startup pageshow and repeated wake events must share the bounded sync attempt.
-    if (this.state.status === "connecting" || this.state.status === "synchronizing") return;
-    const generation = this.generation;
-    if (this.state.status === "live" && await this.rpc.checkConnection()) return;
-    if (this.active && generation === this.generation) this.reconnect();
-  };
-
-  offline = () => {
-    if (!this.active) return;
-    this.generation++;
-    clearTimeout(this.timer);
-    clearTimeout(this.synchronizationTimer);
-    this.stream?.cancel();
-    this.rpc.reset();
-    this.set({ ...this.state, status: "disconnected", error: "You are offline. Waiting for the network to return." });
-  };
-
-  private connect() {
-    if (!this.active) return;
-    const generation = ++this.generation;
-    clearTimeout(this.synchronizationTimer);
-    // A PWA can retain an OPEN socket that never delivers its snapshot/replay after sleep.
-    // Streaming requests have no RPC deadline, so bound synchronization separately.
-    this.synchronizationTimer = setTimeout(() => {
-      if (this.active && generation === this.generation) this.reconnect();
-    }, 15000);
+  private connect(current: () => boolean, progress: () => void) {
     this.set({
       ...this.state,
       status: this.state.projection ? "synchronizing" : "connecting",
@@ -189,7 +151,7 @@ export class ChatThreadStore {
     // The stream still owns its initial snapshot and all subsequent updates.
     if (!this.state.projection && this.rpc.initialSnapshot) {
       void this.rpc.initialSnapshot(this.threadId).then(snapshot => {
-        if (!snapshot || !this.active || generation !== this.generation || this.state.projection) return;
+        if (!snapshot || !current() || this.state.projection) return;
         this.receive({ ...snapshot, kind: "snapshot" });
       }).catch(() => {}); // Unavailable HTTP falls back to the existing socket path.
     }
@@ -203,25 +165,12 @@ export class ChatThreadStore {
         acceptCompactTurnItems: true,
       },
       (item) => {
-        if (this.active && generation === this.generation) this.receive(item);
+        if (!current()) return;
+        if (item.kind !== "synchronized") progress();
+        this.receive(item);
       },
     );
-    this.stream = stream;
-    void stream.done.then(
-      () => this.disconnected(generation, new Error("The conversation stream ended.")),
-      (error: Error) => this.disconnected(generation, error),
-    );
-  }
-
-  private disconnected(generation: number, error: Error) {
-    if (!this.active || generation !== this.generation) return;
-    clearTimeout(this.synchronizationTimer);
-    this.set({ ...this.state, status: "disconnected", error: error.message });
-    if (error instanceof ChatAccessRequired) return;
-    this.timer = setTimeout(
-      () => this.connect(),
-      Math.min(15000, 500 * 2 ** Math.min(this.failures++, 5)),
-    );
+    return stream;
   }
 
   dispatch(command: ChatCommand) {
@@ -256,14 +205,7 @@ export class ChatThreadStore {
     });
   }
 
-  stop() {
-    this.active = false;
-    this.generation++;
-    clearTimeout(this.timer);
-    clearTimeout(this.synchronizationTimer);
-    this.stream?.cancel();
-    this.stream = undefined;
-  }
+  stop() { this.sync.stop(); }
 
   close() {
     this.stop();

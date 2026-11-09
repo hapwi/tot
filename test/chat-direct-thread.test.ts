@@ -93,35 +93,32 @@ test("a foreground liveness timeout replaces a frozen socket while retaining the
   store.close();
 });
 
-test("a PWA stream that opens but never synchronizes gets a new connection without replaying commands", async (t) => {
+test("a stalled replay resubscribes on the healthy socket without replaying commands", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { rpc, sockets } = connection();
   const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
   store.start();
   await tick();
-  sockets[0].receive({ _tag: "Chunk", requestId: sockets[0].sent[0].id, values: [snapshot(42)] });
+  const socket = sockets[0];
+  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42)] });
   const projection = store.getState().projection;
   t.mock.timers.tick(15000);
   await tick();
-  assert.equal(sockets.length, 2);
-  assert.equal(sockets[0].readyState, 3);
-  assert.equal(store.getState().projection, projection);
-  assert.equal((sockets[1].sent[0].payload as { afterSequence: number }).afterSequence, 42);
-  sockets[1].receive({
-    _tag: "Chunk",
-    requestId: sockets[1].sent[0].id,
-    values: [{ kind: "synchronized" }],
-  });
-  t.mock.timers.tick(15000);
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1,
+    "a slow replay gets the reference synchronization allowance");
+  socket.receive({ _tag: "Pong" });
+  t.mock.timers.tick(60000);
   await tick();
-  assert.equal(sockets.length, 2, "a synchronized conversation must not restart on a timer");
-  assert.equal(
-    sockets
-      .flatMap((socket) => socket.sent)
-      .filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
-    0,
-  );
-  store.close();
+  assert.equal(sockets.length, 1);
+  assert.equal(socket.readyState, 1);
+  assert.equal(store.getState().projection, projection);
+  const requests = socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread");
+  assert.equal(requests.length, 2);
+  assert.equal((requests[1].payload as { afterSequence: number }).afterSequence, 42);
+  socket.receive({ _tag: "Chunk", requestId: requests[1].id, values: [{ kind: "synchronized" }] });
+  assert.equal(store.getState().status, "live");
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 0);
 });
 
 test("a timed-out mutation retires the stalled stream instead of leaving the PWA falsely live", async () => {
@@ -545,4 +542,38 @@ test("a busy host has fifteen seconds to answer a foreground probe without resyn
   await resumed;
   assert.equal(store.getState(), state);
   assert.equal(sockets.length, 1);
+});
+
+test("a progressing replay keeps its cursor and does not restart after fifteen seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start();
+  await tick();
+  const socket = sockets[0], request = socket.sent[0];
+  socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
+  t.mock.timers.tick(16000);
+  socket.receive({ _tag: "Pong" });
+  await tick();
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1);
+  socket.receive({ _tag: "Chunk", requestId: request.id, values: [{ kind: "synchronized" }] });
+  assert.equal(store.getState().status, "live");
+});
+
+test("a synchronization deadline elapsed during sleep gets a fresh observation window", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start();
+  await tick();
+  const socket = sockets[0], request = socket.sent[0];
+  socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
+  t.mock.timers.setTime(180000);
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1);
+  socket.receive({ _tag: "Chunk", requestId: request.id, values: [{ kind: "synchronized" }] });
+  assert.equal(store.getState().status, "live");
 });
