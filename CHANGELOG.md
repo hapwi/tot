@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.11.0
+
 - Use a Tot-owned synchronization lifecycle adapted from the reference client: allow slow snapshot replay, preserve healthy sockets when a subscription stalls, resume saved cursors and avoid reconnecting merely because the page was asleep.
 - Combine the composer’s model and reasoning-effort choices in one searchable popup. Keep the popup open while choosing, show supported effort levels beside the models and retain keyboard navigation and saved choices.
 - Display images from Tot thread replies through signed assets on the owning host, including workspace-relative and local screenshot paths. Add retry for failed image loads and retain full-image expansion.
