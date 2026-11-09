@@ -77,7 +77,7 @@ export class ThreadWatchHost {
     if (!owner) throw new Error("Tot thread controls require the current unpaused conversation.");
     if (input.environmentId !== undefined && input.environmentId !== owner.environmentId)
       throw new Error(
-        "This thread belongs to another host. Pair that Tot host before routing operations there; no local fallback was used.",
+        "Automatic cross-host watches are not available yet. Use tot_host_thread with the exact paired host to inspect it; no local fallback was used.",
       );
     const session = this.chat.requireSession();
     const receipt = this.chat.store.get(`provider-input:${session.activeInputId}`);

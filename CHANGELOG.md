@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add Tot-to-Tot host links in Settings → Projects, using the existing pairing flow with credentials retained on the host. Verify the remote instance and environment, respect read/control grants and revoke access on removal.
+- Let Tot inspect projects, threads and ordinary pending questions on paired hosts, answer fresh questions with saved receipts and organize project threads. Keep private coordinator threads out of this interface. Remote job launches and automatic cross-host watches remain unavailable.
+
 - Keep coordinator capability and live-caller checks independent of accumulated conversation history, using indexed active-run reads while preserving access checks and delegated-result ownership reads.
 - Preserve user-written AGENTS.md and CLAUDE.md notes in Tot's workspace during instruction refresh, migrating the previous generated hint into a marked section and avoiding temporary-file collisions between concurrent refreshes.
 

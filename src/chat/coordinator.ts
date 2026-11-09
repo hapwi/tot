@@ -71,6 +71,9 @@ import { LiveThread } from "./live.ts";
 import { WorkerMcp } from "./worker-mcp.ts";
 import { ThreadWatchHost } from "./thread-watch-host.ts";
 import { threadWatchTools } from "./thread-watches.ts";
+import { hostTools, callHostTool } from "./host-tools.ts";
+import type { TotHostLinks } from "../host-links.ts";
+import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
@@ -129,6 +132,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   instructionUnsubscribe;
   nativeMcp;
   appConnections?: AppConnections;
+  hostLinks?: TotHostLinks;
+  hostFleet?: TotHostFleet;
   backgroundCoordinator?: T3ChatCoordinator;
   readonly background: boolean;
   /** Delivers a /command message to its Act As persona's own thread. */
@@ -1016,6 +1021,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return args;
   }
   async tool(sessionId: string, name: string, args: unknown, projection?: ChatProjection) {
+    if (hostTools.some(tool => tool.name === name)) return callHostTool(this, name, args, projection);
     if (threadWatchTools.some(tool => tool.name === name))
       return this.threadWatchHost.call(name, args, projection);
     if (name === "tot_prepare_brief" && isRecord(args)) {
@@ -3290,6 +3296,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .map(projectTool),
                   requestTool,
                   ...(!this.background ? threadWatchTools : []),
+                  ...(!this.background ? hostTools : []),
                   ...coordinatorTools.filter(
                     (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),
                   ),
@@ -3389,6 +3396,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (
           params.name === requestTool.name ||
           threadWatchTools.some((tool) => tool.name === params.name) ||
+          hostTools.some((tool) => tool.name === params.name) ||
           coordinatorTools.some((tool) => tool.name === params.name)
         ) {
           const value =

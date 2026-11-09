@@ -46,7 +46,7 @@ export const threadWatchTools: McpTool[] = [
   {
     name: "tot_thread_watch",
     description:
-      "Watch or unwatch Tot threads across projects on this host. watch_all watches existing and future visible project threads; unwatch_all revokes watches and undelivered reports. Read lists saved watches. Known history is a baseline, not new work. Host-owned watches survive closing the app and host restarts. Assigned project jobs already report automatically; they are not reported twice. Watching never resumes, approves, completes or launches work. Other Tot hosts require an explicitly paired host connection.",
+      "Watch or unwatch Tot threads across projects on this host. watch_all watches existing and future visible project threads; unwatch_all revokes watches and undelivered reports. Read lists saved watches. Known history is a baseline, not new work. Host-owned watches survive closing the app and host restarts. Assigned project jobs already report automatically; they are not reported twice. Watching never resumes, approves, completes or launches work. These watches track this host only; inspect paired hosts with tot_host_thread. Automatic remote watches are not available yet.",
     inputSchema: {
       type: "object",
       properties: {

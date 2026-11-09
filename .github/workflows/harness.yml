@@ -70,6 +70,7 @@ jobs:
           test/chat-direct-session.test.ts
           test/chat-direct-thread.test.ts
           test/thread-watches.test.ts
+          test/host-links.test.ts
           test/composer-key.test.ts
           test/hapstack-runtime.test.ts
           test/harness-performance.test.ts
