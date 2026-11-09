@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep coordinator capability and live-caller checks independent of accumulated conversation history, using indexed active-run reads while preserving access checks and delegated-result ownership reads.
+- Preserve user-written AGENTS.md and CLAUDE.md notes in Tot's workspace during instruction refresh, migrating the previous generated hint into a marked section and avoiding temporary-file collisions between concurrent refreshes.
+
 - Add host-owned watches for visible Tot project threads, with explicit watch/watch-all controls, persistent observations, batched result/question reports and receipt-safe retry. Keep assigned jobs on their existing automatic task-report path and revoke watch delivery when the conversation changes or is paused.
 - Let Tot rename, pin, snooze, settle, archive and mark project threads unread through scoped native controls, without changing task completion or execution.
 

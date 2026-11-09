@@ -1026,7 +1026,11 @@ describe("OrchestratorMcpService provider resolution", () => {
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadRecords: () => Effect.succeed(parentProjection([])),
+          getThreadRecords: (_threadId, fields, filter) => {
+            assert.deepEqual(fields, ["runs"], "capability discovery must not load caller history");
+            assert.deepEqual(filter?.runStatuses, ThreadManagementService.ACTIVE_RUN_STATUSES);
+            return Effect.succeed({ thread: parentProjection([]).thread, runs: [] } as never);
+          },
         }),
         ServerSettings.layerTest({
           providerModelPreferences: {

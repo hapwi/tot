@@ -948,20 +948,7 @@ const make = Effect.gen(function* () {
 
   const loadProjection = (threadId: ThreadId) =>
     threadManagement
-      .getThreadRecords(
-        threadId,
-        [
-          "runs",
-          "messages",
-          "subagents",
-          "providerThreads",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-          "turnItems",
-        ],
-        { turnItemTypes: [], messageRoles: ["user"] },
-      )
+      .getThreadRecords(threadId, ["runs", "subagents", "contextTransfers"])
       .pipe(
         Effect.mapError((error) =>
           failure(
@@ -976,20 +963,16 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
   ) =>
     threadManagement
-      .getProjectThreadRecords(
-        { projectId, threadId },
-        [
-          "runs",
-          "messages",
-          "subagents",
-          "providerThreads",
-          "providerTurns",
-          "runtimeRequests",
-          "contextTransfers",
-          "turnItems",
-        ],
-        { turnItemTypes: [], messageRoles: ["user"] },
-      )
+      .getProjectThreadRecords({ projectId, threadId }, [])
+      .pipe(Effect.mapError(threadManagementFailure));
+
+  // Adapted from pingdotgg/t3code#33295 (MIT). A coordinator's history is not caller identity.
+  // Status filtering uses the existing SQL index, so even its runs read stays bounded by live work.
+  const loadCallerRecords = (threadId: ThreadId) =>
+    threadManagement
+      .getThreadRecords(threadId, ["runs"], {
+        runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+      })
       .pipe(Effect.mapError(threadManagementFailure));
 
   const loadCaller = (scope: McpInvocationScope) =>
@@ -1004,7 +987,7 @@ const make = Effect.gen(function* () {
           } satisfies { runtimeMode: RuntimeMode; interactionMode: ProviderInteractionMode },
         } as const;
       }
-      const parent = yield* loadProjection(scope.thread.threadId);
+      const parent = yield* loadCallerRecords(scope.thread.threadId);
       return {
         parent,
         limits: {
@@ -1018,7 +1001,7 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       yield* requireCapability(scope);
       const threadScope = yield* requireThreadScope(scope, operation);
-      const parent = yield* loadProjection(threadScope.thread.threadId);
+      const parent = yield* loadCallerRecords(threadScope.thread.threadId);
       return { scope: threadScope, parent } as const;
     });
 
@@ -1109,7 +1092,13 @@ const make = Effect.gen(function* () {
 
   const loadReadableThread = (scope: McpInvocationScope, threadId: ThreadId) =>
     Effect.gen(function* () {
-      const { parent } = yield* loadCaller(scope);
+      const caller = yield* loadCaller(scope);
+      // Only result-reading needs the parent's task and transfer ownership records.
+      const parent = caller.parent === undefined
+        ? undefined
+        : yield* threadManagement
+            .getThreadRecords(caller.parent.thread.id, ["subagents", "contextTransfers"])
+            .pipe(Effect.mapError(threadManagementFailure));
       const shell = yield* threadManagement
         .getThreadShell(threadId)
         .pipe(Effect.mapError(threadManagementFailure));
