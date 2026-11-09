@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.10.1
+
 - Let supported Codex OpenAI conversations continue tool work without waiting for detailed reasoning summaries to finish. Summary sections may arrive together or end early; model and reasoning-effort selections stay unchanged.
 
 - Keep Codex personas on Tot’s scoped browser tools instead of inheriting external T3 plugin sessions. Preserve existing native history, shared sign-in, persona execution tools and the requesting device’s tab ownership.
