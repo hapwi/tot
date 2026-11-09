@@ -1,9 +1,10 @@
+import { selectionValues } from "@/lib/model-options";
 import { useEffect, useRef, useState } from "react";
 import { holdComposerPopup } from "@/lib/composer-overlay";
 import { CheckIcon, RefreshCwIcon, SlidersHorizontalIcon } from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
 
-import { post, type ModelOption, type ModelOptionValues } from "@/lib/api";
+import { post } from "@/lib/api";
 import { InputGroupButton } from "@/components/ui/input-group";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
@@ -27,54 +28,17 @@ import { allowedRuntimeModes, runtimeModeConfig, runtimeModeLabel } from "@/lib/
 type ComposerSettingsProps = {
   /** Why model options cannot change right now, or null when they can. */
   locked: string | null;
+  dockedEffort?: boolean;
   /** Offers Reconcile when there is live or failed work to compare against T3. */
   canReconcile?: boolean;
   onError: (message: string) => void;
   onChanged: () => void;
 };
 
-// The saved selection wins; T3's live value and advertised default fill any gaps.
-// Tot's chosen defaults when the selection has no saved value: High reasoning and the standard
-// (not fast) tier, but only when the model actually advertises those choices.
-function policyValue(option: ModelOption): string | boolean | undefined {
-  const name = `${option.id} ${option.label}`;
-  if (option.type === "boolean") return /fast/i.test(name) ? false : undefined;
-  const pick = (...ids: string[]) => {
-    const wanted = new Set(ids);
-    return option.options.find(
-      (choice) => wanted.has(choice.id.toLowerCase()) || wanted.has(choice.label.toLowerCase()),
-    )?.id;
-  };
-  if (/effort|reason/i.test(name)) return pick("high");
-  if (/tier|speed|fast/i.test(name)) return pick("standard", "default");
-  return undefined;
-}
-
-function selectionValues(options: ModelOption[], saved: ModelOptionValues | undefined) {
-  const values: ModelOptionValues = {};
-  for (const option of options) {
-    const value = effectiveValue(option, saved);
-    if (value !== undefined) values[option.id] = value;
-  }
-  return values;
-}
-
-// The saved selection wins, then Tot's policy, then T3's live value and advertised default.
-function effectiveValue(
-  option: ModelOption,
-  saved: ModelOptionValues | undefined,
-): string | boolean | undefined {
-  const value = saved?.[option.id];
-  if (option.type === "boolean")
-    return typeof value === "boolean"
-      ? value
-      : (policyValue(option) ?? option.currentValue ?? undefined);
-  if (typeof value === "string" && option.options.some((c) => c.id === value)) return value;
-  return policyValue(option) ?? option.currentValue ?? option.options.find((c) => c.isDefault)?.id;
-}
 
 export function ComposerSettings({
   locked,
+  dockedEffort = false,
   canReconcile,
   onError,
   onChanged,
@@ -195,7 +159,7 @@ export function ComposerSettings({
 
   const optionsDisabled = Boolean(locked) || busy !== null;
   const reasoning = options.find((option) => /effort|reason/i.test(`${option.id} ${option.label}`));
-  const reasoningLabel = reasoning?.type === "select"
+  const reasoningLabel = !dockedEffort && reasoning?.type === "select"
     ? reasoning.options.find((choice) => choice.id === values[reasoning.id])?.label
     : undefined;
   return (
@@ -242,7 +206,7 @@ export function ComposerSettings({
         )}
         {options.length > 0 && (
           <section aria-label="Model" className="flex flex-col gap-3 px-3.5 py-3">
-            {options.map((option) => {
+            {options.filter((option) => !dockedEffort || option !== reasoning).map((option) => {
               const id = `composer-option-${option.id}`;
               return (
                 <div

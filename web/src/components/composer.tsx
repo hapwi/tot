@@ -365,6 +365,7 @@ export function ComposerToolbar({
         ) : (
           selection && (
             <ModelPicker
+              composer
               onError={onError}
               onChanged={onSent}
               locked={modelLocked}
@@ -373,6 +374,7 @@ export function ComposerToolbar({
           )
         )}
         <ComposerSettings
+          dockedEffort
           locked={locked}
           canReconcile={canReconcile}
           onError={onError}

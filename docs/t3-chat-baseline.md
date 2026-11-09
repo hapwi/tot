@@ -2,6 +2,14 @@
 
 **Current ownership:** Tot now owns project execution and private background coordination in its bundled Orchestrator V2 backend. Regular T3 is a separate app. [Project ownership](owned-projects.md) supersedes the external-worker routing described in the historical baseline below.
 
+## Tot-owned synchronization, controls and media
+
+The Tot client adapts the reference lifecycle in `packages/client-runtime/src/connection/supervisor.ts` and `state/threads.ts`: bounded snapshot loading, cursor replay, completion markers, separate synchronization and socket liveness deadlines, and jittered read-only recovery. `web/src/lib/chat/sync.ts` owns the lifecycle used by conversation and project-thread stores. A stalled subscription resubscribes without closing a healthy socket; uncertain mutations retain their original receipts and are never automatically replayed. This is a Tot adapter of those rules, not a wholesale import of the reference application's Effect runtime, environment registry or relay routing.
+
+The combined model/effort popup follows `ProviderModelPicker.tsx` and `ComposerControlsBar.tsx`; native reply images use the backend's signed `media-file` asset resource, as in `ChatMarkdownMedia.tsx`. These comparisons use the read-only reference at `ad9e87111fd9b2f10ec320b4de0a6ad3a092278a`. Tot's own provider catalog, authenticated host and thread identities remain authoritative. The separate T3 application is not required for these paths.
+
+## Historical embedded client
+
 This document records the historical embedded-client implementation and its preserved
 behavior. The intended Tot-owned UI direction is in the [client migration
 plan](tot-client-migration.md); the framed client is not a permanent product

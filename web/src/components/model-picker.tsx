@@ -1,3 +1,4 @@
+import { ModelEffort, useModelEffort } from "@/components/model-effort";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
 
@@ -75,6 +76,7 @@ function score(entry: Entry, query: string): number | null {
 }
 
 type ModelPickerProps = {
+  composer?: boolean;
   onError: (message: string) => void;
   onChanged: () => void;
   locked?: string | null;
@@ -124,7 +126,7 @@ function modelPickerLabel(
   if (known && activeModel) return activeModel.label || activeModel.id;
   if (selection) return `${selection.modelTitle} (unavailable)`;
   if (readyCount) return "Choose a model";
-  return "No ready models in T3";
+  return "No ready models in Tot";
 }
 
 function modelPickerDisabled(
@@ -266,6 +268,7 @@ export function ModelPicker(props: ModelPickerProps) {
 function LegacyModelPicker({
   onError,
   onChanged,
+  composer = false,
   locked,
   size = "sm",
   className,
@@ -291,7 +294,7 @@ function LegacyModelPicker({
   const storedKey = selectionKey(state.selection);
   if (pending && pending.from !== storedKey) setPending(null);
   const choice = pending?.from === storedKey ? pending : null;
-  const saving = Boolean(choice?.posting);
+  const modelSaving = Boolean(choice?.posting);
   const {
     selection,
     ready,
@@ -311,11 +314,21 @@ function LegacyModelPicker({
             providerTitle: providerName(choice.entry.provider),
             modelId: choice.entry.id,
             modelTitle: choice.entry.name,
+            options: undefined,
           }
         : state.selection,
     },
     railProvider,
   );
+  const selectedModel = activeProvider?.models.find(model => model.id === selection?.modelId);
+  const effort = useModelEffort(selection, selectedModel?.options ?? [], state.coordinator?.backend === "tot-t3", onChanged, onError);
+  const saving = modelSaving || effort.pending;
+  const effortRef = useRef<HTMLDivElement>(null);
+  const focusEffort = () => requestAnimationFrame(() => {
+    const input = effortRef.current?.querySelector<HTMLInputElement>('input:checked:not(:disabled)')
+      ?? effortRef.current?.querySelector<HTMLInputElement>('input:not(:disabled)');
+    input?.focus();
+  });
   const stored = savedFavorites(saved.favoriteModels);
   const storedFavoritesKey = favoritesKey(stored);
   if (pendingFavorites && pendingFavorites.from !== storedFavoritesKey) setPendingFavorites(null);
@@ -345,7 +358,8 @@ function LegacyModelPicker({
   }, [entries, query]);
 
   async function choose(entry: Entry) {
-    setOpen(false);
+    if (!composer) setOpen(false);
+    if (composer) focusEffort();
     if (
       entry.provider.providerInstanceId === selection?.providerId &&
       entry.id === selection?.modelId
@@ -361,6 +375,7 @@ function LegacyModelPicker({
       );
       setPending((current) => (current === next ? { ...next, posting: false } : current));
       onChanged();
+      if (composer) focusEffort();
     } catch (e) {
       setPending((current) => (current === next ? null : current));
       onError(e instanceof Error ? e.message : "Could not change the model.");
@@ -399,7 +414,7 @@ function LegacyModelPicker({
           if (catalog.sourceError) onError(catalog.sourceError);
         })
         .catch((error) =>
-          onError(error instanceof Error ? error.message : "Could not refresh T3 providers."),
+          onError(error instanceof Error ? error.message : "Could not refresh Tot providers."),
         );
     }
   }
@@ -463,7 +478,7 @@ function LegacyModelPicker({
       saving={saving}
       known={known}
       driverKind={activeProvider?.driverKind}
-      label={label}
+      label={composer && effort.label ? `${label} · ${effort.label}` : label}
     />
   );
 
@@ -478,6 +493,7 @@ function LegacyModelPicker({
         value={key(entry.provider.providerInstanceId, entry.id)}
         data-current={selected || undefined}
         aria-current={selected || undefined}
+        disabled={saving}
         onSelect={() => void choose(entry)}
         // Pointer and keyboard share cmdk's highlight; the current model keeps a check instead of a
         // fill, so the two never read alike. `--muted` is almost `--popover` in dark, hence foreground.
@@ -527,7 +543,15 @@ function LegacyModelPicker({
         align="start"
         side="top"
         collisionPadding={8}
-        className="flex h-[min(22rem,var(--radix-popover-content-available-height))] w-[min(23rem,calc(100vw-1rem))] flex-row gap-0 overflow-hidden p-0"
+        className={cn("flex h-[min(22rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(31rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
+        onKeyDown={(event) => {
+          if (!composer) return;
+          if (event.key === "ArrowRight" && inputRef.current === event.target && inputRef.current.selectionStart === query.length) {
+            event.preventDefault(); focusEffort();
+          } else if (event.key === "ArrowLeft" && effortRef.current?.contains(event.target as Node)) {
+            event.preventDefault(); inputRef.current?.focus();
+          }
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           inputRef.current?.focus();
@@ -610,6 +634,9 @@ function LegacyModelPicker({
             />
           </CommandList>
         </Command>
+        {composer && <div ref={effortRef} className="flex min-h-0">
+          <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)} />
+        </div>}
       </PopoverContent>
     </Popover>
   );
