@@ -16,12 +16,18 @@ Watches belong to one exact conversation epoch. Pause suspends delivery without 
 
 `tot_thread_organize` supports title changes, pinning, snoozing, settling, archiving and unread markers. It changes no branch, folder, execution or task outcome. Mutations verify the current live source, selected access mode and actual Plan mode. Active runs and pending questions cannot be hidden by archive, settle or snooze. Stable client request IDs identify retries.
 
+## Caller reads and workspace instructions
+
+Tot adapts the active-caller read approach from [upstream PR #33295](https://github.com/pingdotgg/t3code/pull/33295), read at `525b86bd8fed8835c5923f3af594e0f1827da7da`. Capability and live-caller checks load the thread and active runs, using the existing status index instead of scanning all historical runs. Reads of delegated results still request their task/transfer ownership explicitly. Permission and provider-session checks remain in place. This is a scoped adaptation, not the complete newer upstream MCP implementation.
+
+Workspace AGENTS.md and CLAUDE.md refreshes replace only Tot's marked compatibility hint. Existing user text, headings and whitespace remain outside that section. The previous generated hint migrates without duplicating it. Incomplete or duplicated markers leave the file unchanged and report the issue. Concurrent refreshes use separate temporary files. Native application instructions remain a separate generated artifact.
+
 ## Remaining adaptation work
 
 - Pair Tot hosts for host-owned cross-machine project/thread operations. Use Tot's supported pairing grants, explicit host identity, fixed operations and revocation; keep browser credentials in their current owner until a supported host grant exists. Do not route new work into the separate T3 app.
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
 - Add Home-style pending-request inspection and answers while retaining Tot's selected access mode, task limits and user-only secret handling.
-- Preserve user-authored workspace instruction additions during coordinator reset/update, and hold former coordinator queues after revoking their grant.
-- Adapt relevant upstream caller-read performance improvements without replacing Tot's host coordination with renderer state.
+- Hold former coordinator queues after revoking their grant when adding a new reset/disable lifecycle. The current pause path already requires an idle conversation with no accepted unfinished work.
+- Further bound delegated-task ownership/result reads using exact task IDs, without replacing Tot's host coordination with renderer state.
 
 These remaining items are part of the requested Home adaptation; the host-watch change alone does not complete that request. No installation or restart is part of this development work.

@@ -185,6 +185,26 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
 it.effect.each([
   ["memory", ProjectionStore.layerMemory],
   ["SQL", layerTest],
+] as const)("%s caller run-status reads exclude history and intersect run IDs", ([, layer]) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("caller-status-filter");
+    const historical = (yield* store.getThreadRecords(threadId, ["runs"])).runs[0]!;
+    const now = yield* DateTime.now;
+    const live = { ...historical, id: RunId.make("run:caller-status-live"), ordinal: 2,
+      status: "running" as const, completedAt: null };
+    yield* store.apply({ id: EventId.make("event:caller-status-live"), type: "run.created", threadId,
+      runId: live.id, providerInstanceId, occurredAt: now, payload: live });
+    assert.deepEqual((yield* store.getThreadRecords(threadId, ["runs"], { runStatuses: ["running"] })).runs.map(run => run.id), [live.id]);
+    assert.deepEqual((yield* store.getThreadRecords(threadId, ["runs"], { runStatuses: [] })).runs, []);
+    assert.deepEqual((yield* store.getThreadRecords(threadId, ["runs"], { runStatuses: ["running"], runIds: [historical.id] })).runs, []);
+    assert.equal((yield* store.getThreadRecords(threadId, ["runs"])).runs.length, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", layerTest],
 ] as const)(
   "%s shells use the latest subagent owner for duplicate provider-thread ids",
   ([, layer]) =>
