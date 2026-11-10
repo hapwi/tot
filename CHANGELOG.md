@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.14.0
+## 0.14.0 - 2026-11-10
+
+Published as [`v0.14.0`](https://github.com/hapwi/tot/releases/tag/v0.14.0) from `cbb3f473aa429786b7f22f5571213d20283f967a` by [release workflow run 42760323503](https://github.com/hapwi/tot/actions/runs/42760323503). GitHub release ID `439969348` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Publication does not install or restart Tot.
 
 - Route native project-worker browser tools through the accepted request’s exact Tot computer. Workers can claim and release individual local tabs across projects, with active-owner and human-input checks, and recover uncertain claims from device inventory without reopening pages. Background browser openings keep the foreground tab in place.
 - Probe browser offline hints before replacing a healthy chat connection, and automatically check uncertain message delivery while history catches up without resending messages.
