@@ -16,6 +16,34 @@ import { sourceIdentity } from "../src/source-identity.ts";
 import { buildTailnet } from "./tailnet-build.ts";
 import { chatRuntimeArtifact } from "../src/shared/runtime-artifact.ts";
 
+/** The exact tracked source inventory copied into every released host. */
+export function hostBundleFiles(root: string) {
+  return execFileSync(
+    "git",
+    [
+      "ls-files",
+      "-z",
+      "src",
+      "scripts",
+      "desktop/guards.ts",
+      "desktop/pairing-link.ts",
+      "desktop/release-version.ts",
+      "desktop/appimage-launcher.ts",
+      "desktop/update-offer.ts",
+      "desktop/browser-address.ts",
+      "desktop/download-security.ts",
+      "vendor/hapstack",
+      "network/tailnet",
+      "package.json",
+      "package-lock.json",
+      "public",
+    ],
+    { cwd: root, encoding: "utf8" },
+  )
+    .split("\0")
+    .filter(Boolean);
+}
+
 /** Copy clean program files, never the machine's data, environment, provider homes or configuration. */
 export async function stageHostBundle(root: string, output: string) {
   const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
@@ -48,29 +76,7 @@ export async function stageHostBundle(root: string, output: string) {
     throw new Error(
       "Build this platform's pinned Tot Chat backend from the current source before packaging.",
     );
-  const files = execFileSync(
-    "git",
-    [
-      "ls-files",
-      "-z",
-      "src",
-      "scripts",
-      "desktop/guards.ts",
-      "desktop/release-version.ts",
-      "desktop/appimage-launcher.ts",
-      "desktop/update-offer.ts",
-      "desktop/browser-address.ts",
-      "desktop/download-security.ts",
-      "vendor/hapstack",
-      "network/tailnet",
-      "package.json",
-      "package-lock.json",
-      "public",
-    ],
-    { cwd: root, encoding: "utf8" },
-  )
-    .split("\0")
-    .filter(Boolean);
+  const files = hostBundleFiles(root);
   await mkdir(output, { recursive: true });
   for (const name of files) {
     await mkdir(dirname(join(output, name)), { recursive: true });
