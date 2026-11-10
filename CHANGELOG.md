@@ -4,6 +4,7 @@
 
 Candidate: 0.12.0
 
+- Keep released hosts self-contained so paired-host controls work without a development checkout.
 - Display local screenshot links inline in Tot assistant replies, including saved worker updates, with authenticated image loading, retry and full-image expansion.
 - Keep worker reporting on reachable channels. Refresh follow-up endpoints and use native thread results when private reporting is unavailable.
 - Connect other Tot hosts in Settings → Projects. Inspect their projects, threads, provider readiness and pending questions; answer questions and one-time approvals within the granted permissions. Remote job launching remains unavailable.

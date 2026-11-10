@@ -1,14 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { hostBundleFiles } from "../scripts/host-bundle.ts";
 import {
   hostUpdateAvailable,
   readHostInstallation,
   startHostService,
 } from "../desktop/host-startup.ts";
 import { serviceConnection } from "../desktop/service-startup.ts";
+
+test("released host source loads host links without the development checkout", async t => {
+  const output = await mkdtemp(join(tmpdir(), "tot-host-module-"));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  const root = resolve(import.meta.dirname, "..");
+  const files = hostBundleFiles(root).filter(name =>
+    name.startsWith("src/") || name.startsWith("desktop/") || name === "package.json");
+  for (const name of files) {
+    await mkdir(dirname(join(output, name)), { recursive: true });
+    await cp(join(root, name), join(output, name));
+  }
+  const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
+  assert.equal(typeof host.TotHostLinks, "function");
+});
 
 test("an installed local host opens and recovers by starting its service without installing an upgrade", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "tot-host-startup-"));
