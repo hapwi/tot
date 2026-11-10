@@ -1156,6 +1156,11 @@ const server = createServer(async (req, res) => {
         return json(res, 200, chatHandoff.cancel(strings(input, ["epoch"])));
       if (url.pathname === "/api/chat/pause")
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
+      if (url.pathname === "/api/chat/resume") {
+        const result = await chatHandoff.resume(strings(input, ["epoch"], ["pauseId"]));
+        await backgroundWork.initialize();
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/provider-plugins/action")
         return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
       if (url.pathname === "/api/provider-plugins/refresh-session") {

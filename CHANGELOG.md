@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add Pause Tot and Resume Tot in Settings while retaining the same conversation, queued messages and drafts. Keep the thread visible while paused, disable Send, reconcile uncertain resumes without blocking chat, and isolate every pause cycle from old retries.
+
 - Revoke coordinator access before pausing and hold the main and private coordinator queues without dropping buffered messages. Retain exact native receipts for retry after disconnect or host restart, and wait for accepted background work before pausing.
 
 - Keep delegated-worker status checks and result acknowledgements independent of the main conversation's accumulated task prompts and result transfers. Read only the named tasks and retain exact parent/child/run ownership.

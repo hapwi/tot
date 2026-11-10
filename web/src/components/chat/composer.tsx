@@ -1,4 +1,5 @@
 import { canSendChatMessage } from "@/lib/chat/thread";
+import { useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
 import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
 import { useContext, useEffect, useRef, useState, type RefObject } from "react";
@@ -78,6 +79,11 @@ export function DirectComposer({
   const session = useDirectChat()!;
   const state = useDirectChatState();
   const shell = useTotStore();
+  const paused = useStoreSelector((store) => store.meta?.coordinator?.backend === "paused");
+  const assertIntake = () => {
+    if (shell.getState().meta?.coordinator?.backend === "paused")
+      throw new Error("Tot is paused. Resume in Settings before sending.");
+  };
   const navigation = useContext(LocalNavigationContext);
   const { prefs } = usePreferences();
   const mobile = useMediaQuery("(pointer: coarse)");
@@ -311,7 +317,7 @@ export function DirectComposer({
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
   const messageReady = canSendChatMessage(state);
-  const blocked = messageReady ? null : {
+  const blocked = paused ? "Tot is paused. Resume in Settings." : messageReady ? null : {
     live: null,
     connecting: "Connecting to Tot…",
     synchronizing: "Syncing conversation…",
@@ -428,6 +434,7 @@ export function DirectComposer({
     }), ...now.photos]);
   }
   async function send() {
+    if (shell.getState().meta?.coordinator?.backend === "paused") return;
     if (!ready || !state.projection || sendStarted.current ||
       (!latest.current.draft.trim() && !latest.current.photos.length)) return;
     sendStarted.current = true;
@@ -458,6 +465,7 @@ export function DirectComposer({
           personaSend.current = { signature, messageId: crypto.randomUUID() };
         const prepared = await attachments.readyPhotos(photoIds);
         const uploaded = await Promise.all(prepared.map(nativeAttachment));
+        assertIntake();
         await post("/api/act-as/message", {
           id: target.id, text: text || draft.trim() || "Review these attachments.", messageId: personaSend.current.messageId,
           attachments: uploaded,
@@ -521,6 +529,7 @@ export function DirectComposer({
             const prepared = await attachments.readyPhotos(photos.map(photo => photo.id));
             sent.photos = sentPhotoIds.map(id => attachments.getPhoto(id)!).filter(Boolean);
             const uploaded = await Promise.all(prepared.map(nativeAttachment));
+            assertIntake();
             return { attachments: uploaded, context: context(uploaded) };
           },
           onPreparing: () => {
@@ -553,6 +562,10 @@ export function DirectComposer({
     }
   }
   async function retrySend() {
+    if (shell.getState().meta?.coordinator?.backend === "paused") {
+      onError("Tot is paused. Resume in Settings before retrying.");
+      return;
+    }
     const pending = session.getState().pending;
     if (!pending || retryingSend) return;
     setRetryingSend(true);

@@ -660,7 +660,7 @@ function useWorkbenchFrame(narrow: boolean) {
 function Shell() {
   const ownsChat = useStoreSelector(
     (state) =>
-      state.meta?.coordinator?.backend === "tot-t3" &&
+      (state.meta?.coordinator?.backend === "tot-t3" || state.meta?.coordinator?.backend === "paused") &&
       Boolean(
         state.meta.coordinator.session?.environmentId && state.meta.coordinator.session.threadId,
       ),

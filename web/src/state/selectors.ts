@@ -163,7 +163,7 @@ export function useShellFrame() {
       stage,
       showWelcome:
         stage !== "ready" ||
-        (!state.meta?.coordinator?.nativeClient && state.messageIds.length === 0),
+        (!state.meta?.coordinator?.nativeClient && state.meta?.coordinator?.backend !== "paused" && state.messageIds.length === 0),
       blocked:
         stage === "connect"
           ? "Set up Tot Chat to start…"
@@ -229,7 +229,9 @@ export function useComposerGate() {
     const liveRun = native ? state.thread.runs.at(-1) : undefined;
     return {
       blocked:
-        frame === "connect"
+        state.meta?.coordinator?.backend === "paused"
+          ? "Tot is paused. Resume in Settings."
+          : frame === "connect"
           ? "Connect T3 to start…"
           : frame === "discover"
             ? "Waiting for T3 discovery…"

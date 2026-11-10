@@ -77,8 +77,11 @@ export class NativeWebClient {
         "This device does not have the permissions required for the native Tot Code client.",
       );
     const session = this.chat.session();
-    if (!this.chat.active() || !session) throw new Error("Set up Tot Chat first.");
-    if (session.state === "idle") await this.chat.refreshInstructions();
+    const paused = this.store.get("coordinator-backend") === "paused";
+    if ((!this.chat.active() && !paused) || !session) throw new Error("Set up Tot Chat first.");
+    if (paused && this.chat.rpc.runtime().environmentId !== session.environmentId)
+      throw new Error("The paused Tot conversation belongs to another host environment.");
+    if (!paused && session.state === "idle") await this.chat.refreshInstructions();
     if (!this.store.get("chat-native-client-since"))
       this.store.set("chat-native-client-since", new Date().toISOString());
     if (!this.binding(req)) {

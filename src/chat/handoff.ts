@@ -744,7 +744,7 @@ export class TotChatHandoff {
     if (
       !record ||
       record.epoch !== epoch ||
-      record.phase !== "active" ||
+      (record.phase !== "active" && !(record.phase === "paused" && !record.queueHolds)) ||
       session?.id !== record.to.sessionId ||
       session.epoch !== epoch ||
       session.threadId !== record.to.threadId ||
@@ -789,16 +789,19 @@ export class TotChatHandoff {
       )
     )
       throw new Error("Finish the accepted Tot Chat work and children before pausing its intake.");
+    const pauseId = randomUUID();
     const paused: ChatHandoffRecord = {
       ...record,
       phase: "paused",
       pausedAt: now(),
+      pauseId,
+      queueResumes: undefined,
       queueHolds: sessions.map((owner) => ({
         sessionId: owner.id,
         epoch: owner.epoch,
         environmentId: owner.environmentId,
         threadId: owner.threadId,
-        commandId: `tot-pause:${hash([owner.id, owner.epoch, owner.environmentId, owner.threadId])}`,
+        commandId: `tot-pause:${hash([pauseId, owner.id, owner.epoch, owner.environmentId, owner.threadId])}`,
         state: "pending",
       })),
       rollback:
@@ -813,22 +816,7 @@ export class TotChatHandoff {
     return this.holdPausedQueues(paused);
   }
   private async holdPausedQueues(record: ChatHandoffRecord) {
-    const current = () => {
-      const saved = this.store.get("chat-handoff");
-      const session = this.chat.session();
-      if (
-        saved?.epoch !== record.epoch ||
-        saved.phase !== "paused" ||
-        this.store.get("coordinator-backend") !== "paused" ||
-        session?.id !== record.to.sessionId ||
-        session.epoch !== record.epoch ||
-        session.environmentId !== record.to.environmentId ||
-        session.threadId !== record.to.threadId ||
-        this.chat.rpc.runtime().environmentId !== record.to.environmentId
-      )
-        throw new Error("The paused coordinator identity changed; its receipt was not applied.");
-      return saved;
-    };
+    const current = () => this.lifecycleRecord(record, "paused", "paused");
     try {
       for (const target of record.queueHolds ?? []) {
         const saved = current();
@@ -868,7 +856,11 @@ export class TotChatHandoff {
       }
     } catch (error) {
       const saved = this.store.get("chat-handoff");
-      if (saved?.epoch === record.epoch && saved.phase === "paused")
+      if (
+        saved?.epoch === record.epoch &&
+        saved.pauseId === record.pauseId &&
+        saved.phase === "paused"
+      )
         this.store.set("chat-handoff", {
           ...saved,
           error: `Tot is paused. Queue hold needs retry: ${errorMessage(error)}`,
@@ -879,11 +871,195 @@ export class TotChatHandoff {
     this.notify(["connection"]);
     return this.view();
   }
+  private lifecycleRecord(record: ChatHandoffRecord, phase: string, backend: "paused" | "tot-t3") {
+    const saved = this.store.get("chat-handoff"),
+      session = this.chat.session();
+    if (
+      saved?.epoch !== record.epoch ||
+      saved.pauseId !== record.pauseId ||
+      saved.phase !== phase ||
+      hash(saved.to) !== hash(record.to) ||
+      this.store.get("coordinator-backend") !== backend ||
+      session?.id !== record.to.sessionId ||
+      session.epoch !== record.epoch ||
+      session.environmentId !== record.to.environmentId ||
+      session.threadId !== record.to.threadId ||
+      this.chat.rpc.runtime().environmentId !== record.to.environmentId
+    )
+      throw new Error("The coordinator identity changed; its lifecycle receipt was not applied.");
+    return saved;
+  }
+  async resume({ epoch, pauseId }: { epoch: string; pauseId?: string }) {
+    let record = this.store.get("chat-handoff");
+    if (record?.epoch === epoch && record.phase === "paused" && !record.pauseId && !pauseId) {
+      // Older paused installations have no cycle ID. The explicit resume first establishes
+      // the same verified holds; it never temporarily restores coordinator authority.
+      if (!record.queueHolds) {
+        await this.pause({ epoch });
+        record = this.store.get("chat-handoff");
+      } else {
+        this.lifecycleRecord(record, "paused", "paused");
+        record = { ...record, pauseId: randomUUID() };
+        this.store.set("chat-handoff", record);
+      }
+      pauseId = record?.pauseId;
+    }
+    if (
+      !record ||
+      record.epoch !== epoch ||
+      !pauseId ||
+      record.pauseId !== pauseId ||
+      !record.queueHolds?.length
+    )
+      throw new Error("Choose the exact paused Tot conversation and pause cycle before resuming.");
+    if (
+      record.phase === "active" &&
+      record.queueResumes?.length === record.queueHolds.length &&
+      record.queueResumes.every((row) => row.state === "resumed")
+    ) {
+      this.lifecycleRecord(record, "active", "tot-t3");
+      return this.view();
+    }
+    if (record.phase === "resuming") {
+      this.lifecycleRecord(record, "resuming", "tot-t3");
+      // Only an explicit retry can replace a command the native backend confirmed it rejected.
+      if (record.queueResumes?.some((row) => row.state === "rejected")) {
+        record = {
+          ...record,
+          error: undefined,
+          queueResumes: record.queueResumes.map((row) =>
+            row.state === "rejected"
+              ? { ...row, commandId: `tot-resume:${randomUUID()}`, state: "pending" }
+              : row,
+          ),
+        };
+        this.store.set("chat-handoff", record);
+      }
+      return this.resumeQueues(record);
+    }
+    this.lifecycleRecord(record, "paused", "paused");
+    await this.holdPausedQueues(record);
+    record = this.lifecycleRecord(record, "paused", "paused");
+    if (record.queueHolds!.some((row) => row.state !== "held"))
+      throw new Error("Confirm the former coordinator queue holds before resuming.");
+    const resuming: ChatHandoffRecord = {
+      ...record,
+      phase: "resuming",
+      error: undefined,
+      queueResumes: record.queueHolds!.map((row) => ({
+        holdCommandId: row.commandId,
+        commandId: `tot-resume:${hash([pauseId, row.commandId])}`,
+        state: "pending",
+      })),
+    };
+    // The user's explicit resume restores this same owner before its queued turns can run.
+    this.store.transaction(() => {
+      this.store.set("chat-handoff", resuming);
+      this.store.set("coordinator-backend", "tot-t3");
+    });
+    this.notify(["connection"]);
+    return this.resumeQueues(resuming);
+  }
+  private async resumeQueues(record: ChatHandoffRecord) {
+    try {
+      for (const target of record.queueResumes ?? []) {
+        const saved = this.lifecycleRecord(record, "resuming", "tot-t3");
+        const retained = saved.queueResumes?.find((row) => row.commandId === target.commandId);
+        const held = saved.queueHolds?.find((row) => row.commandId === target.holdCommandId);
+        const owner = held && this.chat.session(held.sessionId);
+        if (
+          !retained ||
+          retained.holdCommandId !== target.holdCommandId ||
+          held?.state !== "held" ||
+          held.environmentId !== record.to.environmentId ||
+          owner?.epoch !== held.epoch ||
+          owner.threadId !== held.threadId ||
+          owner.environmentId !== held.environmentId
+        )
+          throw new Error(
+            "The held coordinator queue owner changed; no replacement queue was resumed.",
+          );
+        if (retained.state === "resumed") continue;
+        if (retained.state === "rejected")
+          throw new Error("Repair the native queue error, then retry Resume Tot.");
+        try {
+          await this.chat.command({
+            type: "queue.resume",
+            commandId: target.commandId,
+            threadId: held.threadId,
+          });
+        } catch (error) {
+          if (isRecord(error) && error.publicTag === "OrchestratorCommandPreviouslyRejectedError") {
+            const latest = this.lifecycleRecord(record, "resuming", "tot-t3");
+            this.store.set("chat-handoff", {
+              ...latest,
+              queueResumes: latest.queueResumes?.map((row) =>
+                row.commandId === target.commandId ? { ...row, state: "rejected" } : row,
+              ),
+            });
+          }
+          throw error;
+        }
+        const latest = this.lifecycleRecord(record, "resuming", "tot-t3");
+        this.store.set("chat-handoff", {
+          ...latest,
+          queueResumes: latest.queueResumes?.map((row) =>
+            row.commandId === target.commandId ? { ...row, state: "resumed" } : row,
+          ),
+        });
+      }
+      const saved = this.lifecycleRecord(record, "resuming", "tot-t3");
+      if (
+        saved.queueResumes?.length !== saved.queueHolds?.length ||
+        !saved.queueResumes?.every((row) => row.state === "resumed")
+      )
+        throw new Error("The saved queue resume is incomplete.");
+      this.store.set("chat-handoff", { ...saved, phase: "active", error: undefined });
+    } catch (error) {
+      const saved = this.store.get("chat-handoff");
+      if (
+        saved?.epoch === record.epoch &&
+        saved.pauseId === record.pauseId &&
+        saved.phase === "resuming"
+      )
+        this.store.set("chat-handoff", {
+          ...saved,
+          error: `Resume is awaiting confirmation: ${errorMessage(error)}`,
+        });
+      this.notify(["connection"]);
+      throw error;
+    }
+    this.chat.recover();
+    this.chat.backgroundCoordinator?.recover();
+    this.notify(["connection"]);
+    return this.view();
+  }
   recover() {
     const record = this.store.get("chat-handoff");
-    if (record?.phase === "paused" && record.queueHolds?.some((row) => row.state === "pending") && !this.activating) {
+    if (
+      record?.phase === "resuming" &&
+      !record.queueResumes?.some((row) => row.state === "rejected") &&
+      !this.activating
+    ) {
       this.activating = true;
-      void this.holdPausedQueues(record).catch(() => {}).finally(() => { this.activating = false; });
+      void this.resumeQueues(record)
+        .catch(() => {})
+        .finally(() => {
+          this.activating = false;
+        });
+      return;
+    }
+    if (
+      record?.phase === "paused" &&
+      record.queueHolds?.some((row) => row.state === "pending") &&
+      !this.activating
+    ) {
+      this.activating = true;
+      void this.holdPausedQueues(record)
+        .catch(() => {})
+        .finally(() => {
+          this.activating = false;
+        });
       return;
     }
     if (

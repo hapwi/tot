@@ -53,6 +53,21 @@ function MigrationActions({
           Cancel migration
         </Button>
       )}
+      {ownsConversation && phase === "active" && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || status?.chat.session?.state !== "idle"}
+          onClick={() => void action("pause")}
+        >
+          Pause Tot
+        </Button>
+      )}
+      {(phase === "paused" || phase === "resuming") && (
+        <Button size="sm" disabled={busy} onClick={() => void action("resume")}>
+          {phase === "resuming" ? "Retry resume" : "Resume Tot"}
+        </Button>
+      )}
     </div>
   );
 }
@@ -124,6 +139,9 @@ function ownershipText(
   ownsConversation: boolean,
   migration: TotChatSetup["migration"] | undefined,
 ) {
+  if (migration?.phase === "paused")
+    return "Paused. Your conversation and queued messages are retained.";
+  if (migration?.phase === "resuming") return "Resuming your conversation.";
   if (ownsConversation) return "Running on Tot Chat.";
   return migration
     ? `Conversation migration: ${migration.phase}`
@@ -149,11 +167,14 @@ export function TotChatSettings({
   async function action(path: string) {
     setBusy(true);
     try {
-      await post(`/api/chat/${path}`, { epoch: status?.migration?.epoch });
-      await Promise.all([loadSetting(settingsSources.chat), refresh()]);
+      await post(`/api/chat/${path}`, {
+        epoch: status?.migration?.epoch,
+        pauseId: status?.migration?.pauseId,
+      });
     } catch (error) {
       onError(error instanceof Error ? error.message : "Tot Chat setup could not continue.");
     } finally {
+      await Promise.allSettled([loadSetting(settingsSources.chat), refresh()]);
       setBusy(false);
     }
   }
@@ -172,7 +193,6 @@ export function TotChatSettings({
   const coordinator = meta.coordinator;
   const ownsConversation = coordinator?.backend === "tot-t3";
   const failure = migration?.error || status?.chat.error;
-  if (ownsConversation && !failure && coordinator?.session?.state !== "unverified") return null;
   return (
     <SettingsSection title="Tot Chat">
       <SettingsRow

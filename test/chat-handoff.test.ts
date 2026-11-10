@@ -9,6 +9,8 @@ import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { TotChatHandoff } from "../src/chat/handoff.ts";
+import { NativeWebClient } from "../src/chat/web-client.ts";
+import { Pairing } from "../src/pairing.ts";
 import type { ChatHandoffRecord } from "../src/shared/settings.ts";
 
 function fixture(t: test.TestContext) {
@@ -199,6 +201,194 @@ test("a changed coordinator during queue acceptance cannot receive the former pa
   assert.equal(f.store.get("chat-handoff")?.queueHolds?.[0]?.state, "pending");
   assert.equal(f.chat.session()?.epoch, "replacement-epoch");
   assert.equal(f.chat.active(), false);
+});
+
+test("resume retains the conversation, releases each queue once and gives each pause its own cycle", async (t) => {
+  const f = await activeFixture(t, true);
+  const calls: any[] = [];
+  t.mock.method(f.chat, "recover", () => {});
+  t.mock.method(f.chat, "command", async (command: any) => {
+    assert.equal(f.chat.active(), command.type === "queue.resume");
+    calls.push(command);
+  });
+  const original = f.chat.requireSession();
+  f.store.set("test-unsent-input", { text: "Keep this draft" });
+  await f.handoff.pause({ epoch: original.epoch });
+  const first = f.store.get("chat-handoff")!;
+  await f.handoff.resume({ epoch: original.epoch, pauseId: first.pauseId! });
+  assert.equal(f.store.get("chat-handoff")?.phase, "active");
+  assert.equal(f.chat.active(), true);
+  assert.deepEqual(f.chat.requireSession(), original);
+  assert.deepEqual(
+    calls.filter((row) => row.type === "queue.resume").map((row) => row.threadId),
+    ["persistent-thread", "private-thread"],
+  );
+  await f.handoff.resume({ epoch: original.epoch, pauseId: first.pauseId! });
+  assert.equal(calls.length, 4);
+  await f.handoff.pause({ epoch: original.epoch });
+  const second = f.store.get("chat-handoff")!;
+  assert.notEqual(first.pauseId, second.pauseId);
+  assert.notEqual(first.queueHolds?.[0].commandId, second.queueHolds?.[0].commandId);
+  await assert.rejects(
+    f.handoff.resume({ epoch: original.epoch, pauseId: first.pauseId! }),
+    /exact paused Tot conversation/,
+  );
+  assert.equal(f.chat.active(), false);
+  assert.deepEqual(f.store.get("test-unsent-input"), { text: "Keep this draft" });
+});
+
+test("uncertain resume recovers the exact command without blocking the conversation", async (t) => {
+  const f = await activeFixture(t);
+  const calls: any[] = [];
+  t.mock.method(f.chat, "recover", () => {});
+  t.mock.method(f.chat, "command", async (command: any) => {
+    if (command.type !== "queue.resume") return;
+    calls.push(command);
+    if (calls.length === 1) throw new Error("connection lost after acceptance");
+  });
+  await f.handoff.pause({ epoch: "accepted-epoch" });
+  const pauseId = f.store.get("chat-handoff")!.pauseId!;
+  await assert.rejects(f.handoff.resume({ epoch: "accepted-epoch", pauseId }), /connection lost/);
+  assert.equal(f.store.get("chat-handoff")?.phase, "resuming");
+  assert.equal(
+    f.chat.active(),
+    true,
+    "explicitly resumed intake stays available while acceptance is reconciled",
+  );
+  const reopened = new Store(f.directory);
+  try {
+    assert.deepEqual(
+      reopened.get("chat-handoff")?.queueResumes,
+      f.store.get("chat-handoff")?.queueResumes,
+    );
+  } finally {
+    reopened.close();
+  }
+  let done!: () => void;
+  const recovery = new Promise<void>((resolve) => {
+    done = resolve;
+  });
+  const replacement = new TotChatHandoff(
+    f.store,
+    f.handoff.roles,
+    f.handoff.native,
+    f.chat,
+    f.handoff.runtime,
+    () => {
+      if (f.store.get("chat-handoff")?.phase === "active") done();
+    },
+  );
+  replacement.recover();
+  await recovery;
+  assert.equal(f.store.get("chat-handoff")?.phase, "active");
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test("confirmed native resume rejection requires explicit retry and a new command", async (t) => {
+  const f = await activeFixture(t);
+  const calls: any[] = [];
+  t.mock.method(f.chat, "recover", () => {});
+  t.mock.method(f.chat, "command", async (command: any) => {
+    if (command.type !== "queue.resume") return;
+    calls.push(command);
+    if (calls.length === 1) throw new Error("resume failed");
+    if (calls.length === 2)
+      throw Object.assign(new Error("previously rejected"), {
+        publicTag: "OrchestratorCommandPreviouslyRejectedError",
+      });
+  });
+  await f.handoff.pause({ epoch: "accepted-epoch" });
+  const input = { epoch: "accepted-epoch", pauseId: f.store.get("chat-handoff")!.pauseId! };
+  await assert.rejects(f.handoff.resume(input), /resume failed/);
+  await assert.rejects(f.handoff.resume(input), /previously rejected/);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(f.store.get("chat-handoff")?.queueResumes?.[0].state, "rejected");
+  f.handoff.recover();
+  assert.equal(calls.length, 2, "recovery must not replace a confirmed rejected command");
+  await f.handoff.resume(input);
+  assert.notEqual(calls[1].commandId, calls[2].commandId);
+  assert.equal(f.store.get("chat-handoff")?.phase, "active");
+});
+
+test("resume confirms a pending queue hold before restoring access and refuses another host", async (t) => {
+  const f = await activeFixture(t);
+  const calls: any[] = [];
+  let holdAttempts = 0;
+  t.mock.method(f.chat, "recover", () => {});
+  t.mock.method(f.chat, "command", async (command: any) => {
+    calls.push(command);
+    if (command.type === "queue.hold") {
+      assert.equal(f.chat.active(), false);
+      if (++holdAttempts === 1) throw new Error("hold acceptance uncertain");
+    } else assert.equal(f.chat.active(), true);
+  });
+  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /hold acceptance uncertain/);
+  const input = { epoch: "accepted-epoch", pauseId: f.store.get("chat-handoff")!.pauseId! };
+  const runtime = t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: "another-host" }));
+  await assert.rejects(f.handoff.resume(input), /identity changed/);
+  assert.equal(calls.length, 1);
+  assert.equal(f.chat.active(), false);
+  runtime.mock.restore();
+  await f.handoff.resume(input);
+  assert.deepEqual(
+    calls.map((row) => row.type),
+    ["queue.hold", "queue.hold", "queue.resume"],
+  );
+  assert.deepEqual(calls[0], calls[1]);
+});
+
+test("legacy paused conversations establish verified queue holds before explicit resume", async (t) => {
+  for (const hasHolds of [false, true]) {
+    await t.test(hasHolds ? "saved holds" : "no saved holds", async (t) => {
+      const f = await activeFixture(t);
+      const calls: string[] = [];
+      t.mock.method(f.chat, "recover", () => {});
+      t.mock.method(f.chat, "command", async (command: any) => {
+        calls.push(command.type);
+        assert.equal(f.chat.active(), command.type === "queue.resume");
+      });
+      await f.handoff.pause({ epoch: "accepted-epoch" });
+      const record = f.store.get("chat-handoff")!;
+      delete record.pauseId;
+      if (!hasHolds) delete record.queueHolds;
+      f.store.set("chat-handoff", record);
+      await f.handoff.resume({ epoch: record.epoch });
+      assert.equal(f.store.get("chat-handoff")?.phase, "active");
+      assert.ok(f.store.get("chat-handoff")?.pauseId);
+      assert.deepEqual(
+        calls,
+        hasHolds ? ["queue.hold", "queue.resume"] : ["queue.hold", "queue.hold", "queue.resume"],
+      );
+    });
+  }
+});
+
+test("a paused native conversation can reopen without refreshing instructions or changing its owner", async (t) => {
+  const f = await activeFixture(t);
+  t.mock.method(f.chat, "command", async () => {});
+  await f.handoff.pause({ epoch: "accepted-epoch" });
+  const pairing = new Pairing(f.store, {
+    endpoint: "http://localhost:4317",
+    localOrigins: new Set(["http://localhost:4317"]),
+  });
+  const client = new NativeWebClient(f.store, f.chat, pairing, new Set(["http://localhost:4317"]));
+  t.after(() => client.close());
+  t.mock.method(client, "binding", () => ({
+    environmentId: f.selection.environmentId,
+    deviceId: null,
+    expiresAt: "2099-01-01",
+  }));
+  t.mock.method(f.chat, "refreshInstructions", async () => {
+    throw new Error("Do not refresh while paused");
+  });
+  const result = await client.bootstrap({ headers: {} } as never, {} as never, { device: null });
+  assert.equal(result.threadId, "persistent-thread");
+  assert.equal(f.chat.active(), false);
+  t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: "another-host" }));
+  await assert.rejects(
+    client.bootstrap({ headers: {} } as never, {} as never, { device: null }),
+    /another host environment/,
+  );
 });
 
 // Use the same stable selection fingerprint as the persisted migration record.
