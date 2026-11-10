@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clean up verified delivered worktrees even when an inactive worker's last turn failed, was interrupted or was cancelled. Continue preserving active work, pending input, explicit stops and holds, unique local files, exact delivery proof and thread history.
+
 - Coordinate in-app updates as one Tot host: save eligible working threads before the app quits, install its matching backend before reconnecting, and restore the existing host if app replacement fails. Controllers retain the exact saved update request and receive preparation failures.
 
 - Add a host recovery setting for automatically resuming working threads after updates. New setup preserves the backend default; existing user and project opt-outs, stops, pending decisions and uncertain inputs remain authoritative.
