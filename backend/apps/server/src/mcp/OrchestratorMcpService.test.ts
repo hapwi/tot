@@ -55,11 +55,15 @@ describe("OrchestratorMcpService", () => {
       const childThreadId = ThreadId.make("thread:mcp-ack-child");
       const childRunId = RunId.make("run:mcp-ack-child");
       const taskId = NodeId.make("node:mcp-ack-task");
+      const observingRunId = RunId.make("run:mcp-ack-observer");
       const acknowledgementCommandIds = yield* Ref.make<ReadonlyArray<string>>([]);
       const acknowledgementAttempts = yield* Ref.make(0);
       const parentProjection = {
         thread: { id: parentThreadId },
-        runs: [],
+        runs: [
+          { id: observingRunId, ordinal: 1, status: "running", providerInstanceId: ProviderInstanceId.make("codex") },
+          { id: RunId.make("run:mcp-ack-old"), ordinal: 2, status: "completed" },
+        ],
         contextTransfers: [],
         subagents: [
           {
@@ -92,30 +96,45 @@ describe("OrchestratorMcpService", () => {
             completedAt: DateTime.makeUnsafe("2026-10-03T10:05:00Z"),
           },
         ],
-        contextTransfers: [],
+        contextTransfers: [
+          { id: "transfer:foreign", type: "subagent_result", sourceThreadId: childThreadId,
+            targetThreadId: ThreadId.make("thread:other-parent"), sourcePoint: { runId: childRunId } },
+          { id: "transfer:child-result", type: "subagent_result", sourceThreadId: childThreadId,
+            targetThreadId: parentThreadId, sourcePoint: { runId: childRunId } },
+        ],
         messages: [],
+        turnItems: [],
         subagents: [],
         providerThreads: [],
         runtimeRequests: [],
       } as unknown as OrchestrationV2ThreadProjection;
       let hasNestedWork = true;
+      let foreignTask = false;
       const layerDependencies = Layer.mergeAll(
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadRecords: (threadId) =>
-            Effect.succeed(
-              threadId === parentThreadId
-                ? hasNestedWork
-                  ? {
-                      ...parentProjection,
-                      subagents: parentProjection.subagents.map((task) => ({
-                        ...task,
-                        result: null,
-                        status: "running" as const,
-                      })),
-                    }
-                  : parentProjection
-                : hasNestedWork
+          getThreadRecords: (threadId, fields, filter) => {
+            if (threadId === parentThreadId) {
+              if (fields.includes("subagents")) {
+                assert.deepEqual(fields, ["subagents"]);
+                assert.deepEqual(filter?.subagentIds, [taskId]);
+                return Effect.succeed({
+                  thread: parentProjection.thread,
+                  subagents: parentProjection.subagents.map(task => ({
+                    ...task,
+                    threadId: foreignTask ? ThreadId.make("thread:foreign-task-owner") : task.threadId,
+                    ...(hasNestedWork ? { result: null, status: "running" as const } : {}),
+                  })),
+                } as never);
+              }
+              assert.deepEqual(fields, ["runs"]);
+              assert.deepEqual(filter?.runStatuses, ThreadManagementService.ACTIVE_RUN_STATUSES);
+              return Effect.succeed({ thread: parentProjection.thread,
+                runs: parentProjection.runs.filter(run => filter!.runStatuses!.includes(run.status)),
+              } as never);
+            }
+            return Effect.succeed(
+              hasNestedWork
                   ? {
                       ...childProjection,
                       subagents: [
@@ -123,9 +142,14 @@ describe("OrchestratorMcpService", () => {
                       ],
                     }
                   : childProjection,
-            ),
-          dispatch: (command) =>
-            Ref.update(acknowledgementCommandIds, (commandIds) => [
+            );
+          },
+          dispatch: (command) => {
+            assert.equal(command.type, "delegated_task.completion-delivery.acknowledge");
+            if (command.type === "delegated_task.completion-delivery.acknowledge") {
+              assert.equal(command.observedByRunId, observingRunId);
+            }
+            return Ref.update(acknowledgementCommandIds, (commandIds) => [
               ...commandIds,
               String(command.commandId),
             ]).pipe(
@@ -135,7 +159,8 @@ describe("OrchestratorMcpService", () => {
                   ? Effect.fail(new Error("simulated acknowledgement failure") as never)
                   : Effect.succeed({} as never),
               ),
-            ),
+            );
+          },
         }),
         ServerSettings.layerTest(),
         Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
@@ -175,9 +200,14 @@ describe("OrchestratorMcpService", () => {
         assert.equal(result.summary, "terminal result");
         assert.equal(result.latestTerminalRunId, childRunId);
         assert.equal(result.latestTerminalStatus, "completed");
+        assert.equal(result.resultContextTransferId, "transfer:child-result");
+        assert.equal(result.latestTerminalResultContextTransferId, "transfer:child-result");
         const commandIds = yield* Ref.get(acknowledgementCommandIds);
         assert.equal(commandIds.length, 2);
         assert.notEqual(commandIds[0], commandIds[1]);
+        foreignTask = true;
+        const foreign = yield* service.taskStatus(scope, taskId).pipe(Effect.flip);
+        assert.equal(foreign.code, "task_not_found");
       }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
     }),
   );
