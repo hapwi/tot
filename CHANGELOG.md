@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep delegated-worker status checks and result acknowledgements independent of the main conversation's accumulated task prompts and result transfers. Read only the named tasks and retain exact parent/child/run ownership.
+
 - Discover each paired Tot host's actual providers, sign-in/readiness state, models and supported options without exposing provider configuration or credentials.
 - Inspect pending native requests and respond to a single live approval with a fresh fingerprint and durable receipt. Require Full access for acceptance, preserve one-time decisions, and leave login secrets, permanent/session grants and ended runs to their existing controls.
 

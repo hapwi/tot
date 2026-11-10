@@ -298,6 +298,8 @@ export interface ProjectionRecordFilter {
   readonly messageLimit?: number;
   readonly turnItemRunIds?: ReadonlyArray<RunId | null>;
   readonly runIds?: ReadonlyArray<RunId>;
+  /** Read only named delegated tasks, without loading the parent's accumulated task prompts. */
+  readonly subagentIds?: ReadonlyArray<NodeId>;
   /** Status-only reads sort matching rows through the status index, rather than scanning history. */
   readonly runStatuses?: ReadonlyArray<OrchestrationV2Run["status"]>;
   readonly turnItemTypes?: ReadonlyArray<OrchestrationV2TurnItem["type"]>;
@@ -3116,6 +3118,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ),
           fields !== undefined && !fields.includes("subagents")
             ? Effect.succeed([])
+            : filter?.subagentIds !== undefined && window === undefined
+              ? sql<PayloadRow>`
+            SELECT task.payload_json
+            FROM json_each(${encodeIdList([...new Set(filter.subagentIds)])}) AS requested
+            CROSS JOIN orchestration_v2_projection_subagents AS task
+              ON task.subagent_id = requested.value
+            WHERE task.thread_id = ${threadId}
+            ORDER BY COALESCE(task.started_at, ''), task.subagent_id ASC
+          `
             : window === undefined
               ? sql<PayloadRow>`
             SELECT payload_json
@@ -3126,6 +3137,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               : sql<PayloadRow>`
             SELECT payload_json FROM orchestration_v2_projection_subagents
             WHERE thread_id = ${threadId}
+              ${filter?.subagentIds === undefined ? sql`` : sql`AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(filter.subagentIds)}))`}
               AND (status IN ('pending','starting','running','waiting')
                 OR run_id IN (SELECT value FROM json_each(${cohortRunIds}))
                 OR parent_node_id IN (SELECT value FROM json_each(${cohortNodeIds})))
@@ -6447,6 +6459,8 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
             runs: projection.runs.filter(row =>
               (filter?.runIds === undefined || filter.runIds.includes(row.id)) &&
               (filter?.runStatuses === undefined || filter.runStatuses.includes(row.status))),
+            subagents: projection.subagents.filter(row =>
+              filter?.subagentIds === undefined || filter.subagentIds.includes(row.id)),
             turnItems: projection.turnItems.filter(
               (row) =>
                 (filter?.turnItemRunIds === undefined ||

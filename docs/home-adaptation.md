@@ -22,6 +22,8 @@ Tot adapts the active-caller read approach from [upstream PR #33295](https://git
 
 Workspace AGENTS.md and CLAUDE.md refreshes replace only Tot's marked compatibility hint. Existing user text, headings and whitespace remain outside that section. The previous generated hint migrates without duplicating it. Incomplete or duplicated markers leave the file unchanged and report the issue. Concurrent refreshes use separate temporary files. Native application instructions remain a separate generated artifact.
 
+Delegated status and cancellation reads select exact task IDs in their owning thread. SQL looks up those IDs directly instead of loading every historical task prompt. Result transfers come from the child's indexed endpoints and still match the exact parent, child and run. Completion acknowledgement reads the parent's current active runs only when needed. Direct thread reads select task ownership only for child runs represented on the returned page, preserving the existing complete-result acknowledgement rules.
+
 ## Paired Tot hosts and ordinary questions
 
 Settings → Projects → Linked Tot hosts pairs one host to another through Tot's existing invitation and device-grant flow. Create the invitation on the peer for the primary host's exact displayed address. Credentials remain in private host state; the desktop's existing saved-device credentials are not copied or replaced. Removal revokes the grant at the peer before dropping the local link.
@@ -50,6 +52,5 @@ Unscoped `read` includes peer watch status. Unscoped `unwatch_all` clears local 
 
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
 - Hold former coordinator queues after revoking their grant when adding a new reset/disable lifecycle. The current pause path already requires an idle conversation with no accepted unfinished work.
-- Further bound delegated-task ownership/result reads using exact task IDs, without replacing Tot's host coordination with renderer state.
 
 These remaining items are part of the requested Home adaptation; the host-watch change alone does not complete that request. No installation or restart is part of this development work.

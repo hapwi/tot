@@ -185,6 +185,40 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
 it.effect.each([
   ["memory", ProjectionStore.layerMemory],
   ["SQL", layerTest],
+] as const)("%s delegated-task reads select exact IDs within their owning thread", ([, layer]) =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("task-id-filter");
+    const foreignThreadId = yield* addRolledBackRecoveryCandidate("task-id-filter:foreign");
+    const now = yield* DateTime.now;
+    const taskIds = ["selected", "historical", "foreign"].map(name => NodeId.make(`node:task-id-filter:${name}`));
+    for (const [index, id] of taskIds.entries()) {
+      const owner = index === 2 ? foreignThreadId : threadId;
+      yield* store.apply({
+        id: EventId.make(`event:task-id-filter:${index}`), type: "subagent.updated",
+        threadId: owner, occurredAt: now,
+        payload: {
+          id, threadId: owner, runId: null, parentNodeId: id, origin: "app_owned",
+          createdBy: "agent", driver, providerInstanceId, providerThreadId: null,
+          childThreadId: null, nativeTaskRef: null, prompt: "Archived task prompt".repeat(100),
+          title: null, model: null, status: "completed", result: "done",
+          startedAt: now, completedAt: now, updatedAt: now,
+        },
+      });
+    }
+    const selected = yield* store.getThreadRecords(threadId, ["subagents"], {
+      subagentIds: [taskIds[0]!, taskIds[0]!, taskIds[2]!, NodeId.make("node:missing")],
+    });
+    assert.deepEqual(selected.subagents.map(task => task.id), [taskIds[0]]);
+    assert.isUndefined((selected as { runs?: unknown }).runs);
+    assert.deepEqual((yield* store.getThreadRecords(threadId, ["subagents"], { subagentIds: [] })).subagents, []);
+    assert.equal((yield* store.getThreadRecords(threadId, ["subagents"])).subagents.length, 2);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each([
+  ["memory", ProjectionStore.layerMemory],
+  ["SQL", layerTest],
 ] as const)("%s caller run-status reads exclude history and intersect run IDs", ([, layer]) =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
