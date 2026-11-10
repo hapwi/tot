@@ -9,10 +9,11 @@ export function setupStage(
   // A new host connects its project-worker instance before choosing a lead model.
   // An existing conversation remains available independently of worker connectivity.
   if (!state.connection && !state.coordinator?.session && state.projectExecution !== "tot") return "connect";
-  if (state.projectExecution === "tot" && !state.connection) return "model";
-  if (state.coordinator?.backend === "paused") return "model";
+  if (state.coordinator?.backend === "paused")
+    return state.coordinator.session?.threadId ? "ready" : "model";
   if (state.coordinator?.backend === "tot-t3")
     return state.coordinator.selection && state.coordinator.session?.threadId ? "ready" : "model";
+  if (state.projectExecution === "tot" && !state.connection) return "model";
   if (state.coordinator?.backend === "tot-provider") {
     return state.coordinator.selection && state.coordinator.session?.nativeThreadId
       ? "ready"

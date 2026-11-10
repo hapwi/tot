@@ -63,6 +63,7 @@ const writes: Record<string, string> = {
   "/api/chat/activate": "work:manage",
   "/api/chat/cancel": "work:manage",
   "/api/chat/pause": "work:manage",
+  "/api/chat/resume": "work:manage",
   "/api/providers/check": "settings:write",
   "/api/providers/update": "t3:connect",
   "/api/providers/update-checks": "settings:write",

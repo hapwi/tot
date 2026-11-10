@@ -50,9 +50,11 @@ Unscoped `read` includes peer watch status. Unscoped `unwatch_all` clears local 
 
 The existing idle pause now revokes coordinator authority before sending exact native queue holds for the main and private coordination threads. Holds retain queued inputs/notifications, never resume execution and recover the same receipts after uncertain acceptance. Active private turns and accepted background work keep the existing idle boundary closed. This supplies the queue-hold primitive for a future reset/disable flow; it does not introduce a new conversation or discard history.
 
+Settings exposes Pause Tot and Resume Tot for the existing conversation. Pausing retains the direct thread and draft instead of returning to model setup. Explicit resume confirms the holds first, restores the same coordinator grant, and releases each saved queue with its own native command receipt. Acceptance uncertainty stays on the resume operation without blocking ordinary chat. Confirmed native rejection stops automatic retry; a further explicit resume creates a new command after repair. Each pause cycle has a separate ID, so an older client, delayed hold response or resume receipt cannot change a newer pause. Older paused installations establish verified queue holds before resuming.
+
 ## Remaining adaptation work
 
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
-- Complete the new reset/disable lifecycle using revoke-first queue holds while preserving the persistent conversation and exact accepted task owners.
+- Finish any new conversation-reset flow using revoke-first queue holds while preserving the persistent conversation history and exact accepted task owners. Existing pause/resume controls retain the current conversation.
 
 These remaining items are part of the requested Home adaptation; the host-watch change alone does not complete that request. No installation or restart is part of this development work.

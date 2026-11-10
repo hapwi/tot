@@ -332,6 +332,8 @@ export interface ChatHandoffRecord {
   acknowledgedAt?: string;
   activatedAt?: string;
   pausedAt?: string;
+  pauseId?: string;
+  queueResumes?: { holdCommandId: string; commandId: string; state: "pending" | "resumed" | "rejected" }[];
   rollback?: string;
   queueHolds?: {
     sessionId: string;

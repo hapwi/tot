@@ -695,6 +695,7 @@ export type TotChatSetup = {
   migration: {
     epoch: string;
     phase: string;
+    pauseId?: string;
     error?: string;
     userRequestedAt?: string;
     sourceAck?: unknown;

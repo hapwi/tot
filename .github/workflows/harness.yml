@@ -57,6 +57,7 @@ jobs:
           test/background-activity.test.ts
           test/chat-stop-gate.test.ts
           test/chat-handoff.test.ts
+          test/standalone-chat.test.ts
           test/desktop-startup.test.ts
           test/desktop-host-startup.test.ts
           test/desktop-updates.test.ts
