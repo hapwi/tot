@@ -39,6 +39,8 @@ const methods = [
   "preview.list",
   "subscribePreviewEvents",
   "provider.refreshPlugins",
+  "orchestration.launchThread",
+  "orchestration.sendToThread",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

@@ -1,6 +1,11 @@
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import { appendUserInputAttachmentPaths } from "../provider/userInputAttachments.ts";
-import type { ChatAttachment, OrchestrationV2Command } from "@t3tools/contracts";
+import type {
+  ChatAttachment,
+  OrchestrationV2Command,
+  OrchestrationV2ThreadSendInput,
+  OrchestrationV2ThreadSendResult,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
@@ -10,6 +15,27 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as AttachmentClaims from "./AttachmentClaims.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
+
+/** Native project messages use the same atomic queue/steer/restart intake as the application. */
+export const sendProjectMessage = Effect.fn("ThreadMessageIntake.sendProjectMessage")(function* (
+  input: OrchestrationV2ThreadSendInput,
+) {
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { run, delivery } = yield* threads.sendToThread({
+    ...input,
+    attachments: [],
+    createdBy: "user",
+    creationSource: "server",
+  });
+  return {
+    threadId: input.threadId,
+    messageId: input.messageId,
+    runId: run.id,
+    status: run.status,
+    delivery,
+    ...(run.delegatedTaskId === undefined ? {} : { taskId: run.delegatedTaskId }),
+  } satisfies OrchestrationV2ThreadSendResult;
+});
 
 // These dispatcher failures occur in receipt validation or planning, before
 // commitCommand. Generic dispatch errors can follow a commit and remain uncertain.

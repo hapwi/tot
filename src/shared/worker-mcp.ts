@@ -33,6 +33,8 @@ export interface NativeMcpAcceptance {
   modelSelection?: { instanceId: string; model: string | null; [key: string]: unknown };
 }
 export interface NativeMcpReceipt {
+  /** Native execution retains these IDs even when its response is lost. */
+  native?: { commandId: string; messageId: string; fingerprint: string };
   resumeRunId?: string;
   contract?: TaskContract;
   peerHandoff?: PeerHandoffProof;

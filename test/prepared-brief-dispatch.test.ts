@@ -215,6 +215,33 @@ test("Tot-owned project dispatch uses its native environment and preserves the o
   assert.match(message, /An implementation request grants no release/);
 });
 
+test("capable Tot-owned launch uses native intake and retains canonical reporting without an MCP execution call", async t => {
+  const f = fixture(t, true);
+  f.store.set("tot-native-project-dispatch", { environmentId: "tot" });
+  t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: "tot" }));
+  const native: any[] = [];
+  t.mock.method(f.chat.rpc, "request", async (tag: string, input: any) => {
+    if (tag !== "orchestration.launchThread") return f.projection;
+    native.push(input);
+    const receiptKey = f.store.get(`native-mcp-pending:A:project`);
+    assert.ok(receiptKey);
+    assert.equal(f.store.get(receiptKey)?.threadId, input.threadId);
+    return { threadId: input.threadId, resumed: false, projection: nativeProjection({
+      thread: { ...f.projection.thread, id: input.threadId, projectId: "project" },
+      runs: [nativeRun("native-worker-run", input.threadId, "running", { userMessageId: input.initialMessage.messageId })],
+    }) };
+  });
+  await f.dispatch();
+  assert.equal(f.calls.length, 0, "the worker MCP execution transport is bypassed");
+  assert.equal(native.length, 1);
+  const worker = f.store.get("workers:A")?.[0];
+  assert.equal(worker?.threadId, native[0].threadId);
+  assert.equal(worker?.runId, "native-worker-run");
+  assert.equal(worker?.sourceEnvironmentId, "tot");
+  assert.equal(f.store.get(worker!.routingReceipt as `native-mcp:${string}`)?.phase, "accepted");
+  assert.equal(f.store.get("work-worker-environment:A"), "tot");
+});
+
 test("worker dispatch reuses its exact native invocation projection without a second conversation read", async (t) => {
   const f = fixture(t, true);
   t.mock.method(f.chat.rpc, "request", async () => { throw new Error("Redundant conversation read"); });

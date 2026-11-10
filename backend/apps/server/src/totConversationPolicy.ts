@@ -1,5 +1,6 @@
 const creationMethods = new Set([
   "orchestration.launchThread",
+  "orchestration.sendToThread",
   "projects.createNew",
   "projects.ensureScratch",
   "sourceControl.cloneRepository",

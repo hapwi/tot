@@ -1921,6 +1921,16 @@ const layerWsRpc = (
                 ),
             ),
           ),
+        [ORCHESTRATION_V2_WS_METHODS.sendToThread]: (input) =>
+          startup.enqueueCommand(ThreadMessageIntake.sendProjectMessage(input)
+            .pipe(Effect.provide(intakeContext))).pipe(
+            Effect.mapError((cause) => new OrchestrationV2DispatchCommandError({
+              commandId: input.commandId,
+              commandType: "message.dispatch",
+              message: userFacingDispatchErrorMessage(cause) ?? "Failed to send to the project thread",
+              cause,
+            })),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
           Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": input.commandId,

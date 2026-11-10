@@ -707,6 +707,7 @@ export interface Settings {
     scopes: string[];
   };
   "tot-project-connection": ConnectionRecord;
+  "tot-native-project-dispatch": { environmentId: string };
   "tot-project-pending-auth": PendingAuth;
   "tot-project-import-source": { environmentId: string; projects: DiscoveryRecord["projects"] };
   "tot-project-import-completed": { imported: string[]; unavailable: { title: string; reason: string }[] };

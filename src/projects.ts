@@ -78,6 +78,10 @@ export class TotProjects {
       throw new Error(
         "Install the Tot backend with owned project-worker support before activating project execution. Existing T3 work is preserved.",
       );
+    // Pin the advertised native intake to this exact owned environment. Older
+    // installed backends retain their compatibility path until they are updated.
+    this.store.set("tot-native-project-dispatch", descriptor.capabilities?.totNativeProjectDispatch === true
+      ? { environmentId: runtime.environmentId } : null);
     const saved = this.store.get("tot-project-connection");
     if (
       saved &&

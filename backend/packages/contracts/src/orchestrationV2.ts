@@ -3079,6 +3079,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   stopWorkflow: "orchestration.stopWorkflow",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
+  sendToThread: "orchestration.sendToThread",
   subscribeArchivedShell: "orchestration.subscribeArchivedShell",
   subscribeShell: "orchestration.subscribeShell",
   subscribeThread: "orchestration.subscribeThread",
@@ -3176,6 +3177,27 @@ export const OrchestrationV2ThreadLaunchResult = Schema.Struct({
   resumed: Schema.Boolean,
 });
 export type OrchestrationV2ThreadLaunchResult = typeof OrchestrationV2ThreadLaunchResult.Type;
+
+/** Native project follow-ups share the same atomic intake as other thread messages. */
+export const OrchestrationV2ThreadSendInput = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+  commandId: CommandId,
+  messageId: MessageId,
+  text: Schema.String,
+  mode: Schema.Literals(["auto", "queue", "steer", "restart"]),
+  resumeRunId: Schema.optional(RunId),
+});
+export const OrchestrationV2ThreadSendResult = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  runId: RunId,
+  status: OrchestrationV2RunStatus,
+  delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  taskId: Schema.optional(NodeId),
+});
+export type OrchestrationV2ThreadSendInput = typeof OrchestrationV2ThreadSendInput.Type;
+export type OrchestrationV2ThreadSendResult = typeof OrchestrationV2ThreadSendResult.Type;
 
 export const OrchestrationV2DispatchCommandResult = Schema.Struct({
   sequence: NonNegativeInt,
@@ -3584,6 +3606,10 @@ export const OrchestrationV2RpcSchemas = {
   launchThread: {
     input: OrchestrationV2ThreadLaunchInput,
     output: OrchestrationV2ThreadLaunchResult,
+  },
+  sendToThread: {
+    input: OrchestrationV2ThreadSendInput,
+    output: OrchestrationV2ThreadSendResult,
   },
   subscribeArchivedShell: {
     input: Schema.Struct({}),

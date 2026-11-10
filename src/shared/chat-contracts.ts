@@ -1,5 +1,5 @@
-// Generated from pinned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.
-// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 b543ee539cd40a0332fd0ceb2342ec45ef3671ad17f17cb1148d6cc88f3703d7.
+// Generated from owned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.
+// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 541d972576b4c80a57d6f79540fe4dac06d22bf7450f17af216b59b4e3c2ad8e.
 import type { JsonValue } from "./json.ts";
 type ChatRecord0 = {
   [key: string]: unknown;
@@ -57,6 +57,10 @@ type ChatRecord1 = {
   desktopAppUpdate?: boolean;
   commandOutputStreaming?: boolean;
   serverBrowser?: boolean;
+  totProjectWorkers?: boolean;
+  totNativeProjectDispatch?: boolean;
+  totManagedWorktreeCleanup?: boolean;
+  totManagedWorktreeDiscard?: boolean;
 };
 type ChatRecord2 = {
   [key: string]: unknown;
@@ -3269,12 +3273,19 @@ type ChatRecord179 = {
 };
 type ChatRecord180 = {
   [key: string]: unknown;
+  type: "thread.delete";
+  commandId: string;
+  threadId: string;
+  expectedIdleRunIds?: Array<string> | null;
+};
+type ChatRecord181 = {
+  [key: string]: unknown;
   type: "thread.settle";
   commandId: string;
   threadId: string;
   settledAt?: string | null;
 };
-type ChatRecord181 = {
+type ChatRecord182 = {
   [key: string]: unknown;
   type: "thread.auto-settle";
   commandId: string;
@@ -3282,70 +3293,70 @@ type ChatRecord181 = {
   snapshotAt: string;
   settledAt?: string | null;
 };
-type ChatRecord182 = {
+type ChatRecord183 = {
   [key: string]: unknown;
   type: "thread.unsettle";
   commandId: string;
   threadId: string;
   reason: "user";
 };
-type ChatRecord183 = {
+type ChatRecord184 = {
   [key: string]: unknown;
   type: "thread.snooze";
   commandId: string;
   threadId: string;
   snoozedUntil: string;
 };
-type ChatRecord184 = {
+type ChatRecord185 = {
   [key: string]: unknown;
   type: "thread.unsnooze";
   commandId: string;
   threadId: string;
   reason: "user";
 };
-type ChatRecord185 = {
+type ChatRecord186 = {
   [key: string]: unknown;
   type: "thread.auto-settle.set";
   commandId: string;
   threadId: string;
   enabled: boolean;
 };
-type ChatRecord186 = {
+type ChatRecord187 = {
   [key: string]: unknown;
   type: "thread.pin";
   commandId: string;
   threadId: string;
   orderKey?: string | null;
 };
-type ChatRecord187 = {
+type ChatRecord188 = {
   [key: string]: unknown;
   type: "thread.pin.reorder";
   commandId: string;
   threadId: string;
   orderKey: string;
 };
-type ChatRecord188 = {
+type ChatRecord189 = {
   [key: string]: unknown;
   type: "thread.active.reorder";
   commandId: string;
   threadId: string;
   orderKey: string;
 };
-type ChatRecord189 = {
+type ChatRecord190 = {
   [key: string]: unknown;
   type: "thread.visit";
   commandId: string;
   threadId: string;
   visitedAt: string;
 };
-type ChatRecord190 = {
+type ChatRecord191 = {
   [key: string]: unknown;
   runId: string;
   resetAt: string;
   autoResume?: boolean | null;
   snooze?: boolean | null;
 };
-type ChatRecord191 = {
+type ChatRecord192 = {
   [key: string]: unknown;
   type: "thread.metadata.update";
   commandId: string;
@@ -3357,10 +3368,11 @@ type ChatRecord191 = {
   expectedWorktreePath?: (string | null) | null;
   expectedBranch?: (string | null) | null;
   expectedEmpty?: boolean | null;
-  limitRecovery?: (ChatRecord190 | null) | null;
+  expectedIdle?: boolean | null;
+  limitRecovery?: (ChatRecord191 | null) | null;
   linkedPullRequest?: (ChatRecord68 | null) | null;
 };
-type ChatRecord192 = {
+type ChatRecord193 = {
   [key: string]: unknown;
   type: "thread.pull-request.link";
   commandId: string;
@@ -3371,7 +3383,7 @@ type ChatRecord192 = {
   url: string;
   source: "manual" | "created" | "agent" | "stack" | "stack-dismissed";
 };
-type ChatRecord193 = {
+type ChatRecord194 = {
   [key: string]: unknown;
   type: "thread.pull-request.unlink";
   commandId: string;
@@ -3380,7 +3392,7 @@ type ChatRecord193 = {
   repository: string;
   number: number;
 };
-type ChatRecord194 = {
+type ChatRecord195 = {
   [key: string]: unknown;
   type: "thread.pull-request-link.sync";
   commandId: string;
@@ -3391,12 +3403,12 @@ type ChatRecord194 = {
   snapshot: ChatRecord70;
   stack: ChatRecord72 | null;
 };
-type ChatRecord195 = {
+type ChatRecord196 = {
   [key: string]: unknown;
   url: string;
   source: "manual" | "created" | "agent" | "stack" | "stack-dismissed";
 };
-type ChatRecord196 = {
+type ChatRecord197 = {
   [key: string]: unknown;
   type: "thread.pull-request.watch";
   commandId: string;
@@ -3405,9 +3417,9 @@ type ChatRecord196 = {
   repository: string;
   number: number;
   watching: boolean;
-  link?: ChatRecord195 | null;
+  link?: ChatRecord196 | null;
 };
-type ChatRecord197 = {
+type ChatRecord198 = {
   [key: string]: unknown;
   workspaceRoot: string;
   branch: string | null;
@@ -3415,18 +3427,18 @@ type ChatRecord197 = {
   linkedPullRequest: ChatRecord68 | null;
   branchPullRequest: ChatRecord68 | null;
 };
-type ChatRecord198 = {
+type ChatRecord199 = {
   [key: string]: unknown;
   type: "thread.pull-request.sync";
   commandId: string;
   threadId: string;
   projectId: string;
   snapshotSequence: number;
-  expected: ChatRecord197;
+  expected: ChatRecord198;
   branchPullRequest: ChatRecord68 | null;
   linkedPullRequest?: ChatRecord68 | null;
 };
-type ChatRecord199 = {
+type ChatRecord200 = {
   [key: string]: unknown;
   type: "thread.title.regeneration.complete";
   commandId: string;
@@ -3434,28 +3446,28 @@ type ChatRecord199 = {
   requestId: string;
   title?: string | null;
 };
-type ChatRecord200 = {
+type ChatRecord201 = {
   [key: string]: unknown;
   type: "thread.runtime-mode.set";
   commandId: string;
   threadId: string;
   runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
 };
-type ChatRecord201 = {
+type ChatRecord202 = {
   [key: string]: unknown;
   type: "thread.interaction-mode.set";
   commandId: string;
   threadId: string;
   interactionMode: "default" | "plan";
 };
-type ChatRecord202 = {
+type ChatRecord203 = {
   [key: string]: unknown;
   type: "thread.model-selection.set";
   commandId: string;
   threadId: string;
   modelSelection: ChatRecord31;
 };
-type ChatRecord203 = {
+type ChatRecord204 = {
   [key: string]: unknown;
   type: "provider-session.detach";
   commandId: string;
@@ -3463,7 +3475,7 @@ type ChatRecord203 = {
   providerSessionId: string;
   reason?: string | null;
 };
-type ChatRecord204 = {
+type ChatRecord205 = {
   [key: string]: unknown;
   format: "element-tree";
   coordinateSpace: "captured-image";
@@ -3471,7 +3483,7 @@ type ChatRecord204 = {
   truncated: boolean;
   root: ChatInput5_Objects_;
 };
-type ChatRecord205 = {
+type ChatRecord206 = {
   [key: string]: unknown;
   kind: "snap-shot";
   capturedAt: string;
@@ -3481,22 +3493,22 @@ type ChatRecord205 = {
   accessibility?:
     | (
         | { [key: string]: unknown; format: "flat-text"; text: string; truncated: boolean }
-        | ChatRecord204
+        | ChatRecord205
       )
     | null;
   appIdentifier?: string | null;
   appIconDataUrl?: string | null;
 };
-type ChatRecord206 = {
+type ChatRecord207 = {
   [key: string]: unknown;
   type: "image";
   id: string;
   name: string;
   mimeType: string;
   sizeBytes: number;
-  source?: ChatRecord205 | null;
+  source?: ChatRecord206 | null;
 };
-type ChatRecord207 = {
+type ChatRecord208 = {
   [key: string]: unknown;
   type: "defer_start";
   workspaceStrategy?:
@@ -3507,7 +3519,7 @@ type ChatRecord207 = {
       )
     | null;
 };
-type ChatRecord208 = {
+type ChatRecord209 = {
   [key: string]: unknown;
   type: "message.dispatch";
   notification?: ChatRecord122 | null;
@@ -3520,7 +3532,7 @@ type ChatRecord208 = {
   messageId: string;
   text: string;
   context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
-  attachments: Array<ChatRecord206 | ChatRecord126 | ChatRecord127>;
+  attachments: Array<ChatRecord207 | ChatRecord126 | ChatRecord127>;
   titleSeed?: string | null;
   modelSelection?: ChatRecord31 | null;
   sourcePlanRef?: { [key: string]: unknown; threadId: string; planId: string } | null;
@@ -3536,27 +3548,38 @@ type ChatRecord208 = {
     taskIds: Array<string>;
   } | null;
   dispatchMode:
-    | ChatRecord207
+    | ChatRecord208
     | { [key: string]: unknown; type: "steer_active"; targetRunId: string }
     | { [key: string]: unknown; type: "restart_active"; targetRunId: string }
     | { [key: string]: unknown; type: "queue_after_active" }
     | { [key: string]: unknown; type: "start_immediately" };
 };
-type ChatRecord209 = {
+type ChatRecord210 = {
   [key: string]: unknown;
   type: "prepared-run.release";
   commandId: string;
   threadId: string;
   runId: string;
 };
-type ChatRecord210 = {
+type ChatRecord211 = {
   [key: string]: unknown;
   type: "notification.delivery.accept";
   commandId: string;
   threadId: string;
   messageId: string;
 };
-type ChatRecord211 = {
+type ChatRecord212 = {
+  [key: string]: unknown;
+  type: "tot.fact.record";
+  commandId: string;
+  threadId: string;
+  messageId: string;
+  text: string;
+  role?: "assistant" | "user" | null;
+  attachments?: Array<ChatRecord207 | ChatRecord126 | ChatRecord127> | null;
+  proof: string;
+};
+type ChatRecord213 = {
   [key: string]: unknown;
   type: "prepared-run.progress";
   commandId: string;
@@ -3564,7 +3587,7 @@ type ChatRecord211 = {
   runId: string;
   phase: "worktree" | "setup";
 };
-type ChatRecord212 = {
+type ChatRecord214 = {
   [key: string]: unknown;
   type: "prepared-run.fail";
   commandId: string;
@@ -3572,14 +3595,14 @@ type ChatRecord212 = {
   runId: string;
   failure: ChatRecord157;
 };
-type ChatRecord213 = {
+type ChatRecord215 = {
   [key: string]: unknown;
   type: "prepared-run.retry";
   commandId: string;
   threadId: string;
   runId: string;
 };
-type ChatRecord214 = {
+type ChatRecord216 = {
   [key: string]: unknown;
   type: "subagent.stop";
   commandId: string;
@@ -3587,7 +3610,7 @@ type ChatRecord214 = {
   runId: string;
   subagentId: string;
 };
-type ChatRecord215 = {
+type ChatRecord217 = {
   [key: string]: unknown;
   type: "run.interrupt";
   commandId: string;
@@ -3596,7 +3619,7 @@ type ChatRecord215 = {
   reason?: string | null;
   holdQueue?: boolean | null;
 };
-type ChatRecord216 = {
+type ChatRecord218 = {
   [key: string]: unknown;
   type: "queued-message.promote-to-steer";
   commandId: string;
@@ -3604,7 +3627,7 @@ type ChatRecord216 = {
   queuedRunId: string;
   targetRunId: string;
 };
-type ChatRecord217 = {
+type ChatRecord219 = {
   [key: string]: unknown;
   type: "queued-run.reorder";
   commandId: string;
@@ -3612,14 +3635,14 @@ type ChatRecord217 = {
   runId: string;
   beforeRunId: string | null;
 };
-type ChatRecord218 = {
+type ChatRecord220 = {
   [key: string]: unknown;
   type: "queued-run.cancel";
   commandId: string;
   threadId: string;
   runId: string;
 };
-type ChatRecord219 = {
+type ChatRecord221 = {
   [key: string]: unknown;
   type: "queued-run.edit";
   context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
@@ -3627,9 +3650,9 @@ type ChatRecord219 = {
   threadId: string;
   runId: string;
   text: string;
-  attachments?: Array<ChatRecord206 | ChatRecord126 | ChatRecord127> | null;
+  attachments?: Array<ChatRecord207 | ChatRecord126 | ChatRecord127> | null;
 };
-type ChatRecord220 = {
+type ChatRecord222 = {
   [key: string]: unknown;
   type: "runtime-request.respond";
   commandId: string;
@@ -3637,16 +3660,16 @@ type ChatRecord220 = {
   requestId: string;
   decision?: "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel" | null;
   answers?: { [key: string]: unknown } | null;
-  attachmentsByQuestionId?: { [key: string]: Array<ChatRecord206 | ChatRecord126> } | null;
+  attachmentsByQuestionId?: { [key: string]: Array<ChatRecord207 | ChatRecord126> } | null;
 };
-type ChatRecord221 = {
+type ChatRecord223 = {
   [key: string]: unknown;
   type: "thread.user-input.dismiss";
   commandId: string;
   threadId: string;
   requestId: string;
 };
-type ChatRecord222 = {
+type ChatRecord224 = {
   [key: string]: unknown;
   type: "checkpoint.rollback";
   restoreFiles?: boolean | null;
@@ -3655,7 +3678,7 @@ type ChatRecord222 = {
   scopeId: string;
   checkpointId: string;
 };
-type ChatRecord223 = {
+type ChatRecord225 = {
   [key: string]: unknown;
   type: "thread.fork";
   createdBy: "user" | "agent" | "system";
@@ -3670,7 +3693,7 @@ type ChatRecord223 = {
   title?: string | null;
   createdAt?: string | null;
 };
-type ChatRecord224 = {
+type ChatRecord226 = {
   [key: string]: unknown;
   type: "thread.merge_back";
   createdBy: "user" | "agent" | "system";
@@ -3684,7 +3707,7 @@ type ChatRecord224 = {
     | { [key: string]: unknown; type: "checkpoint"; checkpointId: string };
   createdAt?: string | null;
 };
-type ChatRecord225 = {
+type ChatRecord227 = {
   [key: string]: unknown;
   type: "delegated_task.request";
   createdBy: "user" | "agent" | "system";
@@ -3708,7 +3731,7 @@ type ChatRecord225 = {
   completionWake?: "always" | "settled_only" | null;
   createdAt?: string | null;
 };
-type ChatRecord226 = {
+type ChatRecord228 = {
   [key: string]: unknown;
   type: "delegated_task.wake-policy";
   commandId: string;
@@ -3716,7 +3739,7 @@ type ChatRecord226 = {
   taskId: string;
   completionWake: "always" | "settled_only";
 };
-type ChatRecord227 = {
+type ChatRecord229 = {
   [key: string]: unknown;
   type: "delegated_task.completion-delivery.acknowledge";
   commandId: string;
@@ -3724,14 +3747,14 @@ type ChatRecord227 = {
   taskId: string;
   observedByRunId: string | null;
 };
-type ChatRecord228 = {
+type ChatRecord230 = {
   [key: string]: unknown;
   type: "delegated_task.completion-delivery.dispose";
   commandId: string;
   parentThreadId: string;
   taskId: string;
 };
-type ChatRecord229 = {
+type ChatRecord231 = {
   [key: string]: unknown;
   type: "thread.created.record";
   commandId: string;
@@ -3741,14 +3764,14 @@ type ChatRecord229 = {
   targetThreadId: string;
   targetRunId: string | null;
 };
-type ChatRecord230 = {
+type ChatRecord232 = {
   [key: string]: unknown;
   type: "provider.switch";
   commandId: string;
   threadId: string;
   modelSelection: ChatRecord31;
 };
-type ChatRecord231 = {
+type ChatRecord233 = {
   [key: string]: unknown;
   threadId: string;
   afterSequence?: number;
@@ -3756,7 +3779,7 @@ type ChatRecord231 = {
   acceptBoundedSnapshot?: boolean;
   acceptCompactTurnItems?: boolean;
 };
-type ChatRecord232 = {
+type ChatRecord234 = {
   [key: string]: unknown;
   role: string;
   name?: string;
@@ -3767,7 +3790,7 @@ type ChatRecord232 = {
   actions?: Array<string>;
   children: Array<ChatEvent6_Objects_>;
 };
-type ChatRecord233 = {
+type ChatRecord235 = {
   [key: string]: unknown;
   format: "element-tree";
   coordinateSpace: "captured-image";
@@ -3775,7 +3798,7 @@ type ChatRecord233 = {
   truncated: boolean;
   root: ChatEvent6_Objects_;
 };
-type ChatRecord234 = {
+type ChatRecord236 = {
   [key: string]: unknown;
   kind: "snap-shot";
   capturedAt: string;
@@ -3785,22 +3808,22 @@ type ChatRecord234 = {
   accessibility?:
     | (
         | { [key: string]: unknown; format: "flat-text"; text: string; truncated: boolean }
-        | ChatRecord233
+        | ChatRecord235
       )
     | null;
   appIdentifier?: string | null;
   appIconDataUrl?: string | null;
 };
-type ChatRecord235 = {
+type ChatRecord237 = {
   [key: string]: unknown;
   type: "image";
   id: string;
   name: string;
   mimeType: string;
   sizeBytes: number;
-  source?: ChatRecord234 | null;
+  source?: ChatRecord236 | null;
 };
-type ChatRecord236 = {
+type ChatRecord238 = {
   [key: string]: unknown;
   notification?: ChatRecord122 | null;
   createdBy: "user" | "agent" | "system";
@@ -3814,7 +3837,7 @@ type ChatRecord236 = {
   role: "user" | "assistant" | "system";
   text: string;
   context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
-  attachments: Array<ChatRecord235 | ChatRecord126 | ChatRecord127>;
+  attachments: Array<ChatRecord237 | ChatRecord126 | ChatRecord127>;
   streaming: boolean;
   createdAt: string;
   updatedAt: string;
@@ -3825,7 +3848,7 @@ type ChatRecord236 = {
     taskIds: Array<string>;
   } | null;
 };
-type ChatRecord237 = {
+type ChatRecord239 = {
   [key: string]: unknown;
   toolNonExecutionKind?: string | null;
   toolSurface?: "browser" | "computer" | null;
@@ -3873,9 +3896,9 @@ type ChatRecord237 = {
   inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
   text: string;
   context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
-  attachments: Array<ChatRecord235 | ChatRecord126 | ChatRecord127>;
+  attachments: Array<ChatRecord237 | ChatRecord126 | ChatRecord127>;
 };
-type ChatRecord238 = {
+type ChatRecord240 = {
   [key: string]: unknown;
   toolNonExecutionKind?: string | null;
   toolSurface?: "browser" | "computer" | null;
@@ -3917,17 +3940,17 @@ type ChatRecord238 = {
   type: "assistant_message";
   messageId: string;
   text: string;
-  attachments?: Array<ChatRecord235 | ChatRecord126 | ChatRecord127> | null;
+  attachments?: Array<ChatRecord237 | ChatRecord126 | ChatRecord127> | null;
   streaming: boolean;
 };
-type ChatRecord239 = {
+type ChatRecord241 = {
   [key: string]: unknown;
   requestId: string;
   questionTextById?: { [key: string]: string } | null;
   answers: { [key: string]: unknown };
-  attachmentsByQuestionId: { [key: string]: Array<ChatRecord235 | ChatRecord126> };
+  attachmentsByQuestionId: { [key: string]: Array<ChatRecord237 | ChatRecord126> };
 };
-type ChatRecord240 = {
+type ChatRecord242 = {
   [key: string]: unknown;
   toolNonExecutionKind?: string | null;
   toolSurface?: "browser" | "computer" | null;
@@ -3969,10 +3992,10 @@ type ChatRecord240 = {
   type: "user_input_request";
   requestId: string;
   questions: Array<ChatRecord141>;
-  questionAnswer?: ChatRecord239 | null;
+  questionAnswer?: ChatRecord241 | null;
   responseMode?: "message" | null;
 };
-type ChatRecord241 = {
+type ChatRecord243 = {
   [key: string]: unknown;
   position: number;
   visibility: "local" | "inherited" | "synthetic";
@@ -3980,12 +4003,12 @@ type ChatRecord241 = {
   sourceItemId: string;
   item:
     | ChatRecord135
-    | ChatRecord237
-    | ChatRecord238
+    | ChatRecord239
+    | ChatRecord240
     | ChatRecord138
     | ChatRecord139
     | ChatRecord140
-    | ChatRecord240
+    | ChatRecord242
     | ChatRecord145
     | ChatRecord146
     | ChatRecord148
@@ -4005,7 +4028,7 @@ type ChatRecord241 = {
     | ChatRecord166
     | { [key: string]: unknown; type: string };
 };
-type ChatRecord242 = {
+type ChatRecord244 = {
   [key: string]: unknown;
   thread: ChatRecord78;
   runs: Array<ChatRecord83>;
@@ -4016,16 +4039,16 @@ type ChatRecord242 = {
   providerThreads: Array<ChatRecord114>;
   providerTurns: Array<ChatRecord118>;
   runtimeRequests: Array<ChatRecord119>;
-  messages: Array<ChatRecord236>;
+  messages: Array<ChatRecord238>;
   plans: Array<ChatRecord129 | ChatRecord131>;
   turnItems: Array<
     | ChatRecord135
-    | ChatRecord237
-    | ChatRecord238
+    | ChatRecord239
+    | ChatRecord240
     | ChatRecord138
     | ChatRecord139
     | ChatRecord140
-    | ChatRecord240
+    | ChatRecord242
     | ChatRecord145
     | ChatRecord146
     | ChatRecord148
@@ -4049,21 +4072,21 @@ type ChatRecord242 = {
   checkpoints: Array<ChatRecord168>;
   contextHandoffs: Array<ChatRecord172>;
   contextTransfers: Array<ChatRecord174>;
-  visibleTurnItems: Array<ChatRecord241>;
+  visibleTurnItems: Array<ChatRecord243>;
   updatedAt: string;
 };
-type ChatRecord243 = {
+type ChatRecord245 = {
   [key: string]: unknown;
   kind: "snapshot";
   snapshotSequence: number;
-  projection: ChatRecord242;
+  projection: ChatRecord244;
   historyCursor?: string | null;
   hasMoreHistory?: boolean;
   latestLocalTurnOrdinal?: number | null;
   payloadBudgetExceeded?: boolean;
   turnItemsOmitLocalVisible?: true;
 };
-type ChatRecord244 = {
+type ChatRecord246 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4076,7 +4099,7 @@ type ChatRecord244 = {
   type: "thread.created";
   payload: ChatRecord78;
 };
-type ChatRecord245 = {
+type ChatRecord247 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4109,7 +4132,7 @@ type ChatRecord245 = {
     | "thread.provider-switched";
   payload: ChatRecord78;
 };
-type ChatRecord246 = {
+type ChatRecord248 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4122,7 +4145,7 @@ type ChatRecord246 = {
   type: "thread.pull-request-link-updated";
   payload: ChatRecord74;
 };
-type ChatRecord247 = {
+type ChatRecord249 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4135,7 +4158,7 @@ type ChatRecord247 = {
   type: "run.created";
   payload: ChatRecord83;
 };
-type ChatRecord248 = {
+type ChatRecord250 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4148,7 +4171,7 @@ type ChatRecord248 = {
   type: "run.updated";
   payload: ChatRecord83;
 };
-type ChatRecord249 = {
+type ChatRecord251 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4165,7 +4188,7 @@ type ChatRecord249 = {
     restartCancelledBackgroundWork: Array<ChatRecord79>;
   };
 };
-type ChatRecord250 = {
+type ChatRecord252 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4178,7 +4201,7 @@ type ChatRecord250 = {
   type: "run-attempt.created";
   payload: ChatRecord84;
 };
-type ChatRecord251 = {
+type ChatRecord253 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4191,7 +4214,7 @@ type ChatRecord251 = {
   type: "run-attempt.updated";
   payload: ChatRecord84;
 };
-type ChatRecord252 = {
+type ChatRecord254 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4204,7 +4227,7 @@ type ChatRecord252 = {
   type: "node.updated";
   payload: ChatRecord86;
 };
-type ChatRecord253 = {
+type ChatRecord255 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4217,7 +4240,7 @@ type ChatRecord253 = {
   type: "subagent.updated";
   payload: ChatRecord91;
 };
-type ChatRecord254 = {
+type ChatRecord256 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4230,13 +4253,13 @@ type ChatRecord254 = {
   type: "provider-session.attached" | "provider-session.updated";
   payload: ChatRecord104;
 };
-type ChatRecord255 = {
+type ChatRecord257 = {
   [key: string]: unknown;
   providerSessionId: string;
   detachedAt: string;
   reason?: string | null;
 };
-type ChatRecord256 = {
+type ChatRecord258 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4247,9 +4270,9 @@ type ChatRecord256 = {
   rawEventId?: string | null;
   occurredAt: string;
   type: "provider-session.detached";
-  payload: ChatRecord255;
+  payload: ChatRecord257;
 };
-type ChatRecord257 = {
+type ChatRecord259 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4262,7 +4285,7 @@ type ChatRecord257 = {
   type: "provider-thread.updated";
   payload: ChatRecord114;
 };
-type ChatRecord258 = {
+type ChatRecord260 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4275,7 +4298,7 @@ type ChatRecord258 = {
   type: "provider-turn.updated";
   payload: ChatRecord118;
 };
-type ChatRecord259 = {
+type ChatRecord261 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4288,7 +4311,7 @@ type ChatRecord259 = {
   type: "runtime-request.updated";
   payload: ChatRecord119;
 };
-type ChatRecord260 = {
+type ChatRecord262 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4299,9 +4322,9 @@ type ChatRecord260 = {
   rawEventId?: string | null;
   occurredAt: string;
   type: "message.updated";
-  payload: ChatRecord236;
+  payload: ChatRecord238;
 };
-type ChatRecord261 = {
+type ChatRecord263 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4314,12 +4337,12 @@ type ChatRecord261 = {
   type: "turn-item.updated";
   payload:
     | ChatRecord135
-    | ChatRecord237
-    | ChatRecord238
+    | ChatRecord239
+    | ChatRecord240
     | ChatRecord138
     | ChatRecord139
     | ChatRecord140
-    | ChatRecord240
+    | ChatRecord242
     | ChatRecord145
     | ChatRecord146
     | ChatRecord148
@@ -4338,7 +4361,7 @@ type ChatRecord261 = {
     | ChatRecord165
     | ChatRecord166;
 };
-type ChatRecord262 = {
+type ChatRecord264 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4351,7 +4374,7 @@ type ChatRecord262 = {
   type: "plan.updated";
   payload: ChatRecord129 | ChatRecord131;
 };
-type ChatRecord263 = {
+type ChatRecord265 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4364,7 +4387,7 @@ type ChatRecord263 = {
   type: "checkpoint-scope.created";
   payload: ChatRecord167;
 };
-type ChatRecord264 = {
+type ChatRecord266 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4377,7 +4400,7 @@ type ChatRecord264 = {
   type: "checkpoint.captured";
   payload: ChatRecord168;
 };
-type ChatRecord265 = {
+type ChatRecord267 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4390,7 +4413,7 @@ type ChatRecord265 = {
   type: "checkpoint.rollback-requested";
   payload: { [key: string]: unknown; scopeId: string; checkpointId: string; requestedAt: string };
 };
-type ChatRecord266 = {
+type ChatRecord268 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4403,7 +4426,7 @@ type ChatRecord266 = {
   type: "context-handoff.updated";
   payload: ChatRecord172;
 };
-type ChatRecord267 = {
+type ChatRecord269 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4416,7 +4439,7 @@ type ChatRecord267 = {
   type: "context-transfer.created";
   payload: ChatRecord174;
 };
-type ChatRecord268 = {
+type ChatRecord270 = {
   [key: string]: unknown;
   id: string;
   threadId: string;
@@ -4429,13 +4452,11 @@ type ChatRecord268 = {
   type: "context-transfer.updated";
   payload: ChatRecord174;
 };
-type ChatRecord269 = {
+type ChatRecord271 = {
   [key: string]: unknown;
   kind: "event";
   sequence: number;
   event:
-    | ChatRecord244
-    | ChatRecord245
     | ChatRecord246
     | ChatRecord247
     | ChatRecord248
@@ -4445,8 +4466,8 @@ type ChatRecord269 = {
     | ChatRecord252
     | ChatRecord253
     | ChatRecord254
+    | ChatRecord255
     | ChatRecord256
-    | ChatRecord257
     | ChatRecord258
     | ChatRecord259
     | ChatRecord260
@@ -4457,15 +4478,17 @@ type ChatRecord269 = {
     | ChatRecord265
     | ChatRecord266
     | ChatRecord267
-    | ChatRecord268;
+    | ChatRecord268
+    | ChatRecord269
+    | ChatRecord270;
 };
-type ChatRecord270 = {
+type ChatRecord272 = {
   [key: string]: unknown;
   kind: "event";
   sequence: number;
   event: { [key: string]: unknown; type: string; payload?: unknown | null };
 };
-type ChatRecord271 = {
+type ChatRecord273 = {
   [key: string]: unknown;
   id: string;
   kind:
@@ -4479,14 +4502,14 @@ type ChatRecord271 = {
     | "auth_refresh";
   createdAt: string;
 };
-type ChatRecord272 = {
+type ChatRecord274 = {
   [key: string]: unknown;
   id: string;
   role: "user" | "assistant" | "system";
   text: string;
   updatedAt: string;
 };
-type ChatRecord273 = {
+type ChatRecord275 = {
   [key: string]: unknown;
   createdBy: "user" | "agent" | "system";
   creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
@@ -4547,8 +4570,8 @@ type ChatRecord273 = {
       )
     | null;
   usageLimitResetAt?: (string | null) | null;
-  pendingRuntimeRequest: ChatRecord271 | null;
-  latestVisibleMessage: ChatRecord272 | null;
+  pendingRuntimeRequest: ChatRecord273 | null;
+  latestVisibleMessage: ChatRecord274 | null;
   latestUserMessageAt: string | null;
   latestUserAuthoredMessageAt?: (string | null) | null;
   hasActionableProposedPlan: boolean;
@@ -4578,7 +4601,7 @@ type ChatRecord273 = {
     | null;
   deletedAt: string | null;
 };
-type ChatRecord274 = {
+type ChatRecord276 = {
   [key: string]: unknown;
   id: string;
   title: string;
@@ -4603,41 +4626,41 @@ type ChatRecord274 = {
   createdAt: string;
   updatedAt: string;
 };
-type ChatRecord275 = {
+type ChatRecord277 = {
   [key: string]: unknown;
   schemaVersion: number;
   snapshotSequence: number;
-  threads: Array<ChatRecord273>;
-  archivedThreads: Array<ChatRecord273>;
-  projects: Array<ChatRecord274>;
+  threads: Array<ChatRecord275>;
+  archivedThreads: Array<ChatRecord275>;
+  projects: Array<ChatRecord276>;
 };
-type ChatRecord276 = {
+type ChatRecord278 = {
   [key: string]: unknown;
   kind: "snapshot";
-  snapshot: ChatRecord275;
+  snapshot: ChatRecord277;
   resolvedRepositoryIdentityRoots?: Array<string>;
 };
-type ChatRecord277 = {
+type ChatRecord279 = {
   [key: string]: unknown;
   kind: "thread.updated";
   sequence: number;
   location: "active" | "archive";
-  thread: ChatRecord273;
+  thread: ChatRecord275;
 };
-type ChatRecord278 = {
+type ChatRecord280 = {
   [key: string]: unknown;
   kind: "thread.removed";
   sequence: number;
   location: "active" | "archive";
   threadId: string;
 };
-type ChatRecord279 = {
+type ChatRecord281 = {
   [key: string]: unknown;
   environmentThemes?: boolean | null;
   usageLimitSources?: boolean | null;
   usageLimitsCommand?: boolean | null;
 };
-type ChatRecord280 = {
+type ChatRecord282 = {
   [key: string]: unknown;
   command:
     | "sidebar.toggle"
@@ -4728,13 +4751,13 @@ type ChatRecord280 = {
   shortcut: ChatRecord4;
   whenAst?: ChatEvent8_Union_ | null;
 };
-type ChatRecord281 = {
+type ChatRecord283 = {
   [key: string]: unknown;
   environment: ChatRecord2;
   auth: ChatRecord3;
   cwd: string;
   keybindingsConfigPath: string;
-  keybindings: Array<ChatRecord280 | null>;
+  keybindings: Array<ChatRecord282 | null>;
   issues: Array<
     | (
         | { [key: string]: unknown; kind: "keybindings.malformed-config"; message: string }
@@ -4792,9 +4815,9 @@ type ChatRecord281 = {
   environmentThemes?: Array<ChatRecord44> | null;
   usageLimitSources?: Array<ChatRecord46 | null> | null;
 };
-type ChatRecord282 = {
+type ChatRecord284 = {
   [key: string]: unknown;
-  keybindings: Array<ChatRecord280 | null>;
+  keybindings: Array<ChatRecord282 | null>;
   issues: Array<
     | (
         | { [key: string]: unknown; kind: "keybindings.malformed-config"; message: string }
@@ -4803,44 +4826,44 @@ type ChatRecord282 = {
     | null
   >;
 };
-type ChatRecord283 = {
+type ChatRecord285 = {
   [key: string]: unknown;
   version: 1;
   type: "providerStatuses";
   payload: { [key: string]: unknown; providers: Array<ChatRecord25 | null> };
 };
-type ChatRecord284 = {
+type ChatRecord286 = {
   [key: string]: unknown;
   version: 1;
   type: "settingsUpdated";
   payload: { [key: string]: unknown; settings: ChatRecord42 };
 };
-type ChatRecord285 = {
+type ChatRecord287 = {
   [key: string]: unknown;
   version: 1;
   type: "environmentThemesUpdated";
   payload: { [key: string]: unknown; themes: Array<ChatRecord44> };
 };
-type ChatRecord286 = {
+type ChatRecord288 = {
   [key: string]: unknown;
   version: 1;
   type: "usageLimitSourcesUpdated";
   payload: { [key: string]: unknown; sources: Array<ChatRecord46 | null> };
 };
-type ChatRecord287 = {
+type ChatRecord289 = {
   [key: string]: unknown;
   type?: "image";
   name: string;
   mimeType: "image/gif" | "image/jpeg" | "image/png" | "image/webp";
   sizeBytes: number;
 };
-type ChatRecord288 = {
+type ChatRecord290 = {
   [key: string]: unknown;
   attachmentId: string;
   relativeUrl: string;
   expiresAt: number | "Infinity" | "-Infinity" | "NaN";
 };
-type ChatRecord289 = {
+type ChatRecord291 = {
   [key: string]: unknown;
   _tag: "attachment";
   attachmentId: string;
@@ -4849,40 +4872,40 @@ type ChatRecord289 = {
   disposition?: "inline" | "attachment";
   renderIntent?: "mcp-app";
 };
-type ChatRecord290 = {
+type ChatRecord292 = {
   [key: string]: unknown;
   _tag: "tool-output-image";
   threadId: string;
   itemId: string;
   index: number;
 };
-type ChatRecord291 = {
+type ChatRecord293 = {
   [key: string]: unknown;
   _tag: "native-app-icon";
   app:
     | { [key: string]: unknown; _tag: "app-id"; appId: string }
     | { [key: string]: unknown; _tag: "display-name"; displayName: string };
 };
-type ChatRecord292 = {
+type ChatRecord294 = {
   [key: string]: unknown;
   resource:
     | { [key: string]: unknown; _tag: "workspace-file"; threadId: string; path: string }
     | { [key: string]: unknown; _tag: "media-file"; threadId: string; path: string }
     | { [key: string]: unknown; _tag: "draft-workspace-file"; cwd: string; path: string }
-    | ChatRecord289
-    | ChatRecord290
-    | { [key: string]: unknown; _tag: "project-favicon"; cwd: string; path?: string | null }
     | ChatRecord291
+    | ChatRecord292
+    | { [key: string]: unknown; _tag: "project-favicon"; cwd: string; path?: string | null }
+    | ChatRecord293
     | { [key: string]: unknown; _tag: "github-media"; cwd: string; url: string };
 };
-type ChatRecord293 = {
+type ChatRecord295 = {
   [key: string]: unknown;
   relativeUrl: string;
   expiresAt: number | "Infinity" | "-Infinity" | "NaN";
   sourcePath?: string | null;
   imageDimensions?: { [key: string]: unknown; width: number; height: number } | null;
 };
-type ChatRecord294 = {
+type ChatRecord296 = {
   [key: string]: unknown;
   role: string;
   name?: string;
@@ -4893,7 +4916,7 @@ type ChatRecord294 = {
   actions?: Array<string>;
   children: Array<ChatOutput11_Objects_>;
 };
-type ChatRecord295 = {
+type ChatRecord297 = {
   [key: string]: unknown;
   format: "element-tree";
   coordinateSpace: "captured-image";
@@ -4901,7 +4924,7 @@ type ChatRecord295 = {
   truncated: boolean;
   root: ChatOutput11_Objects_;
 };
-type ChatRecord296 = {
+type ChatRecord298 = {
   [key: string]: unknown;
   kind: "snap-shot";
   capturedAt: string;
@@ -4911,22 +4934,22 @@ type ChatRecord296 = {
   accessibility?:
     | (
         | { [key: string]: unknown; format: "flat-text"; text: string; truncated: boolean }
-        | ChatRecord295
+        | ChatRecord297
       )
     | null;
   appIdentifier?: string | null;
   appIconDataUrl?: string | null;
 };
-type ChatRecord297 = {
+type ChatRecord299 = {
   [key: string]: unknown;
   type: "image";
   id: string;
   name: string;
   mimeType: string;
   sizeBytes: number;
-  source?: ChatRecord296 | null;
+  source?: ChatRecord298 | null;
 };
-type ChatRecord298 = {
+type ChatRecord300 = {
   [key: string]: unknown;
   toolNonExecutionKind?: string | null;
   toolSurface?: "browser" | "computer" | null;
@@ -4974,9 +4997,9 @@ type ChatRecord298 = {
   inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
   text: string;
   context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
-  attachments: Array<ChatRecord297 | ChatRecord126 | ChatRecord127>;
+  attachments: Array<ChatRecord299 | ChatRecord126 | ChatRecord127>;
 };
-type ChatRecord299 = {
+type ChatRecord301 = {
   [key: string]: unknown;
   toolNonExecutionKind?: string | null;
   toolSurface?: "browser" | "computer" | null;
@@ -5018,17 +5041,17 @@ type ChatRecord299 = {
   type: "assistant_message";
   messageId: string;
   text: string;
-  attachments?: Array<ChatRecord297 | ChatRecord126 | ChatRecord127> | null;
+  attachments?: Array<ChatRecord299 | ChatRecord126 | ChatRecord127> | null;
   streaming: boolean;
 };
-type ChatRecord300 = {
+type ChatRecord302 = {
   [key: string]: unknown;
   requestId: string;
   questionTextById?: { [key: string]: string } | null;
   answers: { [key: string]: unknown };
-  attachmentsByQuestionId: { [key: string]: Array<ChatRecord297 | ChatRecord126> };
+  attachmentsByQuestionId: { [key: string]: Array<ChatRecord299 | ChatRecord126> };
 };
-type ChatRecord301 = {
+type ChatRecord303 = {
   [key: string]: unknown;
   toolNonExecutionKind?: string | null;
   toolSurface?: "browser" | "computer" | null;
@@ -5070,20 +5093,20 @@ type ChatRecord301 = {
   type: "user_input_request";
   requestId: string;
   questions: Array<ChatRecord141>;
-  questionAnswer?: ChatRecord300 | null;
+  questionAnswer?: ChatRecord302 | null;
   responseMode?: "message" | null;
 };
-type ChatRecord302 = {
+type ChatRecord304 = {
   [key: string]: unknown;
   item:
     | (
         | ChatRecord135
-        | ChatRecord298
-        | ChatRecord299
+        | ChatRecord300
+        | ChatRecord301
         | ChatRecord138
         | ChatRecord139
         | ChatRecord140
-        | ChatRecord301
+        | ChatRecord303
         | ChatRecord145
         | ChatRecord146
         | ChatRecord148
@@ -5104,14 +5127,14 @@ type ChatRecord302 = {
       )
     | null;
 };
-type ChatRecord303 = {
+type ChatRecord305 = {
   [key: string]: unknown;
   kind: "replace" | "append";
   text: string;
   truncated: boolean;
   running: boolean;
 };
-type ChatRecord304 = {
+type ChatRecord306 = {
   [key: string]: unknown;
   _tag: "preset";
   width: number;
@@ -5143,7 +5166,7 @@ type ChatRecord304 = {
     | "pixel-8"
     | "galaxy-s24";
 };
-type ChatRecord305 = {
+type ChatRecord307 = {
   [key: string]: unknown;
   threadId: string;
   url?: string | null;
@@ -5151,7 +5174,7 @@ type ChatRecord305 = {
     | (
         | { [key: string]: unknown; _tag: "fill" }
         | { [key: string]: unknown; _tag: "freeform"; width: number; height: number }
-        | ChatRecord304
+        | ChatRecord306
       )
     | null;
   profileId?: string | null;
@@ -5159,7 +5182,7 @@ type ChatRecord305 = {
   desktopRequired?: boolean | null;
   reveal?: boolean | null;
 };
-type ChatRecord306 = {
+type ChatRecord308 = {
   [key: string]: unknown;
   _tag: "LoadFailed";
   url: string;
@@ -5168,7 +5191,7 @@ type ChatRecord306 = {
   description: string;
   download?: { [key: string]: unknown; id: string; fileName: string } | null;
 };
-type ChatRecord307 = {
+type ChatRecord309 = {
   [key: string]: unknown;
   threadId: string;
   tabId: string;
@@ -5176,14 +5199,14 @@ type ChatRecord307 = {
     | { [key: string]: unknown; _tag: "Idle" }
     | { [key: string]: unknown; _tag: "Loading"; url: string; title: string }
     | { [key: string]: unknown; _tag: "Success"; url: string; title: string }
-    | ChatRecord306;
+    | ChatRecord308;
   canGoBack: boolean;
   canGoForward: boolean;
   viewport?:
     | (
         | { [key: string]: unknown; _tag: "fill" }
         | { [key: string]: unknown; _tag: "freeform"; width: number; height: number }
-        | ChatRecord304
+        | ChatRecord306
       )
     | null;
   colorScheme?: "system" | "light" | "dark" | null;
@@ -5214,14 +5237,14 @@ type ChatRecord307 = {
   revealRequest?: { [key: string]: unknown; id: string; force: boolean } | null;
   updatedAt: string;
 };
-type ChatRecord308 = {
+type ChatRecord310 = {
   [key: string]: unknown;
   threadId: string;
   tabId: string;
   url: string;
   resolvedTitle?: string | null;
 };
-type ChatRecord309 = {
+type ChatRecord311 = {
   [key: string]: unknown;
   threadId: string;
   tabId: string;
@@ -5248,31 +5271,11 @@ type ChatRecord309 = {
   hardReload?: boolean | null;
   clear?: "cookies" | "cache" | null;
 };
-type ChatRecord310 = {
-  [key: string]: unknown;
-  sessions: Array<ChatRecord307>;
-  serverEpoch: string;
-  revision: number;
-};
-type ChatRecord311 = {
-  [key: string]: unknown;
-  threadId: string;
-  tabId: string;
-  createdAt: string;
-  serverEpoch: string;
-  revision: number;
-  type: "opened";
-  snapshot: ChatRecord307;
-};
 type ChatRecord312 = {
   [key: string]: unknown;
-  threadId: string;
-  tabId: string;
-  createdAt: string;
+  sessions: Array<ChatRecord309>;
   serverEpoch: string;
   revision: number;
-  type: "navigated";
-  snapshot: ChatRecord307;
 };
 type ChatRecord313 = {
   [key: string]: unknown;
@@ -5281,15 +5284,35 @@ type ChatRecord313 = {
   createdAt: string;
   serverEpoch: string;
   revision: number;
+  type: "opened";
+  snapshot: ChatRecord309;
+};
+type ChatRecord314 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
+  type: "navigated";
+  snapshot: ChatRecord309;
+};
+type ChatRecord315 = {
+  [key: string]: unknown;
+  threadId: string;
+  tabId: string;
+  createdAt: string;
+  serverEpoch: string;
+  revision: number;
   type: "resized";
-  snapshot: ChatRecord307;
+  snapshot: ChatRecord309;
   request?: {
     [key: string]: unknown;
     hardReload?: boolean | null;
     clear?: "cookies" | "cache" | null;
   } | null;
 };
-type ChatRecord314 = {
+type ChatRecord316 = {
   [key: string]: unknown;
   threadId: string;
   tabId: string;
@@ -5303,7 +5326,7 @@ type ChatRecord314 = {
   description: string;
   download?: { [key: string]: unknown; id: string; fileName: string } | null;
 };
-type ChatRecord315 = {
+type ChatRecord317 = {
   [key: string]: unknown;
   threadId: string;
   tabId: string;
@@ -5311,6 +5334,400 @@ type ChatRecord315 = {
   serverEpoch: string;
   revision: number;
   type: "closed";
+};
+type ChatRecord318 = {
+  [key: string]: unknown;
+  role: string;
+  name?: string;
+  value?: string;
+  description?: string;
+  bounds: { [key: string]: unknown; x: number; y: number; width: number; height: number } | null;
+  state?: ChatRecord66;
+  actions?: Array<string>;
+  children: Array<ChatInput22_Objects_>;
+};
+type ChatRecord319 = {
+  [key: string]: unknown;
+  format: "element-tree";
+  coordinateSpace: "captured-image";
+  imageSize: { [key: string]: unknown; width: number; height: number };
+  truncated: boolean;
+  root: ChatInput22_Objects_;
+};
+type ChatRecord320 = {
+  [key: string]: unknown;
+  kind: "snap-shot";
+  capturedAt: string;
+  appName: string;
+  windowTitle: string;
+  accessibleText?: string | null;
+  accessibility?:
+    | (
+        | { [key: string]: unknown; format: "flat-text"; text: string; truncated: boolean }
+        | ChatRecord319
+      )
+    | null;
+  appIdentifier?: string | null;
+  appIconDataUrl?: string | null;
+};
+type ChatRecord321 = {
+  [key: string]: unknown;
+  type: "image";
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  source?: ChatRecord320 | null;
+};
+type ChatRecord322 = {
+  [key: string]: unknown;
+  messageId?: string | null;
+  text: string;
+  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  attachments: Array<ChatRecord321 | ChatRecord126 | ChatRecord127>;
+};
+type ChatRecord323 = {
+  [key: string]: unknown;
+  commandId: string;
+  creationSource?: "web" | "mobile" | "mcp" | "provider" | "server" | null;
+  threadId?: string | null;
+  reuseExistingThread?: boolean | null;
+  projectId: string;
+  title: string;
+  generateTitle?: boolean | null;
+  modelSelection: ChatRecord31;
+  runtimeMode: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  interactionMode: "default" | "plan";
+  workspaceStrategy:
+    | { [key: string]: unknown; type: "root"; branch?: string | null }
+    | ChatRecord81
+    | ChatRecord82;
+  initialMessage?: ChatRecord322 | null;
+};
+type ChatRecord324 = {
+  [key: string]: unknown;
+  role: string;
+  name?: string;
+  value?: string;
+  description?: string;
+  bounds: { [key: string]: unknown; x: number; y: number; width: number; height: number } | null;
+  state?: ChatRecord66;
+  actions?: Array<string>;
+  children: Array<ChatOutput22_Objects_>;
+};
+type ChatRecord325 = {
+  [key: string]: unknown;
+  format: "element-tree";
+  coordinateSpace: "captured-image";
+  imageSize: { [key: string]: unknown; width: number; height: number };
+  truncated: boolean;
+  root: ChatOutput22_Objects_;
+};
+type ChatRecord326 = {
+  [key: string]: unknown;
+  kind: "snap-shot";
+  capturedAt: string;
+  appName: string;
+  windowTitle: string;
+  accessibleText?: string | null;
+  accessibility?:
+    | (
+        | { [key: string]: unknown; format: "flat-text"; text: string; truncated: boolean }
+        | ChatRecord325
+      )
+    | null;
+  appIdentifier?: string | null;
+  appIconDataUrl?: string | null;
+};
+type ChatRecord327 = {
+  [key: string]: unknown;
+  type: "image";
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  source?: ChatRecord326 | null;
+};
+type ChatRecord328 = {
+  [key: string]: unknown;
+  notification?: ChatRecord122 | null;
+  createdBy: "user" | "agent" | "system";
+  creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
+  scheduledTaskId?: string | null;
+  senderThreadId?: string | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  role: "user" | "assistant" | "system";
+  text: string;
+  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  attachments: Array<ChatRecord327 | ChatRecord126 | ChatRecord127>;
+  streaming: boolean;
+  createdAt: string;
+  updatedAt: string;
+  delegatedCompletion?: {
+    [key: string]: unknown;
+    parentRunId: string;
+    generation: number;
+    taskIds: Array<string>;
+  } | null;
+};
+type ChatRecord329 = {
+  [key: string]: unknown;
+  toolNonExecutionKind?: string | null;
+  toolSurface?: "browser" | "computer" | null;
+  toolIcon?:
+    | (
+        | ChatRecord132
+        | ChatRecord133
+        | {
+            [key: string]: unknown;
+            _tag: "themed-logo";
+            logoUrl: string;
+            logoUrlDark?: string | null;
+          }
+      )
+    | null;
+  toolSource?: ChatRecord134 | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  nativeItemRef: ChatRecord85 | null;
+  parentItemId: string | null;
+  ordinal: number;
+  status:
+    | "idle"
+    | "pending"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
+  title: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  createdBy: "user" | "agent" | "system";
+  creationSource: "web" | "mobile" | "mcp" | "provider" | "server";
+  type: "user_message";
+  messageId: string;
+  scheduledTaskId?: string | null;
+  senderThreadId?: string | null;
+  inputIntent: "turn_start" | "queued_turn" | "steer" | "promoted_queued_to_steer";
+  text: string;
+  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
+  attachments: Array<ChatRecord327 | ChatRecord126 | ChatRecord127>;
+};
+type ChatRecord330 = {
+  [key: string]: unknown;
+  toolNonExecutionKind?: string | null;
+  toolSurface?: "browser" | "computer" | null;
+  toolIcon?:
+    | (
+        | ChatRecord132
+        | ChatRecord133
+        | {
+            [key: string]: unknown;
+            _tag: "themed-logo";
+            logoUrl: string;
+            logoUrlDark?: string | null;
+          }
+      )
+    | null;
+  toolSource?: ChatRecord134 | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  nativeItemRef: ChatRecord85 | null;
+  parentItemId: string | null;
+  ordinal: number;
+  status:
+    | "idle"
+    | "pending"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
+  title: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  type: "assistant_message";
+  messageId: string;
+  text: string;
+  attachments?: Array<ChatRecord327 | ChatRecord126 | ChatRecord127> | null;
+  streaming: boolean;
+};
+type ChatRecord331 = {
+  [key: string]: unknown;
+  requestId: string;
+  questionTextById?: { [key: string]: string } | null;
+  answers: { [key: string]: unknown };
+  attachmentsByQuestionId: { [key: string]: Array<ChatRecord327 | ChatRecord126> };
+};
+type ChatRecord332 = {
+  [key: string]: unknown;
+  toolNonExecutionKind?: string | null;
+  toolSurface?: "browser" | "computer" | null;
+  toolIcon?:
+    | (
+        | ChatRecord132
+        | ChatRecord133
+        | {
+            [key: string]: unknown;
+            _tag: "themed-logo";
+            logoUrl: string;
+            logoUrlDark?: string | null;
+          }
+      )
+    | null;
+  toolSource?: ChatRecord134 | null;
+  id: string;
+  threadId: string;
+  runId: string | null;
+  nodeId: string | null;
+  providerThreadId: string | null;
+  providerTurnId: string | null;
+  nativeItemRef: ChatRecord85 | null;
+  parentItemId: string | null;
+  ordinal: number;
+  status:
+    | "idle"
+    | "pending"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "failed"
+    | "cancelled"
+    | "interrupted";
+  title: string | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  updatedAt: string;
+  type: "user_input_request";
+  requestId: string;
+  questions: Array<ChatRecord141>;
+  questionAnswer?: ChatRecord331 | null;
+  responseMode?: "message" | null;
+};
+type ChatRecord333 = {
+  [key: string]: unknown;
+  position: number;
+  visibility: "local" | "inherited" | "synthetic";
+  sourceThreadId: string;
+  sourceItemId: string;
+  item:
+    | ChatRecord135
+    | ChatRecord329
+    | ChatRecord330
+    | ChatRecord138
+    | ChatRecord139
+    | ChatRecord140
+    | ChatRecord332
+    | ChatRecord145
+    | ChatRecord146
+    | ChatRecord148
+    | ChatRecord150
+    | ChatRecord152
+    | ChatRecord153
+    | ChatRecord154
+    | ChatRecord155
+    | ChatRecord156
+    | ChatRecord159
+    | ChatRecord160
+    | ChatRecord161
+    | ChatRecord162
+    | ChatRecord163
+    | ChatRecord164
+    | ChatRecord165
+    | ChatRecord166
+    | { [key: string]: unknown; type: string };
+};
+type ChatRecord334 = {
+  [key: string]: unknown;
+  thread: ChatRecord78;
+  runs: Array<ChatRecord83>;
+  attempts: Array<ChatRecord84>;
+  nodes: Array<ChatRecord86>;
+  subagents: Array<ChatRecord91>;
+  providerSessions: Array<ChatRecord104>;
+  providerThreads: Array<ChatRecord114>;
+  providerTurns: Array<ChatRecord118>;
+  runtimeRequests: Array<ChatRecord119>;
+  messages: Array<ChatRecord328>;
+  plans: Array<ChatRecord129 | ChatRecord131>;
+  turnItems: Array<
+    | ChatRecord135
+    | ChatRecord329
+    | ChatRecord330
+    | ChatRecord138
+    | ChatRecord139
+    | ChatRecord140
+    | ChatRecord332
+    | ChatRecord145
+    | ChatRecord146
+    | ChatRecord148
+    | ChatRecord150
+    | ChatRecord152
+    | ChatRecord153
+    | ChatRecord154
+    | ChatRecord155
+    | ChatRecord156
+    | ChatRecord159
+    | ChatRecord160
+    | ChatRecord161
+    | ChatRecord162
+    | ChatRecord163
+    | ChatRecord164
+    | ChatRecord165
+    | ChatRecord166
+    | { [key: string]: unknown; type: string }
+  >;
+  checkpointScopes: Array<ChatRecord167>;
+  checkpoints: Array<ChatRecord168>;
+  contextHandoffs: Array<ChatRecord172>;
+  contextTransfers: Array<ChatRecord174>;
+  visibleTurnItems: Array<ChatRecord333>;
+  updatedAt: string;
+};
+type ChatRecord335 = {
+  [key: string]: unknown;
+  projectId: string;
+  threadId: string;
+  commandId: string;
+  messageId: string;
+  text: string;
+  mode: "auto" | "queue" | "steer" | "restart";
+  resumeRunId?: string | null;
+};
+type ChatRecord336 = {
+  [key: string]: unknown;
+  threadId: string;
+  messageId: string;
+  runId: string;
+  status:
+    | "preparing"
+    | "queued"
+    | "starting"
+    | "running"
+    | "waiting"
+    | "completed"
+    | "interrupted"
+    | "failed"
+    | "cancelled"
+    | "rolled_back";
+  delivery: "started" | "queued" | "steered" | "restarted";
+  taskId?: string | null;
 };
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
@@ -5333,7 +5750,6 @@ export type ChatInput5 =
   | ChatRecord179
   | { [key: string]: unknown; type: "thread.archive"; commandId: string; threadId: string }
   | { [key: string]: unknown; type: "thread.unarchive"; commandId: string; threadId: string }
-  | { [key: string]: unknown; type: "thread.delete"; commandId: string; threadId: string; expectedIdleRunIds?: string[] }
   | ChatRecord180
   | ChatRecord181
   | ChatRecord182
@@ -5341,23 +5757,23 @@ export type ChatInput5 =
   | ChatRecord184
   | ChatRecord185
   | ChatRecord186
-  | { [key: string]: unknown; type: "thread.unpin"; commandId: string; threadId: string }
   | ChatRecord187
+  | { [key: string]: unknown; type: "thread.unpin"; commandId: string; threadId: string }
   | ChatRecord188
   | ChatRecord189
+  | ChatRecord190
   | { [key: string]: unknown; type: "thread.mark-unread"; commandId: string; threadId: string }
-  | ChatRecord191
   | ChatRecord192
   | ChatRecord193
   | ChatRecord194
-  | ChatRecord196
-  | ChatRecord198
+  | ChatRecord195
+  | ChatRecord197
   | ChatRecord199
   | ChatRecord200
   | ChatRecord201
   | ChatRecord202
   | ChatRecord203
-  | ChatRecord208
+  | ChatRecord204
   | ChatRecord209
   | ChatRecord210
   | ChatRecord211
@@ -5366,10 +5782,10 @@ export type ChatInput5 =
   | ChatRecord214
   | ChatRecord215
   | ChatRecord216
-  | { [key: string]: unknown; type: "queue.hold"; commandId: string; threadId: string }
-  | { [key: string]: unknown; type: "queue.resume"; commandId: string; threadId: string }
   | ChatRecord217
   | ChatRecord218
+  | { [key: string]: unknown; type: "queue.hold"; commandId: string; threadId: string }
+  | { [key: string]: unknown; type: "queue.resume"; commandId: string; threadId: string }
   | ChatRecord219
   | ChatRecord220
   | ChatRecord221
@@ -5381,15 +5797,17 @@ export type ChatInput5 =
   | ChatRecord227
   | ChatRecord228
   | ChatRecord229
-  | ChatRecord230;
+  | ChatRecord230
+  | ChatRecord231
+  | ChatRecord232;
 export type ChatOutput5 = { [key: string]: unknown; sequence: number };
-export type ChatInput6 = ChatRecord231;
-type ChatEvent6_Objects_ = ChatRecord232;
+export type ChatInput6 = ChatRecord233;
+type ChatEvent6_Objects_ = ChatRecord234;
 export type ChatEvent6 =
   | { [key: string]: unknown; kind: "synchronized" }
-  | ChatRecord243
-  | ChatRecord269
-  | ChatRecord270;
+  | ChatRecord245
+  | ChatRecord271
+  | ChatRecord272;
 export type ChatInput7 = {
   [key: string]: unknown;
   afterSequence?: number;
@@ -5397,40 +5815,40 @@ export type ChatInput7 = {
 };
 export type ChatEvent7 =
   | { [key: string]: unknown; kind: "synchronized" }
-  | ChatRecord276
-  | { [key: string]: unknown; kind: "project.updated"; sequence: number; project: ChatRecord274 }
+  | ChatRecord278
+  | { [key: string]: unknown; kind: "project.updated"; sequence: number; project: ChatRecord276 }
   | { [key: string]: unknown; kind: "project.removed"; sequence: number; projectId: string }
-  | ChatRecord277
-  | ChatRecord278;
-export type ChatInput8 = ChatRecord279;
+  | ChatRecord279
+  | ChatRecord280;
+export type ChatInput8 = ChatRecord281;
 type ChatEvent8_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
   | { [key: string]: unknown; type: "not"; node: ChatEvent8_Union_ }
   | { [key: string]: unknown; type: "and"; left: ChatEvent8_Union_; right: ChatEvent8_Union_ }
   | { [key: string]: unknown; type: "or"; left: ChatEvent8_Union_; right: ChatEvent8_Union_ };
 export type ChatEvent8 =
-  | { [key: string]: unknown; version: 1; type: "snapshot"; config: ChatRecord281 }
-  | { [key: string]: unknown; version: 1; type: "keybindingsUpdated"; payload: ChatRecord282 }
-  | ChatRecord283
-  | ChatRecord284
+  | { [key: string]: unknown; version: 1; type: "snapshot"; config: ChatRecord283 }
+  | { [key: string]: unknown; version: 1; type: "keybindingsUpdated"; payload: ChatRecord284 }
   | ChatRecord285
-  | ChatRecord286;
-export type ChatInput9 =
+  | ChatRecord286
   | ChatRecord287
+  | ChatRecord288;
+export type ChatInput9 =
+  | ChatRecord289
   | { [key: string]: unknown; type: "file"; name: string; mimeType: string; sizeBytes: number };
-export type ChatOutput9 = ChatRecord288;
-export type ChatInput10 = ChatRecord292;
-export type ChatOutput10 = ChatRecord293;
+export type ChatOutput9 = ChatRecord290;
+export type ChatInput10 = ChatRecord294;
+export type ChatOutput10 = ChatRecord295;
 export type ChatInput11 = {
   [key: string]: unknown;
   threadId: string;
   itemId: string;
   revision?: string | null;
 };
-type ChatOutput11_Objects_ = ChatRecord294;
-export type ChatOutput11 = ChatRecord302;
+type ChatOutput11_Objects_ = ChatRecord296;
+export type ChatOutput11 = ChatRecord304;
 export type ChatInput12 = { [key: string]: unknown; threadId: string; itemId: string };
-export type ChatEvent12 = ChatRecord303;
+export type ChatEvent12 = ChatRecord305;
 export type ChatInput13 = {
   [key: string]: unknown;
   provider: string;
@@ -5438,25 +5856,42 @@ export type ChatInput13 = {
   instanceId?: string;
 };
 export type ChatOutput13 = { [key: string]: unknown; providers: Array<ChatRecord25 | null> };
-export type ChatInput14 = ChatRecord305;
-export type ChatOutput14 = ChatRecord307;
-export type ChatInput15 = ChatRecord308;
-export type ChatOutput15 = ChatRecord307;
-export type ChatInput16 = ChatRecord309;
-export type ChatOutput16 = ChatRecord307;
+export type ChatInput14 = ChatRecord307;
+export type ChatOutput14 = ChatRecord309;
+export type ChatInput15 = ChatRecord310;
+export type ChatOutput15 = ChatRecord309;
+export type ChatInput16 = ChatRecord311;
+export type ChatOutput16 = ChatRecord309;
 export type ChatInput17 = { [key: string]: unknown; threadId: string; tabId: string };
 export type ChatOutput17 = null;
 export type ChatInput18 = { [key: string]: unknown; threadId: string; tabId?: string | null };
 export type ChatOutput18 = null;
 export type ChatInput19 = { [key: string]: unknown; threadId: string };
-export type ChatOutput19 = ChatRecord310;
+export type ChatOutput19 = ChatRecord312;
 export type ChatInput20 = Exclude<JsonValue, null>;
 export type ChatEvent20 =
-  | ChatRecord311
-  | ChatRecord312
   | ChatRecord313
   | ChatRecord314
-  | ChatRecord315;
+  | ChatRecord315
+  | ChatRecord316
+  | ChatRecord317;
+export type ChatInput21 = { [key: string]: unknown; threadId: string; instanceId: string };
+export type ChatOutput21 = {
+  [key: string]: unknown;
+  status: "queued" | "unsupported" | "unavailable";
+  message: string;
+};
+type ChatInput22_Objects_ = ChatRecord318;
+export type ChatInput22 = ChatRecord323;
+type ChatOutput22_Objects_ = ChatRecord324;
+export type ChatOutput22 = {
+  [key: string]: unknown;
+  threadId: string;
+  projection: ChatRecord334;
+  resumed: boolean;
+};
+export type ChatInput23 = ChatRecord335;
+export type ChatOutput23 = ChatRecord336;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.refreshProviders": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -5479,4 +5914,7 @@ export type ChatMethods = {
   "preview.close": { input: ChatInput18; output: ChatOutput18; event: never };
   "preview.list": { input: ChatInput19; output: ChatOutput19; event: never };
   subscribePreviewEvents: { input: ChatInput20; output: void; event: ChatEvent20 };
+  "provider.refreshPlugins": { input: ChatInput21; output: ChatOutput21; event: never };
+  "orchestration.launchThread": { input: ChatInput22; output: ChatOutput22; event: never };
+  "orchestration.sendToThread": { input: ChatInput23; output: ChatOutput23; event: never };
 };

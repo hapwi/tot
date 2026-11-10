@@ -11,6 +11,7 @@ test("browser creation is rejected at the RPC boundary", () => {
     "agentSessions.import",
     "server.importAcpRegistrySession",
     "orchestration.launchThread",
+    "orchestration.sendToThread",
   ]) {
     assert.match(persistentConversationError(method, {}) ?? "", /one persistent conversation/);
   }
