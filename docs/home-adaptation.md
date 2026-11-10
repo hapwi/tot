@@ -56,6 +56,10 @@ Settings exposes Pause Tot and Resume Tot for the existing conversation. Pausing
 
 ## Remaining adaptation work
 
+The server-owned assignment reservation protocol now binds a paired actor, destination project/environment, primary task revision and exact source host/session/epoch/work/run to a preallocated thread ID. Retries and reopen reuse that identity. Unused reservations expire and cannot be rebound; live reservations are capped per actor/environment. Read/control grants, private-project filtering and response identity checks still apply. General host-control tools cannot invoke assignment preparation.
+
+This is preparation metadata supplied by the primary, not evidence of an accepted worker run or an execution grant. It starts no native command, provider process or worktree. Canonical task routing still needs to verify the actual task revision/source before consuming the reservation, establish monitoring before launch and deliver accepted-run results. The peer descriptor continues to report `execution: false`.
+
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
 - Finish any new conversation-reset flow using revoke-first queue holds while preserving the persistent conversation history and exact accepted task owners. Existing pause/resume controls retain the current conversation.
 

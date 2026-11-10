@@ -4,7 +4,13 @@ import { PAIRING_SCOPES } from "./pairing.ts";
 import { isRecord } from "./shared/json.ts";
 import { validateRemoteEndpoint } from "./shared/environments.ts";
 import { readPairingLink } from "../desktop/pairing-link.ts";
-import type { TotHostLink, TotHostLinkView, FleetRequest } from "./shared/host-links.ts";
+import type {
+  TotHostLink,
+  TotHostLinkView,
+  FleetRequest,
+  HostAssignmentIntent,
+  HostAssignmentReservation,
+} from "./shared/host-links.ts";
 import { fleetChangesState } from "./shared/host-links.ts";
 import type { FleetWatchEvent } from "./shared/host-links.ts";
 import {
@@ -288,6 +294,64 @@ export class TotHostLinks {
         "The Tot host identity changed. Its response was not accepted; no other host was used.",
       );
     return result;
+  }
+  /** Called by canonical task routing, never advertised as an independent model tool. */
+  async reserveAssignment(
+    id: string,
+    clientRequestId: string,
+    assignment: HostAssignmentIntent,
+    assertCurrent: () => void,
+  ) {
+    const record = this.require(id);
+    const expected = structuredClone(assignment);
+    const result = await this.call(
+      id,
+      { operation: "reserve_assignment", clientRequestId, assignment: expected },
+      assertCurrent,
+    );
+    const saved = result.reservation;
+    const source = isRecord(saved) && isRecord(saved.source) ? saved.source : null;
+    const sourceKeys = [
+      "hostId",
+      "environmentId",
+      "sessionId",
+      "epoch",
+      "workId",
+      "runId",
+    ] as const;
+    if (
+      result.execution !== false ||
+      !isRecord(saved) ||
+      !source ||
+      typeof saved.id !== "string" ||
+      !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(saved.id) ||
+      saved.threadId !== `tot-worker:${saved.id}` ||
+      saved.environmentId !== record.environmentId ||
+      saved.state !== "reserved" ||
+      saved.taskId !== expected.taskId ||
+      saved.taskRevision !== expected.taskRevision ||
+      saved.projectId !== expected.projectId ||
+      sourceKeys.some((key) => source[key] !== expected.source[key]) ||
+      !Number.isSafeInteger(saved.createdAt) ||
+      !Number.isSafeInteger(saved.expiresAt) ||
+      Number(saved.expiresAt) <= Date.now() ||
+      Number(saved.expiresAt) <= Number(saved.createdAt) ||
+      Number(saved.expiresAt) - Number(saved.createdAt) > 24 * 60 * 60 * 1000
+    )
+      throw new Error(
+        "The peer assignment reservation changed identity or expired. No launch was requested.",
+      );
+    this.assertCurrent(record);
+    assertCurrent();
+    return {
+      ...expected,
+      id: saved.id,
+      threadId: saved.threadId,
+      environmentId: record.environmentId,
+      state: "reserved",
+      createdAt: saved.createdAt as number,
+      expiresAt: saved.expiresAt as number,
+    } as HostAssignmentReservation;
   }
   async remove(id: string) {
     const record = this.records().find((record) => record.id === id);
