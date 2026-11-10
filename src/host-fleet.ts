@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { T3ChatCoordinator } from "./chat/coordinator.ts";
 import type { FleetRequest } from "./shared/host-links.ts";
-import { fleetChangesState, fleetOperations } from "./shared/host-links.ts";
+import { fleetChangesState, fleetOperations, fleetControlOperations } from "./shared/host-links.ts";
 import { isRecord } from "./shared/json.ts";
 import type { ChatCommand } from "./chat/contracts.ts";
 import { hostCapabilities } from "./host-capabilities.ts";
 import { hostRequests, approvalCommand, type HostApproval } from "./host-approvals.ts";
+import { HostAssignments } from "./host-assignments.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const text = (value: unknown, name: string) => {
@@ -14,7 +15,7 @@ const text = (value: unknown, name: string) => {
   return value;
 };
 
-/** Fixed Tot operations. No arbitrary RPC forwarding, filesystem endpoints or execution launch. */
+/** Fixed Tot operations. Assignment reservations allocate identity but start no execution. */
 export class TotHostFleet {
   readonly chat: T3ChatCoordinator;
   private readonly inFlight = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
@@ -26,7 +27,8 @@ export class TotHostFleet {
       product: "Tot",
       protocol: "tot-fleet-v1",
       environmentId: this.chat.rpc.runtime().environmentId,
-      operations: fleetOperations,
+      operations: fleetControlOperations,
+      assignmentProtocol: "tot-assignment-reservation-v1",
       execution: false,
       watchProtocol: "tot-watch-v1",
     };
@@ -116,7 +118,7 @@ export class TotHostFleet {
       throw new Error(
         "That clientRequestId belongs to a different operation. Preserve its receipt.",
       );
-    if (previous?.phase === "accepted") {
+    if (previous?.phase === "accepted" && request.operation !== "reserve_assignment") {
       check();
       return previous.result;
     }
@@ -139,6 +141,28 @@ export class TotHostFleet {
         project.id !== this.chat.session()?.projectId,
     );
     const projectIds = new Set(projects.map((project) => project.id));
+    if (
+      request.operation === "reserve_assignment" ||
+      request.operation === "assignment_reservation"
+    ) {
+      const assignments = new HostAssignments(this.chat.store);
+      if (
+        request.operation === "reserve_assignment" &&
+        (!isRecord(request.assignment) || !projectIds.has(String(request.assignment.projectId)))
+      )
+        throw new Error("Reserve an assignment only in a registered project on this Tot host.");
+      const reservation =
+        request.operation === "reserve_assignment"
+          ? assignments.reserve(actorId, environmentId, request.clientRequestId, request.assignment)
+          : assignments.read(actorId, environmentId, request.clientRequestId);
+      if (!projectIds.has(reservation.projectId))
+        throw new Error("The reserved project is no longer visible on this Tot host.");
+      check();
+      const result = { environmentId, reservation, execution: false };
+      if (request.operation === "reserve_assignment")
+        this.chat.store.set(key!, { fingerprint, phase: "accepted", result });
+      return result;
+    }
     const threads = [...snapshot.threads, ...snapshot.archivedThreads].filter(
       (thread) => projectIds.has(thread.projectId) && !thread.deletedAt,
     );

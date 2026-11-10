@@ -2,7 +2,7 @@ import type { McpTool } from "../shared/worker-mcp.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { FleetRequest } from "../shared/host-links.ts";
-import { fleetChangesState, fleetOperations } from "../shared/host-links.ts";
+import { fleetChangesState, fleetControlOperations } from "../shared/host-links.ts";
 import { isRecord } from "../shared/json.ts";
 
 export const hostTools: McpTool[] = [
@@ -20,7 +20,7 @@ export const hostTools: McpTool[] = [
       type: "object",
       properties: {
         hostId: { type: "string" },
-        operation: { enum: [...fleetOperations] },
+        operation: { enum: [...fleetControlOperations] },
         environmentId: { type: "string" },
         threadId: { type: "string" },
         projectId: { type: "string" },
@@ -48,6 +48,13 @@ export async function callHostTool(
 ) {
   if (!chat.hostLinks || !chat.hostFleet || !isRecord(input))
     throw new Error("Tot's host integration is unavailable.");
+  if (
+    name === "tot_host_thread" &&
+    !fleetControlOperations.includes(input.operation as (typeof fleetControlOperations)[number])
+  )
+    throw new Error(
+      "Use Tot's canonical task tools to assign project work. Host controls cannot prepare or launch assignments.",
+    );
   const session = chat.requireSession();
   const receipt = chat.store.get(`provider-input:${session.activeInputId}`);
   const work = receipt && chat.work(receipt.workId);
@@ -73,7 +80,7 @@ export async function callHostTool(
     return { local: { hostId: "local", ...chat.hostFleet.descriptor() }, ...chat.hostLinks.view() };
   if (
     name !== "tot_host_thread" ||
-    !fleetOperations.includes(input.operation as FleetRequest["operation"])
+    !fleetControlOperations.includes(input.operation as (typeof fleetControlOperations)[number])
   )
     throw new Error("Choose a supported Tot host operation.");
   const control =

@@ -176,6 +176,128 @@ test("Tot hosts pair through the supported grant flow, keep credentials off view
   );
 });
 
+test("paired hosts reserve durable assignment identities without launching or exposing private projects", async (t) => {
+  const { links, chat, fleet } = await peer(t);
+  t.mock.method(chat, "command", async () => {
+    assert.fail("reserving must not dispatch a native command");
+  });
+  t.mock.method(chat.worker, "call", async () => {
+    assert.fail("reserving must not launch or call a provider tool");
+  });
+  const host = links.view().hosts[0]!;
+  const assignment = {
+    taskId: "canonical-task",
+    taskRevision: 4,
+    projectId: "project",
+    source: {
+      hostId: "main-host",
+      environmentId: "main-env",
+      sessionId: "main-session",
+      epoch: "main-epoch",
+      workId: "accepted-input",
+      runId: "coordinator-run",
+    },
+  };
+  const [first, retry] = await Promise.all([
+    links.reserveAssignment(host.id, "assignment-request", assignment, () => {}),
+    links.reserveAssignment(host.id, "assignment-request", assignment, () => {}),
+  ]);
+  assert.deepEqual(first, retry);
+  assert.equal(first.state, "reserved");
+  assert.equal(first.threadId, `tot-worker:${first.id}`);
+  assert.equal("runId" in first, false);
+  const read = await links.call(host.id, {
+    operation: "assignment_reservation",
+    clientRequestId: "assignment-request",
+  });
+  assert.deepEqual(read.reservation, first);
+  assert.equal(read.execution, false);
+  assert.equal(fleet.descriptor().execution, false);
+  await assert.rejects(
+    links.reserveAssignment(
+      host.id,
+      "assignment-request",
+      { ...assignment, taskRevision: 5 },
+      () => {},
+    ),
+    /different operation/,
+  );
+  await assert.rejects(
+    links.reserveAssignment(host.id, "private", { ...assignment, projectId: "private" }, () => {}),
+    /registered project/,
+  );
+  await assert.rejects(
+    fleet.invoke(
+      {
+        operation: "reserve_assignment",
+        environmentId: host.environmentId,
+        assignment,
+        clientRequestId: "read-only",
+      },
+      "read-actor",
+      false,
+    ),
+    /reading only/,
+  );
+  chat.hostLinks = links;
+  chat.hostFleet = fleet;
+  await assert.rejects(
+    callHostTool(chat, "tot_host_thread", {
+      hostId: host.id,
+      operation: "reserve_assignment",
+      assignment,
+      clientRequestId: "bypass",
+    }),
+    /canonical task tools/,
+  );
+  const snapshot = await chat.rpc.shellSnapshot();
+  t.mock.method(chat.rpc, "shellSnapshot", async () => ({
+    ...snapshot, projects: snapshot.projects.filter((project) => project.id !== "project"),
+  }));
+  await assert.rejects(links.reserveAssignment(host.id, "assignment-request", assignment, () => {}), /registered project/);
+  await assert.rejects(links.call(host.id, { operation: "assignment_reservation", clientRequestId: "assignment-request" }), /no longer visible/);
+});
+
+test("reservation replies cannot rebind the primary task identity or export additional peer fields", async (t) => {
+  const { links } = await peer(t);
+  const host = links.view().hosts[0]!;
+  const assignment = {
+    taskId: "canonical-task",
+    taskRevision: 1,
+    projectId: "project",
+    source: {
+      hostId: "main",
+      environmentId: "main-env",
+      sessionId: "session",
+      epoch: "epoch",
+      workId: "input",
+      runId: "run",
+    },
+  };
+  let wrongTask = true;
+  const altered = new TotHostLinks(
+    links.store,
+    () => origin,
+    async (input, init) => {
+      const response = await links.fetch(input, init);
+      if (!String(input).endsWith("/api/fleet") || init?.method !== "POST") return response;
+      const body = (await response.json()) as { reservation?: { taskId: string; extra?: string } };
+      assert.ok(body.reservation);
+      body.reservation.extra = "peer-private-config-must-not-propagate";
+      if (wrongTask) body.reservation.taskId = "another-task";
+      return Response.json(body, { status: response.status, headers: response.headers });
+    },
+  );
+  await assert.rejects(
+    altered.reserveAssignment(host.id, "request", assignment, () => {}),
+    /reservation changed identity/,
+  );
+  wrongTask = false;
+  const reservation = await altered.reserveAssignment(host.id, "request", assignment, () => {});
+  assert.equal("extra" in reservation, false);
+  assert.equal(reservation.taskId, assignment.taskId);
+});
+
 test("read-only peer watches authenticate, filter private activity, and close on grant revocation", async (t) => {
   type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
   const handlers: ((event: ShellEvent) => void)[] = [];

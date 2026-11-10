@@ -14,7 +14,7 @@ export type TotHostLinkView = Omit<
   TotHostLink,
   "accessToken" | "deviceId" | "origin" | "scopes"
 > & { control: boolean; available: boolean };
-export const fleetOperations = [
+export const fleetControlOperations = [
   "capabilities",
   "projects",
   "threads",
@@ -26,6 +26,12 @@ export const fleetOperations = [
   "requests",
   "request",
   "respond",
+] as const;
+// Assignment transport is server-owned. It is not an alternative to canonical task intake.
+export const fleetOperations = [
+  ...fleetControlOperations,
+  "reserve_assignment",
+  "assignment_reservation",
 ] as const;
 export type FleetOperation = (typeof fleetOperations)[number];
 export interface FleetRequest {
@@ -43,9 +49,34 @@ export interface FleetRequest {
   callerMode?: string;
   providerId?: string;
   decision?: "accept" | "decline" | "cancel";
+  assignment?: HostAssignmentIntent;
+}
+export interface HostAssignmentIntent {
+  taskId: string;
+  taskRevision: number;
+  projectId: string;
+  source: {
+    hostId: string;
+    environmentId: string;
+    sessionId: string;
+    epoch: string;
+    workId: string;
+    runId: string;
+  };
+}
+export interface HostAssignmentReservation extends HostAssignmentIntent {
+  id: string;
+  threadId: string;
+  environmentId: string;
+  state: "reserved";
+  createdAt: number;
+  expiresAt: number;
 }
 export const fleetChangesState = (operation: FleetOperation) =>
-  operation === "answer" || operation === "organize" || operation === "respond";
+  operation === "answer" ||
+  operation === "organize" ||
+  operation === "respond" ||
+  operation === "reserve_assignment";
 
 /** Minimal project-thread observations, never a provider transcript or private coordinator shell. */
 export type FleetWatchThread = import("../chat/thread-watches.ts").WatchThread;
