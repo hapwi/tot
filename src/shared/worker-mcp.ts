@@ -7,6 +7,8 @@ import type { TaskContract } from "../task-contract.ts";
 export type McpResult = Awaited<ReturnType<T3["rpc"]>>;
 export type McpTool = NonNullable<McpResult["tools"]>[number];
 export interface DeveloperBrief {
+  /** Accepted task scope at preparation; legacy/local briefs may omit this stamp. */
+  scopeBasis?: string;
   contract?: TaskContract;
   peerHandoff?: PeerHandoffSelection;
   sourceWorkId: string;

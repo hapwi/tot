@@ -159,6 +159,7 @@ test("Tot hosts pair through the supported grant flow, keep credentials off view
   assert.equal(host.control, true);
   assert.equal(host.environmentId, "peer-environment");
   assert.ok(!JSON.stringify(links.view()).includes(links.require(host.id).accessToken));
+  await assert.rejects(links.call(host.id, { operation: "projects", projectId: "private" }), /registered project/);
   assert.equal(pairing.devices()[0]?.origin, origin);
   assert.equal(
     (await links.call(host.id, { operation: "projects" })).projects instanceof Array,
@@ -264,6 +265,7 @@ test("reservation replies cannot rebind the primary task identity or export addi
   const assignment = {
     taskId: "canonical-task",
     taskRevision: 1,
+    scopeBasis: "b".repeat(64),
     projectId: "project",
     source: {
       hostId: "main",
@@ -274,17 +276,18 @@ test("reservation replies cannot rebind the primary task identity or export addi
       runId: "run",
     },
   };
-  let wrongTask = true;
+  let wrongTask = true, wrongScope = true;
   const altered = new TotHostLinks(
     links.store,
     () => origin,
     async (input, init) => {
       const response = await links.fetch(input, init);
       if (!String(input).endsWith("/api/fleet") || init?.method !== "POST") return response;
-      const body = (await response.json()) as { reservation?: { taskId: string; extra?: string } };
+    const body = (await response.json()) as { reservation?: { taskId: string; scopeBasis?: string; extra?: string } };
       assert.ok(body.reservation);
       body.reservation.extra = "peer-private-config-must-not-propagate";
       if (wrongTask) body.reservation.taskId = "another-task";
+    if (wrongScope) body.reservation.scopeBasis = "c".repeat(64);
       return Response.json(body, { status: response.status, headers: response.headers });
     },
   );
@@ -293,6 +296,8 @@ test("reservation replies cannot rebind the primary task identity or export addi
     /reservation changed identity/,
   );
   wrongTask = false;
+  await assert.rejects(altered.reserveAssignment(host.id, "request", assignment, () => {}), /reservation changed identity/);
+  wrongScope = false;
   const reservation = await altered.reserveAssignment(host.id, "request", assignment, () => {});
   assert.equal("extra" in reservation, false);
   assert.equal(reservation.taskId, assignment.taskId);

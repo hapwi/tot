@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Bind peer-assignment preparation to real accepted tasks, prepared feedback, current coordinator ownership and exact peer checkouts. Stamp briefs with accepted scope independently of progress bookkeeping, preserve legacy brief references, and reject stale or stopped sources before marking preparation ready. Remote execution remains disabled.
+
 - Prepare durable paired-host assignment reservations with exact task revision, source epoch and preallocated worker-thread identity. Reservations survive retries and restarts, allocate no worktree and start no model or job; remote execution remains unavailable until canonical launch and result routing are connected.
 
 - Coalesce overlapping paired-host mutation retries before reading snapshots or questions, preventing duplicate ordinary answers. Preserve each caller's grant checks and retain accepted receipts when a host change withholds the response.

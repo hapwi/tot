@@ -54,6 +54,8 @@ export interface FleetRequest {
 export interface HostAssignmentIntent {
   taskId: string;
   taskRevision: number;
+  /** Exact accepted task scope. The numeric revision alone is not authority. */
+  scopeBasis?: string;
   projectId: string;
   source: {
     hostId: string;

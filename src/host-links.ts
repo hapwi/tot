@@ -330,6 +330,7 @@ export class TotHostLinks {
       saved.state !== "reserved" ||
       saved.taskId !== expected.taskId ||
       saved.taskRevision !== expected.taskRevision ||
+      saved.scopeBasis !== expected.scopeBasis ||
       saved.projectId !== expected.projectId ||
       sourceKeys.some((key) => source[key] !== expected.source[key]) ||
       !Number.isSafeInteger(saved.createdAt) ||

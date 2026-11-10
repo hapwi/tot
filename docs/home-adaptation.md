@@ -60,7 +60,11 @@ The server-owned assignment reservation protocol now binds a paired actor, desti
 
 This is preparation metadata supplied by the primary, not evidence of an accepted worker run or an execution grant. It starts no native command, provider process or worktree. Canonical task routing still needs to verify the actual task revision/source before consuming the reservation, establish monitoring before launch and deliver accepted-run results. The peer descriptor continues to report `execution: false`.
 
-- Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
+The internal `PeerAssignments` preflight now verifies an actual canonical task, the prepared brief's accepted scope/feedback stamp, current native run and coordinator owner, task gates, absence of an existing live owner, exact peer grant and registered checkout. It reads native access/Plan state again after the reservation returns. Lost replies retain the same preparation identity without marking stale sources ready or replacing accepted work. Opaque brief references remain unchanged, including legacy local references; unstamped briefs must be prepared again for peer use.
+
+The exact scope digest comes from accepted task inputs, ownership and feedback provenance. The numeric reservation revision counts accepted goal revisions, not the separate progress-update version, so recording ordinary goal progress does not invalidate the preparation. This remains an internal preflight; it is not advertised as an alternative model launch tool and is not yet connected to the execution path. Execution must revalidate the source/task and consume the verified reservation through canonical routing.
+
+- Connect canonical preflight to cross-host launch/follow-up intake and accepted-run delivery, with monitoring established before execution can finish. Retain the exact host/instance as well as environment/thread/run; cloned environment IDs must never select a different peer.
 - Finish any new conversation-reset flow using revoke-first queue holds while preserving the persistent conversation history and exact accepted task owners. Existing pause/resume controls retain the current conversation.
 
 These remaining items are part of the requested Home adaptation; the host-watch change alone does not complete that request. No installation or restart is part of this development work.
