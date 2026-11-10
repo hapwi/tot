@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Revoke coordinator access before pausing and hold the main and private coordinator queues without dropping buffered messages. Retain exact native receipts for retry after disconnect or host restart, and wait for accepted background work before pausing.
+
 - Keep delegated-worker status checks and result acknowledgements independent of the main conversation's accumulated task prompts and result transfers. Read only the named tasks and retain exact parent/child/run ownership.
 
 - Discover each paired Tot host's actual providers, sign-in/readiness state, models and supported options without exposing provider configuration or credentials.

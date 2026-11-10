@@ -464,6 +464,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "subagent.stop":
     case "run.interrupt":
     case "queued-message.promote-to-steer":
+    case "queue.hold":
     case "queue.resume":
     case "queued-run.reorder":
     case "queued-run.cancel":
@@ -10928,6 +10929,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "queued-message.promote-to-steer":
         yield* dispatchQueuedMessagePromoteToSteer(command, events, effects);
         break;
+      // Unlike Stop, holding a queue retains buffered notifications and never interrupts a run.
+      // This lets an owner revoke its coordinator grant before parking the former thread.
+      case "queue.hold": {
+        const projection = yield* loadProjectionForCommand(command, ["runs"], {
+          runStatuses: ["queued"],
+        });
+        const now = yield* DateTime.now;
+        const queued = projection.runs.filter((run) => run.queueHeld !== true);
+        for (const run of queued) {
+          yield* emit(events, command)({
+            type: "run.updated",
+            threadId: command.threadId,
+            runId: run.id,
+            providerInstanceId: run.providerInstanceId,
+            occurredAt: now,
+            payload: { ...run, queueHeld: true },
+          });
+        }
+        if (queued.length === 0) {
+          yield* emit(events, command)({
+            type: "thread.metadata-updated",
+            threadId: command.threadId,
+            occurredAt: now,
+            payload: projection.thread,
+          });
+        }
+        break;
+      }
       case "queue.resume": {
         const projection = yield* loadProjectionForCommand(
           command,

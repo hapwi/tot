@@ -331,6 +331,16 @@ export interface ChatHandoffRecord {
   userRequestedAt?: string;
   acknowledgedAt?: string;
   activatedAt?: string;
+  pausedAt?: string;
+  rollback?: string;
+  queueHolds?: {
+    sessionId: string;
+    epoch: string;
+    environmentId: string;
+    threadId: string;
+    commandId: string;
+    state: "pending" | "held";
+  }[];
   error?: string;
   observedAt?: string;
 }

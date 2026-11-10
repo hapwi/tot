@@ -739,41 +739,153 @@ export class TotChatHandoff {
   async pause({ epoch }: { epoch: string }) {
     const record = this.store.get("chat-handoff"),
       session = this.chat.session();
+    if (record?.epoch === epoch && record.phase === "paused" && record.queueHolds)
+      return this.holdPausedQueues(record);
     if (
       !record ||
       record.epoch !== epoch ||
       record.phase !== "active" ||
-      session?.state !== "idle" ||
+      session?.id !== record.to.sessionId ||
+      session.epoch !== epoch ||
+      session.threadId !== record.to.threadId ||
+      session.environmentId !== record.to.environmentId ||
+      session.environmentId !== this.chat.rpc.runtime().environmentId ||
+      session.state !== "idle" ||
       session.activeInputId ||
+      session.activeRunId ||
       this.chat.pending().length
     )
       throw new Error(
         "Pausing Tot Chat requires the exact active epoch and an idle decision-free conversation.",
       );
     this.assertNoUncertainty();
+    const backgroundParent = this.store.get("chat-background-parent");
+    const background =
+      backgroundParent?.sessionId === session.id && backgroundParent.epoch === epoch
+        ? this.chat.session(this.store.get("chat-background-session"))
+        : null;
     if (
-      this.store
-        .all("work")
-        .some(
-          (work) =>
-            this.chat.owns(work) &&
-            !["completed", "failed", "blocked", "interrupted", "cancelled"].includes(work.status),
-        )
+      background &&
+      (background.state !== "idle" ||
+        background.activeInputId ||
+        background.activeRunId ||
+        background.environmentId !== session.environmentId ||
+        this.chat.backgroundCoordinator?.pending().length)
+    )
+      throw new Error("Finish the private coordination turn before pausing Tot Chat.");
+    const sessions = [session, ...(background ? [background] : [])];
+    if (
+      this.store.all("work").some(
+        (work) =>
+          sessions.some((owner) => {
+            const source = this.store.get(`work-source:${work.id}`);
+            return (
+              source?.backend === "tot-t3" &&
+              source.sessionId === owner.id &&
+              source.epoch === owner.epoch
+            );
+          }) &&
+          !["completed", "failed", "blocked", "interrupted", "cancelled"].includes(work.status),
+      )
     )
       throw new Error("Finish the accepted Tot Chat work and children before pausing its intake.");
-    this.store.set("chat-handoff", {
+    const paused: ChatHandoffRecord = {
       ...record,
       phase: "paused",
       pausedAt: now(),
+      queueHolds: sessions.map((owner) => ({
+        sessionId: owner.id,
+        epoch: owner.epoch,
+        environmentId: owner.environmentId,
+        threadId: owner.threadId,
+        commandId: `tot-pause:${hash([owner.id, owner.epoch, owner.environmentId, owner.threadId])}`,
+        state: "pending",
+      })),
       rollback:
         "Intake paused. Original conversation and native/T3 references retained. No old backend is automatically revived.",
+    };
+    // Revoke every coordinator tool and report grant before the first asynchronous native call.
+    this.store.transaction(() => {
+      this.store.set("coordinator-backend", "paused");
+      this.store.set("chat-handoff", paused);
     });
-    this.store.set("coordinator-backend", "paused");
+    this.notify(["connection"]);
+    return this.holdPausedQueues(paused);
+  }
+  private async holdPausedQueues(record: ChatHandoffRecord) {
+    const current = () => {
+      const saved = this.store.get("chat-handoff");
+      const session = this.chat.session();
+      if (
+        saved?.epoch !== record.epoch ||
+        saved.phase !== "paused" ||
+        this.store.get("coordinator-backend") !== "paused" ||
+        session?.id !== record.to.sessionId ||
+        session.epoch !== record.epoch ||
+        session.environmentId !== record.to.environmentId ||
+        session.threadId !== record.to.threadId ||
+        this.chat.rpc.runtime().environmentId !== record.to.environmentId
+      )
+        throw new Error("The paused coordinator identity changed; its receipt was not applied.");
+      return saved;
+    };
+    try {
+      for (const target of record.queueHolds ?? []) {
+        const saved = current();
+        const owner = this.chat.session(target.sessionId);
+        const retained = saved.queueHolds?.find((row) => row.commandId === target.commandId);
+        const identity = (row: typeof target) => [
+          row.sessionId,
+          row.epoch,
+          row.environmentId,
+          row.threadId,
+          row.commandId,
+        ];
+        if (
+          target.environmentId !== record.to.environmentId ||
+          owner?.epoch !== target.epoch ||
+          owner.threadId !== target.threadId ||
+          owner.environmentId !== target.environmentId ||
+          !retained ||
+          hash(identity(retained)) !== hash(identity(target))
+        ) {
+          throw new Error("The former coordinator queue owner changed; its queue was not touched.");
+        }
+        if (retained.state === "held") continue;
+        await this.chat.command({
+          type: "queue.hold",
+          threadId: target.threadId,
+          commandId: target.commandId,
+        });
+        const latest = current();
+        this.store.set("chat-handoff", {
+          ...latest,
+          error: undefined,
+          queueHolds: latest.queueHolds?.map((row) =>
+            row.commandId === target.commandId ? { ...row, state: "held" } : row,
+          ),
+        });
+      }
+    } catch (error) {
+      const saved = this.store.get("chat-handoff");
+      if (saved?.epoch === record.epoch && saved.phase === "paused")
+        this.store.set("chat-handoff", {
+          ...saved,
+          error: `Tot is paused. Queue hold needs retry: ${errorMessage(error)}`,
+        });
+      this.notify(["connection"]);
+      throw error;
+    }
     this.notify(["connection"]);
     return this.view();
   }
   recover() {
     const record = this.store.get("chat-handoff");
+    if (record?.phase === "paused" && record.queueHolds?.some((row) => row.state === "pending") && !this.activating) {
+      this.activating = true;
+      void this.holdPausedQueues(record).catch(() => {}).finally(() => { this.activating = false; });
+      return;
+    }
     if (
       record?.phase !== "acknowledged" ||
       this.activating ||

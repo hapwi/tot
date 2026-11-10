@@ -5366,6 +5366,7 @@ export type ChatInput5 =
   | ChatRecord214
   | ChatRecord215
   | ChatRecord216
+  | { [key: string]: unknown; type: "queue.hold"; commandId: string; threadId: string }
   | { [key: string]: unknown; type: "queue.resume"; commandId: string; threadId: string }
   | ChatRecord217
   | ChatRecord218

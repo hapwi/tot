@@ -48,9 +48,11 @@ The serving host filters its native shell stream to visible project threads and 
 
 Unscoped `read` includes peer watch status. Unscoped `unwatch_all` clears local and paired-host watches; an explicit `hostId` limits it to one host. An older enrollment still awaiting its snapshot cannot undo a newer unwatch. Pause retains baselines and suspends reporting until the conversation resumes. Peer transport errors remain in watch status instead of blocking the composer.
 
+The existing idle pause now revokes coordinator authority before sending exact native queue holds for the main and private coordination threads. Holds retain queued inputs/notifications, never resume execution and recover the same receipts after uncertain acceptance. Active private turns and accepted background work keep the existing idle boundary closed. This supplies the queue-hold primitive for a future reset/disable flow; it does not introduce a new conversation or discard history.
+
 ## Remaining adaptation work
 
 - Route cross-host launches and follow-ups through canonical task contracts and durable receipts, with automatic watches established before execution can finish.
-- Hold former coordinator queues after revoking their grant when adding a new reset/disable lifecycle. The current pause path already requires an idle conversation with no accepted unfinished work.
+- Complete the new reset/disable lifecycle using revoke-first queue holds while preserving the persistent conversation and exact accepted task owners.
 
 These remaining items are part of the requested Home adaptation; the host-watch change alone does not complete that request. No installation or restart is part of this development work.
