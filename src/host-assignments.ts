@@ -26,7 +26,17 @@ const fields = (value: unknown, names: string[], what: string) => {
   return value;
 };
 function intent(input: unknown): HostAssignmentIntent {
-  const value = fields(input, ["taskId", "taskRevision", "projectId", "source"], "assignment");
+  const value = fields(
+    input,
+    [
+      "taskId",
+      "taskRevision",
+      "projectId",
+      "source",
+      ...(isRecord(input) && input.scopeBasis !== undefined ? ["scopeBasis"] : []),
+    ],
+    "assignment",
+  );
   const source = fields(
     value.source,
     ["hostId", "environmentId", "sessionId", "epoch", "workId", "runId"],
@@ -34,9 +44,15 @@ function intent(input: unknown): HostAssignmentIntent {
   );
   if (!Number.isSafeInteger(value.taskRevision) || Number(value.taskRevision) < 0)
     throw new Error("Give the exact nonnegative canonical task revision.");
+  if (
+    value.scopeBasis !== undefined &&
+    (typeof value.scopeBasis !== "string" || !/^[a-f0-9]{64}$/.test(value.scopeBasis))
+  )
+    throw new Error("Give the exact accepted task scope fingerprint.");
   return {
     taskId: id(value.taskId, "taskId"),
     taskRevision: value.taskRevision as number,
+    ...(value.scopeBasis === undefined ? {} : { scopeBasis: value.scopeBasis as string }),
     projectId: id(value.projectId, "projectId"),
     source: {
       hostId: id(source.hostId, "source hostId"),

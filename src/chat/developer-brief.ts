@@ -19,6 +19,7 @@ import { checkedTaskContract } from "../task-contract.ts";
 import { workerEnvironment } from "../connections.ts";
 import { acceptedRun } from "../accepted-runs.ts";
 import { requestGate } from "./requests.ts";
+import { taskAcceptanceScope } from "../task-acceptance.ts";
 
 const bounded = (value: string, max: number) =>
   typeof value === "string" && value.trim() && value.length <= max;
@@ -297,6 +298,9 @@ export function prepareDeveloperBrief(
   requestWorkflow(store, assignmentWorkId);
   const message = content;
   const record = {
+    scopeBasis: preparedBriefScope(
+      store, assignmentWorkId, ordered ? [orderedWork(store).source?.workId ?? source.id] : ids,
+    ),
     ...(contract ? { contract } : {}),
     ...(peerHandoff ? { peerHandoff } : {}),
     sourceWorkId: source.id,
@@ -343,6 +347,31 @@ export function prepareDeveloperBrief(
       store.set(`chat-request-focus:${source.id}`, { ...focus, revision: next.revision });
   }
   return record;
+}
+
+export function preparedBriefScope(
+  store: Store,
+  assignmentWorkId: string,
+  feedbackIds: readonly string[],
+) {
+  const taskId = store.get(`work-goal:${assignmentWorkId}`) ?? assignmentWorkId;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        taskAcceptanceScope(store, taskId),
+        feedbackIds.map((id) => {
+          const work = store.all("work", "id=?", id)[0];
+          return [
+            id,
+            work?.request,
+            work?.run_id,
+            store.get(`work-source:${id}`),
+            store.get(`work-goal:${id}`),
+          ];
+        }),
+      ]),
+    )
+    .digest("hex");
 }
 
 export const preparedBriefId = (brief: DeveloperBrief) => createHash("sha256")

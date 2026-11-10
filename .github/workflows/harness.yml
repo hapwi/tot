@@ -75,6 +75,7 @@ jobs:
           test/host-links.test.ts
           test/host-approvals.test.ts
           test/host-assignments.test.ts
+          test/peer-assignment-preparation.test.ts
           test/peer-watches.test.ts
           test/host-watch-stream.test.ts
           test/composer-key.test.ts

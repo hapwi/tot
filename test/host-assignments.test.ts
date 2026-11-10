@@ -61,6 +61,7 @@ test("an assignment key cannot adopt another task, source epoch, project or revi
   for (const change of [
     { ...intent, taskId: "another-task" },
     { ...intent, taskRevision: 4 },
+    { ...intent, scopeBasis: "a".repeat(64) },
     { ...intent, projectId: "another-project" },
     { ...intent, source: { ...intent.source, epoch: "replacement-epoch" } },
   ])

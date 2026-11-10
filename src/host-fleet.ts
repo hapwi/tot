@@ -166,16 +166,22 @@ export class TotHostFleet {
     const threads = [...snapshot.threads, ...snapshot.archivedThreads].filter(
       (thread) => projectIds.has(thread.projectId) && !thread.deletedAt,
     );
-    if (request.operation === "projects")
+    if (request.operation === "projects") {
+      if (request.projectId !== undefined && !projectIds.has(request.projectId))
+        throw new Error("Choose a registered project on this Tot host.");
+      const rows = request.projectId
+        ? projects.filter((project) => project.id === request.projectId)
+        : projects;
       return {
         environmentId,
-        projects: projects.slice(cursor, cursor + 30).map((project) => ({
+        projects: rows.slice(cursor, cursor + 30).map((project) => ({
           id: project.id,
           title: project.title,
           workspaceRoot: project.workspaceRoot,
         })),
-        nextCursor: cursor + 30 < projects.length ? cursor + 30 : null,
+        nextCursor: cursor + 30 < rows.length ? cursor + 30 : null,
       };
+    }
     if (request.operation === "threads") {
       if (request.projectId !== undefined && !projectIds.has(request.projectId))
         throw new Error("Choose a registered project on this Tot host.");
