@@ -134,7 +134,7 @@ test("cleanup follows current handoff delivery instead of its initial report cop
   assert.deepEqual(await cleanupManagedWorktree(f.store, f.target), f.result);
 });
 
-for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "external", "changed-head", "private-files", "shared-unknown"] as const) {
+for (const scenario of ["merged", "open", "no-own-pr", "idle", "failed", "interrupted", "cancelled", "rolled_back", "failed-stopped", "failed-held", "running", "held", "external", "changed-head", "private-files", "shared-unknown"] as const) {
   test(`automatic merged worktree closeout (${scenario})`, async (t) => {
     const f = fixture(t);
     const card = { id: "pr", workId: "implementation", host: "github.com", repository: "fixture/repo", number: 1,
@@ -144,9 +144,11 @@ for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "exter
     f.store.set("pull-request-cards", [card] as never);
     if (scenario === "no-own-pr") f.store.set("pull-request-cards", []);
     if (scenario === "held") f.store.set("ordered-work", { version: 1, items: [{ workId: "implementation", gate: "check" }] } as never);
+    if (scenario === "failed-stopped") f.store.set("stop:implementation", true as never);
+    if (scenario === "failed-held") f.store.set("ordered-work", { version: 1, items: [{ workId: "implementation", gate: "check" }] } as never);
     if (scenario === "external") f.store.set("connection", { owner: "external", environmentId: "owned" } as never);
     const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
-      status: scenario === "running" ? "running" : "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+      status: scenario.startsWith("failed-") ? "failed" : ["idle", "failed", "interrupted", "cancelled", "rolled_back", "running"].includes(scenario) ? scenario : "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
     const threads = scenario === "shared-unknown" ? [thread, { ...thread, id: "unknown" }] : [thread];
     const rpc = { shellSnapshot: async () => ({ threads, archivedThreads: [], projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
     const inspect = async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit });
@@ -154,7 +156,7 @@ for (const scenario of ["merged", "open", "no-own-pr", "running", "held", "exter
       f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: scenario } as never;
     const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {});
     await Promise.all([service.reconcile(), service.reconcile()]);
-    const shouldCall = ["merged", "no-own-pr", "open", "changed-head", "private-files"].includes(scenario);
+    const shouldCall = ["merged", "no-own-pr", "idle", "failed", "interrupted", "cancelled", "rolled_back", "open", "changed-head", "private-files"].includes(scenario);
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
     const restarted = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {});
     await restarted.reconcile();

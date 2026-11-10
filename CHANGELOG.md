@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clean up verified delivered worktrees even when an inactive worker's last turn failed, was interrupted or was cancelled. Continue preserving active work, pending input, explicit stops and holds, unique local files, exact delivery proof and thread history.
+
 - Send Tot-owned project launches and active-worker follow-ups directly through native Orchestrator V2 intake on capable hosts. Save exact command, thread and input identities before dispatch, while preserving task ownership, model selection, workspace boundaries and permission checks.
 
 - Coordinate in-app updates as one Tot host: save eligible working threads before the app quits, install its matching backend before reconnecting, and restore the existing host if app replacement fails. Controllers retain the exact saved update request and receive preparation failures.

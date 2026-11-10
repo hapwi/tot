@@ -602,7 +602,6 @@ const make = Effect.gen(function* () {
         if (
           !owner ||
           owner.projectId !== target.projectId ||
-          owner.status !== "completed" ||
           !storageCleanupThreadIdle({ ...owner, worktreePath: target.path }, now) ||
           !(
             (owner.worktreePath === target.path && owner.branch === target.branch) ||
@@ -841,8 +840,8 @@ const make = Effect.gen(function* () {
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         if (target && (deleted || thread.branch !== target.branch ||
             group.length !== new Set(target.threadIds).size ||
-            group.some(member => !target.threadIds.includes(member.id) || member.status !== "completed")))
-          return keep("closeout owners or branch changed, or an owner is not completed");
+            group.some(member => !target.threadIds.includes(member.id) || !storageCleanupThreadIdle(member, now))))
+          return keep("closeout owners or branch changed, or an owner is not idle");
         if (!target && group.length > 1 && worktreeOwner(group) === undefined)
           return keep(`shared by ${group.length} threads`);
         if (project === undefined) return keep("project is unavailable");
@@ -941,11 +940,11 @@ const make = Effect.gen(function* () {
               if (!contained) return keep("no verified merged delivery contains this checkout tip");
             }
           }
-          // Completed turns can retain idle sessions. Release only these exact owners after
+          // Inactive turns can retain idle sessions. Release only these exact owners after
           // delivery/file checks; a shared session stays alive for its other attachments.
           for (const owner of group) {
             const current = yield* projections.getThreadShell(owner.id);
-            if (!current || current.status !== "completed" || !storageCleanupThreadIdle(current, now))
+            if (!current || !storageCleanupThreadIdle(current, now))
               return keep("owner resumed before session release");
             const context = yield* projections.getThreadProviderContext(owner.id);
             for (const session of context.providerSessions)
@@ -1071,7 +1070,6 @@ const make = Effect.gen(function* () {
                   (shell.settledAt !== null &&
                     !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
                   !storageCleanupThreadIdle(shell, now) ||
-                  (target && shell.status !== "completed") ||
                   path.resolve(shell.worktreePath!) !== worktreePath ||
                   storageCleanupActivityAt(shell) !== storageCleanupActivityAt(previous)
                 );
@@ -1149,7 +1147,7 @@ const make = Effect.gen(function* () {
         entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
         yield* gitManager.invalidateStatus(project.workspaceRoot);
         // Automatic retention sweeps preserve resumable bindings. Explicit closeout above
-        // releases only its exact completed idle owners, retaining their conversation history.
+        // releases only its exact inactive owners, retaining their conversation history.
         yield* Effect.logInfo("storage cleanup removed worktree", { threadId: thread.id });
       }).pipe(
         (effect) => withWorkspaceLease(worktreePath, effect),

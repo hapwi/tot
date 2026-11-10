@@ -13,6 +13,7 @@ type Receipt = { outcome: "removed" | "kept" | "failed"; reason: string; checked
 const sha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
+const inactive = new Set(["idle", "completed", "failed", "interrupted", "cancelled", "rolled_back"]);
 const gitRead = async (cwd: string, args: string[]) =>
   (
     await execute("git", ["--no-optional-locks", "-C", cwd, ...args], {
@@ -199,7 +200,7 @@ export class MergedWorktreeCleanup {
       if (
         owners.some(
           (thread) =>
-            thread.status !== "completed" ||
+            !inactive.has(thread.status) ||
             thread.activeRunId ||
             thread.pendingRuntimeRequest ||
             thread.pendingBackgroundTasks?.length,
