@@ -92,6 +92,9 @@ export class ChatSession {
   private release: () => void;
   private closed = false;
   private waitingToSend = false;
+  private observationTimer: ReturnType<typeof setTimeout> | undefined;
+  private observingDelivery = false;
+  private observationDelay = 0;
 
   constructor(environmentId: string, threadId: string, rpc: ChatRpc, storage: Storage) {
     this.environmentId = environmentId;
@@ -176,8 +179,31 @@ export class ChatSession {
     };
   };
   private set(state: ChatSessionState) {
+    if (state.pending?.command.commandId !== this.state.pending?.command.commandId ||
+      !state.connected || state.pending?.phase !== "unconfirmed" || this.closed) {
+      clearTimeout(this.observationTimer);
+      this.observationTimer = undefined;
+      this.observationDelay = 0;
+    }
     this.state = state;
     for (const listener of this.listeners) listener();
+    this.observeDelivery();
+  }
+
+  private observeDelivery() {
+    if (this.closed || !this.state.connected || this.state.pending?.phase !== "unconfirmed" ||
+      this.observingDelivery || this.observationTimer !== undefined) return;
+    // Acceptance can arrive while the thread subscription is replaying. Read the
+    // saved identity independently; neither a failed read nor absence resends it.
+    this.observationTimer = setTimeout(() => {
+      this.observationTimer = undefined;
+      this.observingDelivery = true;
+      void this.reconcile().catch(() => false).finally(() => {
+        this.observingDelivery = false;
+        this.observationDelay = Math.min(15000, Math.max(1000, this.observationDelay * 2));
+        this.observeDelivery();
+      });
+    }, this.observationDelay);
   }
   private show(pending: PendingMessage) {
     this.set({
