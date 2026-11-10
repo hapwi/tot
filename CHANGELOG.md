@@ -2,36 +2,16 @@
 
 ## Unreleased
 
-- Display local screenshot image links inline in Tot assistant replies, including saved worker updates, using authenticated host media URLs with the existing expand and retry controls. Keep ordinary web links, project documents and user messages unchanged.
+Candidate: 0.12.0
 
-- Keep private worker reporting channels on the worker's own host. Do not infer remote tool access from a local connection; use native thread results when no reporting channel is available, and refresh follow-up endpoints instead of reusing stale instructions.
-
-- Bind peer-assignment preparation to real accepted tasks, prepared feedback, current coordinator ownership and exact peer checkouts. Stamp briefs with accepted scope independently of progress bookkeeping, preserve legacy brief references, and reject stale or stopped sources before marking preparation ready. Remote execution remains disabled.
-
-- Prepare durable paired-host assignment reservations with exact task revision, source epoch and preallocated worker-thread identity. Reservations survive retries and restarts, allocate no worktree and start no model or job; remote execution remains unavailable until canonical launch and result routing are connected.
-
-- Coalesce overlapping paired-host mutation retries before reading snapshots or questions, preventing duplicate ordinary answers. Preserve each caller's grant checks and retain accepted receipts when a host change withholds the response.
-
-- Add Pause Tot and Resume Tot in Settings while retaining the same conversation, queued messages and drafts. Keep the thread visible while paused, disable Send, reconcile uncertain resumes without blocking chat, and isolate every pause cycle from old retries.
-
-- Revoke coordinator access before pausing and hold the main and private coordinator queues without dropping buffered messages. Retain exact native receipts for retry after disconnect or host restart, and wait for accepted background work before pausing.
-
-- Keep delegated-worker status checks and result acknowledgements independent of the main conversation's accumulated task prompts and result transfers. Read only the named tasks and retain exact parent/child/run ownership.
-
-- Discover each paired Tot host's actual providers, sign-in/readiness state, models and supported options without exposing provider configuration or credentials.
-- Inspect pending native requests and respond to a single live approval with a fresh fingerprint and durable receipt. Require Full access for acceptance, preserve one-time decisions, and leave login secrets, permanent/session grants and ended runs to their existing controls.
-
-- Watch project threads automatically across paired Tot hosts using a separate host event stream. Preserve per-host baselines, cursors, attribution and exact report receipts across disconnects and restarts; pause or unwatch without interrupting the main conversation.
-- Commit chunked peer snapshots only when complete, stop streams when grants are revoked, and prevent an older in-flight enrollment from undoing unwatch-all.
-
-- Add Tot-to-Tot host links in Settings → Projects, using the existing pairing flow with credentials retained on the host. Verify the remote instance and environment, respect read/control grants and revoke access on removal.
-- Let Tot inspect projects, threads and ordinary pending questions on paired hosts, answer fresh questions with saved receipts and organize project threads. Keep private coordinator threads out of this interface. Remote job launches remain unavailable.
-
-- Keep coordinator capability and live-caller checks independent of accumulated conversation history, using indexed active-run reads while preserving access checks and delegated-result ownership reads.
-- Preserve user-written AGENTS.md and CLAUDE.md notes in Tot's workspace during instruction refresh, migrating the previous generated hint into a marked section and avoiding temporary-file collisions between concurrent refreshes.
-
-- Add host-owned watches for visible Tot project threads, with explicit watch/watch-all controls, persistent observations, batched result/question reports and receipt-safe retry. Keep assigned jobs on their existing automatic task-report path and revoke watch delivery when the conversation changes or is paused.
-- Let Tot rename, pin, snooze, settle, archive and mark project threads unread through scoped native controls, without changing task completion or execution.
+- Display local screenshot links inline in Tot assistant replies, including saved worker updates, with authenticated image loading, retry and full-image expansion.
+- Keep worker reporting on reachable channels. Refresh follow-up endpoints and use native thread results when private reporting is unavailable.
+- Connect other Tot hosts in Settings → Projects. Inspect their projects, threads, provider readiness and pending questions; answer questions and one-time approvals within the granted permissions. Remote job launching remains unavailable.
+- Watch project threads on the current or paired hosts. Deliver new results, failures and requests without flooding chat with old history; preserve watches across reconnects and keep the main conversation available.
+- Rename, pin, snooze, settle, archive and mark project threads unread without changing task completion. Preserve active work and pending requests.
+- Pause and resume Tot in Settings while retaining the same conversation, queued messages and drafts. Keep uncertain retries tied to the original pause cycle.
+- Keep coordinator and delegated-result reads efficient as conversation history grows, while preserving task ownership and access checks.
+- Preserve user-written AGENTS.md and CLAUDE.md notes when refreshing Tot's workspace guidance.
 
 ## 0.11.1 - 2026-11-09
 
