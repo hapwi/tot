@@ -11,6 +11,8 @@ The current release includes Tot-owned project execution and its matching backen
 
 Talk through the outcome you want. Tot runs focused project threads in its own backend while keeping the main conversation available. Review changes, progress and results in the same app.
 
+In Host mode, the Tot desktop app owns its bundled backend: keep that app running to use Tot from other devices. Quitting the hosting app stops its local backend. Connecting clients control the same Tot instance and do not start another host. Updates use the in-app updater.
+
 Tot is your project lead across your repository folders. It keeps project knowledge, decisions and accepted work beyond a single model session, and owns project execution through its bundled Orchestrator V2 engine.
 
 **Tot owns project work.** Add an existing repository in Settings → Projects. Previously connected local T3 projects are imported by folder when the capable Tot backend activates; their code and existing T3 threads stay in place. Regular T3 Code is a separate app and is not required for new work. See [project ownership and import](docs/owned-projects.md).

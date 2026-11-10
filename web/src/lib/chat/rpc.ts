@@ -192,7 +192,14 @@ export class ChatRpc {
       const pending = this.pending.get(String(frame.requestId));
       if (!pending) return;
       if (frame._tag === "Chunk" && Array.isArray(frame.values)) {
-        for (const value of frame.values) pending.item?.(value);
+        try {
+          for (const value of frame.values) pending.item?.(value);
+        } catch (error) {
+          // A projection/subscriber defect belongs to this stream, not the
+          // transport or unrelated commands awaiting their receipts.
+          pending.finish(error instanceof Error ? error : new Error(String(error)));
+          socket.send(JSON.stringify({ _tag: "Interrupt", requestId: frame.requestId }));
+        }
         socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
       } else if (frame._tag === "Exit") {
         if (frame.exit?._tag === "Success") pending.finish(undefined, frame.exit.value);

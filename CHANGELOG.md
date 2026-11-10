@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Recover a failed conversation update from a fresh snapshot without disconnecting the healthy socket, interrupting unrelated requests or making an in-flight send uncertain.
+
+- Give the composer a distinct raised surface and clearer border, including in dark mode, while retaining one unified input area.
+
+- Tie local hosting to the Tot desktop app. Wait for an accepted in-app installation before shutdown, and stop Tot's local intake and bundled engine when the hosting app quits or exits unexpectedly. Connecting clients leave their remote host running.
+
 - Keep loaded conversations usable during replay when a view attaches to an already-open connection, while continuing to block sends after a real disconnect.
 
 ## 0.12.0 - 2026-11-10

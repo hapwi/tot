@@ -42,7 +42,7 @@ import {
   startMacUpdateHelper,
   type StagedMacUpdate,
 } from "./mac-update.ts";
-import { setupLocalHost, startInstalledLocalHost, installedLocalHost } from "./local-host.ts";
+import { setupLocalHost, startInstalledLocalHost, installedLocalHost, stopLocalHost } from "./local-host.ts";
 import {
   writeUpdateIntent,
   readUpdateIntent,
@@ -144,7 +144,11 @@ const userData = join(app.getPath("appData"), developmentOrigin ? "tot-desktop-d
 mkdirSync(userData, { recursive: true, mode: 0o700 });
 app.setPath("userData", userData);
 const locked = app.requestSingleInstanceLock();
-const lifecycle = desktopLifecycle(app);
+const lifecycle = desktopLifecycle(app, {
+  stop: stopLocalHost,
+  failed: error => dialog.showErrorBox("Tot could not finish shutting down",
+    `${error instanceof Error ? error.message : String(error)}\nTry quitting Tot again. Your conversation is saved.`),
+});
 let window: BrowserWindow | null;
 let composerView: WebContentsView | null = null;
 let connectionScreen: ReturnType<typeof createServiceScreen> | null = null;
@@ -1145,6 +1149,12 @@ async function start() {
         tab.view.setBounds(previewBounds(tab.view.getBounds(), window.getContentSize()));
     syncComposerOverlay();
     emit();
+  });
+  window.on("close", event => {
+    if (hostingHere && !lifecycle.canCloseMainWindow()) {
+      event.preventDefault();
+      app.quit();
+    }
   });
   window.on("closed", () => {
     for (const tab of tabs.values()) tab.view.webContents.close();
