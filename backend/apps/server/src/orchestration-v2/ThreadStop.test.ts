@@ -123,6 +123,31 @@ const send = (threadId: ThreadId, text: string, type: "start_immediately" | "que
     });
   });
 
+it.effect("queue hold preserves queued messages and active runs with an idempotent receipt", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:hold-without-stop");
+    yield* createWatchingThread(threadId, 70);
+    yield* send(threadId, "active request", "start_immediately");
+    yield* send(threadId, "retained request", "queue_after_active");
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const command = { type: "queue.hold" as const, threadId, commandId: CommandId.make("hold-without-stop") };
+    const receipt = yield* orchestrator.dispatch(command);
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    const active = before.runs.find(run => run.status !== "queued")!;
+    const queued = before.runs.find(run => run.status === "queued")!;
+    assert.ok(queued);
+    assert.deepEqual(after.runs.find(run => run.id === active.id), active);
+    assert.deepEqual(after.runs.find(run => run.id === queued.id), { ...queued, queueHeld: true });
+    assert.deepEqual(after.messages, before.messages);
+    assert.deepEqual(after.thread.pullRequests, before.thread.pullRequests);
+    assert.deepEqual(after.turnItems, before.turnItems);
+    const retried = yield* orchestrator.dispatch(command);
+    assert.equal(retried.sequence, receipt.sequence);
+    assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).runs, after.runs);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 const delegate = (parentThreadId: ThreadId, task: string) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

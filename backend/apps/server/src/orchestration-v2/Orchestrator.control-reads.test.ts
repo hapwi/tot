@@ -92,6 +92,10 @@ it.effect(
       (message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json)
       VALUES ('obsolete', ${threadId}, NULL, NULL, 'assistant', 0, ${DateTime.formatIso(now)}, ${DateTime.formatIso(now)}, '{"obsolete":true}')`;
       assert.equal((yield* Effect.exit(projections.getThreadProjection(threadId)))._tag, "Failure");
+      const hold = { type: "queue.hold" as const, commandId: CommandId.make("hold-empty-queue"), threadId };
+      const held = yield* orchestrator.dispatch(hold);
+      const retried = yield* orchestrator.dispatch(hold);
+      assert.equal(held.sequence, retried.sequence);
       yield* orchestrator.dispatch({
         type: "queue.resume",
         commandId: CommandId.make("resume-empty-queue"),

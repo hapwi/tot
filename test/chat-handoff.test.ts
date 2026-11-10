@@ -65,6 +65,142 @@ function fixture(t: test.TestContext) {
   return { store, chat, handoff, selection, projection, directory };
 }
 
+async function activeFixture(t: test.TestContext, background = false) {
+  const f = fixture(t);
+  t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: f.selection.environmentId }));
+  await f.handoff.finishPrepared(record(f.selection));
+  await f.handoff.activate({ epoch: "accepted-epoch", resume: false });
+  if (background) {
+    const parent = f.chat.requireSession();
+    f.chat.saveSession({
+      ...parent,
+      id: "private-session",
+      epoch: "private-epoch",
+      threadId: "private-thread",
+    });
+    f.store.set("chat-background-parent", { sessionId: parent.id, epoch: parent.epoch });
+    f.store.set("chat-background-session", "private-session");
+  }
+  return f;
+}
+
+test("pause revokes authority before holding both exact coordinator queues and retains history", async (t) => {
+  const f = await activeFixture(t, true);
+  const calls: unknown[] = [];
+  f.store.set("test-unsent-input", { text: "Keep this draft" });
+  f.store.set("preferences", { nickname: "Keep Tot's notes" });
+  t.mock.method(f.chat, "command", async (command: any) => {
+    assert.equal(f.chat.active(), false);
+    assert.equal(f.store.get("coordinator-backend"), "paused");
+    assert.equal(f.store.get("chat-handoff")?.phase, "paused");
+    assert.equal(command.type, "queue.hold");
+    calls.push(command);
+  });
+  await f.handoff.pause({ epoch: "accepted-epoch" });
+  assert.deepEqual(
+    calls.map((row: any) => row.threadId),
+    ["persistent-thread", "private-thread"],
+  );
+  assert.deepEqual(
+    f.store.get("chat-handoff")?.queueHolds?.map((row) => row.state),
+    ["held", "held"],
+  );
+  assert.equal(f.chat.session()?.threadId, "persistent-thread");
+  assert.equal(f.store.get("preferences")?.nickname, "Keep Tot's notes");
+  assert.deepEqual(f.store.get("test-unsent-input"), { text: "Keep this draft" });
+  await f.handoff.pause({ epoch: "accepted-epoch" });
+  assert.equal(calls.length, 2, "accepted holds are not resent");
+});
+
+test("an uncertain pause stays revoked and retries the saved queue command after reopening", async (t) => {
+  const f = await activeFixture(t);
+  const calls: unknown[] = [];
+  t.mock.method(f.chat, "command", async (command: any) => {
+    assert.equal(f.chat.active(), false);
+    calls.push(command);
+    if (calls.length === 1) throw new Error("connection ended after native acceptance");
+  });
+  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /connection ended/);
+  assert.equal(f.store.get("coordinator-backend"), "paused");
+  assert.equal(f.store.get("chat-handoff")?.queueHolds?.[0]?.state, "pending");
+  const reopened = new Store(f.directory);
+  try {
+    assert.deepEqual(
+      reopened.get("chat-handoff")?.queueHolds,
+      f.store.get("chat-handoff")?.queueHolds,
+    );
+  } finally {
+    reopened.close();
+  }
+  let recovered!: () => void;
+  const recovery = new Promise<void>((resolve) => {
+    recovered = resolve;
+  });
+  const replacement = new TotChatHandoff(
+    f.store,
+    f.handoff.roles,
+    f.handoff.native,
+    f.chat,
+    f.handoff.runtime,
+    () => {
+      if (f.store.get("chat-handoff")?.queueHolds?.[0]?.state === "held") recovered();
+    },
+  );
+  replacement.recover();
+  await recovery;
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(f.store.get("chat-handoff")?.queueHolds?.[0]?.state, "held");
+  assert.equal(f.store.get("chat-handoff")?.error, undefined);
+  assert.equal(f.chat.active(), false);
+});
+
+test("pause rejects a running private coordinator and never holds queues on a changed host", async (t) => {
+  const f = await activeFixture(t, true);
+  const background = f.chat.requireSession("private-session");
+  f.chat.saveSession({ ...background, state: "running", activeRunId: "private-run" });
+  let calls = 0;
+  t.mock.method(f.chat, "command", async () => {
+    calls++;
+  });
+  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /private coordination turn/);
+  assert.equal(f.chat.active(), true);
+  assert.equal(calls, 0);
+  f.chat.saveSession(background);
+  f.store.put("work", {
+    id: "private-work",
+    project_id: "__workspace__",
+    coordinator_id: "private-coordinator",
+    request: "Retain this accepted work",
+    prompt: "Retain this accepted work",
+    status: "running",
+    created_at: "2026-11-09T00:00:00Z",
+    updated_at: "2026-11-09T00:00:00Z",
+  });
+  f.store.set("work-source:private-work", {
+    backend: "tot-t3",
+    sessionId: background.id,
+    epoch: background.epoch,
+  });
+  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /accepted Tot Chat work/);
+  assert.equal(f.chat.active(), true);
+  f.store.db.prepare("DELETE FROM work WHERE id=?").run("private-work");
+  t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: "another-host" }));
+  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /exact active epoch/);
+  assert.equal(f.chat.active(), true);
+  assert.equal(calls, 0);
+});
+
+test("a changed coordinator during queue acceptance cannot receive the former pause receipt", async (t) => {
+  const f = await activeFixture(t);
+  t.mock.method(f.chat, "command", async () => {
+    f.chat.saveSession({ ...f.chat.requireSession(), epoch: "replacement-epoch" });
+  });
+  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /identity changed/);
+  assert.equal(f.store.get("chat-handoff")?.queueHolds?.[0]?.state, "pending");
+  assert.equal(f.chat.session()?.epoch, "replacement-epoch");
+  assert.equal(f.chat.active(), false);
+});
+
 // Use the same stable selection fingerprint as the persisted migration record.
 import { createHash } from "node:crypto";
 const fingerprint = (value: unknown) =>
