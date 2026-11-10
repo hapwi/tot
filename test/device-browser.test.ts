@@ -170,7 +170,7 @@ test("tab management references require the same device, connection, request and
   await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
   replacement.destroy();
   await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request-one"), /disconnected/);
-  await assert.rejects(browsers.manage(null, "tot", "preview_list", {}, () => {}, "request-one"), /require Tot Desktop/);
+  await assert.rejects(browsers.manage(null, "tot", "preview_list", {}, () => {}, "request-one"), /Tot Desktop on the requesting computer/);
   assert.equal(requests.length, 0, "management never borrows another browser or opens a replacement");
 });
 
