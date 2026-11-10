@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep loaded conversations usable during replay when a view attaches to an already-open connection, while continuing to block sends after a real disconnect.
+
 ## 0.12.0 - 2026-11-10
 
 Published as [`v0.12.0`](https://github.com/hapwi/tot/releases/tag/v0.12.0) from `3026b75ac4995feb945ba9fc5d65a4c6041049a7` by [release workflow run 42744339676](https://github.com/hapwi/tot/actions/runs/42744339676). Release ID `439876625` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Installation remains separate.

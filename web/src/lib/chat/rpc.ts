@@ -50,6 +50,9 @@ export class ChatRpc {
   isConnected() { return this.socket?.readyState === 1; }
   subscribeConnection(listener: (connected: boolean) => void) {
     this.connectionListeners.add(listener);
+    // A new thread view can attach after the socket opened. Give it the current
+    // transport state rather than waiting for another connection transition.
+    listener(this.isConnected());
     return () => { this.connectionListeners.delete(listener); };
   }
   private connectionChanged() {
