@@ -26,6 +26,8 @@ function ownedSession() {
   }));
 }
 export const stopLocalHost = () => hostSession?.stop() ?? Promise.resolve();
+/** Seal native restart effects before the old app can quit. */
+export const prepareLocalHostUpdate = () => ownedSession().prepareUpdate();
 export const installedLocalHost = () => readHostInstallation(app.getPath("home"));
 export async function startInstalledLocalHost() {
   if (!app.isPackaged) throw new Error("Start the configured development service separately.");

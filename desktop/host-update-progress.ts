@@ -24,10 +24,11 @@ const hidePaths = (value: string) => value.replace(/(?:file:\/\/)?(?:\/[^\s:/]+)
 /** Report post-relaunch backend failures too, not just failures in the original download call. */
 export function hostUpdateFeedback(request: HostUpdateView["request"], state: UpdateState) {
   if (!request || ["completed", "error"].includes(request.phase)) return {};
+  if (request.version === state.version && state.phase === "error")
+    return { requestId: request.id, phase: "error", error: state.error ?? "The Tot app update failed." };
   const local = state.hostUpdate;
   if (
     request.phase === "installing" &&
-    request.version === state.currentVersion &&
     local?.version === request.version
   ) {
     if (local.phase === "error")

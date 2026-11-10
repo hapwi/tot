@@ -7,6 +7,7 @@ import { AppConnections } from "./app-connections.ts";
 import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
+import { hostUpdatePolicy } from "./host-update-policy.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
@@ -642,6 +643,9 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/host-app-update")
       return json(res, 200, hostAppUpdates.view());
+    if (req.method === "GET" && url.pathname === "/api/host-app-update-policy")
+      return json(res, 200, { instanceId: pairing.instanceId,
+        ...hostUpdatePolicy(await chatProvider.rpc.config()) });
     const environmentContext = {
       connections,
       streams: environmentStreams,
@@ -800,6 +804,22 @@ const server = createServer(async (req, res) => {
             error: "The selected Tot host changed. Recheck its update before continuing.",
           });
         return json(res, 200, await hostAppUpdates.request(input.version));
+      }
+      if (url.pathname === "/api/host-app-update-policy") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Changing update recovery requires full control access." });
+        if (input.instanceId !== pairing.instanceId || typeof input.enabled !== "boolean")
+          return json(res, 409, { error: "Recheck this hosting computer's update settings." });
+        if (hostAppUpdates.view().request?.phase.match(/^(queued|downloading|installing)$/))
+          return json(res, 409, { error: "Wait for the current update before changing recovery settings." });
+        const config = await chatProvider.rpc.config();
+        if (!hostUpdatePolicy(config).available)
+          return json(res, 409, { error: "Update this host while idle before enabling thread recovery." });
+        await chatProvider.rpc.request("server.updateSettings", {
+          patch: { continueThreadsAfterServerUpdate: input.enabled },
+        }, { mutation: true });
+        return json(res, 200, { instanceId: pairing.instanceId,
+          ...hostUpdatePolicy(await chatProvider.rpc.config()) });
       }
       const environmentResult = await handleEnvironmentRequest(
         "POST",

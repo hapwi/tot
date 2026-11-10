@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Coordinate in-app updates as one Tot host: save eligible working threads before the app quits, install its matching backend before reconnecting, and restore the existing host if app replacement fails. Controllers retain the exact saved update request and receive preparation failures.
+
+- Add a host recovery setting for automatically resuming working threads after updates. New setup preserves the backend default; existing user and project opt-outs, stops, pending decisions and uncertain inputs remain authoritative.
+
 - Recover a failed conversation update from a fresh snapshot without disconnecting the healthy socket, interrupting unrelated requests or making an in-flight send uncertain.
 
 - Give the composer a distinct raised surface and clearer border, including in dark mode, while retaining one unified input area.

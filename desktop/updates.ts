@@ -148,6 +148,8 @@ export class DesktopUpdates {
     fetch?: typeof fetch;
     now?: () => number;
     beforeInstall?: (version: string) => Promise<void>;
+    /** Restore an owned backend if preparation or app replacement fails. */
+    afterInstallFailure?: (version: string) => Promise<void>;
   };
   private downloaded = false;
   constructor(options: DesktopUpdates["options"]) {
@@ -249,6 +251,9 @@ export class DesktopUpdates {
             error,
             this.state.phase === "downloading" ? "download" : this.downloaded ? "install" : "check",
           );
+          // Some updater implementations emit an installation error after
+          // quitAndInstall returns instead of rejecting that call.
+          if (this.installCommitted) void this.recoverInstall(this.state.version!);
         });
         this.updater = updater;
         const result = await updater.checkForUpdates();
@@ -321,30 +326,58 @@ export class DesktopUpdates {
   install(): UpdateState | Promise<UpdateState> {
     if (!this.downloaded || !(this.updater || this.installer))
       throw new Error("Download the Tot update before restarting.");
-    if (this.options.beforeInstall) {
+    if (this.recovering) return this.recovering;
+    if (this.installCommitted) return this.state;
+    if (this.options.beforeInstall || this.options.afterInstallFailure) {
       if (this.installing) return this.installing;
-      this.installing = this.options
-        .beforeInstall(this.state.version!)
-        .then(
-          () => this.applyInstall(),
-          (error) => {
-            if (error instanceof ChangedUpdateOffer) {
-              this.downloaded = false;
-              this.updater = null;
-              this.installer = null;
-              return this.fail(error, "check");
-            }
-            return this.fail(error, "install");
-          },
-        )
-        .finally(() => {
-          this.installing = null;
-        });
+      const version = this.state.version!;
+      this.installing = (async () => {
+        try {
+          await this.options.beforeInstall?.(version);
+          const state = await this.applyInstall();
+          if (state.phase !== "error") {
+            this.installCommitted = true;
+            return state;
+          }
+        } catch (error) {
+          if (error instanceof ChangedUpdateOffer) {
+            this.downloaded = false;
+            this.updater = null;
+            this.installer = null;
+            this.fail(error, "check");
+          } else this.fail(error, "install");
+        }
+        return this.recoverInstall(version);
+      })().finally(() => {
+        this.installing = null;
+      });
       return this.installing;
     }
     return this.applyInstall();
   }
   private installing: Promise<UpdateState> | null = null;
+  private installCommitted = false;
+  private recovering: Promise<UpdateState> | null = null;
+  private recoverInstall(version: string) {
+    if (this.recovering) return this.recovering;
+    this.installCommitted = false;
+    this.recovering = (async () => {
+      try {
+        await this.options.afterInstallFailure?.(version);
+      } catch (error) {
+        this.fail(
+          new Error(
+            `${this.state.error} Tot could not restore its previous host: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+          "install",
+        );
+      }
+      return this.state;
+    })().finally(() => {
+      this.recovering = null;
+    });
+    return this.recovering;
+  }
   private applyInstall(): UpdateState | Promise<UpdateState> {
     if (this.installer)
       return this.installer.install().then(

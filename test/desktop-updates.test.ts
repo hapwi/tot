@@ -51,7 +51,7 @@ test("release selection ignores drafts and unrelated channels, and compares alph
     assert.throws(() => releaseAsset(r, invalid));
 });
 
-function fixture(automatic = true, beforeInstall?: (version: string) => Promise<void>, targetVersion = "0.4.0-alpha.11", currentVersion = "0.4.0-alpha.10") {
+function fixture(automatic = true, beforeInstall?: (version: string) => Promise<void>, targetVersion = "0.4.0-alpha.11", currentVersion = "0.4.0-alpha.10", afterInstallFailure?: (version: string) => Promise<void>) {
   class Updater extends EventEmitter {
     autoDownload = true;
     autoInstallOnAppQuit = true;
@@ -81,6 +81,7 @@ function fixture(automatic = true, beforeInstall?: (version: string) => Promise<
     origin: "https://host.invalid",
     automatic,
     beforeInstall,
+    afterInstallFailure,
     emit: (state) => states.push(state.phase),
     createUpdater: async (url) => {
       feed = url;
@@ -376,6 +377,59 @@ test("stale host offer requires a fresh check and cannot retry the superseded in
   assert.throws(() => f.updates.install(), /Download the Tot update/);
   assert.equal((await f.updates.check()).phase, "available");
   assert.equal(f.updater.installed, false);
+});
+
+test("refused preparation does not replace the app and restores the host exactly once", async () => {
+  const events: string[] = [];
+  const f = fixture(true, async () => {
+    events.push("pause");
+    throw Error("Automatic continuation is disabled for active work.");
+  }, undefined, undefined, async () => { events.push("restore"); });
+  await f.updates.check();
+  await f.updates.download();
+  const first = f.updates.install(), second = f.updates.install();
+  const state = await first;
+  await second;
+  assert.deepEqual(events, ["pause", "restore"]);
+  assert.equal(f.updater.installed, false);
+  assert.equal(state.errorContext, "install");
+  assert.match(state.error!, /continuation is disabled/);
+});
+
+test("app replacement failure restores a paused host and retains both failures if recovery fails", async () => {
+  for (const restoreFails of [false, true]) {
+    const events: string[] = [];
+    const f = fixture(true, async () => { events.push("sealed"); }, undefined, undefined, async () => {
+      events.push("restore");
+      if (restoreFails) throw Error("Previous host did not start");
+    });
+    f.updater.quitAndInstall = () => {
+      assert.deepEqual(events, ["sealed"]);
+      events.push("replace");
+      throw Error("App replacement refused");
+    };
+    await f.updates.check();
+    await f.updates.download();
+    const state = await f.updates.install();
+    assert.deepEqual(events, ["sealed", "replace", "restore"]);
+    assert.match(state.error!, /App replacement refused/);
+    assert.equal(state.error!.includes("Previous host did not start"), restoreFails);
+  }
+});
+
+test("a committed app replacement is not repeated and a later updater error restores the host", async () => {
+  let prepares = 0, restores = 0;
+  const f = fixture(true, async () => { prepares++; }, undefined, undefined, async () => { restores++; });
+  await f.updates.check();
+  await f.updates.download();
+  await f.updates.install();
+  await f.updates.install();
+  assert.equal(prepares, 1);
+  f.updater.emit("error", Error("Delayed install failure"));
+  await f.updates.install(); // Await recovery without reinstalling or resending authorization.
+  assert.equal(restores, 1);
+  assert.equal(prepares, 1);
+  assert.match(f.updates.state.error!, /Delayed install failure/);
 });
 
 

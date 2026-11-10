@@ -159,7 +159,7 @@ writeFileSync(${JSON.stringify(join(root, "helper-pid"))},String(process.pid));
 const note=x=>appendFileSync(log,x+'\\n');
 appHostSession({receive:f=>process.on('message',f),disconnected:f=>process.once('disconnect',f),
 send:x=>{if(process.connected)process.send(x)},finish:failed=>{process.exitCode=failed?1:0;if(process.connected)process.disconnect()}},
-{start:async()=>{note('start')},install:async progress=>{progress('staging');note('install');return {version:'test'}},
+{start:async()=>{note('start')},prepareUpdate:async()=>{note('sealed-runs')},install:async progress=>{progress('staging');note('install');return {version:'test'}},
 stop:async()=>{note('stop-intake');note('stop-native')}});
 `,
   );
@@ -171,12 +171,13 @@ test("the desktop session uses one owned channel for startup, in-app install and
     session = new DesktopHostSession(root);
   const progress: string[] = [];
   await session.start();
+  await session.prepareUpdate();
   assert.deepEqual(await session.install((text) => progress.push(text)), { version: "test" });
   await session.stop();
   assert.deepEqual(progress, ["staging"]);
   assert.equal(
     await readFile(join(root, "events"), "utf8"),
-    "start\ninstall\nstop-intake\nstop-native\n",
+    "start\nsealed-runs\ninstall\nstop-intake\nstop-native\n",
   );
 });
 

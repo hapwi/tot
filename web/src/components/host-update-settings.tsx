@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import {} from "@/components/icons";
-import { getJson, post } from "@/lib/api";
+import { ApiError, getJson, post } from "@/lib/api";
 import {
   completedHostUpdate,
   hostUpdateMessage,
@@ -11,6 +10,7 @@ import { machineEpoch, machineStorageKey } from "@/lib/machines";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
+import { HostRecoverySettings } from "@/components/host-recovery-settings";
 import type { HostUpdateView } from "../../../desktop/host-update-client";
 
 export function HostUpdateSettings({
@@ -98,10 +98,12 @@ export function HostUpdateSettings({
         } catch {
           /* Storage may be disabled; the verified completion remains visible. */
         }
-      } catch {
+      } catch (error) {
         if (mounted && machineEpoch() === epoch)
           setConnectionError(
-            "Cannot reach the hosting computer. The update request is retained; reconnecting to check its result…",
+            error instanceof ApiError && [401, 403].includes(error.status)
+              ? "Your connection no longer has access. Reconnect or sign in to this Tot host."
+              : "Cannot reach the hosting computer. Reconnecting…",
           );
       } finally {
         loading = false;
@@ -201,6 +203,8 @@ export function HostUpdateSettings({
           )
         }
       />
+      <HostRecoverySettings key={view.instanceId} instanceId={view.instanceId}
+        active={pageActive} updating={Boolean(active)} manage={manage} />
     </SettingsSection>
   );
 }
