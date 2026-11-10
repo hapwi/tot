@@ -230,6 +230,18 @@ test("an older backend cannot activate owned execution or fall back to external 
   assert.deepEqual(f.roles.launchTargets(), []);
 });
 
+test("native project dispatch is pinned to the advertised owned backend and clears for an older artifact", async t => {
+  const f = await fixture(t);
+  let native = true;
+  t.mock.method(f.rpc, "descriptor", async () => ({ environmentId: "tot-env",
+    capabilities: { totProjectWorkers: true, totNativeProjectDispatch: native } }));
+  await f.service.initialize();
+  assert.deepEqual(f.store.get("tot-native-project-dispatch"), { environmentId: "tot-env" });
+  native = false;
+  await f.service.initialize();
+  assert.equal(f.store.get("tot-native-project-dispatch"), null);
+});
+
 test("owned project discovery excludes Tot's private coordination workspace", async (t) => {
   const f = await fixture(t);
   await f.service.initialize();

@@ -265,6 +265,7 @@ export const make = Effect.gen(function* () {
       ...(desktopAppUpdate ? { desktopAppUpdate: true } : {}),
       serverBrowser: true,
       totProjectWorkers: true,
+      totNativeProjectDispatch: true,
       totManagedWorktreeCleanup: true,
       totManagedWorktreeDiscard: true,
     },

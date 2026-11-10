@@ -29,7 +29,17 @@ Settings → Projects shows the import result and can retry it. If the previous 
 
 Open Settings → Projects, select an existing repository folder and optionally name it. The desktop folder picker works only when that desktop runs on the selected Tot host. Other clients enter an absolute folder path on that host. Tot validates the folder and registers it through its own public project API. Code stays in the existing folder; Tot's private coordinator workspace cannot become a project.
 
-New project discovery and execution do not require regular T3. Legacy external environments remain available for existing references, but are excluded from new-work routing. Project tools retain their current `worker_` names for compatibility; their target is Tot's own backend. Private loopback MCP remains an internal provider-tool transport, not a dependency on a separately running T3 app.
+New project discovery and execution do not require regular T3. Legacy external environments remain available for existing references, but are excluded from new-work routing. Project tools retain their current `worker_` names for compatibility; their target is Tot's own backend.
+
+## Native worker intake
+
+Backends advertising `totNativeProjectDispatch` receive canonical worker launches through `orchestration.launchThread` and active-worker follow-ups through `orchestration.sendToThread`. These are authenticated native calls into Tot's own Orchestrator V2. They do not initialize an MCP execution session or call another T3 installation. The send endpoint uses the existing atomic `ThreadManagementService.sendToThread` operation for queue, steer, restart and exact-run resumption. It requires orchestration operate access and is unavailable through the persistent conversation's browser RPC surface.
+
+The host records stable native command, thread and message IDs before starting a launch. Each ID is bound to the canonical dispatch receipt and exact environment. A lost response retains those identities; it never falls back to an MCP launch. Changing the recorded input under the same command is refused. Source ownership, task contracts, workspace isolation, selected models, access ceilings and Plan mode still apply. Accepted results use the existing task and worker recording path, preserving automatic reporting and exact run ownership.
+
+The read-only T3 reference's native launch API and `ThreadManagementService` are the implementation reference, with upstream attribution retained in the backend. This change moves launch and active-worker send intake. Discovery, other project tools and older backend compatibility paths still use Tot's internal loopback MCP adapter. Provider-facing tool integrations also remain available. This is not a claim that every internal MCP path has been removed.
+
+The work-area viewer already reads bounded native HTTP snapshots and subscribes to native thread events, with cached snapshots for reopening a thread. It does not wait for an MCP history read when viewing a Tot-owned native thread. Removing the launch handoff alone does not establish a measured improvement in work-area loading; installed-device timing and connection behavior still need acceptance.
 
 ## Activation and verification limits
 
