@@ -393,13 +393,17 @@ test("a brief offers typed reporting where it can be used, with a capability for
       context,
       acceptanceCriteria: ["Retain task pin and exact accepted assignment."],
     });
-  // Over MCP once a worker host has reached Tot's tool server.
+  // A local catalog request is no evidence of tool access on another host.
   f.store.set("worker-gateway-seen", { at: "2026-10-20T00:00:00Z" });
+  const remote = prepare();
+  assert.doesNotMatch(remote.message, /totcap_|tot_report|POST JSON/);
+  assert.match(remote.message, /native completion and final reply/);
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
   const mcp = prepare();
   const token = mcp.message.match(/capability (totcap_[\w-]+)/)?.[1];
   assert.ok(token);
   assert.match(mcp.message, /kind "progress"[\s\S]*"needs-input"[\s\S]*"handoff-ready"/);
-  assert.match(mcp.message, /Use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/);
+  assert.match(mcp.message, /If available in this session, use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/);
   assert.ok(
     !mcp.message.includes("/worker/report"),
     "no local route is offered to a remote worker",
@@ -632,6 +636,7 @@ test("an unregistered settled thread is history and cannot receive new project c
 
 test("short follow-ups renew exact-run reporting without replaying policy or accepting an old capability", async t => {
   const f = fixture(t, true);
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
   f.store.set("worker-gateway-seen", { at: "2026-10-20" });
   f.launch.message = f.prepare().message;
   const previousToken = (f.launch.message as string).match(/totcap_[\w-]+/)![0];
@@ -644,13 +649,54 @@ test("short follow-ups renew exact-run reporting without replaying policy or acc
     threadId: "worker-A", message: "Make the button blue instead.",
   }, f.projection);
   const message = (f.calls[1] as { arguments: { message: string } }).arguments.message;
-  assert.ok(message.length < 300);
+  assert.ok(message.length < 700);
+  assert.match(message, /If available in this session/);
+  assert.doesNotMatch(message, /Existing reporting instructions and endpoint still apply/);
   const token = message.match(/totcap_[\w-]+/)![0];
   assert.notEqual(token, previousToken);
   assert.equal(workerForCapability(f.store, "tot", token, "worker-A").workId, "A");
   assert.throws(() => workerForCapability(f.store, "tot", previousToken, "worker-A"), /earlier brief/);
   assert.doesNotMatch(message, /Worker handoff|Task contract|tot-workflow-context/);
 });
+
+test("a prepared local reporting channel cannot be dispatched after its worker becomes remote", async t => {
+  const f = fixture(t, true);
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
+  f.store.set("worker-gateway-seen", { at: "2026-10-20" });
+  f.launch.message = f.prepare().message;
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "https://peer.example" });
+  await assert.rejects(f.dispatch(), /reporting channel changed/);
+  assert.equal(f.calls.length, 0);
+});
+
+for (const remote of [false, true])
+  test(`follow-ups refresh reporting channels when ${remote ? "the worker becomes remote" : "the local listener changes"}`, async t => {
+    const f = fixture(t, true);
+    f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
+    f.store.set("worker-gateway-seen", { at: "2026-10-20" });
+    f.launch.message = f.prepare().message;
+    const previousToken = (f.launch.message as string).match(/totcap_[\w-]+/)![0];
+    await f.dispatch();
+    f.store.set("worker-transport", { phase: "listening", reportUrl: "http://127.0.0.1:43211/report" } as never);
+    f.store.set("connection", { ...f.store.get("connection")!, endpoint: remote ? "https://peer.example" : "http://127.0.0.1:3773" });
+    t.mock.method(f.chat.worker, "call", async (name: string) => name === "t3_project_read"
+      ? { id: "project", workspaceRoot: "/project" }
+      : { thread: { threadId: "worker-A", projectId: "project", latestRunId: "worker-run", status: "running", parentThreadId: null } });
+    t.mock.method(f.bridge, "tools", async () => [{ name: "t3_thread_send" }]);
+    await f.bridge.call({ workId: "B", sourceWorkId: "B", coordinatorRunId: "run" }, "t3_thread_send", {
+      threadId: "worker-A", message: "Make the button blue instead.",
+    }, f.projection);
+    const message = (f.calls[1] as { arguments: { message: string } }).arguments.message;
+    if (remote) {
+      assert.doesNotMatch(message, /totcap_|tot_report|127\.0\.0\.1/);
+      assert.match(message, /native completion and final reply/);
+      assert.match(message, /Do not reuse reporting tools or endpoints/);
+    } else {
+      assert.match(message, /POST JSON to http:\/\/127\.0\.0\.1:43211\/report/);
+      assert.notEqual(message.match(/totcap_[\w-]+/)?.[0], previousToken);
+    }
+    assert.throws(() => workerForCapability(f.store, "tot", previousToken, "worker-A"), /earlier brief/);
+  });
 
 for (const strategy of [undefined, { type: "root" }])
   test(`new work for a busy ${strategy ? "explicit" : "default"} checkout starts now in its own worktree`, async t => {
@@ -745,6 +791,7 @@ test("mobile feedback without nativeClient prepares a brief from its exact accep
 
 test("a prepared correction rebinds its reporting capability to the existing assignment", async t => {
   const f = fixture(t, true);
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
   f.store.set("worker-gateway-seen", { at: "2026-10-20" });
   f.launch.message = f.prepare().message;
   await f.dispatch();

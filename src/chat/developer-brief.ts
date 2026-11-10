@@ -7,9 +7,9 @@ import { recordTaskTarget } from "../task-target.ts";
 import {
   mintWorkerCapability,
   workerReportingInstructions,
-  workerReportUrl,
+  workerReportingChannels,
+  nativeWorkerReporting,
 } from "../worker-capability.ts";
-import { localWorkerConnection } from "../provider/host-source.ts";
 import { createHash } from "node:crypto";
 import { assertOrderedContinuation, orderedWork } from "../ordered-work.ts";
 import { focusedScope, continuationGate } from "../autonomous-coordination.ts";
@@ -251,11 +251,9 @@ export function prepareDeveloperBrief(
         feedback.filter((work) => selectedIds.has(work.id)),
       )
     : null;
-  // Offered where it can be used: over MCP once a worker host has reached Tot's tool server, and
-  // over local HTTP when the worker runs on this machine. Its capability is for this brief alone.
+  // Private reporting channels are local to this host; capabilities remain brief-specific.
   const environmentId = matches[0]?.connection?.environmentId;
-  const mcp = Boolean(store.get("worker-gateway-seen"));
-  const reportUrl = localWorkerConnection(matches[0]?.connection) ? workerReportUrl(store) : null;
+  const { mcp, url: reportUrl } = workerReportingChannels(store, matches[0]?.connection);
   const reportScope = createHash("sha256")
     .update(
       JSON.stringify([
@@ -280,12 +278,12 @@ export function prepareDeveloperBrief(
           }),
           { mcp, url: reportUrl },
         )}`
-      : "";
+      : `\n\n${nativeWorkerReporting}`;
   // The structured contract stays on the dispatch receipt. Workers need its
   // requirements once, not another JSON copy of the same outcome and criteria.
   // Questions come first: the user is waiting on answers about current behavior, not on the change.
   const questionContent = questions.length
-    ? `User questions to answer\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nAnswer each from the project's current behavior before changing it, with the file or check that shows it. Send the answers in a "progress" report as soon as you have them, then continue the implementation. In your final report, repeat each answer and say what your changes altered.\n\n`
+    ? `User questions to answer\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nAnswer each from the project's current behavior before changing it, with the file or check that shows it. ${mcp || reportUrl ? 'Send the answers in a "progress" report as soon as you have them' : "Answer in this native thread as soon as you have the findings"}, then continue the implementation. In your final report, repeat each answer and say what your changes altered.\n\n`
     : "";
   const taskContent = `${questionContent}Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map(item => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes."}` : ""}${reporting}`;
   const change = taskChangeCurrent(store, assignmentWorkId);

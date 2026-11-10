@@ -523,6 +523,7 @@ test("routing rejects missing, foreign and malformed contracts before any T3 mut
 
 test("HTTP-routed workers can report through their exact accepted capability", async (t) => {
   const f = fixture(t);
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
   f.store.set("worker-gateway-seen", { at: "2026-10-25" });
   await f.router.dispatch(f.input);
   const launch = mutations(f)[0];
@@ -533,6 +534,17 @@ test("HTTP-routed workers can report through their exact accepted capability", a
     () => workerForCapability(f.store, "fixture", token, "owner"),
     /not this assignment/,
   );
+});
+
+test("a local gateway observation does not advertise private reporting to remote routed workers", async t => {
+  const f = fixture(t);
+  f.store.set("connection", { ...f.store.get("connection")!, endpoint: "https://peer.example" });
+  f.store.set("worker-gateway-seen", { at: "2026-10-25" });
+  f.store.set("worker-transport", { phase: "listening", reportUrl: "http://127.0.0.1:43210/report" } as never);
+  await f.router.dispatch(f.input);
+  const message = String(mutations(f)[0].args.message);
+  assert.doesNotMatch(message, /totcap_|tot_report|127\.0\.0\.1/);
+  assert.match(message, /native completion and final reply/);
 });
 
 test("closed task identities and worker threads cannot be reused, while new requests launch fresh", async t => {

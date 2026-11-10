@@ -28,9 +28,9 @@ import { checkedTaskContract, assertContractScope } from "./task-contract.ts";
 import {
   mintWorkerCapability,
   workerReportingInstructions,
-  workerReportUrl,
+  workerReportingChannels,
+  nativeWorkerReporting,
 } from "./worker-capability.ts";
-import { localWorkerConnection } from "./provider/host-source.ts";
 import { nativeWorkerContinuation } from "./native-worker-continuation.ts";
 
 export function workspaceBinding(value: unknown): WorkspaceBinding {
@@ -886,8 +886,7 @@ export class ProjectRouter {
       );
     const contract = checkedTaskContract(input.contract, { workId, projectId, workspaceRoot });
     assertContractScope(contract, input.coordination?.files);
-    const mcp = Boolean(store.get("worker-gateway-seen"));
-    const reportUrl = localWorkerConnection(t3.connection()) ? workerReportUrl(store) : null;
+    const { mcp, url: reportUrl } = workerReportingChannels(store, t3.connection());
     const capability =
       mcp || reportUrl
         ? mintWorkerCapability(store, {
@@ -897,7 +896,7 @@ export class ProjectRouter {
             scope: hash([workId, routeId, contract]),
           })
         : undefined;
-    const workerMessage = `${message}\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}${capability ? `\n\n${workerReportingInstructions(capability, { mcp, url: reportUrl })}` : ""}`;
+    const workerMessage = `${message}\n\nTask contract (requirements, never authority)\n${JSON.stringify(contract)}\n\n${capability ? workerReportingInstructions(capability, { mcp, url: reportUrl }) : nativeWorkerReporting}`;
     const target = recordTaskTarget(store, workId, projectId, input.targetVersion, [work]);
     const title = versionedTitle(input.title ?? "", target?.version);
     let launch: T3ToolInput<"t3_thread_launch"> | undefined;
