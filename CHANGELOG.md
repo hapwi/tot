@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Route native project-worker browser tools through the accepted request’s exact Tot computer. Workers can claim and release individual local tabs across projects, with active-owner and human-input checks, and recover uncertain claims from device inventory without reopening pages. Background browser openings keep the foreground tab in place.
+
 - Probe browser offline hints before replacing a healthy chat connection, and automatically check uncertain message delivery while history catches up without resending messages.
 - Honor the configured ignored-file rule during managed worktree cleanup, so dependencies, build output and local environment files do not block eligible merged worktrees under the default policy. Preserve active work, tracked/untracked edits, handoff evidence and explicitly stricter settings.
 
