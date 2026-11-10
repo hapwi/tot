@@ -84,6 +84,8 @@ The latest published stable release is [0.11.1](https://github.com/hapwi/tot/rel
 - Desktop clients offer app update checks and release notes. Linux supports AppImage download and restart updates. Mac builds remain unsigned; follow the offered manual installation flow. Provider updates are separate, explicit actions.
 - Pebble is the default companion and permanent app logo. The conversation can also use Loop or Drop, with color and motion preferences.
 
+The current release candidate is **0.12.0**, covering paired-host controls, thread watches, Pause/Resume and screenshot delivery fixes. It remains unpublished until the release workflow verifies both desktop platforms.
+
 The [changelog](CHANGELOG.md) separates published versions, pending candidates and unreleased changes. Publication records do not establish installation on your device, a live provider update, or fresh-device pairing acceptance. These staged screenshots illustrate the workflow; they are not runtime acceptance evidence.
 
 Tot can continue authorized work when results or prerequisites arrive. Stops, holds, pending questions, uncertain delivery, and action-specific approval gates remain binding. Reliable autonomous completion of arbitrary project goals is not established.
