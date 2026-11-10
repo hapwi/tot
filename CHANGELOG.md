@@ -2,21 +2,15 @@
 
 ## Unreleased
 
-- Clean up verified delivered worktrees even when an inactive worker's last turn failed, was interrupted or was cancelled. Continue preserving active work, pending input, explicit stops and holds, unique local files, exact delivery proof and thread history.
+Candidate: 0.13.0
 
-- Send Tot-owned project launches and active-worker follow-ups directly through native Orchestrator V2 intake on capable hosts. Save exact command, thread and input identities before dispatch, while preserving task ownership, model selection, workspace boundaries and permission checks.
-
-- Coordinate in-app updates as one Tot host: save eligible working threads before the app quits, install its matching backend before reconnecting, and restore the existing host if app replacement fails. Controllers retain the exact saved update request and receive preparation failures.
-
-- Add a host recovery setting for automatically resuming working threads after updates. New setup preserves the backend default; existing user and project opt-outs, stops, pending decisions and uncertain inputs remain authoritative.
-
-- Recover a failed conversation update from a fresh snapshot without disconnecting the healthy socket, interrupting unrelated requests or making an in-flight send uncertain.
-
-- Give the composer a distinct raised surface and clearer border, including in dark mode, while retaining one unified input area.
-
-- Tie local hosting to the Tot desktop app. Wait for an accepted in-app installation before shutdown, and stop Tot's local intake and bundled engine when the hosting app quits or exits unexpectedly. Connecting clients leave their remote host running.
-
-- Keep loaded conversations usable during replay when a view attaches to an already-open connection, while continuing to block sends after a real disconnect.
+- Update the hosting app and backend together from Tot, including requests from connected controllers, with clearer progress and recovery after failed updates.
+- Choose whether eligible working threads resume automatically after updates. Existing user and project preferences, stops and pending decisions stay in place.
+- Start project workers and send active-worker follow-ups through Tot's native backend while retaining task ownership, selected models, workspace boundaries and permissions.
+- Keep loaded conversations usable while history catches up. Recover failed history updates without disconnecting healthy connections or disrupting an in-flight message.
+- Give the composer a clearer raised surface and border, including in dark mode.
+- Tie local hosting to the desktop app: opening the hosting app starts its backend, and quitting stops it. Connecting clients leave their remote host running.
+- Clean up verified delivered worktrees and branches after inactive worker turns, including failed or interrupted turns, while preserving active work, unique local files and thread history.
 
 ## 0.12.0 - 2026-11-10
 
