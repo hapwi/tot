@@ -55,6 +55,29 @@ const snapshot = (sequence = 12): ChatThreadEvent => ({
   projection: nativeProjection(),
 });
 
+test("a thread attached to an open socket keeps loaded replay sendable", async () => {
+  const { rpc, sockets } = connection();
+  const read = rpc.request("orchestration.getThreadProjection", { threadId: "thread" });
+  await tick();
+  const socket = sockets[0];
+  socket.receive({ _tag: "Exit", requestId: socket.sent[0].id,
+    exit: { _tag: "Success", value: nativeProjection() } });
+  await read;
+  const store = new ChatThreadStore("thread", rpc);
+  try {
+    store.start();
+    await tick();
+    const stream = socket.sent.find(frame => frame.tag === "orchestration.subscribeThread")!;
+    socket.receive({ _tag: "Chunk", requestId: stream.id, values: [snapshot(42)] });
+    assert.equal(store.getState().status, "synchronizing");
+    assert.equal(store.getState().connected, true);
+    assert.equal(canSendChatMessage(store.getState()), true);
+    assert.equal(sockets.length, 1);
+    socket.close();
+    assert.equal(canSendChatMessage(store.getState()), false);
+  } finally { store.close(); }
+});
+
 test("foreground liveness keeps the healthy stream and an in-flight send on the same socket", async () => {
   const { rpc, sockets } = connection();
   const store = new ChatThreadStore("thread", rpc);
