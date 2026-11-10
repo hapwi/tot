@@ -19,7 +19,7 @@ test("released host source loads host links without the development checkout", a
   t.after(() => rm(output, { recursive: true, force: true }));
   const root = resolve(import.meta.dirname, "..");
   const files = hostBundleFiles(root).filter(name =>
-    name.startsWith("src/") || name.startsWith("desktop/") ||
+    name.startsWith("src/") || name.startsWith("desktop/") || name.startsWith("vendor/hapstack/") ||
     name === "scripts/desktop-host-session.ts" || name === "package.json");
   for (const name of files) {
     await mkdir(dirname(join(output, name)), { recursive: true });

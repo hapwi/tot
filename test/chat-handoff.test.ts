@@ -465,11 +465,11 @@ test("changed imported target and uncertain sends keep the prepared identity and
   assert.equal(f.store.get("chat-handoff")?.to.threadId, "persistent-thread");
 });
 
-test("provider setup preserves native update-check defaults and saved choices", async (t) => {
+test("provider setup preserves native update-check and thread-continuation defaults and saved choices", async (t) => {
   for (const enabled of [true, false]) {
     await t.test(`checks ${enabled ? "on" : "off"}`, async (t) => {
       const f = fixture(t);
-      const settings = { enableProviderUpdateChecks: enabled };
+      const settings = { enableProviderUpdateChecks: enabled, continueThreadsAfterServerUpdate: enabled };
       const calls: string[] = [];
       f.store.set("selection", { ...f.selection, environmentId: "worker", providerId: "codex" });
       f.store.set("provider-selection", {
@@ -502,6 +502,7 @@ test("provider setup preserves native update-check defaults and saved choices", 
       await f.handoff.setup();
       assert.ok(calls.includes("server.updateSettings"));
       assert.equal(settings.enableProviderUpdateChecks, enabled);
+      assert.equal(settings.continueThreadsAfterServerUpdate, enabled);
     });
   }
 });

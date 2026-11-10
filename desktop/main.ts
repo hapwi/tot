@@ -42,7 +42,7 @@ import {
   startMacUpdateHelper,
   type StagedMacUpdate,
 } from "./mac-update.ts";
-import { setupLocalHost, startInstalledLocalHost, installedLocalHost, stopLocalHost } from "./local-host.ts";
+import { setupLocalHost, startInstalledLocalHost, installedLocalHost, stopLocalHost, prepareLocalHostUpdate } from "./local-host.ts";
 import {
   writeUpdateIntent,
   readUpdateIntent,
@@ -740,6 +740,7 @@ async function start() {
     }
   };
   const updateIntentFile = join(userData, "update-intent.json");
+  let preparingAppUpdate = false;
   const authorizeHostUpdate = async (version: string) => {
     if (!hostingHere) {
       const host = await hostUpdateTransportForConnection();
@@ -751,9 +752,23 @@ async function start() {
     if (!owned || owned.origin !== origin || !owned.instanceId)
       throw new Error("The owned Tot host could not be verified. The app was not updated.");
     await writeUpdateIntent(updateIntentFile, { version, origin, instanceId: owned.instanceId });
+    preparingAppUpdate = true;
+    updates.setHostUpdate({ phase: "waiting", version,
+      reason: "Saving eligible threads before restarting Tot. Stops and pending decisions remain in place." });
+    await prepareLocalHostUpdate();
   };
   const updates = new DesktopUpdates({
     beforeInstall: authorizeHostUpdate,
+    afterInstallFailure: async (version) => {
+      if (!hostingHere) return;
+      const intent = await readUpdateIntent(updateIntentFile);
+      const owned = await installedLocalHost();
+      if (!intent || !owned || !matchesUpdateIntent(intent, version, origin, owned.instanceId)) return;
+      await startInstalledLocalHost();
+      await clearUpdateIntent(updateIntentFile, intent);
+      preparingAppUpdate = false;
+      updates.setHostUpdate(undefined);
+    },
     version: app.getVersion(),
     origin,
     fetch: hostFetch,
@@ -808,7 +823,7 @@ async function start() {
         message: `Tot ${state.version} is available`,
         detail:
           state.mode === "automatic"
-            ? "Download the update, then restart Tot when you are ready. On the hosting computer, Tot updates its app and backend together and waits for active work."
+            ? "Download the update, then restart Tot when you are ready. The hosting app and backend update together and resume eligible working threads."
             : `${state.manualReason ?? "This build is installed manually."} Download this release to update your app. Remote Tot hosts update separately.`,
         buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
         defaultId: 0,
@@ -823,7 +838,7 @@ async function start() {
         type: "info",
         message: `Tot ${state.version} is ready`,
         detail:
-          "Restart Tot to finish updating its app and owned backend. Tot waits for active work and verifies both versions before completing the update.",
+          "Restart Tot to finish updating its app and backend. Tot saves eligible working threads and verifies both versions before completing the update.",
         buttons: ["Restart to update", "Later"],
         cancelId: 1,
       });
@@ -865,6 +880,8 @@ async function start() {
     updatingHost = true;
     try {
       const owned = await installedLocalHost();
+      if (!owned || owned.origin !== origin || !owned.instanceId)
+        throw new Error("The owned Tot host could not be verified.");
       const intent = await readUpdateIntent(updateIntentFile);
       const authorized =
         owned && intent && matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId);
@@ -873,13 +890,13 @@ async function start() {
           type: "info",
           message: `Update Tot to ${app.getVersion()}?`,
           detail:
-            "Tot will finish active work, update on this computer, then restart and reconnect.",
+            "Tot will save and resume eligible threads, update this computer, then reconnect. Threads with automatic continuation disabled must finish first.",
           buttons: ["Update Tot", "Later"],
           defaultId: 1,
           cancelId: 1,
         });
         if (choice.response !== 0) return updates.state;
-        await authorizeHostUpdate(app.getVersion());
+        await writeUpdateIntent(updateIntentFile, { version: app.getVersion(), origin, instanceId: owned.instanceId });
       }
       updates.setHostUpdate({
         phase: "waiting",
@@ -1178,7 +1195,7 @@ async function start() {
   const service = serviceConnection({
     origin,
     manageLocal: hostingHere,
-    canStartLocal: () => !hostInstallerRunning,
+    canStartLocal: () => !hostInstallerRunning && !preparingAppUpdate,
     fetchService: hostFetch,
     ...(hostingHere
       ? {
@@ -1198,8 +1215,9 @@ async function start() {
   // host); only several misses in a row mean the host is really gone and recovery should show.
   let missed = 0;
   const watchService = () => {
-    if (desktopWindow.isDestroyed()) return;
+    if (desktopWindow.isDestroyed() || preparingAppUpdate) return;
     monitor = setTimeout(async () => {
+      if (preparingAppUpdate) return;
       try {
         if ((await service.probe(8000)) === "ready") {
           missed = 0;
@@ -1276,16 +1294,17 @@ async function start() {
     emit();
   });
   desktopWindow.once("closed", () => browserAutomation?.stop());
+  // Do not boot the old engine between app replacement and backend installation:
+  // its sealed runs belong to the same coordinated update.
+  if (hostingHere) {
+    const owned = await installedLocalHost();
+    const intent = await readUpdateIntent(updateIntentFile);
+    if (owned && intent && matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId))
+      await updateLocalHost(true);
+  }
   await loadService();
   if (hostingHere && !desktopWindow.isDestroyed()) {
     let installed = await installedLocalHost().catch(() => null);
-    const intent = await readUpdateIntent(updateIntentFile).catch(() => null);
-    if (
-      installed &&
-      intent &&
-      matchesUpdateIntent(intent, app.getVersion(), origin, installed.instanceId)
-    )
-      await updateLocalHost(true);
     // The saved authorization can already have upgraded the host. Do not offer the old receipt again.
     installed = await installedLocalHost().catch(() => null);
     if (
@@ -1324,8 +1343,11 @@ async function start() {
     try {
       await reportHostUpdate({ requestId, phase: "downloading" });
       if (request.version === app.getVersion()) {
-        await authorizeHostUpdate(request.version);
-        await reportHostUpdate({ requestId, phase: "installing" });
+        const owned = await installedLocalHost();
+        if (!owned || owned.origin !== origin || !owned.instanceId)
+          throw new Error("The owned Tot host could not be verified.");
+        await writeUpdateIntent(updateIntentFile, { version: request.version, origin, instanceId: owned.instanceId });
+        await reportHostUpdate({ requestId, phase: "installing", detail: "Saving work and installing the matching Tot backend." });
         await updateLocalHost(true);
         if (updates.state.hostUpdate?.phase === "error")
           throw new Error(updates.state.hostUpdate.reason);
@@ -1338,7 +1360,7 @@ async function start() {
         if (state.phase !== "ready") await updates.download();
         if (updates.state.phase !== "ready")
           throw new Error(updates.state.error ?? "The host app download did not complete.");
-        await reportHostUpdate({ requestId, phase: "installing" });
+        await reportHostUpdate({ requestId, phase: "installing", detail: "Saving eligible threads before restarting the hosting app." });
         const result = await updates.install();
         if (result.phase === "error") throw new Error(result.error);
       }

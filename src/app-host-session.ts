@@ -18,7 +18,7 @@ export function appHostOwner(receipt: unknown, unit: string): AppHostOwner {
   return { instanceId: value.instanceId, dataDir: value.dataDir, unitSha256: value.unitSha256 };
 }
 
-type Command = { id: string; action: "start" | "install" | "stop" };
+type Command = { id: string; action: "start" | "install" | "prepare-update" | "stop" };
 export type HostSessionReply =
   | { id: string; kind: "result"; value: unknown }
   | { id: string; kind: "progress"; text: string }
@@ -38,6 +38,7 @@ export function appHostSession(
   operations: {
     start: () => Promise<unknown>;
     install: (progress: (text: string) => void) => Promise<unknown>;
+    prepareUpdate?: () => Promise<unknown>;
     stop: () => Promise<void>;
   },
 ) {
@@ -65,7 +66,11 @@ export function appHostSession(
   channel.receive((message) => {
     if (!message || typeof message !== "object") return;
     const { id, action } = message as Partial<Command>;
-    if (typeof id !== "string" || !id || !["start", "install", "stop"].includes(action ?? ""))
+    if (
+      typeof id !== "string" ||
+      !id ||
+      !["start", "install", "prepare-update", "stop"].includes(action ?? "")
+    )
       return;
     if (action === "stop") return stop(id);
     if (closing) return channel.send({ id, kind: "error", message: "Tot is shutting down." });
@@ -75,7 +80,9 @@ export function appHostSession(
         const value =
           action === "start"
             ? await operations.start()
-            : await operations.install((text) => channel.send({ id, kind: "progress", text }));
+            : action === "prepare-update"
+              ? await operations.prepareUpdate!()
+              : await operations.install((text) => channel.send({ id, kind: "progress", text }));
         channel.send({ id, kind: "result", value });
       } catch (error) {
         channel.send({

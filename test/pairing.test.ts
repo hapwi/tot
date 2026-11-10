@@ -547,6 +547,12 @@ test("a full-control connected client pairs another device to the same host with
     const updateView = await (await call(host, "/api/host-app-update", { record: owner })).json();
     assert.equal(updateView.instanceId, owner.instanceId);
     assert.equal(updateView.available, false);
+    assert.equal((await call(host, "/api/host-app-update-policy", {
+      record: viewer, method: "POST", body: { instanceId: owner.instanceId, enabled: true },
+    })).status, 403);
+    assert.equal((await call(host, "/api/host-app-update-policy", {
+      record: owner, method: "POST", body: { instanceId: "another-host", enabled: true },
+    })).status, 409);
     assert.equal(
       (
         await call(host, "/api/host-app-update", {

@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { appHostSession, appHostOwner, type AppHostOwner } from "../src/app-host-session.ts";
 import { serviceFile, serviceStart, serviceStop } from "../src/host-service.ts";
+import { Store } from "../src/store.ts";
+import { TotChatRuntime } from "../src/chat/runtime.ts";
 
 if (!process.send || !process.connected)
   throw new Error("A hosting Tot app must own this session.");
@@ -56,6 +58,45 @@ appHostSession(
     start: async () => {
       await ownInstalledHost();
       await serviceStart("tot-local.service");
+      return null;
+    },
+    prepareUpdate: async () => {
+      await ownInstalledHost();
+      // Stop intake before inspecting its final input receipts. No new user or
+      // background dispatch can race the authoritative native pause boundary.
+      await serviceStop("tot-local.service");
+      let store: Store | undefined;
+      try {
+        store = new Store(owner!.dataDir);
+        const runtime = store.get("chat-t3-runtime");
+        if (runtime && store.get("coordinator-backend") === "tot-t3") {
+          const unit = serviceFile("tot-chat.service");
+          if (
+            runtime.unitPath !== unit ||
+            createHash("sha256")
+              .update(await readFile(unit))
+              .digest("hex") !== runtime.unitSha256
+          )
+            throw new Error("The bundled Tot engine service changed. It was preserved.");
+          await new TotChatRuntime(store, owner!.dataDir, root).updateBoundary(runtime, {
+            pauseActive: true,
+          });
+        }
+      } catch (error) {
+        // A refused update leaves the original app and work available for the
+        // user to resolve the decision, opt-out or uncertain delivery.
+        try {
+          await serviceStart("tot-local.service");
+        } catch (restoreError) {
+          throw new AggregateError(
+            [error, restoreError],
+            "Tot could not prepare the update or restore its existing host.",
+          );
+        }
+        throw error;
+      } finally {
+        store?.close();
+      }
       return null;
     },
     install: async (progress) => {

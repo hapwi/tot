@@ -99,7 +99,8 @@ export class TotChatHandoff {
         await this.chat.rpc.request(
           "server.updateSettings",
           {
-            patch: { continueThreadsAfterServerUpdate: false },
+            // Keep the native default and any existing user/project opt-outs.
+            patch: {},
             providerInstanceMutation: {
               operation: "upsert",
               instanceId: providerId,

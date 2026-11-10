@@ -60,7 +60,10 @@ export class DesktopHostSession {
     });
     return child;
   }
-  private request(action: "start" | "install" | "stop", progress?: (text: string) => void) {
+  private request(
+    action: "start" | "install" | "prepare-update" | "stop",
+    progress?: (text: string) => void,
+  ) {
     if (this.closing && action !== "stop")
       return Promise.reject(new Error("Tot is shutting down."));
     if (action !== "stop") this.owned = true;
@@ -79,6 +82,9 @@ export class DesktopHostSession {
   }
   install(progress: (text: string) => void) {
     return this.request("install", progress);
+  }
+  async prepareUpdate() {
+    await this.request("prepare-update");
   }
   stop(): Promise<void> {
     if (!this.owned) return Promise.resolve();

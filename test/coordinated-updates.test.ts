@@ -223,6 +223,24 @@ test("PWA status distinguishes a failed or disconnected update and reloads only 
   assert.equal(completedHostUpdate(view("completed"), "request", "other-host"), false);
 });
 
+test("preparation failures on the original app reach controllers without pretending the target started", async t => {
+  const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
+  const f = await fixture(t);
+  f.controller();
+  const id = (await f.host.request(target)).request!.id;
+  f.controller({ requestId: id, phase: "downloading" });
+  const v = f.controller({ requestId: id, phase: "installing" });
+  const result = f.controller(hostUpdateFeedback(v.request, {
+    currentVersion: old, version: target, phase: "error", mode: "automatic", track: "alpha",
+    errorContext: "install", error: "Automatic continuation is disabled for active work.",
+  }));
+  assert.equal(result.request?.phase, "error");
+  assert.match(result.request?.error ?? "", /continuation is disabled/);
+  assert.equal(result.appVersion, old);
+  assert.equal(result.backendVersion, old);
+  assert.notEqual((await f.host.request(target)).request?.id, id);
+});
+
 test("installer feedback preserves the actual failure instead of the command wrapper", async () => {
   const { hostInstallerError } = await import("../desktop/host-update-progress.ts");
   assert.equal(

@@ -526,7 +526,7 @@ function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
   );
 }
 
-/** This app and the hosting computer update separately, so each keeps its own status and action. */
+/** A hosting app updates as one product. Controllers can update their host and local app together. */
 function UpdatesPage({ active, onError }: { active: boolean; onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
   const manage = machines?.host.canManageDevices ?? false;
@@ -534,7 +534,7 @@ function UpdatesPage({ active, onError }: { active: boolean; onError: (message: 
   return (
     <>
       {manage && <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />}
-      <AppUpdateSection active={active} />
+      {!hostedHere() && <AppUpdateSection active={active} />}
       <HostUpdateSettings
         active={active}
         manage={manage}

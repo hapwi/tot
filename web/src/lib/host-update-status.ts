@@ -57,5 +57,5 @@ export function hostUpdateMessage(
     return `Tot was updated to ${request.version}.`;
   return !view.available
     ? "Open Tot on the hosting computer to enable updates."
-    : "Update Tot on the hosting computer in one step. Active work is allowed to finish first.";
+    : "Update Tot on the hosting computer from this device. Keep the hosting app open; eligible working threads resume according to the recovery setting below.";
 }
