@@ -11,6 +11,7 @@ import { safeHref } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useHighlightedCode } from "@/hooks/use-highlighted-code";
 import { createIncrementalMarkdownPlugin } from "@/lib/markdown-incremental";
+import { inlineChatImageLinks } from "@/lib/chat/image-links";
 import { Separator } from "@/components/ui/separator";
 import { ChatMedia, ImageView } from "@/components/chat-media";
 import { MarkdownTable } from "@/components/chat/markdown-table";
@@ -139,6 +140,7 @@ function hasHeaderContent(node: unknown): boolean {
 }
 
 const plainPlugins = [remarkGfm];
+const assistantPlugins = [remarkGfm, inlineChatImageLinks];
 const urlTransform = (url: string, key: string) =>
   url.startsWith("t3-thread://v1/") || (key === "src" && url.startsWith("file:///"))
     ? url
@@ -180,6 +182,7 @@ export const Markdown = memo(function Markdown({
   text,
   streaming = false,
   messageId,
+  inlineImageLinks = false,
   documentContext,
   className,
   ...props
@@ -187,13 +190,21 @@ export const Markdown = memo(function Markdown({
   text: string;
   streaming?: boolean;
   messageId?: string;
+  inlineImageLinks?: boolean;
   documentContext?: DocumentContext;
 } & ComponentProps<"div">) {
   const incremental = useMemo(() => createIncrementalMarkdownPlugin(), []);
   const streamingPlugins = useMemo(() => [remarkGfm, incremental], [incremental]);
+  const assistantStreamingPlugins = useMemo(
+    () => [remarkGfm, incremental, inlineChatImageLinks],
+    [incremental],
+  );
   const visibleText = useMemo(() => text.replace(OBSOLETE_FOOTER, ""), [text]);
   // Match T3: incremental prefix parsing is useful for closed code fences, not ordinary prose.
   const incrementalParsing = streaming && /(?:^|\n) {0,3}(?:`{3}|~{3})/.test(visibleText);
+  const plugins = inlineImageLinks && messageId ? assistantPlugins : plainPlugins;
+  const incrementalPlugins = inlineImageLinks && messageId
+    ? assistantStreamingPlugins : streamingPlugins;
   const renderers = useMemo(
     () => ({
       ...components,
@@ -224,7 +235,7 @@ export const Markdown = memo(function Markdown({
       <MarkdownSource.Provider value={visibleText}>
         <ReactMarkdown
           remarkPlugins={
-            documentContext ? documentPlugins : incrementalParsing ? streamingPlugins : plainPlugins
+            documentContext ? documentPlugins : incrementalParsing ? incrementalPlugins : plugins
           }
           components={renderers}
           urlTransform={urlTransform}
