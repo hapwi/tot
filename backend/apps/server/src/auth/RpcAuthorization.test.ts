@@ -32,6 +32,9 @@ import {
 import * as RpcAuthorization from "./RpcAuthorization.ts";
 
 describe("RPC authorization scopes", () => {
+  it("requires operate access for native project messages", () => {
+    expect(requiredScopeForRpcMethod(ORCHESTRATION_V2_WS_METHODS.sendToThread)).toBe(AuthOrchestrationOperateScope);
+  });
   it("requires provider management for live plugin refresh", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.providerRefreshPlugins)).toBe(AuthProvidersManageScope);
   });

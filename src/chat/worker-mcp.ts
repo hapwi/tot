@@ -88,6 +88,7 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import { isT3RoutineTool } from "../routines.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
+import { dispatchNativeProject } from "./native-project-dispatch.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
@@ -955,7 +956,16 @@ export class WorkerMcp {
               tools?.find(tool => tool.name === name)) });
           },
         );
-      const result = await worker.rpc("tools/call", { name, arguments: args });
+      const result = (launch || send) && worker.connection()?.owner === "tot" &&
+        store.get("tot-native-project-dispatch")?.environmentId === environmentId
+        ? await dispatchNativeProject(chat.rpc, store, name as "t3_thread_launch" | "t3_thread_send", args, {
+            receiptKey: key, environmentId,
+            runtimeMode: modes.indexOf(verified.thread.runtimeMode) < modes.indexOf(chat.requireSession().selection.runtimeMode ?? "approval-required")
+              ? verified.thread.runtimeMode : (chat.requireSession().selection.runtimeMode ?? "approval-required"),
+            interactionMode: verified.thread.interactionMode,
+            assertCurrent: () => { authority.assertCurrent(); assertPrepared(); },
+          })
+        : await worker.rpc("tools/call", { name, arguments: args });
       if (name === "list_thread_pull_requests")
         rememberNativePullRequests(store, worker, sourceWorkId, threadId, result);
       if (launch || send) {
