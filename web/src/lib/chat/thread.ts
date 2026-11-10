@@ -32,6 +32,7 @@ export class ChatThreadStore {
   private listeners = new Set<() => void>();
   private readonly sync: ThreadSync;
   private readonly releaseConnection: () => void;
+  private needsSnapshot = false;
 
   readonly threadId: string;
   readonly rpc: ChatRpc;
@@ -47,7 +48,9 @@ export class ChatThreadStore {
     this.sync = new ThreadSync(rpc, {
       status: () => this.state.status,
       connect: (current, progress) => this.connect(current, progress),
-      disconnected: (error) => this.set({ ...this.state, status: "disconnected", error: error.message }),
+      disconnected: (error) => this.set({ ...this.state,
+        status: this.state.projection && this.rpc.isConnected() ? "synchronizing" : "disconnected",
+        error: error.message }),
     });
   }
 
@@ -92,6 +95,7 @@ export class ChatThreadStore {
             ],
           }
         : projection;
+      this.needsSnapshot = false;
       this.set({
         ...state,
         projection: restored,
@@ -174,7 +178,7 @@ export class ChatThreadStore {
       "orchestration.subscribeThread",
       {
         threadId: this.threadId,
-        ...(this.state.projection ? { afterSequence: this.state.sequence } : {}),
+        ...(this.state.projection && !this.needsSnapshot ? { afterSequence: this.state.sequence } : {}),
         requestCompletionMarker: true,
         acceptBoundedSnapshot: true,
         acceptCompactTurnItems: true,
@@ -182,7 +186,14 @@ export class ChatThreadStore {
       (item) => {
         if (!current()) return;
         if (item.kind !== "synchronized") progress();
-        this.receive(item);
+        try {
+          this.receive(item);
+        } catch (error) {
+          // Replaying the same broken event would only repeat the failure.
+          // Replace it with a fresh bounded snapshot on this same connection.
+          this.needsSnapshot = true;
+          throw error;
+        }
       },
     );
     return stream;

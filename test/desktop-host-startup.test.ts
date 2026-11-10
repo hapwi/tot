@@ -4,6 +4,8 @@ import { cp, mkdtemp, mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { hostBundleFiles } from "../scripts/host-bundle.ts";
 import {
   hostUpdateAvailable,
@@ -17,13 +19,27 @@ test("released host source loads host links without the development checkout", a
   t.after(() => rm(output, { recursive: true, force: true }));
   const root = resolve(import.meta.dirname, "..");
   const files = hostBundleFiles(root).filter(name =>
-    name.startsWith("src/") || name.startsWith("desktop/") || name === "package.json");
+    name.startsWith("src/") || name.startsWith("desktop/") ||
+    name === "scripts/desktop-host-session.ts" || name === "package.json");
   for (const name of files) {
     await mkdir(dirname(join(output, name)), { recursive: true });
     await cp(join(root, name), join(output, name));
   }
   const host = await import(pathToFileURL(join(output, "src/host-links.ts")).href);
   assert.equal(typeof host.TotHostLinks, "function");
+  // Load the actual packaged IPC entrypoint without acquiring a host. Stop on
+  // an unowned session must import cleanly and touch no installed service.
+  const child = spawn(process.execPath, [join(output, "scripts/desktop-host-session.ts")], {
+    cwd: output, stdio: ["ignore", "ignore", "pipe", "ipc"],
+  });
+  let diagnostic = "";
+  child.stderr?.on("data", chunk => { diagnostic += chunk.toString(); });
+  const exited = once(child, "exit");
+  const replied = once(child, "message");
+  child.send!({ id: "package-check", action: "stop" });
+  const [reply] = await Promise.race([replied, exited.then(() => { throw Error(diagnostic); })]);
+  assert.deepEqual(reply, { id: "package-check", kind: "result", value: null });
+  assert.equal((await exited)[0], 0, diagnostic);
 });
 
 test("an installed local host opens and recovers by starting its service without installing an upgrade", async (t) => {

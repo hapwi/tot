@@ -24,7 +24,7 @@ Tot's chat is the coordinator. Tot's client submits messages, steers active turn
 
 Tot owns provider configuration in its own backend. Settings → Providers edits Tot's provider instances, executable paths, CLI homes and launch options independently. Existing installed CLIs and supported sign-ins may be reused on the host; regular T3 Code settings never remain a live source that overwrites Tot's choices. T3 is a code and UX reference, not the owner of Tot's settings.
 
-Tot is a separate companion product with its own versions, releases and update lifecycle. One configured Tot host owns the continuing conversation and durable state; Linux, Mac and phone clients connect to that same Tot. The user's separate T3 Code installation has its own versions and updates. Tot updates maintain compatibility with T3's supported interfaces; updating Tot does not automatically update or replace regular T3 Code, and the two products do not need matching version numbers.
+Tot is a separate companion product with its own versions, releases and update lifecycle. One hosting Tot desktop app owns the continuing conversation, durable state and bundled backend; Linux, Mac and phone clients connect to that same Tot while the hosting app is running. Quitting the hosting app stops its local intake and engine. Connecting clients never start a replacement host. The user's separate T3 Code installation has its own versions and updates. Tot updates maintain compatibility with T3's supported interfaces; updating Tot does not automatically update or replace regular T3 Code, and the two products do not need matching version numbers.
 
 Hosting is a user-selected role on supported Linux and Mac desktops, not a requirement to own a Linux machine. First launch offers Host on this computer or Connect to existing Tot. A connecting client starts no replacement host. Local hosting stays on loopback unless the owner explicitly configures private remote access and approves devices. Release downloads contain clean program code, not the operator's current conversation, account, configuration or host address. Installed app files, private host state and client pairing live separately so updates reconnect to the same instance without repeating onboarding.
 
@@ -71,9 +71,9 @@ Persist conversation history, project knowledge, decisions, work references, and
 
 ## Architecture direction to validate
 
-- A separately installed Tot companion service owns persistent knowledge, goals, assignments, and recovery state.
+- The hosting Tot desktop app owns its bundled backend lifetime and persistent knowledge, goals, assignments and recovery state. The in-app updater coordinates replacement and recovery as one product.
 - Tot Chat's backend owns the ongoing conversation, native provider session and event streaming independently of normal T3 Code. Its current implementation reuses T3's server code; that source lineage does not make it the user's normal T3 instance. A connected T3 supplies supported project and worker operations.
-- T3 runs coding agents and owns their threads, workspaces, and execution lifecycle.
+- Tot's bundled Orchestrator V2 runs coding agents and owns project threads, workspaces and execution. A separate T3 Code installation is not required; its open-source code is a read-only engineering reference.
 - Tot's workbench shows the persistent conversation alongside real project files, changes, agent activity and its own desktop browser. Browsing opens directly and is independent of projects; project-page discovery is optional. Keep Tot's own visual design while matching T3's familiar address/search, navigation, tabs and native input behavior. The composer stays available across those surfaces.
 - Event-driven wake-ups resume Tot when needed; a long-lived employee does not require a model continuously generating tokens.
 

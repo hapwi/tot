@@ -78,6 +78,37 @@ test("a thread attached to an open socket keeps loaded replay sendable", async (
   } finally { store.close(); }
 });
 
+test("a failed replay refreshes its snapshot without disconnecting an in-flight send", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start(); await tick();
+  const socket = sockets[0], first = socket.sent[0];
+  socket.receive({ _tag: "Chunk", requestId: first.id, values: [snapshot(42), { kind: "synchronized" }] });
+  const sent = store.dispatch({ type: "message.dispatch", commandId: "send", messageId: "user", threadId: "thread" } as never);
+  await tick();
+  const command = socket.sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  socket.receive({ _tag: "Chunk", requestId: first.id, values: [{
+    kind: "event", sequence: null, event: { type: "message.updated" },
+  }] });
+  await tick();
+  assert.equal(socket.readyState, 1);
+  assert.equal(store.getState().status, "synchronizing");
+  assert.equal(canSendChatMessage(store.getState()), true);
+  socket.receive({ _tag: "Exit", requestId: command.id, exit: { _tag: "Success", value: { sequence: 43 } } });
+  assert.deepEqual(await sent, { sequence: 43 });
+  t.mock.timers.tick(500); await tick();
+  const streams = socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread");
+  assert.equal(streams.length, 2);
+  assert.equal((streams[1].payload as Record<string, unknown>).afterSequence, undefined);
+  socket.receive({ _tag: "Chunk", requestId: streams[1].id, values: [snapshot(44), { kind: "synchronized" }] });
+  assert.equal(store.getState().status, "live");
+  assert.equal(store.getState().sequence, 44);
+  assert.equal(sockets.length, 1);
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 1);
+});
+
 test("foreground liveness keeps the healthy stream and an in-flight send on the same socket", async () => {
   const { rpc, sockets } = connection();
   const store = new ChatThreadStore("thread", rpc);
