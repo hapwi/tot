@@ -84,6 +84,13 @@ const worktreeCleanupEnabled = (rules: WorktreeCleanupRules) =>
   rules.worktreeOnDelete ||
   rules.worktreeUnchanged;
 
+// Use the configured upstream policy for ignored files, while retaining all
+// tracked and untracked edits in managed closeout unless discard was authorized.
+const managedWorktreeRules = (rules: WorktreeCleanupRules): WorktreeCleanupRules =>
+  rules.worktreeKeepWhen === "tracked-changes"
+    ? { ...rules, worktreeKeepWhen: "uncommitted-changes" }
+    : rules;
+
 function anyWorktreePolicy(
   settings: ServerSettings,
   predicate: (rules: WorktreeCleanupRules) => boolean,
@@ -526,7 +533,7 @@ const make = Effect.gen(function* () {
       if (/^[RC]|^.[RC]/.test(records[i]!)) i++;
     }
     if (count > 0) return `has uncommitted changes (${count} ${count === 1 ? "file" : "files"})`;
-    if (rules.worktreeKeepWhen !== "any-local-files") return null;
+    if (rules.worktreeKeepWhen !== "any-local-files" && !preserveHandoffs) return null;
     const ignored = yield* git.execute({
       operation: "StorageCleanup.ignoredFiles",
       cwd,
@@ -538,7 +545,9 @@ const make = Effect.gen(function* () {
       (yield* Effect.promise(() => archiveCleanupHandoffs(cwd, path.join(config.stateDir, "cleanup-handoffs"))));
     const file = ignored.stdout
       .split("\0")
-      .find((entry) => entry !== "" && !(entry === ".tot/" && handoffsArchived) && !/(^|\/)node_modules\/$/.test(entry));
+      .find((entry) => entry !== "" &&
+        (rules.worktreeKeepWhen === "any-local-files" || entry === ".tot/") &&
+        !(entry === ".tot/" && handoffsArchived) && !/(^|\/)node_modules\/$/.test(entry));
     return file === undefined ? null : `has ignored files (${file})`;
   });
 
@@ -815,7 +824,7 @@ const make = Effect.gen(function* () {
     for (const thread of candidates) {
       if (target && (thread.projectId !== target.projectId || path.resolve(thread.worktreePath!) !== target.path)) continue;
       const originalSettings = resolveWorktreeCleanup(serverSettings, thread.projectId);
-      const settings = target ? { ...originalSettings, worktreeKeepWhen: "any-local-files" as const } : originalSettings;
+      const settings = target ? managedWorktreeRules(originalSettings) : originalSettings;
       if (!target && !worktreeCleanupEnabled(settings)) continue;
       const worktreePath = path.resolve(thread.worktreePath!);
       const group = groups.get(worktreePath) ?? [];
@@ -1111,14 +1120,15 @@ const make = Effect.gen(function* () {
           return keep("commit changed since check");
         const finalChanges = target?.discardLocalChanges ? null : yield* localChangesReason(worktreePath, settings, Boolean(target));
         if (finalChanges !== null) return keep(finalChanges);
-        const current = resolveWorktreeCleanup(
+        const currentRules = resolveWorktreeCleanup(
           yield* settingsService.getSettings,
           thread.projectId,
         );
+        const current = target ? managedWorktreeRules(currentRules) : currentRules;
         if (
           Object.keys(settings).some(
             (key) =>
-              (target && key === "worktreeKeepWhen" ? "any-local-files" : current[key as keyof typeof settings]) !== settings[key as keyof typeof settings],
+              current[key as keyof typeof settings] !== settings[key as keyof typeof settings],
           )
         )
           return keep("settings changed since check");

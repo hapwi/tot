@@ -101,10 +101,9 @@ export class ThreadSync {
   };
 
   offline = () => {
-    if (!this.active) return;
-    this.retire();
-    this.rpc.reset();
-    this.view.disconnected(new Error("You are offline. Waiting for the network to return."));
+    // Like the reference supervisor, treat browser connectivity as a hint.
+    // A false offline report must not cancel an accepted, in-flight message.
+    void this.resume();
   };
 
   private retire() {

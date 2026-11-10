@@ -271,6 +271,78 @@ test("reconciliation reads the saved message identity without redispatching it",
   fixture.session.close();
 });
 
+test("an uncertain send is confirmed automatically while history is replaying", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup(), command = f.command();
+  t.after(() => f.session.close());
+  f.connected(true);
+  f.session.thread.receive({ kind: "snapshot", snapshotSequence: 2, projection: nativeProjection() });
+  f.request(async tag => {
+    if (tag === "orchestration.dispatchCommand") throw new ChatAcceptanceUnknown();
+    return nativeProjection({ messages: [nativeMessage(command.messageId)] });
+  });
+  await assert.rejects(f.session.send(command), ChatAcceptanceUnknown);
+  t.mock.timers.tick(0);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.session.getState().status, "synchronizing");
+  assert.equal(f.session.getState().pending, null);
+  assert.equal(f.session.getState().accepted?.messageId, command.messageId);
+  assert.equal(f.values.size, 0);
+  assert.deepEqual(f.calls.map(call => call.tag), ["orchestration.dispatchCommand", "orchestration.getThreadProjection"]);
+});
+
+test("a restored receipt is checked once on reconnection despite repeated stream updates", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup(), command = f.command();
+  f.request(async () => { throw new ChatAcceptanceUnknown(); });
+  await assert.rejects(f.session.send(command));
+  f.session.close();
+  const restored = new ChatSession("environment", "thread", f.rpc, f.storage);
+  t.after(() => restored.close());
+  let finish!: (projection: ChatProjection) => void;
+  f.request(() => new Promise(resolve => { finish = resolve; }));
+  f.connected(true);
+  f.live(restored);
+  t.mock.timers.tick(0);
+  await new Promise(resolve => setImmediate(resolve));
+  for (let sequence = 2; sequence < 8; sequence++) {
+    restored.thread.receive({ kind: "snapshot", snapshotSequence: sequence, projection: nativeProjection() });
+  }
+  t.mock.timers.tick(15000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.calls.filter(call => call.tag === "orchestration.getThreadProjection").length, 1);
+  finish(nativeProjection({ messages: [nativeMessage(command.messageId)] }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(restored.getState().pending, null);
+  assert.equal(restored.getState().accepted?.messageId, command.messageId);
+  assert.equal(f.calls.filter(call => call.tag === "orchestration.dispatchCommand").length, 1);
+});
+
+test("delivery observation retries read failures and absence without resending, and stops on close", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = setup(), command = f.command();
+  t.after(() => f.session.close());
+  f.connected(true);
+  let reads = 0;
+  f.request(async tag => {
+    if (tag === "orchestration.dispatchCommand") throw new ChatAcceptanceUnknown();
+    if (++reads === 1) throw new Error("Temporary read failure");
+    return nativeProjection();
+  });
+  await assert.rejects(f.session.send(command), ChatAcceptanceUnknown);
+  for (const delay of [0, 1000, 2000]) {
+    t.mock.timers.tick(delay);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(reads, 3);
+  assert.equal(f.session.getState().pending?.command.commandId, command.commandId);
+  assert.equal(f.calls.filter(call => call.tag === "orchestration.dispatchCommand").length, 1);
+  f.session.close();
+  t.mock.timers.tick(30000);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 3);
+});
+
 test("an absent message stays saved quietly; explicit retry retains its original command and attachments", async () => {
   const f = setup();
   const command = {

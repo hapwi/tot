@@ -131,6 +131,33 @@ test("foreground liveness keeps the healthy stream and an in-flight send on the 
   store.close();
 });
 
+test("an offline hint probes without interrupting a healthy mid-turn send", async (t) => {
+  const { rpc, sockets } = connection();
+  const store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start();
+  await tick();
+  const socket = sockets[0];
+  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(), { kind: "synchronized" }] });
+  const state = store.getState();
+  const sent = rpc.request("orchestration.dispatchCommand", {} as never, { mutation: true });
+  // Observe rejection too, so the regression fails at the socket assertion.
+  const outcome = sent.catch(error => error);
+  await tick();
+  const command = socket.sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  store.offline();
+  store.offline();
+  assert.equal(socket.readyState, 1);
+  assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+  socket.receive({ _tag: "Pong" });
+  await tick();
+  assert.equal(store.getState(), state);
+  socket.receive({ _tag: "Exit", requestId: command.id, exit: { _tag: "Success", value: { sequence: 13 } } });
+  assert.deepEqual(await outcome, { sequence: 13 });
+  assert.equal(sockets.length, 1);
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 1);
+});
+
 test("a foreground liveness timeout replaces a frozen socket while retaining the replay cursor", async () => {
   const { rpc, sockets } = connection(5);
   const store = new ChatThreadStore("thread", rpc);
@@ -495,7 +522,9 @@ test("foreground return replaces a silently suspended socket and resumes the exi
   sockets[1].receive({ _tag: "Chunk", requestId: next.id, values: [{ kind: "synchronized" }] });
   assert.equal(store.getState().status, "live");
   win.dispatchEvent(new Event("offline"));
-  assert.equal(store.getState().status, "disconnected");
+  assert.equal(store.getState().status, "live", "an offline hint first probes the existing socket");
+  sockets[1].receive({ _tag: "Pong" });
+  await tick();
   assert.equal(store.getState().projection, projection);
   win.dispatchEvent(new Event("online"));
   await new Promise(resolve => setTimeout(resolve, 5));

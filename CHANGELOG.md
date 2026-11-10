@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Probe browser offline hints before replacing a healthy chat connection, and automatically check uncertain message delivery while history catches up without resending messages.
+- Honor the configured ignored-file rule during managed worktree cleanup, so dependencies, build output and local environment files do not block eligible merged worktrees under the default policy. Preserve active work, tracked/untracked edits, handoff evidence and explicitly stricter settings.
+
 ## 0.13.0 - 2026-11-10
 
 Published as [`v0.13.0`](https://github.com/hapwi/tot/releases/tag/v0.13.0) from `93ea3847fd48b6483164089465cd4276f60a766d` by [release workflow run 42754698060](https://github.com/hapwi/tot/actions/runs/42754698060). GitHub release ID `439939245` contains ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Publication does not install or restart Tot.
