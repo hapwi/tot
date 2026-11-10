@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.13.0
+## 0.13.0 - 2026-11-10
+
+Published as [`v0.13.0`](https://github.com/hapwi/tot/releases/tag/v0.13.0) from `93ea3847fd48b6483164089465cd4276f60a766d` by [release workflow run 42754698060](https://github.com/hapwi/tot/actions/runs/42754698060). GitHub release ID `439939245` contains ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Publication does not install or restart Tot.
 
 - Update the hosting app and backend together from Tot, including requests from connected controllers, with clearer progress and recovery after failed updates.
 - Choose whether eligible working threads resume automatically after updates. Existing user and project preferences, stops and pending decisions stay in place.
