@@ -300,6 +300,7 @@ const MessageItem = memo(function MessageItem({
           text={report?.body ?? visibleText}
           className={report ? "text-xs leading-relaxed" : undefined}
           streaming={streaming}
+          inlineImageLinks={item.type === "assistant_message"}
           messageId={
             "messageId" in item
               ? `tot-chat-message:${session.environmentId}:${String(item.messageId)}`

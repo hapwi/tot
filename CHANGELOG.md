@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Display local screenshot image links inline in Tot assistant replies, including saved worker updates, using authenticated host media URLs with the existing expand and retry controls. Keep ordinary web links, project documents and user messages unchanged.
+
 - Keep private worker reporting channels on the worker's own host. Do not infer remote tool access from a local connection; use native thread results when no reporting channel is available, and refresh follow-up endpoints instead of reusing stale instructions.
 
 - Bind peer-assignment preparation to real accepted tasks, prepared feedback, current coordinator ownership and exact peer checkouts. Stamp briefs with accepted scope independently of progress bookkeeping, preserve legacy brief references, and reject stale or stopped sources before marking preparation ready. Remote execution remains disabled.
