@@ -418,17 +418,64 @@ export class NativeMcp {
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
-    const route = this.childBrowserRoute(projection, claims);
-    const browserId = operation === BROWSER_ACT || browserOperation(operation)
-      ? this.browserClient(route) : null;
-    const invoke = (tool: string, input: Record<string, unknown>) =>
-      this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+    if (!browserOperation(operation) && operation !== BROWSER_ACT) return this.client(claims).rpc("tools/call", { name: operation, arguments: args }, nativeTimeout(args));
+    return this.callBrowser(this.childBrowserRoute(projection, claims), projection, operation, args,
+      (tool, input) => this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input)),
+      assertCurrent, await this.tools(claims));
+  }
+
+  /** Project workers keep native execution, but browser access retains the accepted request's device. */
+  async projectBrowserCall(claims: unknown, projection: ChatProjection, name: string,
+    args: Record<string, unknown>, assertCurrent: () => void, verify: () => Promise<void>) {
+    const environmentId = this.chat.rpc.runtime().environmentId;
+    const routes = new Map<string, BrowserRoute>();
+    const sources: { workId: string; sourceId: string; route: BrowserRoute }[] = [];
+    for (const work of this.chat.store.all("work")) {
+      if (this.chat.store.get(`stop:${work.id}`)) continue;
+      for (const worker of this.chat.store.get(`workers:${work.id}`, [])) {
+        if (worker.environmentId !== environmentId || worker.threadId !== projection.thread.id ||
+          worker.projectId !== projection.thread.projectId || !worker.routingReceipt?.startsWith("native-mcp:")) continue;
+        const receipt = this.chat.store.get(worker.routingReceipt as `native-mcp:${string}`);
+        if (receipt?.phase !== "accepted" || !receipt.native || receipt.environmentId !== environmentId ||
+          receipt.accepted?.threadId !== projection.thread.id || !isRecord(receipt.source) || typeof receipt.source.workId !== "string" || !receipt.source.workId ||
+          this.chat.store.get(`stop:${receipt.source.workId}`)) continue;
+        const route = this.browserRoute(receipt.source.workId);
+        routes.set(JSON.stringify(route), route);
+        sources.push({ workId: work.id, sourceId: receipt.source.workId, route });
+      }
+    }
+    if (routes.size !== 1) throw new Error("This worker has no unambiguous accepted browser computer. Send its task from the Tot window on the computer to use; no other browser was used.");
+    const current = () => {
+      assertCurrent();
+      if (!sources.some(source => !this.chat.store.get(`stop:${source.workId}`) &&
+        !this.chat.store.get(`stop:${source.sourceId}`) &&
+        JSON.stringify(this.browserRoute(source.sourceId)) === JSON.stringify(source.route)))
+        throw new Error("The worker's accepted browser computer changed or its request stopped. No other computer was used.");
+    };
+    const operation = await this.operation(claims, name);
+    if (!operation || (!browserOperation(operation) && operation !== BROWSER_ACT))
+      throw new Error("This is not an available Tot browser operation.");
+    await verify();
+    current();
+    return this.callBrowser([...routes.values()][0]!, projection, operation, args,
+      async (tool, input) => {
+        await verify();
+        current();
+        return this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+      },
+      current, await this.tools(claims));
+  }
+
+  private async callBrowser(route: BrowserRoute, projection: ChatProjection, operation: string,
+    args: Record<string, unknown>, invoke: (tool: string, input: Record<string, unknown>) => Promise<Awaited<ReturnType<T3["rpc"]>>>,
+    assertCurrent: () => void, tools: McpTool[]) {
+    const clientId = this.browserClient(route);
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
-      const plan = prepareBrowserAction(await this.tools(claims), args);
+      const plan = prepareBrowserAction(tools, args);
       return runBrowserAction(
         plan,
-        () => this.browsers!.pin(browserId, projection.thread.id, plan.tabId),
+        () => this.browsers!.pin(clientId, projection.thread.id, plan.tabId),
         assertCurrent,
         (tool, input) => invoke(tool, input).then(totBrowserResult),
       );
@@ -437,11 +484,11 @@ export class NativeMcp {
     if (!browserOperation(operation)) return invoke(operation, args);
     if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
     if (isBrowserManagementOperation(operation))
-      return this.browsers.manage(browserId, projection.thread.id, operation, args, assertCurrent,
+      return this.browsers.manage(clientId, projection.thread.id, operation, args, assertCurrent,
         JSON.stringify(projection.runs.filter((run) => ["preparing", "queued", "starting", "running", "waiting"].includes(run.status)).map((run) => run.id).sort()));
     return totBrowserResult(
-      browserId
-        ? await this.browsers.call(browserId, projection.thread.id, operation, args, invoke)
+      clientId
+        ? await this.browsers.call(clientId, projection.thread.id, operation, args, invoke)
         : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
     );
   }

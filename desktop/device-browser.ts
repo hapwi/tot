@@ -353,7 +353,7 @@ export class DeviceBrowser {
     if (command.type === "heartbeat") return;
     if (command.type === "manage-tabs") {
       if (typeof command.requestId !== "string" || command.requestId.length > 128 ||
-          !["list", "close"].includes(String(command.operation))) return;
+          !["list", "close", "claim"].includes(String(command.operation))) return;
       const reply = await this.manageTabs(command as BrowserTabCommand, connection);
       if (connection === this.connection && !connection?.signal.aborted)
         this.send({ type: "managed-tabs", requestId: command.requestId, result: reply });
@@ -417,7 +417,7 @@ export class DeviceBrowser {
     if (command.operation === "list") {
       const pages = this.pages().filter((page) => !page.wc.isDestroyed());
       if (pages.length > 128) return { error: "failed" };
-      return { tabs: pages.map((page) => ({ localTabId: page.id, url: page.wc.getURL() })) };
+      return { tabs: pages.map((page) => ({ localTabId: page.id, url: page.wc.getURL(), binding: this.attached.get(page.id)?.key })) };
     }
     if (typeof command.localTabId !== "string" || typeof command.expectedUrl !== "string")
       return { error: "failed" };
@@ -428,6 +428,20 @@ export class DeviceBrowser {
         Date.now() - tab.humanAt < 1500 || Date.now() - tab.agentAt < 1500)
       return { error: "busy" };
     if (page.wc.getURL() !== command.expectedUrl) return { error: "changed" };
+    if (command.operation === "claim") {
+      const validKey = (key: unknown): key is DesktopBrowserKey => Boolean(key && typeof key === "object" &&
+        typeof (key as DesktopBrowserKey).threadId === "string" && (key as DesktopBrowserKey).threadId.length > 0 &&
+        typeof (key as DesktopBrowserKey).tabId === "string" && (key as DesktopBrowserKey).tabId.length > 0);
+      if (!validKey(command.previous) || !validKey(command.target) ||
+        desktopBrowserKey(tab.key) !== desktopBrowserKey(command.previous)) return { error: "changed" };
+      if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target)) return { status: "claimed" };
+      // Rebind only the debugger identity. The page, login, URL and foreground stay intact.
+      tab.relay = null;
+      tab.wc.send("tot:browser-agent-pointer", null);
+      this.send({ type: "detached", ...tab.key });
+      this.attach(page, command.target);
+      return { status: "claimed" };
+    }
     tab.closing = true;
     try {
       const outcome = await new Promise<"closed" | "protected" | "failed">((resolve) => {

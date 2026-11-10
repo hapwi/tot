@@ -92,6 +92,10 @@ jobs:
           test/outcome-hosts.test.ts
           test/card-summary-performance.test.ts
           test/chat-browser-grant.test.ts
+          test/app-connection-gateway.test.ts
+          test/worker-browser-routing.test.ts
+          test/device-browser.test.ts
+          test/browser-agent-cursor.test.ts
           test/chat-attachment-upload.test.ts
           test/chat-idle-connection.test.ts
           test/chat-authorization-recovery.test.ts

@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { AppSession } from "../shared/app-connections.ts";
 import type { AppConnections } from "../app-connections.ts";
+import { BROWSER_ACT } from "./browser-actions.ts";
+import { browserOperation, totBrowserTools } from "./tot-browser.ts";
 import { isRecord } from "../shared/json.ts";
 
 export const supportsAppConnections = (driver: string) =>
@@ -67,7 +69,7 @@ export async function appSessions(chat: T3ChatCoordinator): Promise<AppSession[]
     });
 }
 
-/** Project threads retain their native bearer and tools; only app_* calls use the shared broker. */
+/** Project threads retain native execution; browser calls use Tot's device router and app_* calls use the shared broker. */
 export async function appConnectionGateway(
   chat: T3ChatCoordinator,
   apps: AppConnections,
@@ -79,6 +81,7 @@ export async function appConnectionGateway(
     res.writeHead(status, { "content-type": "application/json" });
     res.end(value === undefined ? "" : JSON.stringify(value));
   };
+  let browserRequest = false;
   try {
     const match = req.headers.authorization?.match(
       /^Bearer ([A-Za-z0-9_-]{1,16000})\.([A-Za-z0-9_-]{43})$/,
@@ -151,7 +154,7 @@ export async function appConnectionGateway(
       ]);
       result = {
         ...listing,
-        tools: [...(listing.tools ?? []), ...(compatible ? apps.tools(identity) : [])],
+        tools: [...totBrowserTools(listing.tools ?? []), ...(compatible ? apps.tools(identity) : [])],
       };
     } else if (
       body.method === "tools/call" &&
@@ -161,7 +164,27 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (name.startsWith("app_")) {
+      if (name === BROWSER_ACT || browserOperation(name)) {
+        browserRequest = true;
+        const { projection, source } = await currentSession();
+        const run = projection.runs.find(value => value.providerThreadId === source.id &&
+          ["preparing", "starting", "running", "waiting"].includes(value.status));
+        if (!run || chat.store.get(`stopped-run:${run.id}`)) throw new Error("This worker run ended or stopped.");
+        const runtimeIdentity = JSON.stringify(chat.rpc.runtime());
+        const current = () => {
+          if (JSON.stringify(chat.rpc.runtime()) !== runtimeIdentity || chat.store.get(`stopped-run:${run.id}`))
+            throw new Error("The worker browser session changed or stopped.");
+        };
+        const verify = async () => {
+          current();
+          const [, latest] = await Promise.all([native.rpc("ping", {}), currentSession()]);
+          if (latest.source.id !== source.id || !latest.projection.runs.some(value => value.id === run.id &&
+            value.providerThreadId === source.id && ["preparing", "starting", "running", "waiting"].includes(value.status)))
+            throw new Error("This worker browser run ended or was replaced.");
+          current();
+        };
+        result = await chat.nativeMcp.projectBrowserCall(claims, projection, name, args, current, verify);
+      } else if (name.startsWith("app_")) {
         const { projection, source, compatible } = await currentSession();
         if (!compatible) throw new Error("This provider does not support shared connections.");
         // Native scoped credentials are checked again immediately before the external call.
@@ -201,7 +224,7 @@ export async function appConnectionGateway(
         error: { code: -32601, message: "Unsupported tool method." },
       });
     return reply(200, { jsonrpc: "2.0", id: body.id, result });
-  } catch {
+  } catch (error) {
     return reply(200, {
       jsonrpc: "2.0",
       id: body.id,
@@ -210,7 +233,7 @@ export async function appConnectionGateway(
         content: [
           {
             type: "text",
-            text: "This agent connection is unavailable or its service call failed. Check Apps & connections before retrying.",
+            text: browserRequest && error instanceof Error ? error.message.slice(0, 1200) : "This agent connection is unavailable or its service call failed. Check Apps & connections before retrying.",
           },
         ],
       },

@@ -9,12 +9,24 @@ export const TOT_BROWSER_PREFIX = "tot_browser_";
 const BACKEND_PREFIX = "preview_";
 
 export const isBrowserManagementOperation = (name: string) =>
-  name === "preview_list" || name === "preview_close";
+  ["preview_list", "preview_close", "preview_claim", "preview_release"].includes(name);
 
 const managementTools: (McpTool & { annotations: { readOnlyHint: boolean; destructiveHint: boolean } })[] = [
   {
+    name: "tot_browser_claim",
+    description: "Claim one existing local Tot tab using its fresh tabRef from tot_browser_list. Tabs belong to this computer, not a project. Use an unclaimed tab or one whose worker is finished; active owners and recent human input are protected. Claiming preserves the page, login and foreground tab. Use the returned tabId for background work, then release it. Never use a tab from another computer or guess an ambiguous match.",
+    inputSchema: { type: "object", properties: { tabRef: { type: "string" } }, required: ["tabRef"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
+    name: "tot_browser_release",
+    description: "Release your exact tabId so another worker can claim it. Keeps the local page, login and tab open; never closes or navigates it.",
+    inputSchema: { type: "object", properties: { tabId: { type: "string" } }, required: ["tabId"], additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+  },
+  {
     name: "tot_browser_list",
-    description: "List tabs in Tot's browser on the exact requesting desktop instance, including tabs opened by Tot, Act As personas and the user. Returns only site origins and fresh tabRef values, never page text, titles, paths or account contents. Use this directly to locate a tab the user asked to close, without asking its persona. If several tabs match, ask the user which one. Device-local tabs on other desktops are never listed or closed. Web/host tab management is unavailable.",
+    description: "List tabs in Tot's browser on the exact requesting desktop instance, including tabs opened by Tot, project workers, Act As personas and the user. Reports whether a tab is unclaimed; workers can claim individual tabs for background work independently of projects. Returns only site origins and fresh tabRef values, never page text, titles, paths or account contents. Use this directly to locate a tab the user asked to close, without asking its persona. If several tabs match, ask the user which one. Device-local tabs on other desktops are never listed or closed. Web/host tab management is unavailable.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false },
   },

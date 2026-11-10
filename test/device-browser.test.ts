@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ServerResponse } from "node:http";
 import { Store } from "../src/store.ts";
+import { DeviceBrowser } from "../desktop/device-browser.ts";
 import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { WorkClientAccess } from "../src/shared/work-area.ts";
@@ -456,4 +457,93 @@ test("authorized close uses the fresh exact Mac tab across persona owners withou
   assert.deepEqual(commands.at(-1), { type: "manage-tabs", requestId: commands.at(-1)!.requestId,
     operation: "close", localTabId: "persona-one", expectedUrl: "https://user:password@example.com/private?secret=1" });
   assert.equal(linux.frames.filter((frame) => frame.type === "manage-tabs").length, 0);
+});
+
+
+test("workers claim and release individual local tabs without navigating, creating pages, changing computers or retaining the old relay", async t => {
+  const { browsers, requests, connect } = fixture(t);
+  const mac = connect("mac"), linux = connect("linux");
+  const original = await browsers.open(mac.clientId, "tot", { localTabId: "local", url: "https://example.com/account" });
+  await browsers.event(mac.clientId, mac.auth, { type: "attached", ...original });
+  const wc = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false, ipc: new EventEmitter(), getURL: () => "https://example.com/account",
+    debugger: Object.assign(new EventEmitter(), { isAttached: () => true }), send() {},
+  });
+  const page = { id: "local", wc: wc as never };
+  const device = new DeviceBrowser({ origin: "http://fixture", fetchHost: fetch, identityFile: "unused", label: "Mac",
+    create: async () => { throw Error("Claim must not create a page"); }, pages: () => [page],
+    closePage: async () => { throw Error("Claim must not close a page"); }, changed() {} });
+  t.after(() => device.stop());
+  let events = Promise.resolve();
+  t.mock.method(device, "send", event => {
+    events = events.then(() => browsers.event(mac.clientId, mac.auth, event));
+  });
+  device.attach(page, { threadId: original.threadId, tabId: original.tabId });
+  await events;
+  const write = mac.res.write.bind(mac.res);
+  t.mock.method(mac.res, "write", (line: string) => {
+    write(line);
+    const command = JSON.parse(line);
+    if (command.type === "manage-tabs") void device.command(command);
+    return true;
+  });
+  const list = async (thread: string) => {
+    const result = await browsers.manage(mac.clientId, thread, "preview_list", {}, () => {}, "run");
+    return (result.structuredContent as { tabs: { tabRef: string; owner: string }[] }).tabs[0]!;
+  };
+  const ref = await list("worker-one");
+  assert.equal(ref.owner, "unclaimed");
+  const before = mac.frames.length;
+  const claimed = await browsers.manage(mac.clientId, "worker-one", "preview_claim", { tabRef: ref.tabRef }, () => {}, "run");
+  const tabId = (claimed.structuredContent as { tabId: string }).tabId;
+  assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
+  assert.equal(device.attached.get("local")?.wc, wc);
+  assert.equal(mac.frames.slice(before).some(frame => frame.type === "open" || frame.type === "close"), false);
+  assert.equal(linux.frames.some(frame => frame.type === "manage-tabs"), false);
+  await assert.rejects(browsers.call(mac.clientId, "tot", "preview_snapshot", { tabId: original.tabId }, async () => ({ content: [] })), /requesting computer/);
+  await assert.rejects(browsers.manage(mac.clientId, "worker-two", "preview_release", { tabId }, () => {}, "run"), /does not own/);
+  const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
+  t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) => {
+    if (name === "orchestration.getThreadProjection") return { thread: { id: "worker-one" }, runs: [{ status: "running" }] };
+    return rpc(name as never, input as never);
+  }) as typeof browsers.chat.rpc.request);
+  const active = await list("worker-two");
+  await assert.rejects(browsers.manage(mac.clientId, "worker-two", "preview_claim", { tabRef: active.tabRef }, () => {}, "run"), /Another worker is using/);
+  assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
+  await browsers.manage(mac.clientId, "worker-one", "preview_release", { tabId }, () => {}, "run");
+  const next = await list("worker-two");
+  await browsers.manage(mac.clientId, "worker-two", "preview_claim", { tabRef: next.tabRef }, () => {}, "run");
+  assert.equal(device.attached.get("local")?.key.threadId, "worker-two");
+  assert.equal([...browsers.tabs.values()].filter(tab => !tab.closed && tab.localTabId === "local").length, 1);
+  assert.equal(requests.filter(request => request.name === "preview.open").length, 3, "each lease has native metadata, but all use the same existing local page");
+  wc.ipc.emit("tot:browser-human-input");
+  await browsers.manage(mac.clientId, "worker-two", "preview_release", { tabId: device.attached.get("local")!.key.tabId }, () => {}, "run");
+  const busy = await list("worker-three");
+  await assert.rejects(browsers.manage(mac.clientId, "worker-three", "preview_claim", { tabRef: busy.tabRef }, () => {}, "run"), /using this tab/);
+  assert.equal(device.attached.get("local")?.key.threadId, "worker-two");
+  assert.equal([...browsers.tabs.values()].filter(tab => tab.localTabId === "local").length, 1, "a definitive busy reply removes only the unused reservation");
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  t.mock.timers.tick(2000);
+  const send = device.send.bind(device);
+  let dropClaimReply = true;
+  t.mock.method(device, "send", event => {
+    if (dropClaimReply && (["attached", "detached"].includes(String(event.type)) ||
+      (event.type === "managed-tabs" && (event.result as { status?: string })?.status === "claimed"))) return;
+    send(event);
+  });
+  const uncertain = await list("worker-three");
+  const claimedAgain = browsers.manage(mac.clientId, "worker-three", "preview_claim", { tabRef: uncertain.tabRef }, () => {}, "run");
+  const lost = assert.rejects(claimedAgain, /may be uncertain/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.attached.get("local")?.key.threadId, "worker-three");
+  t.mock.timers.tick(5000);
+  await lost;
+  assert.equal([...browsers.tabs.values()].filter(tab => tab.localTabId === "local").length, 2, "uncertainty retains the reservation until device evidence resolves it");
+  dropClaimReply = false;
+  const openings = requests.filter(request => request.name === "preview.open").length;
+  const confirmed = await list("worker-three");
+  assert.equal(confirmed.owner, "this conversation");
+  assert.equal([...browsers.tabs.values()].filter(tab => tab.localTabId === "local").length, 1);
+  assert.equal(requests.filter(request => request.name === "preview.open").length, openings, "inventory recovers ownership without replaying the claim");
+  await events;
 });
