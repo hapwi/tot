@@ -19,7 +19,13 @@ import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import { isRecord } from "../shared/json.ts";
 import { workspaceBinding } from "../project-routing.ts";
 import { checkedTaskContract, assertContractScope } from "../task-contract.ts";
-import { mintWorkerCapability } from "../worker-capability.ts";
+import {
+  mintWorkerCapability,
+  workerReportingChannels,
+  workerReportingRoute,
+  workerReportingInstructions,
+  nativeWorkerReporting,
+} from "../worker-capability.ts";
 import { projectToolAllowed, toolBoundaryMessage } from "../tool-boundaries.ts";
 
 function acceptance(value: unknown): NativeMcpAcceptance {
@@ -757,6 +763,14 @@ export class WorkerMcp {
         /Report to Tot\. Send short typed reports while you work(?:, with your own threadId and| with) capability (totcap_[\w-]+)/,
       )?.[1];
       if (selectedBrief && reportToken) {
+        const channels = workerReportingChannels(store, worker.connection());
+        if (
+          !(channels.mcp || channels.url) ||
+          !content.includes(workerReportingInstructions(reportToken, channels))
+        )
+          throw new Error(
+            "The prepared brief's reporting channel changed. Prepare a fresh brief before dispatching it.",
+          );
         const token = mintWorkerCapability(store, {
           workId: scopedSend ? requestWorkId : (owner?.id ?? requestWorkId),
           projectId: contract!.projectId,
@@ -781,11 +795,12 @@ export class WorkerMcp {
         ? store.get(priorWorker.routingReceipt as `native-mcp:${string}`)
         : undefined;
       if (!selectedBrief && send && owner && contract) {
-        if (priorReceipt?.brief?.message.includes("totcap_")) {
+        const channels = workerReportingChannels(store, worker.connection());
+        if (channels.mcp || channels.url) {
           const token = mintWorkerCapability(store, { workId: owner.id, projectId: contract.projectId,
             environmentId, scope: hash([requestKey, contract]) });
-          content += `\n\nFor this follow-up use reporting capability ${token}. Existing reporting instructions and endpoint still apply.`;
-        }
+          content += `\n\nFor this follow-up use reporting capability ${token}.${workerReportingRoute(channels)} If reporting fails, put the result and reporting error in your final message. Earlier capabilities and endpoints no longer apply.`;
+        } else content += `\n\n${nativeWorkerReporting}`;
         dispatchBrief = { contract, sourceWorkId, source: store.get(`work-source:${sourceWorkId}`),
           assignmentWorkId: requestWorkId, projectId: contract.projectId, environmentId,
           coordination: null, content, message: content, runId: binding.coordinatorRunId,

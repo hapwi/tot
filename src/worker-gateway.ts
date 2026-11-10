@@ -204,7 +204,7 @@ export class WorkerGateway {
     const respond = (result: unknown) => reply(200, { jsonrpc: "2.0", id: body.id, result });
     try {
       if (body.method === "initialize" || body.method === "tools/list")
-        // Seeing a worker host here shows the registration works, so briefs may offer the tools.
+        // A local client reached the gateway; this does not identify its environment or session.
         this.store.set("worker-gateway-seen", { at: new Date().toISOString() });
       if (body.method === "initialize")
         return respond({

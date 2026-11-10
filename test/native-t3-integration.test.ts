@@ -287,6 +287,7 @@ test("lost native acceptance cannot be retried as a second launch", async (t) =>
 
 test("native follow-ups retain the original assignment and returned run without requiring a project in the send result", async (t) => {
   const { store, chat } = fixture(t);
+  store.set("connection", { ...store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
   store.set("worker-gateway-seen", { at: "2026-10-25" });
   chat.adoptNativeMessage(user);
   store.set("workers:user", [
