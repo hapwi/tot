@@ -800,7 +800,8 @@ export class WorkerMcp {
           const token = mintWorkerCapability(store, { workId: owner.id, projectId: contract.projectId,
             environmentId, scope: hash([requestKey, contract]) });
           content += `\n\nFor this follow-up use reporting capability ${token}.${workerReportingRoute(channels)} If reporting fails, put the result and reporting error in your final message. Earlier capabilities and endpoints no longer apply.`;
-        } else content += `\n\n${nativeWorkerReporting}`;
+        } else if (priorReceipt?.brief?.message.includes("totcap_"))
+          content += `\n\n${nativeWorkerReporting}`;
         dispatchBrief = { contract, sourceWorkId, source: store.get(`work-source:${sourceWorkId}`),
           assignmentWorkId: requestWorkId, projectId: contract.projectId, environmentId,
           coordination: null, content, message: content, runId: binding.coordinatorRunId,
