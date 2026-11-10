@@ -423,7 +423,11 @@ test("question answers require a fresh schema and retain their acceptance receip
     fleet.invoke({ ...answer, schemaHash: "stale" }, "paired-host", true),
     /question changed/,
   );
-  const receipt = await fleet.invoke(answer, "paired-host", true);
+  const [receipt, overlapping] = await Promise.all([
+    fleet.invoke(answer, "paired-host", true),
+    fleet.invoke(answer, "paired-host", true),
+  ]);
+  assert.deepEqual(overlapping, receipt);
   assert.deepEqual(await fleet.invoke(answer, "paired-host", true), receipt);
   assert.equal(answered, 1);
 });
@@ -450,9 +454,88 @@ test("an uncertain question answer is never sent twice", async (t) => {
     answers: {},
     clientRequestId: "answer",
   };
-  await assert.rejects(fleet.invoke(answer, "paired-host", true), /connection lost/);
-  await assert.rejects(fleet.invoke(answer, "paired-host", true), /acceptance is uncertain/);
+  const overlapping = await Promise.allSettled([
+    fleet.invoke(answer, "paired-host", true),
+    fleet.invoke(answer, "paired-host", true),
+  ]);
+  assert.ok(overlapping.every(row => row.status === "rejected" && /connection lost/.test(row.reason.message)));
+  await assert.rejects(new TotHostFleet(chat).invoke(answer, "paired-host", true), /acceptance is uncertain/);
   assert.equal(attempts, 1);
+});
+
+test("overlapping host mutations keep each caller's grant and cannot rebind an in-flight request", async (t) => {
+  const { chat, fleet } = fixture(t);
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let commands = 0,
+    joiningGrant = true;
+  t.mock.method(chat, "command", async () => {
+    commands++;
+    started();
+    await gate;
+    return { sequence: 50 };
+  });
+  const request: FleetRequest = {
+    environmentId: "peer-environment",
+    operation: "organize",
+    threadId: "thread",
+    action: "pin",
+    clientRequestId: "overlap-pin",
+  };
+  const results = Promise.allSettled([
+    fleet.invoke(request, "paired-host", true),
+    fleet.invoke(request, "paired-host", true, () => {
+      if (!joiningGrant) throw new Error("The joining caller grant was revoked");
+    }),
+  ]);
+  await entered;
+  await assert.rejects(fleet.invoke(request, "paired-host", false), /reading only/);
+  await assert.rejects(
+    fleet.invoke({ ...request, action: "unpin" }, "paired-host", true),
+    /different operation/,
+  );
+  joiningGrant = false;
+  release();
+  const [owner, joining] = await results;
+  assert.equal(owner.status, "fulfilled");
+  assert.equal(joining.status, "rejected");
+  if (joining.status === "rejected")
+    assert.match(joining.reason.message, /joining caller grant was revoked/);
+  if (owner.status === "fulfilled")
+    assert.deepEqual(await fleet.invoke(request, "paired-host", true), owner.value);
+  assert.equal(commands, 1);
+});
+
+test("a host change after mutation acceptance withholds the reply and retains the original receipt", async (t) => {
+  const { chat, fleet } = fixture(t);
+  let environmentId = "peer-environment",
+    commands = 0;
+  t.mock.method(chat.rpc, "runtime", () => ({ environmentId, workspace: "/private" }));
+  t.mock.method(chat, "command", async () => {
+    commands++;
+    environmentId = "changed-environment";
+    return { sequence: 80 };
+  });
+  const request: FleetRequest = {
+    environmentId: "peer-environment",
+    operation: "organize",
+    threadId: "thread",
+    action: "pin",
+    clientRequestId: "pin-before-change",
+  };
+  await assert.rejects(fleet.invoke(request, "paired-host", true), /operation environment changed/);
+  environmentId = "peer-environment";
+  assert.deepEqual(await fleet.invoke(request, "paired-host", true), {
+    environmentId,
+    threadId: "thread",
+    sequence: 80,
+  });
+  assert.equal(commands, 1);
 });
 
 test("host tools enforce the coordinator's actual Plan/access modes before forwarding", async (t) => {

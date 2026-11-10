@@ -17,6 +17,7 @@ const text = (value: unknown, name: string) => {
 /** Fixed Tot operations. No arbitrary RPC forwarding, filesystem endpoints or execution launch. */
 export class TotHostFleet {
   readonly chat: T3ChatCoordinator;
+  private readonly inFlight = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
   }
@@ -37,22 +38,58 @@ export class TotHostFleet {
     const environmentId = this.descriptor().environmentId;
     if (request.environmentId !== environmentId)
       throw new Error("The requested Tot environment changed. No other host was used.");
-    const check = () => {
-      assertCurrent();
-      if (this.descriptor().environmentId !== environmentId)
-        throw new Error("The Tot operation environment changed. No other host was used.");
-      const connection = this.chat.worker.connection();
-      if (connection?.owner !== "tot" || connection.environmentId !== environmentId)
-        throw new Error(
-          "Tot's owned project connection is not ready. Retry after host initialization; the separate T3 app was not used.",
-        );
-    };
-    check();
+    this.assertHost(environmentId, assertCurrent);
     const mutation = fleetChangesState(request.operation);
     if (mutation && !canControl)
       throw new Error(
         "This Tot host grant allows reading only. Control access is required for changes.",
       );
+    if (!mutation) {
+      const result = await this.invokeOnce(request, actorId, environmentId, assertCurrent);
+      this.assertHost(environmentId, assertCurrent);
+      return result;
+    }
+    const key = hash([actorId, environmentId, text(request.clientRequestId, "clientRequestId")]);
+    const fingerprint = hash(request);
+    const existing = this.inFlight.get(key);
+    if (existing && existing.fingerprint !== fingerprint)
+      throw new Error(
+        "That clientRequestId belongs to a different operation. Preserve its receipt.",
+      );
+    // Claim the in-flight operation before the first caller yields to its snapshot/schema reads.
+    // Ordinary question answers have no native retry key, so a saved receipt alone is too late.
+    const flight = existing ?? {
+      fingerprint,
+      promise: this.invokeOnce(request, actorId, environmentId, assertCurrent),
+    };
+    if (!existing) this.inFlight.set(key, flight);
+    try {
+      const result = await flight.promise;
+      // Joining an existing request never inherits its caller's still-valid grant.
+      this.assertHost(environmentId, assertCurrent);
+      return result;
+    } finally {
+      if (this.inFlight.get(key) === flight) this.inFlight.delete(key);
+    }
+  }
+  private assertHost(environmentId: string, assertCurrent: () => void) {
+    assertCurrent();
+    if (this.descriptor().environmentId !== environmentId)
+      throw new Error("The Tot operation environment changed. No other host was used.");
+    const connection = this.chat.worker.connection();
+    if (connection?.owner !== "tot" || connection.environmentId !== environmentId)
+      throw new Error(
+        "Tot's owned project connection is not ready. Retry after host initialization; the separate T3 app was not used.",
+      );
+  }
+  private async invokeOnce(
+    request: FleetRequest,
+    actorId: string,
+    environmentId: string,
+    assertCurrent: () => void,
+  ) {
+    const check = () => this.assertHost(environmentId, assertCurrent);
+    const mutation = fleetChangesState(request.operation);
     if (request.operation === "respond") {
       if (!["accept", "decline", "cancel"].includes(String(request.decision)))
         throw new Error(

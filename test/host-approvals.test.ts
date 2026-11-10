@@ -114,7 +114,11 @@ test("one-time approval replies retain receipts after resolution and reject perm
     /requires Full access/,
   );
   await assert.rejects(f.fleet.invoke(response, "peer", false), /reading only/);
-  const receipt = await f.fleet.invoke(response, "peer", true);
+  const [receipt, overlapping] = await Promise.all([
+    f.fleet.invoke(response, "peer", true),
+    f.fleet.invoke(response, "peer", true),
+  ]);
+  assert.deepEqual(overlapping, receipt);
   f.update({ ...f.projection(), runtimeRequests: [] });
   assert.deepEqual(await f.fleet.invoke(response, "peer", true), receipt);
   assert.equal(f.commands.length, 1);

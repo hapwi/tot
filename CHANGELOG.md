@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Coalesce overlapping paired-host mutation retries before reading snapshots or questions, preventing duplicate ordinary answers. Preserve each caller's grant checks and retain accepted receipts when a host change withholds the response.
+
 - Add Pause Tot and Resume Tot in Settings while retaining the same conversation, queued messages and drafts. Keep the thread visible while paused, disable Send, reconcile uncertain resumes without blocking chat, and isolate every pause cycle from old retries.
 
 - Revoke coordinator access before pausing and hold the main and private coordinator queues without dropping buffered messages. Retain exact native receipts for retry after disconnect or host restart, and wait for accepted background work before pausing.
