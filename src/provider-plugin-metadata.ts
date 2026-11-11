@@ -171,36 +171,77 @@ export async function cachedPluginPresentation(
 }
 
 const iconCache = new Map<string, Promise<string | undefined>>();
+const iconCacheLimit = 64;
+const iconRedirectLimit = 3;
+
+/** Same public HTTPS checks as the first icon URL. A failed hop is not fetched. */
+function redirectedIconUrl(current: string, location: string | null) {
+  if (!location) return;
+  try {
+    return nativeIconUrl(new URL(location, current).href);
+  } catch {
+    return;
+  }
+}
+
+async function loadSiteIcon(url: string) {
+  try {
+    let current = nativeIconUrl(url);
+    if (!current) return;
+    for (let followed = 0; followed <= iconRedirectLimit; followed++) {
+      const response = await fetch(current, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(4000),
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const next =
+          followed < iconRedirectLimit
+            ? redirectedIconUrl(current, response.headers.get("location"))
+            : undefined;
+        await response.body?.cancel();
+        if (!next) return;
+        current = next;
+        continue;
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        return;
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!bytes.length || bytes.length > 96 * 1024) return;
+      const mime = bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))
+        ? "image/x-icon"
+        : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+          ? "image/png"
+          : bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
+            ? "image/jpeg"
+            : bytes.toString("ascii", 0, 4) === "GIF8"
+              ? "image/gif"
+              : bytes.toString("ascii", 0, 4) === "RIFF" &&
+                  bytes.toString("ascii", 8, 12) === "WEBP"
+                ? "image/webp"
+                : null;
+      return mime ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
+    }
+  } catch {
+    return;
+  }
+}
+
 /**
  * Fetches a site icon once on the host and returns it inline. Sites often refuse or challenge an
  * icon request made straight from a page, and the client then shows an empty tile; a verified
- * inline image always draws, and anything else falls back to the monogram.
+ * inline image always draws, and anything else falls back to the monogram. At most three redirects
+ * are followed, and each hop must pass the same public HTTPS checks as the first URL.
  */
 export function inlineSiteIcon(url: string) {
   let cached = iconCache.get(url);
   if (!cached) {
-    cached = (async () => {
-      try {
-        const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(4000) });
-        if (!response.ok) return undefined;
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (!bytes.length || bytes.length > 96 * 1024) return undefined;
-        const mime = bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))
-          ? "image/x-icon"
-          : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-            ? "image/png"
-            : bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]))
-              ? "image/jpeg"
-              : bytes.toString("ascii", 0, 4) === "GIF8"
-                ? "image/gif"
-                : bytes.toString("ascii", 0, 4) === "RIFF" && bytes.toString("ascii", 8, 12) === "WEBP"
-                  ? "image/webp"
-                  : null;
-        return mime ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
+    cached = loadSiteIcon(url);
+    if (iconCache.size >= iconCacheLimit) {
+      const oldest = iconCache.keys().next().value;
+      if (oldest !== undefined) iconCache.delete(oldest);
+    }
     iconCache.set(url, cached);
   }
   return cached;
