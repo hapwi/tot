@@ -51,6 +51,7 @@ import {
   matchesUpdateIntent,
 } from "./update-intent.ts";
 import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
+import { hostControllerPollMs } from "../src/update-timing.ts";
 import { randomUUID } from "node:crypto";
 import { DeviceBrowser } from "./device-browser.ts";
 import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
@@ -1403,7 +1404,7 @@ async function start() {
   };
   if (app.isPackaged && hostingHere) {
     void controlHostUpdate();
-    const timer = setInterval(() => void controlHostUpdate(), 10000);
+    const timer = setInterval(() => void controlHostUpdate(), hostControllerPollMs);
     desktopWindow.once("closed", () => clearInterval(timer));
   } else if (app.isPackaged) {
     const host = await hostUpdateTransportForConnection().catch(() => null);

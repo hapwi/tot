@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import {
   access,
   constants,
@@ -18,8 +18,7 @@ import { gunzipSync } from "node:zlib";
 import type { DownloadStage } from "./updates.ts";
 import type { BlockMap } from "builder-util-runtime/out/blockMapApi.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { writeHashedBody } from "../src/update-download.ts";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -104,21 +103,21 @@ async function save(
     );
   const length = Number(response.headers.get("content-length"));
   if (length > limit) throw new Error(`${name} is larger than Tot allows for an update.`);
-  let size = 0;
-  const counter = new Transform({
-    transform(chunk: Buffer, _encoding, done) {
-      size += chunk.length;
-      if (size > limit) return done(new Error(`${name} is larger than Tot allows for an update.`));
-      report?.(size / (length > 0 ? length : limit));
-      done(null, chunk);
-    },
-  });
-  await pipeline(
-    Readable.fromWeb(response.body as never),
-    counter,
-    createWriteStream(destination, { flags: "wx", mode: 0o600 }),
-  );
-  if (length > 0 && size !== length) throw new Error(`${name} was cut short. Try again.`);
+  const total = length > 0 ? length : limit;
+  try {
+    return await writeHashedBody(response.body, destination, {
+      limit,
+      ...(length > 0 ? { expectedSize: length } : {}),
+      flags: "wx",
+      onChunk: (received) => report?.(received / total),
+    });
+  } catch (error) {
+    if (error instanceof Error && error.message === "The release download exceeds its recorded size.")
+      throw new Error(`${name} is larger than Tot allows for an update.`);
+    if (error instanceof Error && error.message === "The release download was cut short.")
+      throw new Error(`${name} was cut short. Try again.`);
+    throw error;
+  }
 }
 
 async function sha256(path: string) {
@@ -273,10 +272,10 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
     const archive = join(work, names.archive);
     const manifest = join(work, names.manifest);
     const checksums = join(work, names.checksums);
-    await save(options.fetchAsset, names.manifest, manifest, MAX_METADATA);
+    const manifestHash = await save(options.fetchAsset, names.manifest, manifest, MAX_METADATA);
     await save(options.fetchAsset, names.checksums, checksums, MAX_METADATA);
     const expected = parseChecksums(await readFile(checksums, "utf8"), names);
-    if ((await sha256(manifest)) !== expected.manifest)
+    if (manifestHash !== expected.manifest)
       throw new Error("The downloaded update failed its integrity check.");
     const identity = JSON.parse(await readFile(manifest, "utf8"));
     verifyManifest(identity, options.version, names.archive, expected.archive);
@@ -288,8 +287,8 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
       /^[a-f0-9]{64}$/.test(identity.blockmapSha256 ?? "")
     ) {
       try {
-        await save(options.fetchAsset, identity.blockmap, blockmap, 4 * 1024 ** 2);
-        if ((await sha256(blockmap)) === identity.blockmapSha256)
+        const blockmapHash = await save(options.fetchAsset, identity.blockmap, blockmap, 4 * 1024 ** 2);
+        if (blockmapHash === identity.blockmapSha256)
           maps = JSON.parse(
             gunzipSync(await readFile(blockmap), { maxOutputLength: 16 * 1024 ** 2 }).toString(),
           );
@@ -334,14 +333,15 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
         await rm(archive, { force: true });
       }
     }
-    if (!reused) {
+    let archiveHash: string;
+    if (reused) archiveHash = await sha256(archive);
+    else {
       report(0);
-      await save(options.fetchAsset, names.archive, archive, MAX_ARCHIVE, (fraction) =>
+      archiveHash = await save(options.fetchAsset, names.archive, archive, MAX_ARCHIVE, (fraction) =>
         report(fraction * 100),
       );
     }
     report(100, "verifying");
-    const archiveHash = await sha256(archive);
     if (archiveHash !== expected.archive)
       throw new Error("The downloaded update failed its integrity check.");
     verifyArchiveEntries(
