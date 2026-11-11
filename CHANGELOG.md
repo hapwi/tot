@@ -2,59 +2,22 @@
 
 ## Unreleased
 
-- Add six simpler Image Gen companion designs—Seed, Cushion, Sprout, Comet, Fold and Bean—with all twelve color choices, animated eyes, blinking, mouth expressions and movement. Keep classic saved choices, support reduced motion and preview expressions in Appearance settings.
-- Bind routines explicitly to a local Tot-owned project, retaining the project, environment and access ceiling for every occurrence. Dispatch through the normal prepared worker contract, show its owner and follow the exact worker result through chat delivery.
-- Prepare private Mac snapshots from explicitly requested main commits, preserving exact artifact identity checks, and verify desktop geometry across two real Mac Electron launches before packaging.
+Candidate: 0.15.0
 
-- Show actual image generation in chat with a restrained animated placeholder and honest queued, generating and terminal states. Keep motion preferences and reduced motion intact.
-- Let personas discover saved peers and request bounded advice through Tot-owned native helpers, with retained task receipts, stop checks and no sharing of private histories or account grants.
-- Remember desktop window size, position, maximized and fullscreen state, and keep restored windows reachable after display changes.
-- Mark Apps & connections as Alpha in Settings.
-
-- Keep calendar cards visible when a connector omits event timing. Separate unconfirmed times from all-day and confirmed timed events, preserve reported wall-clock values without guessing offsets, and retrieve full details when search summaries omit dates. Give appointments a focused time-and-title layout and explicit holidays their own subtle treatment; hide ordinary confirmation and calendar-name labels.
-- Show persona-only work under its own activity card, without incorrectly marking Tot as working. Keep a `/command` persona selection attached for follow-up messages until removed or switched.
-
-- Rework native result cards with shadcn composition and content-specific layouts. Calendar cards use a red-and-white date block, separate all-day and timed events, and retain supplied calendar colors. Use real artwork and meaningful weather, market and work-state colors; hide visible source footers while retaining provenance internally.
-
-- Select installed provider apps, plugins, servers and skills with `@` in Tot chat. Keep exact app references in sent messages, drafts, routines and persona setup, and let Tot discover and save the same references through its native tools. References express tool preferences and retain existing account permissions.
-
-- Reduce sent reply references to one quiet line. Remove the generic label and quote border, and cap the preview width so a long source message does not stretch a short reply.
-
-- Recognize natural requests to named personas while keeping questions to Tot about apps, extensions and settings in the main conversation. Keep handoffs quiet and preserve quoted reply context when messaging a persona. Sent replies retain a compact source preview with a jump back to the original message.
-
-- Share identical in-flight tool catalog reads and reuse unchanged project-tool schemas while preserving live permission checks for every call. A controlled ten-request cold burst now uses one catalog backend call instead of ten; record reproducible measurements without claiming overall provider parity.
-
-- Keep persona creation and review in one updating card with clear progress and confirmed saved states. Show accurate ready, working and attention states in Personas, with clearer editing and chat actions. Respect explicit persona names, preserve delivered responses when acknowledgements arrive late, and avoid stale “will reply here” messages.
-
-- Remove box-score expansion, automatic statistics loading and refresh from score cards. Keep the teams, logos, score, game status and date; saved cards discard retired box-score data.
-
-- Compact model, reasoning, access and Hapstack into one popover. Explicit access choices update Tot’s authorized ceiling; programmatic calls cannot elevate it. Polish settings, projects, linked hosts, routine and result cards; Browse is the default apps view with a separate installed list.
-- Give independent persona jobs and routines their own registered threads, expose every thread and pending response in the main chat, and retain healthy streams when a mutation acknowledgement is slow. Keep pinned Hapstack guidance visible to project workers across follow-ups.
-- Give background browser tabs independent full-size viewports and DOM focus, preserve screenshot coordinates, and keep browser popups and capture painting out of the foreground. Keep human control and exact computer routing intact.
-
-- Present sourced scores/matchups, standings/stats, calendar events/agendas, weather, flights, deliveries, email, quotes and project status with dedicated native chat cards. Expand forecasts, message bodies and extra details inside Tot. Keep real artwork, dates and unknown data clear, preserve native action gates, and remove outbound card links.
-
-- Keep persona setup cards on actual creation and save turns instead of wrapping unrelated later replies. Settings suggestions clear a previously selected persona so routine requests reach Tot normally.
-
-- Schedule one-time routines for a specific future date, including persona jobs. Keep their history and wait through downtime without automatically repeating; show their date and completed state in Routines.
-
-- Have Tot, personas and workers discover and prefer available provider apps/plugins and native web tools before falling back to the browser. Keep website sign-in separate from connector availability instead of treating a signed-out page as proof that an existing provider connection cannot be used.
-
-- Show persona requests and native worker approvals in the main chat, with responses sent to their original threads. Open persona conversations through the native viewer instead of the repository resolver. Permit authenticated responses to existing worker/persona requests without enabling their general composers. Saved personas keep their read-only sandbox while normal sandboxed reads of their skill/context no longer need repeated command approval.
-
-- Keep the main working indicator visible while background work continues, and bridge brief handoff gaps without resizing the activity row. Persona cards distinguish approval waits and open their own thread and native child threads; persona results follow update continuations.
-- Shorten composer model names to labels such as 6.1 Terra or Opus 5.5, with quieter reasoning text and personas placed to the left. Put conversation controls inside the model picker with a back action instead of a detached Settings popover.
-
-- Register Tot's signed native tool gateway as Tot across providers. Avoid redundant Codex tool-invocation prompts for native Tot and persona operations while retaining gateway permissions and other services' approvals. Show provider-supported persistent approval choices instead of limiting every request to Allow once or Decline.
-
-- Show provider-supplied artwork and descriptions for Codex apps and readable names for cached installed plugins. Remove inferred setup warnings, explain tool availability in plain language, expose every configured provider, and distinguish provider apps from services connected directly to Tot.
-- Show the ready-to-chat screen after first-run setup creates an empty native conversation, with working prompt suggestions and the composer available.
-- Simplify the onboarding project step into one folder action and one import action, without duplicate buttons, nested settings cards or repeated setup copy. Import replaces the choices in the main view, with a back action instead of expanding the page.
-- Replace the old provider landing screen with centered Tot onboarding: detect host CLI sign-ins, recommend available GPT-6.1 Terra with High reasoning, and guide optional project import and private device setup without chat controls. Import T3 Code repository registrations through a separate read-only connection while preserving existing threads.
-- Move attachments, saved prompts and send into the composer footer. Keep model and reasoning visible, with access and tool controls inside the model picker. Tot and personas open browser pages in the background unless explicitly asked to show them.
-- Load native Codex, Claude and Grok extensions in Tot's conversation instead of only listing them in Settings. Preserve native enablement and tool approvals, keep personal instructions separate, and refresh supported Codex/Claude tools without starting another conversation. Provider listings no longer imply verified service access.
-- Keep Settings centered in narrow desktop windows while preserving the phone layout.
-- Let manual provider update checks work when automatic checks are off. Check fresh versions before and after updates, and make pnpm-managed updates install the advertised version.
+- Choose six simpler companion designs—Seed, Cushion, Sprout, Comet, Fold and Bean—in twelve colors, with animated eyes, blinking, mouth expressions and movement. Preview expressions in Appearance settings and keep existing classic choices and reduced-motion support.
+- Create and review personas in one updating card. Address specialists by name, keep a selected persona attached for follow-ups, inspect their independent threads and answer their questions directly in the main conversation. Show each persona's own activity without incorrectly marking Tot as working.
+- Let personas discover saved peers and request bounded advice through Tot's orchestration while preserving private histories, account permissions and the original request's limits.
+- Schedule one-time or recurring work for Tot, personas and explicitly selected local projects. Keep each project occurrence bound to its own worker, saved access limits and delivered result, with clear owner labels and retained history.
+- Present sports, calendar, weather, travel, deliveries, email, markets and project status in dedicated chat cards with meaningful colors and artwork. Keep sports cards focused on teams, logos, score, status and date; remove box-score loading and outbound card links.
+- Give calendar cards a red-and-white date block, separate holidays, all-day events and timed appointments, and preserve event colors. Keep events visible when a connector omits timing, clearly mark unconfirmed times and avoid guessing timezone offsets.
+- Show actual image-generation progress in chat with a subtle animated placeholder, clear completion and failure states, and persona image results delivered into the main conversation.
+- Select installed provider apps, plugins and skills with `@` in chat, persona setup and routines. Prefer available connected tools before browser fallback, keep references with saved work, and distinguish provider apps from direct connections. Mark Apps & connections as Alpha.
+- Identify native Tot tools correctly and avoid redundant prompts for ordinary persona skill reads and native operations. Offer persistent approval choices where the provider supports them, preserve account-action gates, and keep model, reasoning, access and Hapstack controls together.
+- Keep replies tied to their original message with a compact source preview. Make specialist handoffs natural, retain quoted context and keep questions addressed to Tot in the main conversation.
+- Share repeated tool discovery work and retain Hapstack guidance across project-worker follow-ups. Keep healthy conversation streams usable while acknowledgements and background activity catch up.
+- Keep independent browser tabs at full view size without taking foreground focus. Preserve the requesting computer, tab ownership, human control and screenshot coordinates.
+- Remember desktop window size, placement, maximized and fullscreen state, and recover reachable placement after display changes. Support exact private Mac snapshots from manually requested main commits.
+- Simplify onboarding, project import, settings and first-conversation prompts. Improve provider extension availability, manual provider updates and settings placement in narrow desktop windows.
 
 ## 0.14.0 - 2026-11-10
 
