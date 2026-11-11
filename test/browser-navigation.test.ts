@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { resolveBrowserAddress } from "../desktop/browser-address.ts";
 import { browserUrl } from "../desktop/guards.ts";
-import { browserPermission } from "../desktop/browser-permissions.ts";
+import { browserPermission, mainWindowPermission } from "../desktop/browser-permissions.ts";
 import { isDirectAdd, runDirect } from "../web/src/lib/workbench.ts";
 
 test("Browser opens directly without selecting or inheriting a project", () => {
@@ -62,4 +62,27 @@ test("only the focused browser may write clipboard text; sites cannot read it or
     "display-capture",
   ])
     assert.equal(browserPermission(permission, true), false);
+});
+
+test("the main window allows notifications, sanitized clipboard writes, fullscreen, and media only", () => {
+  for (const permission of ["notifications", "clipboard-sanitized-write", "fullscreen", "media"])
+    assert.equal(mainWindowPermission(permission), true);
+  for (const permission of [
+    "display-capture",
+    "clipboard-read",
+    "geolocation",
+    "midi",
+    "midiSysex",
+    "hid",
+    "serial",
+    "usb",
+    "pointerLock",
+    "mediaKeySystem",
+    "fileSystem",
+    "openExternal",
+    "automatic-fullscreen",
+    "unknown",
+    "",
+  ])
+    assert.equal(mainWindowPermission(permission), false);
 });
