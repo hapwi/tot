@@ -7,8 +7,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: harness-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: harness-dispatch-${{ github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   harness:
