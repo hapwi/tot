@@ -150,7 +150,7 @@ export function WorkerUpdateCard({
       {/* Height follows Radix's measured content, so opening grows smoothly instead of snapping. */}
       <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
         <div className="flex min-w-0 flex-col gap-3 border-t bg-muted/40 py-3.5 pr-3.5 pl-[3.875rem] text-ui">
-          <Markdown text={result} />
+          <Markdown text={result} resultCards />
           <CopyButton
             text={result}
             label="Copy result"

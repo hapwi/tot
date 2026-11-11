@@ -35,7 +35,7 @@ export function AgentMessageRow({ text, senderThreadId, environmentId, children 
         <ChevronDownIcon aria-hidden className={cn("size-3 shrink-0 transition-transform motion-reduce:transition-none", open && "rotate-180")} />
       </button>
       {open && <div className="max-h-96 overflow-auto px-3 pb-3">
-        <Markdown text={text} />
+        <Markdown text={text} resultCards />
         {children}
         <div className="mt-2 flex items-center gap-2">
           <CopyButton text={text} />

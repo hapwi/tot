@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Present sourced scores/matchups, standings/stats, calendar events/agendas, weather, flights, deliveries, email, quotes and project status with dedicated native chat cards. Expand box scores for both teams, forecasts, message bodies and extra details inside Tot. Keep real artwork, dates and unknown data clear, preserve native action gates, and remove outbound card links. Load both teams’ box scores directly into older cards from a read-only sports feed, matching the teams and date. Tot can use any accurate alternate source when needed, without clearing the draft or interrupting other work.
+
 - Keep persona setup cards on actual creation and save turns instead of wrapping unrelated later replies. Settings suggestions clear a previously selected persona so routine requests reach Tot normally.
 
 - Schedule one-time routines for a specific future date, including persona jobs. Keep their history and wait through downtime without automatically repeating; show their date and completed state in Routines.

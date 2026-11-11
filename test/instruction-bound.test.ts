@@ -102,7 +102,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /AGENTS.md\/CLAUDE.md guides your project workers, not you: its subagent limits never apply, so start project threads for requested work without asking/,
     /tot_task_activity with workerThreadId associates contributors without transferring ownership/,
     /tot_attach_proof/,
-    /Use native attachments and controls, never HTML\/custom cards/,
+    /Use native attachments and controls for engineering results, never HTML\/custom cards/,
     /tot_task_pr links one PR to one task/,
     /confers no task ownership or merge\/shipping authority/,
     /tot_wake without threadId\/runId creates a one-off timer/,

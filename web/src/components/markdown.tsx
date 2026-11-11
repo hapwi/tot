@@ -4,6 +4,8 @@ import ReactMarkdown, {
   type Components,
   type ExtraProps,
 } from "react-markdown";
+import { ResultCard } from "@/components/chat/result-card";
+import { parseTotResultCard } from "../../../backend/packages/shared/src/totResultCard.ts";
 import remarkGfm from "remark-gfm";
 
 import { LocalBrowserLink, LocalThreadLink } from "@/components/workbench/local-navigation";
@@ -184,6 +186,7 @@ export const Markdown = memo(function Markdown({
   messageId,
   inlineImageLinks = false,
   documentContext,
+  resultCards = false,
   className,
   ...props
 }: {
@@ -192,6 +195,7 @@ export const Markdown = memo(function Markdown({
   messageId?: string;
   inlineImageLinks?: boolean;
   documentContext?: DocumentContext;
+  resultCards?: boolean;
 } & ComponentProps<"div">) {
   const incremental = useMemo(() => createIncrementalMarkdownPlugin(), []);
   const streamingPlugins = useMemo(() => [remarkGfm, incremental], [incremental]);
@@ -208,6 +212,16 @@ export const Markdown = memo(function Markdown({
   const renderers = useMemo(
     () => ({
       ...components,
+      ...(resultCards && !documentContext ? { code: ({ className, children, node }: ComponentProps<"code"> & ExtraProps) => {
+        if (/\blanguage-tot-result\b/.test(className ?? "")) {
+          const card = parseTotResultCard(String(children ?? ""));
+          if (card) return <ResultCard card={card} messageId={messageId} />;
+          if (streaming) return <p role="status" className="text-sm text-muted-foreground">Preparing result…</p>;
+          return <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Result details could not be formatted</summary><HighlightedCode code={String(children ?? "")} language="json" /></details>;
+        }
+        const Code = components.code!;
+        return <Code className={className} node={node}>{children}</Code>;
+      } } : {}),
       img: ({ src, alt, width }: { src?: string; alt?: string; width?: number | string }) =>
         documentContext ? (
           <DocumentImage
@@ -221,7 +235,7 @@ export const Markdown = memo(function Markdown({
           <ChatMedia source={src ?? ""} alt={alt ?? ""} messageId={messageId} />
         ),
     }),
-    [messageId, documentContext],
+    [messageId, documentContext, resultCards, streaming],
   );
   return (
     <div

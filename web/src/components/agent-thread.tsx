@@ -578,6 +578,7 @@ function AssistantThreadItem({ item, threadId, onExpanded }: ThreadItemProps) {
       <MessageContent>
         <Markdown
           text={item.text?.trim() ?? ""}
+          resultCards
           messageId={`${threadId}:${item.itemId}`}
           streaming={activityRunning(item)}
         />
