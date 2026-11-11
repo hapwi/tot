@@ -125,6 +125,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: node scripts/release-verify.ts "$TARGET"
       - name: Start the packaged host and native backend with isolated state
+        timeout-minutes: 5
         env:
           TARGET: ${{ matrix.target }}
         run: |

@@ -31,9 +31,12 @@ export async function smokeDesktopEntry(executable: string, desktop: string) {
     await mkdir(profile);
     const harness = join(directory, "entry.mjs");
     await writeFile(harness, `
-import { app, dialog } from 'electron';
+import { app, dialog, safeStorage } from 'electron';
 app.setPath('appData', ${JSON.stringify(profile)});
 app.disableHardwareAcceleration();
+// This fixture has no saved credentials. Avoid prompting for the runner's OS keychain.
+safeStorage.isEncryptionAvailable = () => false;
+safeStorage.isAsyncEncryptionAvailable = async () => false;
 dialog.showErrorBox = (title, message) => { console.error(title, message); app.exit(1); };
 const timer = setTimeout(() => { console.error('Desktop entry never loaded its host.'); app.exit(1); }, 20000);
 app.on('web-contents-created', (_event, contents) => {
@@ -62,6 +65,7 @@ await import(${JSON.stringify(pathToFileURL(join(desktop, "main.js")).href)});
         TOT_DESKTOP_DEV_URL: origin,
       },
       timeout: 30000,
+      killSignal: "SIGKILL",
       maxBuffer: 1024 * 1024,
     });
     if (!result.stdout.includes("Real desktop entry loaded its selected host."))
