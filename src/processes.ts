@@ -126,8 +126,13 @@ export class Processes {
       stdio: ["ignore", fd, fd],
       env: { ...process.env, FORCE_COLOR: "0", CI: "1" },
     });
+    // A missing directory reports ENOENT on the next turn, after spawn has returned.
+    let startError: Error | undefined;
+    child.on("error", (error: Error) => {
+      startError = error;
+    });
     closeSync(fd);
-    if (!child.pid) throw new Error("The command could not start.");
+    if (!child.pid || startError) throw new Error("The command could not start.");
     child.unref();
     const record: TotProcess = {
       id,

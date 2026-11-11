@@ -42,6 +42,15 @@ test("a server returns once ready and keeps running until stopped", async (t) =>
   assert.equal((processes.command({ action: "read", id: result.id }) as any).status, "exited");
 });
 
+test("a missing working directory does not crash the service", async (t) => {
+  const { root, processes } = await fixture(t);
+  await assert.rejects(
+    processes.run({ projectId: "p", cwd: join(root, "missing-dir"), command: "echo hi" }),
+    /could not start/,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+});
+
 test("a slow command returns at the wait limit without blocking on it", async (t) => {
   const { root, processes } = await fixture(t);
   const started = Date.now();
