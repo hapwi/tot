@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { promisify } from "node:util";
+import { smokeDesktopEntry } from "./desktop-entry-smoke.ts";
 const exec = promisify(execFile);
 
 const target = process.argv[2];
@@ -98,6 +99,10 @@ try {
   if ((await fetch(`http://127.0.0.1:${port}/code/assets/retired.js`)).status !== 404)
     throw new Error("Retired chat client chunks must stay unavailable.");
   if (process.platform === "darwin") {
+    await smokeDesktopEntry(
+      join(root, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
+      join(artifact.bundle, "Contents/Resources/app"),
+    );
     // Only the disposable Mac runner uses these separate state and LaunchAgent files. The home stays
     // short because the host's private Unix sockets must fit macOS's 104-byte socket path limit.
     const home = await mkdtemp("/tmp/tot-host-");

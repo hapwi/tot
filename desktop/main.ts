@@ -1257,7 +1257,7 @@ async function start() {
     hide: () => connectionScreen?.hide(),
     closed: () => desktopWindow.isDestroyed(),
   });
-  const screen = createServiceScreen(desktopWindow, {
+  const serviceScreen = createServiceScreen(desktopWindow, {
     origin,
     retry: () => { clearTimeout(monitor); void recovery.retry(); },
     change: changeConnection,
@@ -1266,7 +1266,7 @@ async function start() {
       : {}),
     hidden: syncComposerOverlay,
   });
-  connectionScreen = screen;
+  connectionScreen = serviceScreen;
   const loadService = () => {
     clearTimeout(monitor);
     return recovery.recover();
@@ -1275,8 +1275,8 @@ async function start() {
     clearTimeout(monitor);
     recovery.close();
     service.close();
-    screen.close();
-    if (connectionScreen === screen) connectionScreen = null;
+    serviceScreen.close();
+    if (connectionScreen === serviceScreen) connectionScreen = null;
   });
   desktopWindow.webContents.on("did-fail-load", (_event, code, _description, url, mainFrame) => {
     if (mainFrame && code !== -3 && URL.canParse(url) && new URL(url).origin === origin) {

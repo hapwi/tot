@@ -127,7 +127,9 @@ jobs:
       - name: Start the packaged host and native backend with isolated state
         env:
           TARGET: ${{ matrix.target }}
-        run: node scripts/release-smoke.ts "$TARGET"
+        run: |
+          if [[ "$TARGET" == "darwin-arm64" ]]; then node node_modules/electron/install.js; fi
+          node scripts/release-smoke.ts "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag
         with:
