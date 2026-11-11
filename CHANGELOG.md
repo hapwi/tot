@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Present sourced sports scores and matchups, calendar events, and compact factual results as native cards in chat, including routine and persona replies. Show team artwork, game status, readable scores and source links; keep missing data distinct from zero and retain cards in conversation history.
+
 - Keep persona setup cards on actual creation and save turns instead of wrapping unrelated later replies. Settings suggestions clear a previously selected persona so routine requests reach Tot normally.
 
 - Schedule one-time routines for a specific future date, including persona jobs. Keep their history and wait through downtime without automatically repeating; show their date and completed state in Routines.

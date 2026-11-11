@@ -1,3 +1,4 @@
+import { TOT_RESULT_CARD_GUIDANCE } from "@t3tools/shared/totResultCard";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
@@ -74,7 +75,7 @@ const PROVIDER_TOOLS = "Provider tools. Prefer the selected provider's available
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = totRoleInstructions(workspace, threadId);
-  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${role}` : role;
+  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${role}` : role;
 }
 
 function totRoleInstructions(

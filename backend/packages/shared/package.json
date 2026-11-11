@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./totResultCard": {
+      "types": "./src/totResultCard.ts",
+      "import": "./src/totResultCard.ts"
+    },
     "./githubMarkdownLinks": {
       "types": "./src/githubMarkdownLinks.ts",
       "import": "./src/githubMarkdownLinks.ts"
