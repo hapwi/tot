@@ -81,7 +81,6 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
-import { SportsDetails } from "./sports-details.ts";
 import { RoutineScheduler } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
@@ -244,7 +243,6 @@ setTimeout(() => {
     if (provider.enabled && provider.installed)
       void providerPlugins.list(provider.instanceId).catch(() => {});
 }, 15_000).unref();
-const sportsDetails = new SportsDetails();
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
@@ -1722,13 +1720,6 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
-    if (url.pathname === "/api/results/score-details") {
-      const input = url.searchParams.get("card");
-      if (!input || input.length > 12000) return json(res, 400, { error: "Choose a saved score card." });
-      let card;
-      try { card = JSON.parse(input); } catch { return json(res, 400, { error: "The score card could not be read." }); }
-      return json(res, 200, await sportsDetails.load(card, url.searchParams.get("timeZone") || "UTC"));
-    }
     if (url.pathname === "/api/routines") {
       const history = url.searchParams.get("history");
       if (history) return json(res, 200, routines.history(history));

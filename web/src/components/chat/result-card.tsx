@@ -1,17 +1,12 @@
-import { useState } from "react";
 import { CalendarClockIcon } from "@/components/icons";
 import { ResultFrame as Frame, ResultLogo as Logo } from "./result-card-frame";
-import { ScoreBoxScore } from "./score-box-score";
 import { DomainResultCard } from "./result-card-layouts";
 import { cn } from "@/lib/utils";
 import { scoreTeamLogo, type TotResultCard } from "../../../../backend/packages/shared/src/totResultCard.ts";
 
 const SCORE_STATUS = { scheduled: "Upcoming", live: "Live when checked", final: "Final", postponed: "Postponed", cancelled: "Cancelled" };
 type ScoreCard = Extract<TotResultCard, { type: "score" }>;
-function ScoreResult({ card: original, messageId }: { card: ScoreCard; messageId?: string }) {
-  const identity = JSON.stringify([original.league, original.teams, original.source.url, original.date]);
-  const [fresh, setFresh] = useState<{ identity: string; card: ScoreCard; corrected: boolean } | null>(null);
-  const card = fresh?.identity === identity ? fresh.card : original;
+function ScoreResult({ card }: { card: ScoreCard }) {
   const high = Math.max(...card.teams.map(team => team.score ?? -1));
   return <Frame title={`${card.league} score`} wide source={card.source} details={card.details} checkedAt={card.checkedAt} date={card.date}>
     <div className="mb-4 flex items-center justify-between gap-4 text-xs text-muted-foreground">
@@ -27,14 +22,12 @@ function ScoreResult({ card: original, messageId }: { card: ScoreCard; messageId
       </div>)}
     </div>
     {card.detail && <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{card.detail}</p>}
-    {fresh?.identity === identity && fresh.corrected && <p className="mt-3 text-xs text-muted-foreground">Updated to the source’s reported score</p>}
-    <ScoreBoxScore card={card} messageId={messageId} onResolved={result => setFresh({ identity, ...result })} />
   </Frame>;
 
 }
 
-export function ResultCard({ card, messageId }: { card: TotResultCard; messageId?: string }) {
-  if (card.type === "score") return <ScoreResult card={card} messageId={messageId} />;
+export function ResultCard({ card }: { card: TotResultCard }) {
+  if (card.type === "score") return <ScoreResult card={card} />;
   if (card.type === "event") {
     const start = new Date(card.allDay ? `${card.start}T00:00:00Z` : card.start);
     const zone = card.allDay ? "UTC" : card.timeZone;

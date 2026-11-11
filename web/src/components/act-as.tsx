@@ -10,9 +10,10 @@ import {
   Trash2Icon,
 } from "@/components/icons";
 import { post } from "@/lib/api";
-import { refreshPersonas, usePersonaSettings } from "@/lib/act-as";
+import { refreshPersonas, usePersonaSettings, type PersonaSummary } from "@/lib/act-as";
 import { PersonaGlyph, personaGlyphs, personaSwatches, personaTiles } from "@/lib/act-as-icons";
 import { cn } from "@/lib/utils";
+import { personaStatus } from "@/lib/persona-presentation";
 import {
   PERSONA_COLORS,
   PERSONA_ICON_KEYS,
@@ -107,20 +108,19 @@ const blank: Draft = {
   picture: null,
 };
 const STARTER = `## Role
-What this persona is for, in one or two sentences.
+The specialist's job and the result it is responsible for.
 
-## What it does
-- What it checks, and how often
-- Which sites or accounts it uses
+## Context and tools
+What it needs to know and which connected apps or tools it should use.
 
-## Before acting
-What it may do on its own, and what it must ask you first.
+## How it works
+The steps it follows and how it checks the result.
+
+## Boundaries
+What it may do independently and what needs your approval.
 
 ## How it reports
-How it answers you: short summary, proposals to confirm, results.
-
-## Never
-What it must never do.
+The useful result, supporting evidence and any open work.
 `;
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
@@ -259,6 +259,7 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
     }
   }
 
+  const changed = (Object.keys(initial) as (keyof Draft)[]).some(key => draft[key] !== initial[key]);
   const ready = draft.name.trim() && draft.id && draft.instructions.trim();
   const tile = preview ? (
     <img src={preview} alt="" className="size-full object-cover" />
@@ -270,6 +271,7 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
   );
   return (
     <div className="tot-card flex flex-col">
+      <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3"><h3 className="text-sm font-medium">{persona ? `Edit ${persona.name}` : "New persona"}</h3><span className="text-xs text-muted-foreground">{busy ? "Saving…" : changed ? "Unsaved changes" : persona ? "Editing" : "Draft"}</span></div>
       <div className="flex flex-col gap-5 p-5">
         <div className="flex items-start gap-4">
           <Popover>
@@ -298,6 +300,7 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
                   set({ name: event.target.value, ...(commandEdited ? {} : { id: commandFor(event.target.value) }) })
                 }
                 className="h-9"
+                aria-label="Persona name"
               />
             </Field>
             <Field label="Command" hint="Type it in chat to call it.">
@@ -322,17 +325,19 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
           <Input
             value={draft.description}
             placeholder="Checks my lineup, watches the waiver wire and suggests trades"
+            aria-label="Persona description"
             maxLength={300}
             onChange={(event) => set({ description: event.target.value })}
             className="h-9"
           />
         </Field>
 
-        <Field label="Instructions" hint="The persona's skill in Markdown: its role, what it checks, what needs your OK, how it reports.">
+        <Field label="Instructions" hint="Its role, responsibilities, boundaries and how it should report back.">
           <div className="relative">
             <Textarea
               value={draft.instructions}
               placeholder="How this persona works…"
+              aria-label="Persona instructions"
               onChange={(event) => set({ instructions: event.target.value })}
               className="min-h-60 font-mono text-xs leading-relaxed"
             />
@@ -351,12 +356,12 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
         )}
       </div>
       <div className="flex items-center justify-between gap-3 rounded-b-2xl border-t border-border/70 bg-muted/30 px-5 py-3">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">Saved as SKILL.md in Tot's own folder.</p>
+        <p className="min-w-0 truncate text-xs text-muted-foreground">Changes apply to the persona’s next request.</p>
         <div className="flex shrink-0 gap-2">
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDone(false)}>
             Cancel
           </Button>
-          <Button size="sm" disabled={busy || !ready} onClick={() => void save()}>
+          <Button size="sm" disabled={busy || !ready || Boolean(persona && !changed)} onClick={() => void save()}>
             {busy && <Spinner data-icon="inline-start" />}
             {persona ? "Save changes" : "Create persona"}
           </Button>
@@ -366,24 +371,29 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
   );
 }
 
-function PersonaRow({ persona, onEdit, onChange }: { persona: Persona; onEdit: () => void; onChange: () => Promise<void> }) {
+function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; onEdit: () => void; onChange: () => Promise<void> }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const status = personaStatus(persona);
   return (
-    <li className="group/persona flex flex-col gap-3 tot-card p-4">
-      <div className="flex items-start gap-3.5">
+    <li data-persona-state={status.state} className="group/persona flex flex-col gap-3 tot-card p-4">
+      <div className="flex items-start gap-3">
         <PersonaIcon persona={persona} className="size-11" />
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="truncate text-sm font-semibold">{persona.name}</span>
-            <code className="rounded-md bg-muted px-1.5 py-0.5 text-[0.7rem] text-muted-foreground">/{persona.id}</code>
+            <span className="truncate text-sm font-medium">{persona.name}</span>
+            <code className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">/{persona.id}</code>
           </p>
           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
             {persona.description || "No description yet."}
           </p>
           <p className="mt-1.5 flex flex-wrap gap-x-3 text-[0.7rem] text-muted-foreground">
-            <span>{persona.threadId ? "Thread running" : "Not started yet"}</span>
+            <span role="status" className={cn("inline-flex items-center gap-2", status.state === "attention" && "text-(--tot-waiting)")}>
+              <span aria-hidden className={cn("size-1.5 rounded-full", status.state === "attention" ? "bg-(--tot-waiting)" : status.state === "working" ? "bg-foreground/60" : "bg-muted-foreground/40")} />
+              {status.label}
+            </span>
+            {status.detail && <span>{status.detail}</span>}
             {persona.routineIds.length > 0 && (
               <span>
                 {persona.routineIds.length} routine{persona.routineIds.length === 1 ? "" : "s"}
@@ -439,7 +449,7 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: Persona; onEdit: (
       ) : (
         <div className="flex gap-2">
           <Button size="xs" variant="outline" onClick={() => compose(`/${persona.id} `)}>
-            <MessageCircleIcon data-icon="inline-start" /> Use in chat
+            <MessageCircleIcon data-icon="inline-start" /> Chat with persona
           </Button>
           <Button size="xs" variant="ghost" onClick={() => compose(`Change my /${persona.id} persona so it `)}>
             Edit with Tot
@@ -472,7 +482,7 @@ export function ActAsSettings() {
             </Button>
             <Button size="sm" variant="outline" disabled={Boolean(editing)} onClick={() => setEditing({ draft: blank, persona: null })}>
               <PlusIcon data-icon="inline-start" />
-              New
+              New persona
             </Button>
           </>
         }
@@ -534,8 +544,8 @@ export function ActAsSettings() {
         !editing && (
           <SettingsEmpty
             icon={<MaskTheaterIcon />}
-            title="Make your first persona"
-            description="Type /actas in chat and Tot walks you through it, or start from one of these."
+            title="No personas yet"
+            description="Give Tot a role to create, or choose an idea below."
           >
             <div className="grid w-full gap-2 sm:grid-cols-3">
               {IDEAS.map((idea) => (

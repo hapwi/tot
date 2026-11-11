@@ -1,3 +1,4 @@
+import { personaInvocation } from "@/lib/persona-routing";
 import { canSendChatMessage } from "@/lib/chat/thread";
 import { useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
@@ -462,10 +463,10 @@ export function DirectComposer({
     };
     // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
     // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
-    const typed = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(draft)?.[1]?.toLowerCase();
-    const target = personas.find((persona) => persona.id === (invoked && invoked !== "actas" ? invoked : typed));
+    const invocation = personaInvocation(draft, personas, invoked);
+    const target = invocation.type === "invoke" ? personas.find(persona => persona.id === invocation.id) : undefined;
     if (target) {
-      const text = (invoked ? draft : draft.replace(new RegExp(`(^|\\s)/${target.id}\\b\\s*`, "i"), "$1")).trim();
+      const text = (invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim();
       try {
         setBusy(true);
         const photoIds = photos.map(photo => photo.id);

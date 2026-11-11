@@ -1,6 +1,6 @@
-import { actAsReply, usePersonas } from "@/lib/act-as";
+import { actAsReply, refreshPersonas, usePersonas } from "@/lib/act-as";
 import { connectionRecovery } from "@/lib/connection-recovery";
-import { PersonaIcon } from "@/components/act-as";
+import { PersonaIcon, type Persona } from "@/components/act-as";
 import {
   memo,
   useCallback,
@@ -8,6 +8,7 @@ import {
   useLayoutEffect,
   useMemo,
   useState,
+  useRef,
   type RefObject,
   type ReactNode,
 } from "react";
@@ -66,7 +67,7 @@ type ProjectedItem = Projection["visibleTurnItems"][number];
 type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
   | { key: string; kind: "visual"; row: ProjectedItem }
-  | { key: string; kind: "message"; row: ProjectedItem; source?: Projection["messages"][number]; setup?: PersonaSetup }
+  | { key: string; kind: "message"; row: ProjectedItem; source?: Projection["messages"][number]; setup?: PersonaSetup; setupPersona?: Persona }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
 
 function messageContent(item: TurnItem, source?: Projection["messages"][number]) {
@@ -88,11 +89,10 @@ function PersonaByline({ id }: { id: string }) {
   const persona = usePersonas().find((item) => item.id === id);
   const shown = persona ?? { id, name: id, icon: null, updatedAt: "" };
   return (
-    <div className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
-      <PersonaIcon persona={shown} className="size-5 rounded-md text-[0.7rem]" />
-      <span>
-        Response from <span className="font-medium text-foreground/80">{shown.name}</span>
-      </span>
+    <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
+      <PersonaIcon persona={shown} className="size-4 rounded text-[0.65rem]" />
+      <span className="font-medium text-foreground/80">{shown.name}</span>
+      <span className="sr-only">Persona reply</span>
     </div>
   );
 }
@@ -148,13 +148,19 @@ export function directTimelineRows(
   optimistic: readonly PendingMessage[] = [],
   messages: Projection["messages"] = [],
   fullActivity = false,
+  personas: readonly Persona[] = [],
 ): Row[] {
   const rows: Row[] = [];
+  const personasById = new Map(personas.map(persona => [persona.id, persona]));
   const messagesById = new Map(messages.map(message => [String(message.id), message]));
   const ordered = mergeOptimisticMessages(items, optimistic, messages);
-  const setup = personaSetupMessages(ordered.map((row) => "item" in row ? row.item : {
-    id: row.command.messageId, type: "user_message", text: row.command.text,
-  }));
+  const setup = personaSetupMessages(ordered.map(row => {
+    if (!("item" in row)) return { id: row.command.messageId, type: "user_message", text: row.command.text, startedAt: row.submittedAt };
+    const item = row.item;
+    return item.type === "user_message" && !item.startedAt
+      ? { ...item, startedAt: messagesById.get(String(item.messageId))?.createdAt } : item;
+  }), personas);
+  const byId = new Map(ordered.flatMap(row => "item" in row ? [[String(row.item.id), row] as const] : []));
   for (const row of ordered) {
     if (!("item" in row)) {
       rows.push({ key: `user:${row.command.messageId}`, kind: "optimistic", message: row });
@@ -177,17 +183,21 @@ export function directTimelineRows(
       if (
         hasVisibleContent(item, source) ||
         (item.type === "assistant_message" && resultOnly.has(String(item.messageId)))
-      )
+      ) {
+        const state = setup.get(item.id);
+        if (state && state.anchorId !== item.id) continue;
+        const content = state ? byId.get(state.contentId) ?? row : row;
+        const displayed = content.item;
         rows.push({
-          key:
-            item.type === "user_message"
-              ? `user:${item.messageId}`
-              : `${row.sourceThreadId}:${row.sourceItemId}`,
+          key: state ? `persona-setup:${state.flowId}` : item.type === "user_message"
+            ? `user:${item.messageId}` : `${row.sourceThreadId}:${row.sourceItemId}`,
           kind: "message",
-          row,
-          source,
-          setup: setup.get(item.id),
+          row: content,
+          source: "messageId" in displayed ? messagesById.get(String(displayed.messageId)) : source,
+          setup: state,
+          setupPersona: state?.id ? personasById.get(state.id) : undefined,
         });
+      }
     } else if (mainConversationNotice(item) || (fullActivity && isActivityItem(item))) {
       const previous = rows.at(-1);
       if (previous?.kind === "activity") previous.rows.push(row);
@@ -224,12 +234,14 @@ const MessageItem = memo(function MessageItem({
   showResults,
   outcomes,
   setup,
+  setupPersona,
 }: {
   item: Exclude<TurnItem, { type: "user_message" }>;
   source?: Projection["messages"][number];
   showResults: boolean;
   outcomes: readonly string[];
   setup?: PersonaSetup;
+  setupPersona?: Persona;
 }) {
   const session = useDirectChat()!;
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
@@ -319,11 +331,11 @@ const MessageItem = memo(function MessageItem({
   );
   const foldedReport = Boolean(report);
   return (
-    <div className="group/message pt-3" data-chat-message={item.id}>
+    <div className={cn("group/message pt-3", personaId && "border-l border-border pl-4")} data-chat-message={item.id}>
       {!outcomes.length && !report && <MessageTask item={item} text={text} />}
       {personaId && <PersonaByline id={personaId} />}
       {!foldedReport && (setup && !personaId
-        ? <PersonaSetupReply setup={setup}>{body}</PersonaSetupReply>
+        ? <PersonaSetupReply setup={setup} persona={setupPersona}>{body}</PersonaSetupReply>
         : <div className="min-w-0">{body}</div>)}
       {report && !outcomes.length && (
         <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
@@ -414,7 +426,7 @@ const TimelineRow = memo(
               item={row.row.item}
             />
           ) : (
-            <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} setup={row.setup} />
+            <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} setup={row.setup} setupPersona={row.setupPersona} />
           )
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
@@ -475,10 +487,19 @@ export function DirectTimeline({
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection), smoothFollow);
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
+  const personas = usePersonas();
   const rows = useMemo(
-    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages, surface === "work-area"),
-    [items, resultOnly, state.optimistic, state.projection?.messages, surface],
+    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages, surface === "work-area", personas),
+    [items, resultOnly, state.optimistic, state.projection?.messages, surface, personas],
   );
+  const refreshedSaves = useRef(new Set<string>());
+  const savedSetups = useMemo(() => rows.flatMap(row => row.kind === "message" && row.setup?.phase === "saved" && row.setup.savedVersion?.startsWith("receipt:") ? [row.setup.savedVersion] : []).join("\n"), [rows]);
+  useEffect(() => {
+    const unseen = savedSetups.split("\n").filter(version => version && !refreshedSaves.current.has(version));
+    if (!unseen.length) return;
+    for (const version of unseen) refreshedSaves.current.add(version);
+    void refreshPersonas();
+  }, [savedSetups]);
   const tasks = useWorkSummary();
   // Resolve task labels before painting the measured rows. Adding them in a passive effect
   // changes message heights immediately after the initial scroll position has been shown.

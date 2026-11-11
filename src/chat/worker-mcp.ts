@@ -182,6 +182,7 @@ export class WorkerMcp {
   refreshing: Promise<McpTool[]> | null = null;
   unreachable = new Map<string, number>();
   catalogs = new CatalogMemory();
+  private presented: { source: McpTool[]; remotes: boolean; tools: McpTool[] } | null = null;
 
   constructor(chat: T3ChatCoordinator) {
     this.chat = chat;
@@ -206,13 +207,19 @@ export class WorkerMcp {
     ];
   }
   async tools() {
-    const tools = (await this.rawTools())
+    const source = await this.rawTools();
+    const remotes = Boolean(this.chat.worker.roles?.registry().remotes.length);
+    if (this.presented?.source === source && this.presented.remotes === remotes)
+      return this.presented.tools;
+    const tools = source
       .filter((tool) => projectToolAllowed(tool.name))
       .map(topLevelThreadList)
       .map(withPreparedBrief)
       .map(withFreshCatalog)
       .map(withSpecialist);
-    return this.chat.worker.roles?.registry().remotes.length ? withEnvironmentChoice(tools) : tools;
+    const presented = remotes ? withEnvironmentChoice(tools) : tools;
+    this.presented = { source, remotes, tools: presented };
+    return presented;
   }
   async rawTools() {
     const clients = this.catalogClients().filter((client) => client.connection());

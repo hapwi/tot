@@ -3,6 +3,7 @@ import { getJson } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
+import { personaInvocation } from "./persona-routing";
 
 export type PersonaThreadSummary = { threadId: string; title?: string; working?: boolean; startedAt?: string | null; attention?: "approval" | "question" };
 export type PersonaSummary = Persona & {
@@ -75,9 +76,9 @@ export const stripActAsTag = (text: string) => text.replace(TAG, "");
 export function withActAs(text: string, list: readonly PersonaSummary[], invoked: string | null = null) {
   const json = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const tag = (value: unknown) => `${text}\n\n<tot-act-as>${json(value)}</tot-act-as>`;
-  const command = invoked ?? /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text)?.[1]?.toLowerCase();
-  if (command === "actas" || command === "act-as") return tag({ create: true });
-  const persona = command ? list.find((item) => item.id === command) : undefined;
+  const invocation = personaInvocation(text, list, invoked);
+  if (invocation.type === "create") return tag({ create: true });
+  const persona = invocation.type === "invoke" ? list.find(item => item.id === invocation.id) : undefined;
   if (persona) return tag({ invoke: persona.id, name: persona.name });
   // Otherwise Tot sees which personas exist, so a request that fits one can go to it.
   if (!list.length) return text;

@@ -28,10 +28,13 @@ export function withFreshCatalog(tool: McpTool): McpTool {
   };
 }
 
+type CatalogFlight = { latest: boolean; promise: Promise<McpResult> };
+
 export class CatalogMemory {
   private runId = "";
   private seen = new Map<string, string>();
   private cached = new Map<string, { result: McpResult; expires: number }>();
+  private pending = new Map<string, CatalogFlight>();
   private ttlMs: number;
   private now: () => number;
   constructor(ttlMs = 10_000, now = Date.now) { this.ttlMs = ttlMs; this.now = now; }
@@ -43,14 +46,36 @@ export class CatalogMemory {
     let result: McpResult;
     if (!fresh && cached && this.now() < cached.expires) result = cached.result;
     else {
-      try { result = compactCatalog(await harnessTiming("catalog_fetch", load), args); }
-      catch (error) { this.cached.delete(key); throw error; }
-      if (result.isError) this.cached.delete(key);
-      else {
-        this.cached.delete(key);
-        this.cached.set(key, { result, expires: this.now() + this.ttlMs });
-        if (this.cached.size > 32) this.cached.delete(this.cached.keys().next().value!);
+      let flight = fresh ? undefined : this.pending.get(key);
+      if (!flight) {
+        // An explicit refresh must not join an older observation or let it overwrite fresh data.
+        const previous = this.pending.get(key);
+        if (previous) previous.latest = false;
+        if (fresh) this.cached.delete(key);
+        const next: CatalogFlight = {
+          latest: true,
+          promise: Promise.resolve().then(() => harnessTiming("catalog_fetch", load)).then(raw => {
+            const loaded = compactCatalog(raw, args);
+            if (next.latest) {
+              this.cached.delete(key);
+              if (!loaded.isError) {
+                this.cached.set(key, { result: loaded, expires: this.now() + this.ttlMs });
+                if (this.cached.size > 32) this.cached.delete(this.cached.keys().next().value!);
+              }
+            }
+            return loaded;
+          }, error => {
+            if (next.latest) this.cached.delete(key);
+            throw error;
+          }).finally(() => {
+            if (this.pending.get(key) === next) this.pending.delete(key);
+          }),
+        };
+        this.pending.set(key, next);
+        flight = next;
       }
+      result = await flight.promise;
+      if (!flight.latest) return result;
     }
     return this.settle(scope, runId, args, fresh, result);
   }
