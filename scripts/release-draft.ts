@@ -84,7 +84,7 @@ function readDraft(id: number, tag: string, sha: string) {
   assertReleaseDraft(release, tag, sha);
   return release;
 }
-function upload(id: number, tag: string, sha: string, files: string[]) {
+export function uploadReleaseAssets(id: number, tag: string, sha: string, files: string[]) {
   for (const file of files) {
     const release = readDraft(id, tag, sha);
     const old = release.assets.find((asset) => asset.name === basename(file));
@@ -102,7 +102,7 @@ function upload(id: number, tag: string, sha: string, files: string[]) {
     );
   }
 }
-function names(version: string, target: string) {
+export function releaseAssetNames(version: string, target: string) {
   const base = `Tot-${version}-${target}`;
   if (target === "linux-x64")
     return [
@@ -149,7 +149,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
     const run = process.env.GITHUB_RUN_ID,
       attempt = process.env.GITHUB_RUN_ATTEMPT;
     attempts.add(
-      `Attempt: ${sha}${run && attempt ? ` https://github.com/hapwi/tot/actions/runs/${run}/attempts/${attempt}` : ""}`,
+      `Attempt: ${sha}${run && attempt ? ` https://github.com/hapwi/tot/actions/runs/${run}/attempts/${attempt}` : process.env.TOT_LOCAL_RELEASE_COMMIT === sha ? " local" : ""}`,
     );
     const body = `${notes.trim()}\n\n${[...attempts].join("\n")}\n`;
     if (!release) {
@@ -170,7 +170,7 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
       readDraft(release.id, tag, sha);
       gh("api", "--method", "DELETE", `${repo}/releases/assets/${asset.id}`);
     }
-    upload(release.id, tag, sha, ["scripts/install.sh"]);
+    uploadReleaseAssets(release.id, tag, sha, ["scripts/install.sh"]);
     if (process.env.GITHUB_OUTPUT)
       appendFileSync(process.env.GITHUB_OUTPUT, `release_id=${release.id}\n`);
     return;
@@ -180,11 +180,11 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
     throw new Error("An exact prepared release ID is required.");
   const release = readDraft(Number(releaseId), tag, sha);
   if (action === "upload" && target) {
-    upload(
+    uploadReleaseAssets(
       release.id,
       tag,
       sha,
-      names(version, target).map((name) => join("out/install", target, name)),
+      releaseAssetNames(version, target).map((name) => join("out/install", target, name)),
     );
     return;
   }
