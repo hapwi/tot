@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
-import { ActAs } from "../src/act-as.ts";
+import { ActAs, actAsTools } from "../src/act-as.ts";
 import { StateFeed, StateProjector } from "../src/state-feed.ts";
 import { createPersonaCatalog } from "../web/src/lib/persona-catalog.ts";
 import { personaSetupMessages } from "../web/src/lib/persona-setup.ts";
@@ -23,6 +23,11 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.doesNotMatch(brief, /browser tools whenever/);
   assert.doesNotMatch(brief, /native t3-code/);
   assert.match(brief, /Preserve all user permissions, stops and approval gates/);
+  assert.match(brief, /Continue the user's conversation naturally/);
+  assert.match(brief, /do not introduce yourself again or narrate a handoff back to Tot/);
+  const guidance = actAsTools[0]!.description;
+  assert.match(guidance, /Mere mentions of a persona, app or topic are not assignments/);
+  assert.match(guidance, /questions about extensions, connections, settings or a persona's capabilities as Tot/);
 });
 const create = {
   id: "create",

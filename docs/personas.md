@@ -13,6 +13,7 @@ For Tot, the usable specialist contract is:
 - Current work, requests for input, failed saves and completed saves have distinct states. An existing thread is not evidence of a currently running job.
 - Persona output appears once under that persona's identity. Dispatch receipts are operational state, not another user-facing promise that a visible reply will arrive later.
 - Explicit persona commands and addressed names take precedence over an older selection. Ambiguous names are resolved by Tot rather than routed silently to an unrelated specialist.
+- Natural requests such as “ask Code Reviewer to check this” call that specialist without requiring a slash command. Mentions and questions about a persona or extension stay with Tot for interpretation. Persona handoffs skip extra narration, retain relevant reply context and let the specialist answer directly.
 
 Creation and review use one updating card. A successful matching save receipt or a matching newly saved inventory record establishes Saved; prose alone does not. Saving/editing does not automatically schedule work or publish a template. Private histories, reference notes, logins and credentials stay private. Community discovery, template import/export and public sharing are separate future capabilities, not implemented or implied by these changes.
 

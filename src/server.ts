@@ -769,6 +769,13 @@ const server = createServer(async (req, res) => {
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
         const attachments = (Array.isArray(input.attachments) ? input.attachments : []) as ChatMessage["attachments"];
+        let context: NonNullable<ChatMessage["context"]> | undefined;
+        if (input.context !== undefined) {
+          if (!isRecord(input.context) || input.context.version !== 1 || !Array.isArray(input.context.records) ||
+            input.context.records.length > 20 || JSON.stringify(input.context).length > 20000)
+            return json(res, 400, { error: "The reply context is unreadable. Your draft is retained." });
+          context = { version: 1, records: input.context.records };
+        }
         workArea.bind(messageId, input.clientToken, access);
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll("<", "\\u003c");
         const recorded = await chatProvider.recordFact({
@@ -777,9 +784,10 @@ const server = createServer(async (req, res) => {
           attachments,
           attempt: 1,
           role: "user",
+          ...(context ? { context } : {}),
         });
         if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
-        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId, attachments));
+        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId, attachments, { context }));
       }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))

@@ -1,27 +1,49 @@
 type NamedPersona = { id: string; name: string };
 type Invocation = { type: "create" } | { type: "invoke"; id: string; command?: string } | { type: "ordinary" };
 const words = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export function addressesTot(text: string) {
+  return /^(?:(?:hey|hi|hello)\s+)?(?:dev\s+)?tot(?:\s*[:,]\s*|\s+|$)/i.test(text.trimStart());
+}
+
+function namesRecipient(text: string, name: string) {
+  const label = name.trim().split(/\s+/).map(escape).join("\\s+");
+  if (!label) return false;
+  const start = text.trimStart();
+  // These are addresses and requests to involve a named specialist, not topic matching.
+  const direct = new RegExp(`^(?:(?:hey|hi|hello)\\s+)?@?${label}(?=$|[^\\p{L}\\p{N}_-])`, "iu").exec(start);
+  if (direct) {
+    const rest = start.slice(direct[0].length);
+    if (!rest || /^\s*[:,]/.test(rest)) return true;
+    if (/^\s+/.test(rest) && !/^\s+(?:is|was|has|had|does|did|can|could|would|will|should|seems|looks|needs|extension|plugin|settings|tools|persona)\b/i.test(rest)) return true;
+    // "Alex can you check this" addresses Alex; "Alex can use X?" asks Tot about Alex.
+    if (/^\s+(?:can|could|would|will)\s+you\b/i.test(rest)) return true;
+  }
+  const request = start.replace(/^(?:(?:hey|hi|hello)\s+)?(?:dev\s+)?tot(?:\s*[:,]\s*|\s+)/i, "");
+  const ask = "(?:(?:can|could|would|will)\\s+you\\s+)?(?:please\\s+)?(?:ask|tell|have|get|call|use|bring\\s+in|talk\\s+to|speak\\s+to|switch\\s+to)";
+  return new RegExp(`^(?:${ask}\\s+@?${label}(?=$|[^\\p{L}\\p{N}_-])|i(?:\\s+want|\\s+would\\s+like|'d\\s+like)\\s+@?${label}\\s+to\\b)`, "iu").test(request);
+}
 
 /** Only explicit commands and exact addressed names select another persona. Ambiguous names
  * go to Tot for clarification instead of being forced through a previously selected persona. */
 export function personaInvocation(text: string, list: readonly NamedPersona[], selected: string | null = null): Invocation {
-  const command = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text)?.[1]?.toLowerCase();
+  const slash = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text);
+  const command = slash?.[1]?.toLowerCase();
   if (command) {
+    if (text.slice(0, slash!.index).trim()) return { type: "ordinary" };
     if (["actas", "act-as"].includes(command)) return { type: "create" };
     return list.some(item => item.id === command) ? { type: "invoke", id: command, command } : { type: "ordinary" };
   }
-  const start = text.trimStart().toLowerCase();
-  const addressed = list.filter(item => {
-    const name = item.name.trim().toLowerCase();
-    if (!name || !start.startsWith(name)) return false;
-    const rest = start.slice(name.length);
-    return !rest || /^[,:]/.test(rest) || (name.includes(" ") && /^\s/.test(rest));
-  });
+  const addressed = list.filter(item => namesRecipient(text, item.name));
   if (addressed.length) {
     const longest = Math.max(...addressed.map(item => item.name.trim().length));
     const exact = addressed.filter(item => item.name.trim().length === longest);
     return exact.length === 1 ? { type: "invoke", id: exact[0].id } : { type: "ordinary" };
   }
+  if (addressesTot(text)) return { type: "ordinary" };
+  // A question mentioning a persona belongs to Tot's context-aware routing, not an old chip.
+  if (list.some(item => item.name.trim() && new RegExp(`(?:^|[^\\p{L}\\p{N}_-])${item.name.trim().split(/\s+/).map(escape).join("\\s+")}(?=$|[^\\p{L}\\p{N}_-])`, "iu").test(text))) return { type: "ordinary" };
   if (selected === "actas" || selected === "act-as") return { type: "create" };
   if (!selected || !list.some(item => item.id === selected)) return { type: "ordinary" };
   const lead = words(text);

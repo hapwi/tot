@@ -4,7 +4,8 @@ import { CopyButton } from "@/components/copy-button";
 import type { TurnItem } from "@/lib/chat/projection";
 import type { PendingMessage } from "@/lib/chat/session";
 import { taskMessage } from "@/lib/task-context";
-import { stripReplyLink } from "@/lib/chat/reply-context";
+import { messageReply, stripReplyLink } from "@/lib/chat/reply-context";
+import { ReplyPreview } from "./reply-preview";
 import { ImageView } from "@/components/chat-media";
 import { Markdown } from "@/components/markdown";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -49,6 +50,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   item,
   phase,
   localAttachments,
+  context,
 }: {
   messageId: string;
   text: string;
@@ -56,12 +58,14 @@ export const UserMessageRow = memo(function UserMessageRow({
   item?: Extract<TurnItem, { type: "user_message" }>;
   phase?: PendingMessage["phase"];
   localAttachments?: PendingMessage["localAttachments"];
+  context?: unknown;
 }) {
   const session = useDirectChat();
   const visibleText = stripReplyLink(taskMessage(text).text);
   const source = useSyncExternalStore(session?.subscribe ?? noSubscription,
     () => session?.getState().projection?.messages.find(message => message.id === messageId),
     () => undefined);
+  const reply = messageReply(taskMessage(text).text, source?.context ?? context);
   if (isAgentMessage(source)) return <AgentMessageRow text={visibleText}
     senderThreadId={source?.senderThreadId} environmentId={session?.environmentId}>
     {attachments.map(attachment => <ChatAttachment key={attachment.id} attachment={attachment} />)}
@@ -76,6 +80,7 @@ export const UserMessageRow = memo(function UserMessageRow({
       <ActAsMarker text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
         <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">
+          {reply && <ReplyPreview reply={reply} />}
           {visibleText && (
             <Markdown
               text={visibleText}

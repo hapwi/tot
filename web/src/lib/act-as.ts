@@ -3,7 +3,7 @@ import { getJson } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
-import { personaInvocation } from "./persona-routing";
+import { addressesTot, personaInvocation } from "./persona-routing";
 
 export type PersonaThreadSummary = { threadId: string; title?: string; working?: boolean; startedAt?: string | null; attention?: "approval" | "question" };
 export type PersonaSummary = Persona & {
@@ -83,6 +83,7 @@ export function withActAs(text: string, list: readonly PersonaSummary[], invoked
   // Otherwise Tot sees which personas exist, so a request that fits one can go to it.
   if (!list.length) return text;
   return tag({
+    ...(addressesTot(text) ? { answerAs: "tot" } : {}),
     available: list.slice(0, 20).map((item) => ({
       id: item.id,
       name: item.name,

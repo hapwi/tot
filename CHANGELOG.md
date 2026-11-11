@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Recognize natural requests to named personas while keeping questions to Tot about apps, extensions and settings in the main conversation. Keep handoffs quiet and preserve quoted reply context when messaging a persona. Sent replies retain a compact source preview with a jump back to the original message.
+
 - Share identical in-flight tool catalog reads and reuse unchanged project-tool schemas while preserving live permission checks for every call. A controlled ten-request cold burst now uses one catalog backend call instead of ten; record reproducible measurements without claiming overall provider parity.
 
 - Keep persona creation and review in one updating card with clear progress and confirmed saved states. Show accurate ready, working and attention states in Personas, with clearer editing and chat actions. Respect explicit persona names, preserve delivered responses when acknowledgements arrive late, and avoid stale “will reply here” messages.

@@ -416,6 +416,7 @@ const TimelineRow = memo(
             attachments={row.message.command.attachments}
             phase={row.message.phase}
             localAttachments={row.message.localAttachments}
+            context={row.message.command.context}
           />
         ) : row.kind === "message" ? (
           row.row.item.type === "user_message" ? (
@@ -424,6 +425,7 @@ const TimelineRow = memo(
               text={row.row.item.text}
               attachments={messageContent(row.row.item, row.source).attachments}
               item={row.row.item}
+              context={row.source?.context}
             />
           ) : (
             <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} setup={row.setup} setupPersona={row.setupPersona} />

@@ -466,11 +466,11 @@ export function DirectComposer({
     const invocation = personaInvocation(draft, personas, invoked);
     const target = invocation.type === "invoke" ? personas.find(persona => persona.id === invocation.id) : undefined;
     if (target) {
-      const text = (invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim();
+      const text = withReplyLink((invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim(), records);
       try {
         setBusy(true);
         const photoIds = photos.map(photo => photo.id);
-        const signature = JSON.stringify([target.id, text, photoIds]);
+        const signature = JSON.stringify([target.id, text, photoIds, records.map(replyContextForProvider)]);
         if (personaSend.current?.signature !== signature)
           personaSend.current = { signature, messageId: crypto.randomUUID() };
         const prepared = await attachments.readyPhotos(photoIds);
@@ -479,6 +479,7 @@ export function DirectComposer({
         await post("/api/act-as/message", {
           id: target.id, text: text || draft.trim() || "Review these attachments.", messageId: personaSend.current.messageId,
           attachments: uploaded,
+          ...(records.length ? { context: { version: 1, records: records.map(replyContextForProvider) } } : {}),
           clientToken: await totClientToken(),
         });
         flushDraft();

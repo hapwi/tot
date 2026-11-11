@@ -6,7 +6,7 @@ import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 
 type PersonaSendResult = { delivered: boolean; status?: "queued" | "reply_pending" | "already_replied"; replyMessageId?: string; runId?: string; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
-type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string };
+type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string; context?: NonNullable<ChatMessage["context"]> };
 type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[]; title?: string };
 type Item = { id?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown };
 type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
@@ -200,6 +200,7 @@ export class PersonaThreads {
         messageId,
         threadId,
         text: brief + text,
+        ...(options.context ? { context: options.context } : {}),
         attachments,
         createdBy: "user",
         creationSource: "server",

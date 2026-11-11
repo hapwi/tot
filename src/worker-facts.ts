@@ -30,6 +30,7 @@ export function totFactProof(
     text: string;
     attachments?: FactAttachment[];
     role?: "assistant" | "user";
+    context?: { version: 1; records: readonly unknown[] };
   },
   secret: string,
 ): string {
@@ -42,6 +43,7 @@ export function totFactProof(
         createHash("sha256").update(claim.text).digest("hex"),
         ...(claim.attachments?.length ? [attachmentDigest(claim.attachments)] : []),
         ...(claim.role === "user" ? ["user"] : []),
+        ...(claim.context ? [createHash("sha256").update(JSON.stringify(claim.context)).digest("hex")] : []),
       ]),
     )
     .digest("base64url");
