@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Candidate: 0.15.3
+
+- Build, validate and publish desktop releases locally on Linux and Mac, preserving updater assets and exact source checks without consuming GitHub Actions. Automated workflows are manual-only while the account is limited.
+
 - Let active personas create one-time reminders and manage their own routines directly, with the user's scheduling instruction and an exact saved receipt. Preserve persona ownership and prevent scheduled jobs or helper completions from creating new routines on their own.
 - Let phone and PWA requests use connected desktop browsers in the background, preferring the hosting workstation and selecting another available desktop when needed. Keep each request on its selected browser, while native desktop requests continue using their own local browser and sign-ins.
 - Keep loaded conversations sendable during history replay and reconnects. Accept valid large history frames without repeatedly closing the connection, and allow saved-message recovery while replay catches up.

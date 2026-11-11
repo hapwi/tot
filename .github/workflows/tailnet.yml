@@ -1,14 +1,6 @@
 name: Private host connection
 on:
-  pull_request:
-    paths:
-      - 'network/tailnet/**'
-      - 'src/builtin-tailnet.ts'
-      - 'src/private-network.ts'
-      - 'scripts/tailnet-build.ts'
-      - 'scripts/host-bundle.ts'
-      - 'test/builtin-tailnet*.test.ts'
-      - '.github/workflows/tailnet.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
