@@ -7,6 +7,10 @@ import { releaseAssetNames, releaseDraft, uploadReleaseAssets, assertReleaseDraf
 
 type Proof = { format: 1; version: string; sourceCommit: string; target: string; checkedAt: string; checks: string[]; assets: { name: string; sha256: string }[] };
 const platforms = ["linux-x64", "darwin-arm64"];
+export function assertSourceBundleHead(heads: string, sha: string) {
+  if (!heads.split(/\r?\n/).some(line => line === `${sha} refs/heads/main`))
+    throw new Error("The offline source bundle must contain main at the exact release commit.");
+}
 export const localProofName = (version: string, target: string) => `Tot-${version}-${target}.local-build.json`;
 export function validateLocalProof(proof: Proof, version: string, sha: string, target: string, digest: (name: string) => string | undefined) {
   const expected = releaseAssetNames(version, target);
@@ -30,9 +34,15 @@ export function localRelease(action: string, version: string, sha: string, relea
       git("status", "--porcelain", "--untracked-files=normal") ||
       !/^(https:\/\/github\.com\/|git@github\.com:)hapwi\/tot(?:\.git)?$/.test(git("remote", "get-url", "origin")))
     throw new Error("Use the clean exact release commit from hapwi/tot with its matching package version.");
-  git("fetch", "origin", "main");
-  git("merge-base", "--is-ancestor", sha, "origin/main");
   if (!["prepare", "build", "upload", "publish"].includes(action)) throw new Error("Choose prepare, build, upload or publish.");
+  const bundle = action === "build" ? process.env.TOT_LOCAL_SOURCE_BUNDLE : undefined;
+  if (bundle) {
+    git("bundle", "verify", resolve(bundle));
+    assertSourceBundleHead(git("bundle", "list-heads", resolve(bundle), "refs/heads/main"), sha);
+  } else {
+    git("fetch", "origin", "main");
+    git("merge-base", "--is-ancestor", sha, "origin/main");
+  }
   const environment = { ...process.env, CI: "1", TOT_LOCAL_RELEASE_TAG: tag, TOT_LOCAL_RELEASE_COMMIT: sha, TOT_BUILD_CHANNEL: "release" };
   const node = (script: string, ...args: string[]) => execFileSync(process.execPath, [script, ...args], { env: environment, stdio: "inherit" });
   const gh = (...args: string[]) => execFileSync("gh", args, { encoding: "utf8" });
