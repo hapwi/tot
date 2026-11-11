@@ -223,6 +223,7 @@ const makeTestRunner = (
       ranges: [],
     })),
   },
+  latestVersions = ProviderLatestVersions.layer,
 ) =>
   Effect.service(ProviderMaintenanceRunner.ProviderMaintenanceRunner).pipe(
     Effect.provide(
@@ -236,7 +237,7 @@ const makeTestRunner = (
               forceRefresh: Effect.succeed(manifest),
               refreshInBackground: Effect.void,
             }),
-            ProviderLatestVersions.layer,
+            latestVersions,
           ),
         ),
       ),
@@ -244,6 +245,45 @@ const makeTestRunner = (
   );
 
 describe("providerMaintenanceRunner", () => {
+  it.effect("pins pnpm updates to a freshly checked version and rechecks after installation", () => {
+    const calls: { command: string; args: ReadonlyArray<string> }[] = [];
+    let lookups = 0;
+    return Effect.gen(function* () {
+      const { registry, providersRef } = yield* makeRegistry({ ...baseProvider, version: "1.0.0" });
+      const capabilities = makeProviderMaintenanceCapabilities({ provider: CODEX_DRIVER,
+        packageName: "@openai/codex", updateExecutable: "pnpm", updateLockKey: "pnpm-global",
+        updateArgs: ["add", "-g", "@openai/codex@latest"], env: { PATH: "/owned/pnpm" } });
+      const updater = yield* makeTestRunner({ ...registry,
+        getProviderMaintenanceCapabilitiesForInstance: () => Effect.succeed(capabilities),
+        refreshAfterUpdate: () => Ref.updateAndGet(providersRef, providers => providers.map(provider => ({ ...provider, version: "2.0.0" }))),
+      }, undefined, Layer.effect(ProviderLatestVersions.ProviderLatestVersions,
+        ProviderLatestVersions.make([["@openai/codex", "1.0.0"]])));
+      const result = yield* updater.updateProvider(CODEX_DRIVER);
+      assert.deepStrictEqual(calls, [{ command: "pnpm", args: ["add", "-g", "@openai/codex@2.0.0"] }]);
+      assert.strictEqual(lookups, 2, "both click-time and post-install verification bypass the old version cache");
+      assert.strictEqual(result.providers[0]?.updateState?.status, "succeeded");
+    }).pipe(Effect.provide(Layer.mergeAll(layerNonWindowsPlatform,
+      Layer.succeed(HttpClient.HttpClient, HttpClient.make(request => Effect.sync(() => {
+        lookups++;
+        return HttpClientResponse.fromWeb(request, Response.json({ version: "2.0.0" }));
+      }))),
+      layerMockSpawner((command, args) => { calls.push({ command, args }); return { stdout: "updated" }; }),
+    )));
+  });
+
+  it.effect("explicit version checks return advisories without installing or changing providers", () =>
+    Effect.gen(function* () {
+      const { registry } = yield* makeRegistry(baseProvider);
+      const updater = yield* makeTestRunner(registry);
+      const checked = yield* updater.checkProviders([baseProvider, { ...baseProvider, instanceId: ProviderInstanceId.make("disabled"), enabled: false }]);
+      assert.strictEqual(checked[0]?.versionAdvisory?.latestVersion, "9.9.9");
+      assert.strictEqual(checked[0]?.version, baseProvider.version);
+      assert.strictEqual(checked[1]?.versionAdvisory, undefined);
+      assert.strictEqual((yield* registry.getProviders)[0]?.versionAdvisory, undefined);
+    }).pipe(Effect.provide(Layer.mergeAll(layerNonWindowsPlatform, layerLatestVersionHttpClient("9.9.9"),
+      layerMockSpawner(() => { throw new Error("A version check must not run an installer"); })))),
+  );
+
   it.effect("uses the cache-invalidating post-update refresh before version verification", () =>
     Effect.gen(function* () {
       const { registry, providersRef } = yield* makeRegistry(baseProvider);
