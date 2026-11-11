@@ -65,8 +65,28 @@ function fixture(t: test.TestContext) {
     browsers.attachClient(clientId, auth, stream.res);
     return { clientId, auth, ...stream };
   };
-  return { browsers, requests, runtime, connect, store };
+  return { browsers, requests, runtime, connect, store, response };
 }
+
+test("phone/PWA browsing prefers the hosting desktop, then another connected browser, without allowing remote host impersonation", t => {
+  const { browsers, connect, response, store } = fixture(t);
+  assert.equal(browsers.backgroundClientId(), null, "standalone host browser remains supported");
+  const mac = connect("mac");
+  assert.equal(browsers.backgroundClientId(), mac.clientId);
+  const instanceId = randomUUID();
+  assert.throws(() => browsers.register({ instanceId, hosting: true, label: "Linux" }, mac.auth), /Only the local hosting app/);
+  assert.throws(() => browsers.register({ instanceId, hosting: true }, {}, false), /Only the local hosting app/);
+  const host = browsers.register({ instanceId, hosting: true, label: "Linux" }, {}, true);
+  const stream = response(); browsers.attachClient(host.clientId, {}, stream.res);
+  assert.equal(store.get("desktop-browser-host-client"), host.clientId);
+  assert.equal(browsers.backgroundClientId(), host.clientId);
+  stream.res.destroy();
+  assert.equal(browsers.backgroundClientId(), mac.clientId, "new phone requests can use another working desktop");
+  mac.res.destroy();
+  assert.throws(() => browsers.backgroundClientId(), /No connected Tot desktop browser/);
+  const restarted = new DesktopBrowsers(store, browsers.chat);
+  assert.throws(() => restarted.backgroundClientId(), /No connected Tot desktop browser/, "a restarted app host must not borrow a separate signed-out profile");
+});
 
 test("Tot and personas open host browser tabs in the background unless visibility is explicit", async (t) => {
   const { browsers } = fixture(t);

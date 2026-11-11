@@ -608,6 +608,7 @@ test("signed persona consultation stays on its exact native source and cannot ch
 
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
   const f = fixture(t);
+  f.chat.routines = {} as never;
   const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
   actAs.save({ id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." });
   const threadId = "tot-persona:fantasy";
@@ -639,6 +640,7 @@ test("registered personas have native browser tools with exact per-request devic
   assert.notEqual(listed.result.isError, true, "The backend's user-created persona record must retain its tools");
   const tools = listed.result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_routine"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_remember"));
   projection.thread.createdBy = "system";
   const systemTools = (await f.invoke(undefined, {}, claims)).result.tools;
@@ -667,6 +669,16 @@ test("registered personas have native browser tools with exact per-request devic
   await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
   assert.equal(routed.at(-1)?.[0], "device-two");
   projection.messages.pop();
+  // A phone/PWA has no local native browser; its persona can use a connected workstation.
+  f.store.set("work-client:input", { nativePreview: false });
+  let availableBrowser = "linux-host";
+  Object.assign(f.chat.nativeMcp.browsers!, { backgroundClientId: () => availableBrowser });
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
+  assert.notEqual((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
+  assert.equal(routed.at(-1)?.[0], "linux-host");
+  availableBrowser = "other-desktop";
+  await f.invoke("tot_browser_status", {}, claims);
+  assert.equal(routed.at(-1)?.[0], "linux-host", "the same persona request retains its chosen background browser");
   // Missing provenance fails closed; a late input link repairs this same request without a restart.
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "late-input");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);

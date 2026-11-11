@@ -216,6 +216,7 @@ export class PersonaThreads {
         ? `persona:${createHash("sha256").update(JSON.stringify([id, sourceMessageId])).digest("hex")}`
         : randomUUID();
       this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
+      this.main.store.set(`persona-request-kind:${threadId}:${messageId}`, options.jobKey ? "routine" : "user");
       await this.main.command({
         type: "message.dispatch",
         commandId: `act-as:${messageId}`,
