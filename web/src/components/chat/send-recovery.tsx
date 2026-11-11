@@ -3,10 +3,11 @@ import { Spinner } from "@/components/ui/spinner";
 import type { ChatThreadState } from "@/lib/chat/thread";
 
 /** An uncertain send keeps its receipt; only an explicit retry may resubmit it. */
-export function SendRecovery({ status, checking, onRetry }: {
+export function SendRecovery({ status, checking, onRetry, canRetry }: {
   status: ChatThreadState["status"];
   checking: boolean;
   onRetry: () => void;
+  canRetry?: boolean;
 }) {
   const live = status === "live";
   const progress = status === "synchronizing" ? "Syncing conversation…"
@@ -20,7 +21,7 @@ export function SendRecovery({ status, checking, onRetry }: {
       <span className="min-w-0 flex-1">
         Message saved.{!live && <> <span>{progress}</span></>}
       </span>
-      {live && <Button type="button" variant="ghost" size="xs"
+      {(canRetry ?? live) && <Button type="button" variant="ghost" size="xs"
         className="shrink-0" disabled={checking} onClick={onRetry}>
         {checking ? "Checking…" : "Retry send"}
       </Button>}
