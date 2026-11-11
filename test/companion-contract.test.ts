@@ -54,10 +54,10 @@ test("first paint matches the shared palette and artwork", () => {
   for (const appearance of appearances)
     assert.equal(
       firstPaint({ appearance, color: "blue" }).href,
-      `/assets/${companionBodies[appearance]}.webp`,
+      `/assets/${companionBodies[appearance]}`,
     );
   for (const appearance of ["orbit", "unknown", "constructor"])
-    assert.equal(firstPaint({ appearance }).href, `/assets/${companionBodies.pebble}.webp`);
+    assert.equal(firstPaint({ appearance }).href, `/assets/${companionBodies.pebble}`);
   for (const color of companionColors) assert.equal(firstPaint({ color }).color, color);
   assert.equal(firstPaint({ color: "magenta" }).color, "blue");
   assert.equal(firstPaint({ color: "constructor" }).color, "blue");
@@ -93,10 +93,21 @@ test("saves from an older host's shape work for Pebble and Loop and its four col
   });
 });
 
-test("this host saves Drop and every color, and still rejects anything else", () => {
+test("this host saves every appearance and color, and still rejects anything else", () => {
   assert.equal(resolveCompanionSave(savedByOldHost, { appearance: "drop" })?.appearance, "drop");
-  for (const color of companionChoices.colors)
-    assert.equal(resolveCompanionSave(undefined, { color })?.color, color);
+  for (const appearance of companionChoices.appearances) {
+    const body = companionBodies[appearance];
+    const asset = readFileSync(new URL(`../public/assets/${body}`, import.meta.url));
+    if (body.endsWith(".png")) {
+      assert.equal(asset.toString("hex", 0, 8), "89504e470d0a1a0a");
+      assert.equal(asset[25], 6, "Generated body keeps its alpha channel");
+    } else {
+      assert.equal(asset.toString("ascii", 0, 4), "RIFF");
+      assert.equal(asset.toString("ascii", 8, 12), "WEBP");
+    }
+    for (const color of companionChoices.colors)
+      assert.deepEqual(resolveCompanionSave(undefined, { appearance, color }), { appearance, color });
+  }
   for (const input of [
     { appearance: "unknown" },
     { color: "magenta" },

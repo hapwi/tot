@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { InputReceipt } from "../shared/settings.ts";
-import type { RoutineRun, RoutineRunner } from "../routines.ts";
+import type { RoutineRun, RoutineRunner, RoutineProjectTarget } from "../routines.ts";
 import { automationPaused } from "./automation-pause.ts";
+import { projectRoutineInspection } from "./project-routines.ts";
 
 const eventFor = (run: RoutineRun) => ({
   kind: "tot-routine",
@@ -12,6 +13,7 @@ const eventFor = (run: RoutineRun) => ({
   prompt: run.prompt,
   timeZone: run.timeZone,
   scheduledFor: run.scheduledFor,
+  ...(run.projectId ? { projectId: run.projectId, projectTarget: run.projectTarget } : {}),
 });
 const inputId = (run: RoutineRun) =>
   `worker:${createHash("sha256")
@@ -21,8 +23,10 @@ const inputId = (run: RoutineRun) =>
 /** Uses Tot Chat's existing durable command journal. Never calls the regular T3 scheduler. */
 export class RoutineChatRunner implements RoutineRunner {
   readonly chat: T3ChatCoordinator;
-  constructor(chat: T3ChatCoordinator) {
+  readonly resolveProject?: (id: string) => Promise<RoutineProjectTarget>;
+  constructor(chat: T3ChatCoordinator, resolveProject?: (id: string) => Promise<RoutineProjectTarget>) {
     this.chat = chat;
+    this.resolveProject = resolveProject;
   }
   ready() {
     const session = this.chat.session();
@@ -37,7 +41,9 @@ export class RoutineChatRunner implements RoutineRunner {
       !this.chat.blockingPending().length,
     );
   }
-  inspect(run: RoutineRun): Pick<RoutineRun, "status" | "error"> {
+  inspect(run: RoutineRun): Pick<RoutineRun, "status" | "error" | "outcome"> {
+    const project = projectRoutineInspection(this.chat, run);
+    if (project) return project;
     const work = this.chat.work(run.id);
     const receipt = this.chat.store.get<InputReceipt>(`provider-input:${inputId(run)}`);
     if (
@@ -57,6 +63,20 @@ export class RoutineChatRunner implements RoutineRunner {
   }
   async start(run: RoutineRun) {
     if (!this.ready() || this.inspect(run).status !== "pending") return;
+    if (run.projectId) {
+      try {
+        if (!this.resolveProject || !run.projectTarget || run.actAs)
+          throw new Error("This project occurrence has no valid explicit project owner.");
+        const current = await this.resolveProject(run.projectId);
+        if (current.projectId !== run.projectId || current.environmentId !== run.projectTarget.environmentId || current.workspaceRoot !== run.projectTarget.workspaceRoot)
+          throw new Error("The scheduled project environment or folder changed; choose the project again before scheduling new work.");
+        if (!this.ready()) return;
+        this.chat.store.set(`project-routine-error:${run.id}`, null);
+      } catch (error) {
+        this.chat.store.set(`project-routine-error:${run.id}`, error instanceof Error ? error.message : "The scheduled project is unavailable.");
+        return;
+      }
+    }
     const session = this.chat.requireSession();
     const existing = this.chat.work(run.id);
     const now = new Date().toISOString();
@@ -91,6 +111,8 @@ export class RoutineChatRunner implements RoutineRunner {
         threadId: session.threadId,
       });
       this.chat.store.set(`work-environment:${run.id}`, session.environmentId);
+      if (run.projectId && run.projectTarget)
+        this.chat.store.set(`project-routine:${run.id}`, { occurrenceId: run.id, routineId: run.routineId, target: run.projectTarget });
     });
     await this.chat.dispatch(this.chat.work(run.id)!, [eventFor(run)]);
   }

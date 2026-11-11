@@ -38,6 +38,7 @@ import { ActAsSettings } from "@/components/act-as";
 import { mobileWorkbenchQuery } from "@/lib/workbench";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
+import type { CompanionMood } from "@/lib/companion-mood";
 import { HostConnections } from "@/components/host-connections";
 import { ProjectSettings } from "@/components/project-settings";
 import { WorkerEnvironments } from "@/components/worker-environments";
@@ -790,6 +791,7 @@ function validName(name: string) {
 function AppearancePage({ save, choices }: { save: SavePreferences; choices: CompanionChoices }) {
   const { prefs, saved, reducedMotion } = usePreferences();
   const [name, setName] = useState(saved.nickname);
+  const [previewMood, setPreviewMood] = useState<CompanionMood>("idle");
   useEffect(() => setName(saved.nickname), [saved.nickname]);
   const nameValid = validName(name.trim());
   function commitName() {
@@ -811,6 +813,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
         <Companion
           className="size-16"
           color={prefs.color}
+          mood={previewMood}
           shadow
           label={`Preview of ${name || "Tot"}`}
         />
@@ -840,12 +843,20 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
       </div>
 
       <SettingsSection title="Companion">
+        <SettingsRow title="Preview expression">
+          <ToggleGroup type="single" size="sm" value={previewMood} aria-label="Preview expression"
+            onValueChange={value => value && setPreviewMood(value as CompanionMood)}>
+            {([ ["idle", "Idle"], ["working", "Working"], ["waiting", "Waiting"], ["settled", "Done"] ] as const).map(([value, label]) =>
+              <ToggleGroupItem key={value} value={value}>{label}</ToggleGroupItem>)}
+          </ToggleGroup>
+        </SettingsRow>
         <div className="p-3">
           <ToggleGroup
             type="single"
             variant="outline"
             spacing={2}
             value={prefs.appearance}
+            aria-label="Companion design"
             onValueChange={(value) =>
               value && void save({ appearance: value as Preferences["appearance"] })
             }

@@ -16,6 +16,14 @@ export type RunStatus =
   | "cancelled"
   | "skipped"
   | "unconfirmed";
+export type RoutineProjectTarget = {
+  projectId: string;
+  title: string;
+  environmentId: string;
+  workspaceRoot: string;
+  runtimeMode: string;
+  interactionMode: string;
+};
 export type RoutineRun = {
   id: string;
   routineId: string;
@@ -29,6 +37,8 @@ export type RoutineRun = {
   outcome?: { text: string; runId: string; messageId: string; delivered: boolean };
   /** The Act As persona whose thread runs this occurrence. */
   actAs?: string;
+  projectId?: string;
+  projectTarget?: RoutineProjectTarget;
   apps?: AppReference[];
 };
 export type Routine = {
@@ -46,6 +56,9 @@ export type Routine = {
   deletedAt?: string;
   /** Runs in this Act As persona's own thread instead of Tot's. */
   actAs?: string;
+  /** Explicit local Tot-owned project; each occurrence gets its own contract-bound worker. */
+  projectId?: string;
+  projectTarget?: RoutineProjectTarget;
   apps?: AppReference[];
 };
 export type RoutineRunner = {
@@ -145,7 +158,7 @@ export const routineTools = [
   {
     name: "tot_routine",
     description:
-      "Manage Tot-owned one-time and recurring routines, never T3 scheduled tasks. For a request to run something once or at a specific future date, use {type:'once',runAt:'ISO timestamp with UTC offset'} and never turn it into a recurring schedule. Resolve the requested date and time in the user's IANA timeZone. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat with existing action permissions. For an Act As persona's scheduled job, set actAs to its /command: the routine then runs in that persona's thread and its reply appears under its name. Report the returned timezone and nextRunAt. One-time routines keep their outcome and never automatically repeat; rescheduling needs a new future runAt.",
+      "Manage Tot-owned one-time and recurring routines, never T3 scheduled tasks. For a request to run something once or at a specific future date, use {type:'once',runAt:'ISO timestamp with UTC offset'} and never turn it into a recurring schedule. Resolve the requested date and time in the user's IANA timeZone. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat with existing action permissions. For an Act As persona's scheduled job, set actAs to its /command: the routine then runs in that persona's thread and its reply appears under its name. For a project-owned scheduled job, set the explicit registered local Tot-owned projectId, never infer it from prose. Each occurrence is coordinated by Tot and runs in its own project worker through the normal prepared brief and task contract; account, Plan mode and runtime approval gates still apply. A routine belongs to Tot, a persona or a project, never persona and project together. Report the returned owner, timezone and nextRunAt. One-time routines keep their outcome and never automatically repeat; rescheduling needs a new future runAt.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -160,6 +173,7 @@ export const routineTools = [
         title: { type: "string", maxLength: 120 },
         prompt: { type: "string", maxLength: 6000 },
         actAs: { type: "string", description: "Act As persona /command that runs this routine in its own thread; an empty string returns it to Tot." },
+        projectId: { type: "string", description: "Explicit registered local Tot-owned project id. Tot prepares and dispatches each occurrence to its own native project worker, retaining its result in chat. Cannot combine with actAs; empty string returns to Tot. Never guess a project from prompt text." },
         apps: { type: "array", items: appReferenceSchema, maxItems: 12, description: "Exact native app references from user selections or tot_context kind=apps. Omit on update to retain; [] clears. References preserve tool preferences, never account permissions." },
         timeZone: { type: "string" },
         schedule: {
@@ -206,6 +220,9 @@ export class RoutineScheduler {
   /** Runs persona-bound occurrences in the persona's own thread. */
   personaRunner?: RoutineRunner;
   personaExists?: (id: string) => boolean;
+  projectTarget?: (id: string) => RoutineProjectTarget | null;
+  liveProjectTarget?: (id: string) => Promise<RoutineProjectTarget>;
+  private validatedProjects = new Map<string, RoutineProjectTarget>();
   readonly clock: () => number;
   constructor(store: Store, runner: RoutineRunner, clock = Date.now) {
     this.store = store;
@@ -280,6 +297,30 @@ export class RoutineScheduler {
     if (!this.personaExists?.(id)) throw new Error("Choose an existing Act As persona /command for actAs.");
     return id;
   }
+  private project(value: unknown) {
+    if (value === undefined || value === "" || value === null) return undefined;
+    const id = text(value, "projectId", 200);
+    const target = this.validatedProjects.get(id) ?? this.projectTarget?.(id);
+    if (!target || target.projectId !== id)
+      throw new Error("Choose an existing registered local Tot-owned project id.");
+    return target;
+  }
+  /** Called after genuine scheduling evidence checks, using the supported live project inventory. */
+  async validateTarget(args: Record<string, unknown>, ceiling?: Pick<RoutineProjectTarget, "runtimeMode" | "interactionMode">) {
+    if (!["create", "update", "resume"].includes(String(args.action))) return;
+    const prior = args.action === "create" ? undefined : this.get(args.id);
+    const id = args.projectId === undefined ? prior?.projectId : args.projectId;
+    const persona = args.actAs === undefined ? prior?.actAs : args.actAs;
+    if (id && persona) throw new Error("Choose Tot, a persona or a project as the routine owner, never persona and project together.");
+    if (!id) return;
+    const projectId = text(id, "projectId", 200);
+    if (!this.liveProjectTarget) throw new Error("Live Tot project validation is unavailable.");
+    const target = await this.liveProjectTarget(projectId);
+    if (prior?.projectTarget && args.projectId === undefined &&
+        (target.environmentId !== prior.projectTarget.environmentId || target.workspaceRoot !== prior.projectTarget.workspaceRoot))
+      throw new Error("The routine's saved project environment or folder changed. Explicitly choose its project again before resuming.");
+    this.validatedProjects.set(projectId, { ...target, ...(ceiling ?? {}) });
+  }
   private cancelPending(routine: Routine) {
     const run = this.history(routine.id)[0];
     if (!run || terminal(run.status) || this.runnerOf(run).inspect(run).status !== "pending") return;
@@ -329,13 +370,15 @@ export class RoutineScheduler {
       new Intl.DateTimeFormat("en", { timeZone }).format();
       const schedule = scheduleOf(args.schedule);
       const actAs = this.persona(args.actAs);
+      const projectTarget = this.project(args.projectId);
+      if (actAs && projectTarget) throw new Error("A routine cannot belong to both a persona and a project.");
       const apps = parseAppReferences(args.apps);
       const prior = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);
       if (prior) {
         const saved = this.get(id);
         if (
-          JSON.stringify([saved.title, saved.prompt, saved.timeZone, saved.schedule, saved.actAs, saved.apps ?? []]) !==
-          JSON.stringify([title, prompt, timeZone, schedule, actAs, apps])
+          JSON.stringify([saved.title, saved.prompt, saved.timeZone, saved.schedule, saved.actAs, saved.projectId, saved.apps ?? []]) !==
+          JSON.stringify([title, prompt, timeZone, schedule, actAs, projectTarget?.projectId, apps])
         )
           throw new Error(
             "This create identity has different content. Inspect the routine before changing it.",
@@ -359,6 +402,7 @@ export class RoutineScheduler {
         lastRunStatus: "never",
         lastError: null,
         ...(actAs ? { actAs } : {}),
+        ...(projectTarget ? { projectId: projectTarget.projectId, projectTarget } : {}),
         ...(args.apps !== undefined ? { apps } : {}),
       };
       this.save(routine);
@@ -388,6 +432,7 @@ export class RoutineScheduler {
       const priorPrompt = routine.prompt;
       const priorApps = JSON.stringify(routine.apps ?? []);
       const priorActAs = routine.actAs;
+      const priorProject = JSON.stringify(routine.projectTarget);
       if (args.title !== undefined) routine.title = text(args.title, "title", 120);
       if (args.prompt !== undefined) routine.prompt = text(args.prompt, "prompt", 6000);
       if (args.timeZone !== undefined) {
@@ -401,13 +446,19 @@ export class RoutineScheduler {
         else delete routine.actAs;
       }
       if (args.apps !== undefined) routine.apps = parseAppReferences(args.apps);
+      if (args.projectId !== undefined) {
+        const target = this.project(args.projectId);
+        if (target) { routine.projectId = target.projectId; routine.projectTarget = target; }
+        else { delete routine.projectId; delete routine.projectTarget; }
+      }
+      if (routine.actAs && routine.projectId) throw new Error("A routine cannot belong to both a persona and a project.");
       if (priorSchedule !== JSON.stringify(routine.schedule) ||
         (routine.schedule.type !== "once" && priorTimeZone !== routine.timeZone)) {
         const nextRunAt = nextRoutineAt(routine.schedule, routine.timeZone, at);
         if (!nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
         this.cancelPending(routine);
         routine.nextRunAt = routine.enabled ? nextRunAt : null;
-      } else if (priorPrompt !== routine.prompt || priorApps !== JSON.stringify(routine.apps ?? []) || priorActAs !== routine.actAs) this.cancelPending(routine);
+      } else if (priorPrompt !== routine.prompt || priorApps !== JSON.stringify(routine.apps ?? []) || priorActAs !== routine.actAs || priorProject !== JSON.stringify(routine.projectTarget)) this.cancelPending(routine);
     } else throw new Error("Unknown Tot routine action.");
     if (args.action === "pause") this.cancelPending(routine);
     this.save(routine);
@@ -469,6 +520,7 @@ export class RoutineScheduler {
             title: routine.title,
             prompt: [specialistRoutinePrompt(this.store, routine.id, routine.prompt), appReferenceGuidance(routine.apps ?? [])].filter(Boolean).join("\n\n"),
             ...(routine.actAs ? { actAs: routine.actAs } : {}),
+            ...(routine.projectId ? { projectId: routine.projectId, projectTarget: routine.projectTarget } : {}),
             ...(routine.apps !== undefined ? { apps: routine.apps } : {}),
             timeZone: routine.timeZone,
             scheduledFor,

@@ -71,7 +71,7 @@ const avatarAssets = {
 };
 const avatarNames = { pebble: "Pebble", bloom: "Loop", drop: "Drop" };
 const avatar = (size = "", appearance = prefs().appearance, color = prefs().color) =>
-  `<span class="avatar ${size} color-${color} ${prefs().motion ? "animated" : ""}"><img src="${avatarAssets[appearance] ?? avatarAssets.pebble}" alt="" aria-hidden="true" width="256" height="256"></span>`;
+  `<span class="avatar ${size} color-${color} ${prefs().motion ? "animated" : ""}"><img src="${avatarAssets[appearance as keyof typeof avatarAssets] ?? avatarAssets.pebble}" alt="" aria-hidden="true" width="256" height="256"></span>`;
 function brand() {
   $(".brand").innerHTML = `${avatar("tiny")}<span>tot</span>`;
   document.documentElement.style.setProperty("--accent", colors[prefs().color]);

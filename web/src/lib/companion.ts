@@ -24,11 +24,35 @@ type FacePlacement = {
   mouthW: number;
 };
 
-export const companionArt: Record<Appearance, { label: string; src: string; face: FacePlacement }> =
+export const companionArt: Record<Appearance, { label: string; src: string; face: FacePlacement; flat?: boolean }> =
   {
+    seed: {
+      label: "Seed", src: `/assets/${companionBodies.seed}`, flat: true,
+      face: { x: 52, eye: 53, mouth: 64, gap: 18, w: 4.5, h: 7.5, mouthW: 9 },
+    },
+    cushion: {
+      label: "Cushion", src: `/assets/${companionBodies.cushion}`, flat: true,
+      face: { x: 48, eye: 49, mouth: 61, gap: 18, w: 4.5, h: 7.5, mouthW: 9 },
+    },
+    sprout: {
+      label: "Sprout", src: `/assets/${companionBodies.sprout}`, flat: true,
+      face: { x: 50, eye: 58, mouth: 68, gap: 18, w: 4.5, h: 7.5, mouthW: 9 },
+    },
+    comet: {
+      label: "Comet", src: `/assets/${companionBodies.comet}`, flat: true,
+      face: { x: 54, eye: 53, mouth: 64, gap: 18, w: 4.5, h: 7.5, mouthW: 9 },
+    },
+    fold: {
+      label: "Fold", src: `/assets/${companionBodies.fold}`, flat: true,
+      face: { x: 48, eye: 57, mouth: 67, gap: 17, w: 4.5, h: 7.5, mouthW: 9 },
+    },
+    bean: {
+      label: "Bean", src: `/assets/${companionBodies.bean}`, flat: true,
+      face: { x: 50, eye: 51, mouth: 61, gap: 18, w: 4.5, h: 7.5, mouthW: 9 },
+    },
     pebble: {
       label: "Pebble",
-      src: `/assets/${companionBodies.pebble}.webp`,
+      src: `/assets/${companionBodies.pebble}`,
       face: {
         x: 56.6,
         eye: 45.9,
@@ -41,12 +65,12 @@ export const companionArt: Record<Appearance, { label: string; src: string; face
     },
     bloom: {
       label: "Loop",
-      src: `/assets/${companionBodies.bloom}.webp`,
+      src: `/assets/${companionBodies.bloom}`,
       face: { x: 51, eye: 67.5, mouth: 76.5, gap: 17, w: 4.4, h: 7.4, mouthW: 7 },
     },
     drop: {
       label: "Drop",
-      src: `/assets/${companionBodies.drop}.webp`,
+      src: `/assets/${companionBodies.drop}`,
       face: {
         x: 50.2,
         eye: 60,

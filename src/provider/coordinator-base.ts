@@ -324,7 +324,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         )
           throw new Error("Routine changes need the exact current user's scheduling instruction.");
         const authority = this.source(binding);
-        await authority.verify();
+        const verified = await authority.verify();
+        authority.assertCurrent();
+        await this.routines.validateTarget(rawArgs, isRecord(verified) && isRecord(verified.thread) &&
+          typeof verified.thread.runtimeMode === "string" && typeof verified.thread.interactionMode === "string" ? {
+            runtimeMode: verified.thread.runtimeMode,
+            interactionMode: verified.thread.interactionMode,
+          } : undefined);
         authority.assertCurrent();
       }
       return this.routines.command(rawArgs, work.id);

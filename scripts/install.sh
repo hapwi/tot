@@ -10,8 +10,8 @@ Usage: sh install.sh --version VERSION [--from-dir DIRECTORY|--from-url HTTPS_DI
 Installs the matching prebuilt Tot asset. GitHub mode uses existing gh login
 for the private hapwi/tot repository and release vVERSION. No tokens in URLs.
 The release and its assets must already exist; this command never publishes.
-Development mode downloads an exact successful push run from the private
-feat/tot-0.4.0-local-review branch. It requires the full commit SHA and Mac arm64.
+Development mode downloads an exact successful private development-branch push
+or manually requested main snapshot. It requires the full commit SHA and Mac arm64.
 It never selects a latest build or falls back to a release or another run.
 --from-dir uses an already downloaded ZIP, manifest and SHA-256 file instead.
 --from-url downloads those same files from an explicitly selected private HTTPS
@@ -91,7 +91,11 @@ else
     run_identity=$(gh api "repos/hapwi/tot/actions/runs/$development_run" --jq '[.head_sha, .head_branch, .status, .conclusion, .path, .event, .repository.full_name, .head_repository.full_name, (.run_attempt|tostring)] | join("|")') || fail 'Workflow run is unavailable or access was denied.'
     attempt=${run_identity##*|}
     printf '%s\n' "$attempt" | LC_ALL=C grep -Eq '^[1-9][0-9]*$' || fail 'Workflow run attempt is missing.'
-    [ "$run_identity" = "$commit|$development_branch|completed|success|.github/workflows/development-mac.yml|push|hapwi/tot|hapwi/tot|$attempt" ] || fail 'Run is pending, failed, or does not match the exact development workflow, repository, branch and commit. No fallback was attempted.'
+    case "$run_identity" in
+      "$commit|$development_branch|completed|success|.github/workflows/development-mac.yml|push|hapwi/tot|hapwi/tot|$attempt") ;;
+      "$commit|main|completed|success|.github/workflows/development-mac.yml|workflow_dispatch|hapwi/tot|hapwi/tot|$attempt") development_branch=main ;;
+      *) fail 'Run is pending, failed, or does not match the exact development workflow, repository, branch and commit. No fallback was attempted.' ;;
+    esac
     artifact_name="tot-development-$version-$target-$commit-$attempt"
     artifact_identity=$(gh api --paginate "repos/hapwi/tot/actions/runs/$development_run/artifacts?per_page=100" --jq ".artifacts[] | select(.name == \"$artifact_name\") | [.id, .expired, .workflow_run.id, .workflow_run.repository_id, .workflow_run.head_repository_id, .workflow_run.head_branch, .workflow_run.head_sha] | map(tostring) | join(\"|\")") || fail 'Cannot list workflow artifacts. Check repository access.'
     artifact_id=${artifact_identity%%|*}

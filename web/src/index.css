@@ -862,6 +862,9 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
     border-radius: 50%;
     background: rgb(255 255 255 / 0.8);
   }
+  .tot-companion[data-art="flat"] .tot-eye::after {
+    display: none;
+  }
   .tot-mouth {
     position: absolute;
     top: calc(var(--mouth) * 1%);

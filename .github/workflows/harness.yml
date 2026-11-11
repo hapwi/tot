@@ -67,6 +67,9 @@ jobs:
           test/persona-collaboration.test.ts
           test/image-generation.test.ts
           test/window-state.test.ts
+          test/development-snapshot.test.ts
+          test/companion-contract.test.ts
+          test/project-routines.test.ts
           test/thread-reply.test.ts
           test/app-references.test.ts
           test/app-mentions.test.ts

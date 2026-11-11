@@ -36,7 +36,8 @@ export function Companion({
   const tone = companionColors[color ?? prefs.color] ? (color ?? prefs.color) : defaultColor;
   const dev = devLook && !color ? devLook : null;
   const filter = dev ? dev.filter : companionColors[tone].filter;
-  const faceTone = dev ? undefined : companionFaces[tone];
+  const flatInk = !dev && tone === "graphite" ? "#f5f7ff" : "#101b40";
+  const faceTone = art.flat ? { eye: flatInk, mouth: flatInk, glow: "none" } : dev ? undefined : companionFaces[tone];
   const eyeStyle = faceTone && { background: faceTone.eye, boxShadow: faceTone.glow };
   const { face } = art;
   const moving = !reducedMotion && (motion ?? animate);
@@ -47,6 +48,7 @@ export function Companion({
       className={cn("tot-companion size-10", className)}
       data-motion={moving ? "on" : "off"}
       data-mood={mood}
+      data-art={art.flat ? "flat" : "classic"}
       style={{ "--tot-phase": phase } as CSSProperties}
       role={label ? "img" : undefined}
       aria-label={label}
