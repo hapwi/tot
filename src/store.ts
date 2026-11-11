@@ -132,6 +132,10 @@ export class Store {
     // Listeners keep seeing one settings namespace; the wake table is a storage detail.
     if (result.changes) this.changed("settings", key);
   }
+  delete(key: string) {
+    const result = this.statement(`DELETE FROM ${tableFor(key)} WHERE key=?`).run(key);
+    if (result.changes) this.changed("settings", key);
+  }
   private retainSuperseded(key: string, next: WorkerRecord[]) {
     const previous = this.get<WorkerRecord[]>(key, []) ?? [];
     const added = supersededRuns(previous, next);
