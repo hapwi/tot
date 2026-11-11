@@ -55,6 +55,19 @@ extension ProtocolChecks {
             do { _ = try BrowserAddress.parse(invalid); check(false, "Unsafe browser address accepted") }
             catch { }
         }
+        var httpExceptions = HTTPExceptionAllowlist()
+        httpExceptions.allow(try BrowserAddress.parse("http://example.com:8080"))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:8080")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://EXAMPLE.com:8080/still-allowed")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com:80")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("https://example.com:8080")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("https://example.com")))
+        httpExceptions.allow(try BrowserAddress.parse("http://example.com"))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:80")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com/path")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:8080")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com:81")))
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
         let image: DroppedAttachment
         do { image = try await DroppedAttachment(importing: png, contentType: .png) }

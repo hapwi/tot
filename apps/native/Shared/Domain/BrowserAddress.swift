@@ -43,3 +43,26 @@ enum BrowserAddress {
         return host == "localhost" || host.hasSuffix(".localhost") || host == "[::1]" || host == "::1" || host.hasPrefix("127.")
     }
 }
+
+struct HTTPExceptionAllowlist {
+    private struct Site: Hashable {
+        var host: String
+        var port: Int
+    }
+
+    private var sites: Set<Site> = []
+
+    mutating func allow(_ url: URL) {
+        if let site = Self.site(of: url) { sites.insert(site) }
+    }
+
+    func allows(_ url: URL) -> Bool {
+        guard let site = Self.site(of: url) else { return false }
+        return sites.contains(site)
+    }
+
+    private static func site(of url: URL) -> Site? {
+        guard url.scheme?.lowercased() == "http", let host = url.host?.lowercased(), !host.isEmpty else { return nil }
+        return Site(host: host, port: url.port ?? 80)
+    }
+}
