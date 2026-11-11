@@ -8,6 +8,7 @@ import { T3 } from "../src/t3.ts";
 import { ProviderCoordinator } from "../src/provider/coordinator.ts";
 import { CodexTransport, isProviderRejection } from "../src/provider/codex-transport.ts";
 import { codexNotification, codexServerRequest } from "../src/provider/protocol.ts";
+import { coordinatorFixture } from "./fixtures/coordinator.ts";
 
 test("stdio preserves omitted optional wire fields and distinguishes rejection from uncertain acceptance", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-protocol-"));
@@ -153,6 +154,83 @@ test("public native replies retain exact session ownership and streamed text acr
   assert.equal(store.get("message-source:provider-message:session:reply")?.streaming, false);
   assert.equal(store.get("message-source:provider-message:session:reply")?.sessionId, "session");
   assert.equal(store.get("provider-session:session")?.nativeThreadId, "native");
+});
+
+test("streamed provider text follows the saved message and drops provider-text", (t) => {
+  const { store, coordinator } = coordinatorFixture(t, ProviderCoordinator);
+  coordinator.closed = true;
+  const at = "2026-11-02T00:00:00.000Z";
+  store.set("provider-current-session", "session");
+  store.set("provider-session:session", {
+    id: "session",
+    backend: "tot-provider",
+    epoch: "epoch",
+    state: "running",
+    nativeThreadId: "native",
+    activeInputId: "input",
+    activeTurnId: "turn",
+    createdAt: at,
+    updatedAt: at,
+    selection: {
+      profileId: "profile",
+      modelId: "exact-model",
+      effort: "high",
+      serviceTier: "priority",
+      runtimeMode: "approval-required",
+      selectionHash: "selection",
+    },
+  });
+  store.put("work", {
+    id: "work",
+    project_id: "project",
+    coordinator_id: "tot-provider:session",
+    request: "Continue",
+    prompt: "",
+    status: "running",
+    thread_id: null,
+    run_id: "run",
+    message_id: "user",
+    credential_id: null,
+    result: null,
+    error: null,
+    activity: "[]",
+    created_at: at,
+    updated_at: at,
+  });
+  store.set("provider-input:input", {
+    id: "input",
+    workId: "work",
+    sessionId: "session",
+    kind: "user",
+    phase: "accepted",
+    nativeTurnId: "turn",
+    createdAt: at,
+  });
+  const textKey = "provider-text:session:reply" as const;
+  const delta = (text: string) =>
+    coordinator.notification("session", {
+      method: "item/agentMessage/delta",
+      params: { threadId: "native", turnId: "turn", itemId: "reply", delta: text },
+    });
+  store.set(textKey, "stale prefix");
+  delta("Saved ");
+  assert.equal(store.all("messages", "id=?", "provider-message:session:reply")[0]?.text, "Saved ");
+  assert.equal(store.get(textKey), null);
+  store.set(textKey, "deleted blob");
+  delta("reply");
+  assert.equal(store.all("messages")[0]?.text, "Saved reply");
+  assert.equal(store.get(textKey), null);
+  delta("\n<tot-facts>[]</tot-facts>\n");
+  assert.equal(store.all("messages")[0]?.text, "Saved reply");
+  assert.equal(store.get(textKey), null);
+  assert.equal(
+    (
+      store.db
+        .prepare("SELECT COUNT(*) AS n FROM coordinator_events WHERE type='assistant'")
+        .get() as { n: number }
+    ).n,
+    1,
+  );
 });
 
 test("unsupported provider messages cannot become a supported permission request", () => {

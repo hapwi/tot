@@ -1584,11 +1584,10 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       const phase = this.store.get(`provider-phase:${sessionId}:${p.itemId}`);
       if (phase != null && !["commentary", "partial_answer", "final_answer"].includes(phase))
         return;
-      const key = `provider-text:${sessionId}:${p.itemId}` as const,
-        previous = this.store.get(key, "");
+      const messageId = `provider-message:${session.id}:${p.itemId}`,
+        previous = this.store.all("messages", "id=?", messageId)[0]?.text ?? "";
       if (previous.length + p.delta.length > 500000)
         throw new Error("Provider reply exceeds the saved response bound.");
-      this.store.set(key, previous + p.delta);
       this.projectMessage(session, input, p.itemId, previous + p.delta, false, phase);
       return;
     }
@@ -1698,13 +1697,19 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       clean = factEnvelope(text).text;
     const id = `provider-message:${session.id}:${itemId}`,
       previous = this.store.all("messages", "id=?", id)[0];
+    const streamingKey = hash([session.id, input.nativeTurnId, itemId, "", false]),
+      eventKey = complete
+        ? hash([session.id, input.nativeTurnId, itemId, clean, true])
+        : streamingKey;
     this.store.transaction(() => {
+      // One in-progress row, replaced as the reply grows. Do not keep every prefix.
+      this.store.statement("DELETE FROM coordinator_events WHERE event_key=?").run(streamingKey);
       this.event(
         session,
         input,
         "assistant",
         { messageId: id, itemId, phase, textLength: clean.length, complete },
-        hash([session.id, input.nativeTurnId, itemId, clean, complete]),
+        eventKey,
       );
       this.store.put("messages", {
         id,
@@ -1714,6 +1719,9 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         work_id: work.id,
         created_at: previous?.created_at ?? now(),
       });
+      const textKey = `provider-text:${session.id}:${itemId}`;
+      if (this.store.statement("DELETE FROM settings WHERE key=?").run(textKey).changes)
+        this.store.changed("settings", textKey);
       this.store.set(`message-source:${id}`, {
         backend: "tot-provider",
         sessionId: session.id,
