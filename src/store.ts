@@ -182,18 +182,22 @@ export class Store {
     }
     this.db.exec("BEGIN IMMEDIATE");
     this.pendingChanges = [];
+    let committed = false;
     try {
       const value = fn();
       this.db.exec("COMMIT");
+      committed = true;
       const changes = this.pendingChanges;
       this.pendingChanges = null;
       for (const [table, key] of changes) this.changed(table, key);
       return value;
     } catch (error) {
       this.pendingChanges = null;
-      this.db.exec("ROLLBACK");
-      this.readRevision++;
-      this.taskReadRevision++;
+      if (!committed) {
+        this.db.exec("ROLLBACK");
+        this.readRevision++;
+        this.taskReadRevision++;
+      }
       throw error;
     }
   }
