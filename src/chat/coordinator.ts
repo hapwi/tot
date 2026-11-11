@@ -45,6 +45,7 @@ import { readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { localProviderDirectory } from "../provider/host-source.ts";
 import { coordinatorTools } from "../provider/coordinator.ts";
+import { PersonaCollaboration, personaCollaborationTool, consultationToolAllowed } from "./persona-collaboration.ts";
 import { providerInstructions } from "../provider/instructions.ts";
 import { pendingPhotos } from "../photos.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
@@ -131,6 +132,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   threadWatchHost;
   instructionUnsubscribe;
   nativeMcp;
+  personaCollaboration;
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
   hostFleet?: TotHostFleet;
@@ -174,6 +176,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     });
     this.nativeMcp = new NativeMcp(this);
+    this.personaCollaboration = new PersonaCollaboration(this);
   }
   active() {
     const parent = this.background && this.store.get("chat-background-parent");
@@ -3258,6 +3261,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ? await this.nativeMcp.childScope(claims, body.method === "tools/call")
         : undefined;
       assertInvocation();
+      const consultation = childProjection && !registeredPersona()
+        ? await this.personaCollaboration.childReceipt(childProjection) : null;
+      if (consultation) {
+        const originalGuard = assertInvocation;
+        assertInvocation = () => {
+          originalGuard();
+          this.personaCollaboration.assertChild(consultation);
+        };
+        assertInvocation();
+      }
       if (body.id == null) return reply(202);
       let result;
       if (body.method === "initialize")
@@ -3286,8 +3299,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           tools: [
             ...appTools,
             ...(child
-              ? await this.nativeMcp.catalog(claims)
+              ? (await this.nativeMcp.catalog(claims)).filter(tool => !consultation || consultationToolAllowed(tool.name))
               : await this.nativeMcp.advertised(claims)),
+            ...(registeredPersona() ? [personaCollaborationTool] : []),
             ...(child
               ? []
               : [
@@ -3310,6 +3324,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
+        if (params.name === personaCollaborationTool.name) {
+          if (!registeredPersona() || !childProjection)
+            throw new Error("Peer consultation is available only to a registered active persona.");
+          result = await this.personaCollaboration.call(claims, (params.arguments ?? {}) as Record<string, unknown>, childProjection, assertInvocation);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (consultation && !consultationToolAllowed(params.name!))
+          throw new Error("A persona consultation cannot delegate, send follow-ups or acquire account authority.");
         if (child && registeredPersona() && params.name!.startsWith("app_") && this.appConnections) {
           const source = childProjection!.providerThreads.find((provider) =>
             provider.providerInstanceId === claims.providerInstanceId &&

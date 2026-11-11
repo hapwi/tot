@@ -19,6 +19,7 @@ import { usePreferences } from "@/components/preferences";
 import { providerLabel } from "@/lib/provider-label";
 import {
   backgroundActivity,
+  activityWorking,
   groupBackgroundActivity,
   personaThreadAgents,
   type BackgroundActivityItem,
@@ -93,17 +94,13 @@ export function BackgroundActivity() {
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
-  const backgroundWorking = rows.some(row => !row.id.startsWith("coordinator:") && row.spinning) ||
-    personas.some(persona => persona.threads?.length
-      ? persona.threads.some(thread => thread.working && !thread.attention)
-      : persona.working && !persona.attention);
-  const working = foregroundWorking || backgroundWorking;
-  const mood = useCompanionMood(working);
+  const working = activityWorking({ foregroundWorking, rows, personas });
+  const mood = useCompanionMood(working.tot || working.personas);
   return (
     <>
       {/* Tot's own card always comes first, ahead of project work. */}
       <WorkingCard
-        visible={working}
+        visible={working.tot}
         name={name}
         startedAt={run?.startedAt ?? run?.requestedAt ?? chat?.pending?.submittedAt}
         label={foregroundWorking ? (coordinator?.label ?? `${name} is working`) : `${name} is working`}

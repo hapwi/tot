@@ -1,4 +1,4 @@
-import { personaInvocation } from "@/lib/persona-routing";
+import { personaInvocation, retainedPersonaSelection } from "@/lib/persona-routing";
 import { canSendChatMessage } from "@/lib/chat/thread";
 import { useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
@@ -6,7 +6,7 @@ import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer
 import { useContext, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
-import { nudgePersonas, refreshPersonas, usePersonas, withActAs } from "@/lib/act-as";
+import { nudgePersonas, refreshPersonas, usePersonaSettings, withActAs } from "@/lib/act-as";
 import { totClientToken } from "@/lib/work-area-client";
 import { PersonaIcon } from "@/components/act-as";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
@@ -194,10 +194,25 @@ export function DirectComposer({
   const pasteAsTextUntil = useRef(0);
   const personaSend = useRef<{ signature: string; messageId: string } | null>(null);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
-  const personas = usePersonas();
+  const personaCatalog = usePersonaSettings();
+  const personas = personaCatalog.items;
   // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
-  const [invoked, setInvoked] = useState<string | null>(null);
+  const personaKey = machineStorageKey(`${keys.text}:persona`);
+  const readPersonaSelection = () => {
+    try { const value = localStorage.getItem(personaKey); return value && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value) ? value : null; }
+    catch { return null; }
+  };
+  const [personaSelection, setPersonaSelection] = useState(() => ({ key: personaKey, id: readPersonaSelection() }));
+  const invoked = personaSelection.key === personaKey ? personaSelection.id : null;
+  const setInvoked = (id: string | null) => {
+    try {
+      if (id && id !== "actas") localStorage.setItem(personaKey, id);
+      else localStorage.removeItem(personaKey);
+    } catch { /* Selection remains usable when browser storage is unavailable. */ }
+    setPersonaSelection({ key: personaKey, id });
+  };
   useEffect(() => {
+    setPersonaSelection({ key: personaKey, id: readPersonaSelection() });
     const receive = (event: Event) => {
       const text = (event as CustomEvent<unknown>).detail;
       // A Settings suggestion starts a new request, rather than inheriting an old persona chip.
@@ -205,7 +220,7 @@ export function DirectComposer({
     };
     window.addEventListener("tot-compose", receive);
     return () => window.removeEventListener("tot-compose", receive);
-  }, []);
+  }, [personaKey]);
   const [caret, setCaret] = useState<number | null>(null);
   const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
   const beforeCaret = draft.slice(0, caret ?? draft.length);
@@ -357,13 +372,15 @@ export function DirectComposer({
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
   const messageReady = canSendChatMessage(state);
-  const blocked = paused ? "Tot is paused. Resume in Settings." : messageReady ? null : {
+  const personaBlocked = invoked && invoked !== "actas" && !invokedPersona
+    ? personaCatalog.error || (personaCatalog.loaded ? "The selected persona is unavailable. Remove it or choose another." : "Loading the selected persona…") : null;
+  const blocked = paused ? "Tot is paused. Resume in Settings." : personaBlocked || (messageReady ? null : {
     live: null,
     connecting: "Connecting to Tot…",
     synchronizing: "Syncing conversation…",
     disconnected: "Reconnecting to Tot…",
     closed: "Conversation unavailable",
-  }[state.status];
+  }[state.status]);
   const hasReadyDraft = Boolean(
     !busy &&
     draft.trim().length + photos.length + selectedApps.length > 0 &&
@@ -518,7 +535,7 @@ export function DirectComposer({
         changeRecords([]);
         attachments.release(photoIds);
         personaSend.current = null;
-        setInvoked(null);
+        setInvoked(retainedPersonaSelection(invocation, invoked));
         nudgePersonas();
         onSubmitted();
         void shell.refresh();
@@ -557,7 +574,7 @@ export function DirectComposer({
       flushDraft();
       setBusy(true);
       if (invoked && invoked !== "actas") nudgePersonas();
-      setInvoked(null);
+      setInvoked(retainedPersonaSelection(invocation, invoked));
       const delivery = session.send(command, {
         text: draft,
         photoIds: photos.map((photo) => photo.id),
@@ -1081,7 +1098,7 @@ export function DirectComposer({
                       <MaskTheaterIcon className="size-3" />
                     </span>
                   )}
-                  <span className="truncate font-medium">{invokedPersona ? invokedPersona.name : "Create a persona"}</span>
+                  <span className="truncate font-medium">{invokedPersona ? invokedPersona.name : invoked === "actas" ? "Create a persona" : `/${invoked}`}</span>
                   <Button
                     type="button"
                     size="icon-xs"

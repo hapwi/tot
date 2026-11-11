@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Show actual image generation in chat with a restrained animated placeholder and honest queued, generating and terminal states. Keep motion preferences and reduced motion intact.
+- Let personas discover saved peers and request bounded advice through Tot-owned native helpers, with retained task receipts, stop checks and no sharing of private histories or account grants.
+- Remember desktop window size, position, maximized and fullscreen state, and keep restored windows reachable after display changes.
+- Mark Apps & connections as Alpha in Settings.
+
+- Keep calendar cards visible when a connector omits event timing. Separate unconfirmed times from all-day and confirmed timed events, preserve reported wall-clock values without guessing offsets, and retrieve full details when search summaries omit dates. Give appointments a focused time-and-title layout and explicit holidays their own subtle treatment; hide ordinary confirmation and calendar-name labels.
+- Show persona-only work under its own activity card, without incorrectly marking Tot as working. Keep a `/command` persona selection attached for follow-up messages until removed or switched.
+
 - Rework native result cards with shadcn composition and content-specific layouts. Calendar cards use a red-and-white date block, separate all-day and timed events, and retain supplied calendar colors. Use real artwork and meaningful weather, market and work-state colors; hide visible source footers while retaining provenance internally.
 
 - Select installed provider apps, plugins, servers and skills with `@` in Tot chat. Keep exact app references in sent messages, drafts, routines and persona setup, and let Tot discover and save the same references through its native tools. References express tool preferences and retain existing account permissions.

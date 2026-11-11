@@ -3818,6 +3818,41 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return { node, turnItem };
           });
 
+        // Native image work uses the same stable tool identity as other provider tools.
+        // Adapted from T3 Code's CodexAdapterV2 (MIT; backend/LICENSE).
+        const emitImageGenerationItem = Effect.fn("CodexAdapterV2.emitImageGenerationItem")(
+          function* (
+            context: ActiveCodexTurnContext,
+            item: Extract<CodexSchema.V2ItemCompletedNotification__ThreadItem, { type: "imageGeneration" }>,
+            completed: boolean,
+          ) {
+            const cancelled = completed && item.status === "cancelled";
+            const failed = item.status === "failed" || item.failure != null;
+            const tool = {
+              type: "dynamicToolCall" as const,
+              id: item.id,
+              namespace: "image_gen",
+              tool: "imagegen",
+              status: completed ? (failed ? "failed" : "completed") : "inProgress",
+              arguments: {},
+            };
+            if (completed) yield* clearRunningDynamicTool(context.nativeTurnId, item.id);
+            else yield* trackRunningDynamicTool(context.nativeTurnId, tool);
+            const artifacts = yield* buildDynamicToolArtifacts(context, tool);
+            yield* emitProviderEvent({
+              type: "node.updated", driver: CODEX_PROVIDER,
+              node: { ...artifacts.node, ...(cancelled ? { status: "cancelled" } : {}) },
+            });
+            yield* emitProviderEvent({
+              type: "turn_item.updated", driver: CODEX_PROVIDER,
+              turnItem: { ...artifacts.turnItem, title: "Generate image",
+                ...(cancelled ? { status: "cancelled" } : {}),
+                ...(completed ? { output: { status: cancelled ? "cancelled" : failed ? "failed" : "completed" } } : {}),
+              },
+            });
+          },
+        );
+
         /**
          * The item stays running until then, which keeps the run's event
          * ingestion open past turn/completed; it runs off the notification
@@ -4786,6 +4821,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
 
+            if (payload.item.type === "imageGeneration") {
+              yield* emitImageGenerationItem(context, payload.item, false);
+              return;
+            }
+
             if (payload.item.type === "commandExecution") {
               if (!codexItemStatus(payload.item.status).completed) {
                 yield* trackRunningCommandItem(payload.turnId, {
@@ -4965,6 +5005,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (payload.item.type === "imageGeneration") {
+              yield* emitImageGenerationItem(context, payload.item, true);
               yield* emitAssistantImages(context, payload.item);
               if (settled) yield* releaseSettledTurnIfIdle(payload.turnId);
               return;

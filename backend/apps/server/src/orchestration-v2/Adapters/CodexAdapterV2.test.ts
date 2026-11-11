@@ -2163,6 +2163,38 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       };
     });
 
+  it.effect.each(["failed", "cancelled"] as const)(
+    "settles native image generation without a stale loading item (%s)",
+    (status) => Effect.gen(function* () {
+      const nativeThreadId = "image-state-thread", nativeTurnId = "image-state-turn", prompt = "Generate an image.";
+      const item = { type: "imageGeneration", id: "image-state", result: "" };
+      const harness = yield* makeCodexReplayHarness(makeCodexReplayTranscript({
+        scenario: "image-terminal-state", entries: [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+          { type: "emit_inbound", label: "image-start", frame: { method: "item/started", params: {
+            threadId: nativeThreadId, turnId: nativeTurnId, startedAtMs: Date.now(), item: { ...item, status: "inProgress" },
+          } } },
+          { type: "emit_inbound", label: "image-end", frame: { method: "item/completed", params: {
+            threadId: nativeThreadId, turnId: nativeTurnId, item: { ...item, status },
+          } } },
+          { type: "emit_inbound", label: "turn-end", frame: { method: "turn/completed", params: {
+            threadId: nativeThreadId, turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+          } } },
+        ],
+      }));
+      yield* harness.runtime.startTurn(makeCodexTestTurnInput({
+        threadId: harness.threadId, providerThread: harness.providerThread,
+        now: yield* DateTime.now, attemptId: RunAttemptId.make("image-state-attempt"), text: prompt,
+      }));
+      yield* harness.firstTerminal;
+      const items = harness.events.flatMap(event => event.type === "turn_item.updated" &&
+        event.turnItem.type === "dynamic_tool" && event.turnItem.toolName === "image_gen.imagegen" ? [event.turnItem] : []);
+      assert.deepEqual(items.map(item => item.status), ["running", status]);
+      assert.equal(new Set(items.map(item => item.id)).size, 1);
+      assert.isFalse(yield* harness.hasPendingBackgroundWork);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer))),
+  );
+
   it.effect.each(["generatedImage", "imageGeneration"] as const)(
     "persists generatedImage output as a public owned image after native transport (%s)",
     (kind) =>
@@ -2221,6 +2253,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           scenario: "public-generated-image",
           entries: [
             ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            ...(kind === "imageGeneration" ? [{
+              type: "emit_inbound" as const,
+              label: "image-started",
+              frame: { method: "item/started", params: {
+                threadId: nativeThreadId, turnId: nativeTurnId, startedAtMs: Date.now(),
+                item: { type: "imageGeneration", id: "public-image-tool", status: "inProgress", result: "" },
+              } },
+            }] : []),
             {
               type: "emit_inbound",
               label: "public-image",
@@ -2253,6 +2293,14 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           }),
         );
         yield* harness.firstTerminal;
+        if (kind === "imageGeneration") {
+          const progress = harness.events.flatMap(event =>
+            event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool" &&
+            event.turnItem.toolName === "image_gen.imagegen" ? [event.turnItem] : []);
+          assert.deepEqual(progress.map(item => item.status), ["running", "completed"]);
+          assert.equal(new Set(progress.map(item => item.id)).size, 1);
+          assert.equal(yield* harness.hasPendingBackgroundWork, false);
+        }
         const delivered = harness.events.find(
           (
             event,

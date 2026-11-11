@@ -4,6 +4,7 @@ import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
 import { addressesTot, personaInvocation } from "./persona-routing";
+import type { ActiveImageGeneration } from "./chat/image-generation";
 
 export type PersonaThreadSummary = { threadId: string; title?: string; working?: boolean; startedAt?: string | null; attention?: "approval" | "question" };
 export type PersonaSummary = Persona & {
@@ -13,6 +14,7 @@ export type PersonaSummary = Persona & {
   working?: boolean;
   startedAt?: string | null;
   attention?: "approval" | "question";
+  imageGenerations?: ActiveImageGeneration[];
 };
 
 // One shared list for the composer, the timeline and Settings; refreshed when Settings changes it.

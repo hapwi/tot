@@ -20,6 +20,7 @@ import {
   dialog,
   Menu,
   safeStorage,
+  screen,
 } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +61,7 @@ import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
+import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
 import { initializeBrowserStorage, linuxPasswordStore, storageCapability } from "./linux-secret-storage.ts";
 import { discoverSources, publicSources, sourceRunning } from "./browser-import-sources.ts";
 import { readSourceCookies } from "./browser-cookie-readers.ts";
@@ -1019,9 +1021,13 @@ async function start() {
     );
     browserSession.on("will-download", (event) => event.preventDefault());
   }
+  const windowStateFile = join(userData, "window-state.json");
+  const { maximized, fullscreen, ...initialBounds } = initialWindowState(
+    readWindowState(windowStateFile), screen.getAllDisplays().map(display => display.workArea), screen.getPrimaryDisplay().workArea,
+  );
   window = new BrowserWindow({
-    width: 1440,
-    height: 960,
+    ...initialBounds,
+    show: false,
     minWidth: 360,
     minHeight: 320,
     title: developmentOrigin ? "Dev Tot" : "Tot",
@@ -1037,6 +1043,7 @@ async function start() {
       webSecurity: true,
     },
   });
+  rememberWindowState(window, windowStateFile, { ...initialBounds, maximized, fullscreen });
   lifecycle.mainWindowOpened();
   window.webContents.on("before-input-event", interceptWorkbenchClose);
   if (process.platform === "darwin")

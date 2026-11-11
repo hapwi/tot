@@ -1,6 +1,7 @@
 import type { ChatThreadState } from "./thread.ts";
 import type { ChatSubagent } from "../../../../src/chat/contracts.ts";
 import type { Agent, Project } from "../api.ts";
+import type { PersonaSummary } from "../act-as.ts";
 
 export type BackgroundActivityItem = {
   id: string;
@@ -17,6 +18,20 @@ export type BackgroundActivityItem = {
   completedAt?: string | null;
   agent?: Agent;
 };
+
+/** Persona execution belongs to its own card; Tot retains its independent worker activity. */
+export function activityWorking(input: {
+  foregroundWorking: boolean;
+  rows: readonly BackgroundActivityItem[];
+  personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads">[];
+}) {
+  return {
+    tot: input.foregroundWorking || input.rows.some(row => !row.id.startsWith("coordinator:") && row.spinning),
+    personas: input.personas.some(persona => persona.threads?.length
+      ? persona.threads.some(thread => thread.working && !thread.attention)
+      : persona.working && !persona.attention),
+  };
+}
 
 /** Follow native parent links within one environment; never group by persona names. */
 export function personaThreadAgents(agents: readonly Agent[], rootId: string, environmentId: string) {

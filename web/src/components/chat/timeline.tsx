@@ -1,4 +1,4 @@
-import { actAsReply, refreshPersonas, usePersonas } from "@/lib/act-as";
+import { actAsReply, refreshPersonas, usePersonas, type PersonaSummary } from "@/lib/act-as";
 import { connectionRecovery } from "@/lib/connection-recovery";
 import { PersonaIcon, type Persona } from "@/components/act-as";
 import {
@@ -61,12 +61,15 @@ import {
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
 import { WorkerActivity } from "./worker-activity";
+import { imageGenerationState, type ImageGenerationState } from "@/lib/chat/image-generation";
+import { ImageGeneration } from "./image-generation";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 type ProjectedItem = Projection["visibleTurnItems"][number];
 type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
   | { key: string; kind: "visual"; row: ProjectedItem }
+  | { key: string; kind: "image-generation"; state: ImageGenerationState; personaName?: string; sourceMessageId?: string }
   | { key: string; kind: "message"; row: ProjectedItem; source?: Projection["messages"][number]; setup?: PersonaSetup; setupPersona?: Persona }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
 
@@ -148,7 +151,7 @@ export function directTimelineRows(
   optimistic: readonly PendingMessage[] = [],
   messages: Projection["messages"] = [],
   fullActivity = false,
-  personas: readonly Persona[] = [],
+  personas: readonly PersonaSummary[] = [],
 ): Row[] {
   const rows: Row[] = [];
   const personasById = new Map(personas.map(persona => [persona.id, persona]));
@@ -169,7 +172,10 @@ export function directTimelineRows(
     const item = row.item;
     const source = "messageId" in item ? messagesById.get(String(item.messageId)) : undefined;
     if (!fullActivity && internalBackgroundItem(item)) continue;
-    if (
+    const image = imageGenerationState(item);
+    if (image) {
+      rows.push({ key: `image-generation:${row.sourceThreadId}:${row.sourceItemId}`, kind: "image-generation", state: image });
+    } else if (
       item.type === "dynamic_tool" &&
       /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
       item.status === "completed"
@@ -207,6 +213,23 @@ export function directTimelineRows(
           kind: "activity",
           rows: [row],
         });
+    }
+  }
+  if (!fullActivity) for (const persona of personas) {
+    if (!persona.working) continue;
+    for (const image of persona.imageGenerations ?? []) {
+      if (image.status !== "pending" && image.status !== "running") continue;
+      const key = `image-generation:${image.threadId}:${image.id}`;
+      if (rows.some(row => row.key === key)) continue;
+      const imageRow: Row = { key, kind: "image-generation", state: { status: image.status }, personaName: persona.name, sourceMessageId: image.sourceMessageId };
+      let index = image.sourceMessageId ? rows.findIndex(row => row.kind === "optimistic"
+        ? row.message.command.messageId === image.sourceMessageId
+        : row.kind === "message" && row.row.item.type === "user_message" && String(row.row.item.messageId) === image.sourceMessageId) : -1;
+      if (index < 0) rows.push(imageRow);
+      else {
+        while (rows[index + 1]?.kind === "image-generation" && (rows[index + 1] as Extract<Row, { kind: "image-generation" }>).sourceMessageId === image.sourceMessageId) index++;
+        rows.splice(index + 1, 0, imageRow);
+      }
     }
   }
   return rows;
@@ -432,6 +455,8 @@ const TimelineRow = memo(
           )
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
+        ) : row.kind === "image-generation" ? (
+          <ImageGeneration state={row.state} personaName={row.personaName} />
         ) : (
           row.kind === "activity" && (fullActivity ? <Activity rows={row.rows} /> : <ConversationNotices rows={row.rows} />)
         )}
@@ -445,6 +470,7 @@ const TimelineRow = memo(
       b = next.row;
     if (a.kind !== b.kind || a.key !== b.key) return false;
     if (a.kind === "optimistic" && b.kind === "optimistic") return a.message === b.message;
+    if (a.kind === "image-generation" && b.kind === "image-generation") return a.state.status === b.state.status && a.personaName === b.personaName;
     if (a.kind === "activity" && b.kind === "activity")
       return (
         a.rows.length === b.rows.length &&

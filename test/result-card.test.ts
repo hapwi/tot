@@ -40,7 +40,8 @@ test("calendar cards preserve all-day dates, timezone and cancellation without a
   assert.equal(parse({ ...event, start: "2026-11-31" }), null);
   assert.equal(parse({ ...event, end: "2026-11-11" }), null);
   assert.equal(parse({ ...event, timeZone: "invalid/zone" }), null);
-  assert.equal(parse({ ...event, allDay: false }), null);
+  assert.equal(parse({ ...event, allDay: false })?.type, "event");
+  assert.equal((parse({ ...event, allDay: false }) as { allDay: unknown }).allDay, null);
   assert.ok(parse({ ...event, allDay: false, start: "2026-11-12T09:00:00-07:00", end: "2026-11-12T10:00:00-07:00" }));
 });
 
@@ -75,6 +76,26 @@ test("agendas retain requested dates, mixed event types and old source-only payl
   assert.deepEqual(parse(legacy), legacy);
   const generic = { type: "facts", title: "Today's calendar", rows: [{ label: "Veterans Day", value: "U.S. public holiday" }], source: legacy.source };
   assert.deepEqual(parse(generic), generic);
+});
+
+test("incomplete calendar results still produce an agenda without inventing confirmed times", () => {
+  const source = { label: "Google Calendar" };
+  const missing = { title: "Test", allDay: null, calendar: { name: "Personal", color: "#cb30e0" } };
+  const reported = { title: "Review", allDay: null, start: "2026-11-11T09:00:00", end: "2026-11-11T10:00:00", timeNote: "Timezone not returned." };
+  const agenda = { type: "agenda", title: "Today's calendar", date: "2026-11-11", timeZone: "America/Phoenix", events: [missing, reported, resultCardFixtures.agenda.events[0]], source };
+  assert.deepEqual(parse(agenda), agenda);
+  const omitted = parse({ ...agenda, events: [{ title: "Time unavailable", start: "", end: "" }] });
+  assert.ok(omitted?.type === "agenda");
+  assert.deepEqual(omitted.events, [{ title: "Time unavailable", allDay: null }]);
+  assert.ok(parse({ type: "event", date: "2026-11-11", timeZone: "America/Phoenix", source, ...missing }));
+  for (const start of ["2026-11-31T09:00:00", "2026-11-11T25:00:00", "maybe tomorrow", "javascript:alert(1)"])
+    assert.equal(parse({ ...agenda, events: [{ ...reported, start }] }), null);
+  const unzoned = parse({ ...agenda, events: [{ ...reported, allDay: false }] });
+  assert.ok(unzoned?.type === "agenda");
+  assert.equal(unzoned.events[0]?.allDay, null, "valid unzoned values remain visible without entering the confirmed schedule");
+  assert.equal(parse({ ...agenda, events: [{ ...reported, allDay: "unknown" }] }), null);
+  assert.ok(parse({ ...agenda, events: [{ ...missing, holiday: true }] }));
+  assert.equal(parse({ ...agenda, events: [{ ...missing, holiday: "yes" }] }), null);
 });
 
 test("team artwork uses source metadata or known NBA team codes with a safe fallback", () => {
