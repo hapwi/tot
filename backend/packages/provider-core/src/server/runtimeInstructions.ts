@@ -1,4 +1,4 @@
-import { TOT_RESULT_CARD_GUIDANCE } from "@t3tools/shared/totResultCard";
+import { TOT_RESULT_CARD_GUIDANCE } from "../../../shared/src/totResultCard.ts";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, resolve } from "node:path";
