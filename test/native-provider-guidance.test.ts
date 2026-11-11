@@ -32,6 +32,9 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /Native result cards/);
     assert.match(instructions, /routine and persona results/);
     assert.match(instructions, /Cards grant no new permissions/);
+    assert.match(instructions, /Use any accurate sports source/);
+    assert.match(instructions, /source URLs are hidden provenance metadata/);
+    assert.match(instructions, /Match the requested teams, calendar date, season and user timezone/);
   }
   delete process.env.TOT_CHAT_GATEWAY_URL;
   assert.doesNotMatch(totChatApplicationInstructions(join(directory, "repository"), "external-worker"), /Provider tools\./);

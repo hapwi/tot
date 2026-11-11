@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Present sourced sports scores and matchups, calendar events, and compact factual results as native cards in chat, including routine and persona replies. Show team artwork, game status, readable scores and source links; keep missing data distinct from zero and retain cards in conversation history.
+- Present sourced scores/matchups, standings/stats, calendar events/agendas, weather, flights, deliveries, email, quotes and project status with dedicated native chat cards. Expand box scores for both teams, forecasts, message bodies and extra details inside Tot. Keep real artwork, dates and unknown data clear, preserve native action gates, and remove outbound card links. Load both teams’ box scores directly into older cards from a read-only sports feed, matching the teams and date. Tot can use any accurate alternate source when needed, without clearing the draft or interrupting other work.
 
 - Keep persona setup cards on actual creation and save turns instead of wrapping unrelated later replies. Settings suggestions clear a previously selected persona so routine requests reach Tot normally.
 

@@ -105,6 +105,15 @@ import {
   MaskTheater02Icon as MaskTheaterIconData,
   SquareIcon as SquareIconData,
   StarIcon as StarIconData,
+  CloudIcon as CloudIconData,
+  CloudRainIcon as CloudRainIconData,
+  CloudSnowIcon as CloudSnowIconData,
+  CloudFogIcon as CloudFogIconData,
+  WindIcon as WindIconData,
+  AirplaneIcon as AirplaneIconData,
+  TruckIcon as TruckIconData,
+  Mail01Icon as MailIconData,
+  ChartLineIcon as ChartLineIconData,
   SunIcon as SunIconData,
   SunMoonIcon as SunMoonIconData,
   TelescopeIcon as TelescopeIconData,
@@ -290,3 +299,13 @@ export const WrapTextIcon = /* @__PURE__ */ icon(TextWrapIconData, "WrapTextIcon
 export const WrenchIcon = /* @__PURE__ */ icon(WrenchIconData, "WrenchIcon");
 export const XIcon = /* @__PURE__ */ icon(XIconData, "XIcon");
 export const ZapIcon = /* @__PURE__ */ icon(ZapIconData, "ZapIcon");
+
+export const CloudIcon = /* @__PURE__ */ icon(CloudIconData, "CloudIcon");
+export const CloudRainIcon = /* @__PURE__ */ icon(CloudRainIconData, "CloudRainIcon");
+export const CloudSnowIcon = /* @__PURE__ */ icon(CloudSnowIconData, "CloudSnowIcon");
+export const CloudFogIcon = /* @__PURE__ */ icon(CloudFogIconData, "CloudFogIcon");
+export const WindIcon = /* @__PURE__ */ icon(WindIconData, "WindIcon");
+export const AirplaneIcon = /* @__PURE__ */ icon(AirplaneIconData, "AirplaneIcon");
+export const TruckIcon = /* @__PURE__ */ icon(TruckIconData, "TruckIcon");
+export const MailIcon = /* @__PURE__ */ icon(MailIconData, "MailIcon");
+export const ChartLineIcon = /* @__PURE__ */ icon(ChartLineIconData, "ChartLineIcon");

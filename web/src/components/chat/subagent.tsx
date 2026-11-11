@@ -113,7 +113,7 @@ export function SubagentActivity({
             {progress}
           </p>
         )}
-        {result && <Markdown text={result} />}
+        {result && <Markdown text={result} resultCards />}
         {active && session && item.runId && (
           <Button
             variant="outline"

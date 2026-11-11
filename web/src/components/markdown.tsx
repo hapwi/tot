@@ -215,9 +215,9 @@ export const Markdown = memo(function Markdown({
       ...(resultCards && !documentContext ? { code: ({ className, children, node }: ComponentProps<"code"> & ExtraProps) => {
         if (/\blanguage-tot-result\b/.test(className ?? "")) {
           const card = parseTotResultCard(String(children ?? ""));
-          if (card) return <ResultCard card={card} />;
+          if (card) return <ResultCard card={card} messageId={messageId} />;
           if (streaming) return <p role="status" className="text-sm text-muted-foreground">Preparing result…</p>;
-          return <div><p className="mb-2 text-xs text-muted-foreground">Result card unavailable</p><HighlightedCode code={String(children ?? "")} language="json" /></div>;
+          return <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Result details could not be formatted</summary><HighlightedCode code={String(children ?? "")} language="json" /></details>;
         }
         const Code = components.code!;
         return <Code className={className} node={node}>{children}</Code>;

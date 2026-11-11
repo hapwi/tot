@@ -114,6 +114,7 @@ jobs:
           test/model-label.test.ts
           test/native-provider-guidance.test.ts
           test/result-card.test.ts
+          test/sports-details.test.ts
           test/outcome-hosts.test.ts
           test/card-summary-performance.test.ts
           test/provider-maintenance.test.ts

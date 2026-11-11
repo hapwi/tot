@@ -965,6 +965,7 @@ function AssistantChatRow({
                   <MessageAttachments message={update} />
                   <Markdown
                     text={update.text}
+                    resultCards
                     messageId={update.id}
                     streaming={update.streaming}
                     className="text-sm text-foreground/80"
