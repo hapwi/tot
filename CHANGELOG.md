@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In a released or remotely reachable Tot host, opening the local address in a browser is no longer treated as the hosting computer. The Tot desktop window still is.
+
 ## 0.15.4 - 2026-11-11
 
 Published as [`v0.15.4`](https://github.com/hapwi/tot/releases/tag/v0.15.4) from `0d3e7d756d68492dc2ced24ed425259577d29c8a` using native local builds. GitHub release ID `442137976` is Latest stable with twelve verified assets, including both native build receipts. Linux passed 22 milestone checks and 1,117 focused checks (one skipped). Both platforms passed packaging, asset verification, isolated packaged host/backend startup and the real desktop-entry check. Mac verification resumed successfully after freeing duplicate temporary build staging; the CI-only LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.

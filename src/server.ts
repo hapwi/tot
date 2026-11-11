@@ -67,7 +67,7 @@ import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { Store } from "./store.ts";
-import { Pairing, forwardedRequest, PAIRING_SCOPES } from "./pairing.ts";
+import { Pairing, hostOperatorRequest, PAIRING_SCOPES } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
 import { registerWorkerReference } from "./work-references.ts";
 import { ProjectRouter, projectOwner } from "./project-routing.ts";
@@ -601,11 +601,12 @@ const server = createServer(async (req, res) => {
       stream.pipe(res);
       return;
     }
-    const hostControls =
-      !forwardedRequest(req) &&
-      !access.device &&
-      [new URL(origin).host, `localhost:${port}`].includes(req.headers.host ?? "") &&
-      (!req.headers.origin || [origin, `http://localhost:${port}`].includes(req.headers.origin));
+    const hostControls = hostOperatorRequest(req, {
+      device: access.device,
+      origin,
+      port,
+      requireRemoteDevices: pairing.requireRemoteDevices,
+    });
     const deviceControls =
       hostControls ||
       Boolean(

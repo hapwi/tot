@@ -22,6 +22,23 @@ export function forwardedRequest(req: Pick<IncomingMessage, "headers">) {
   );
 }
 
+/** Loopback UI with no paired device. Remote-device mode also requires the desktop host window. */
+export function hostOperatorRequest(
+  req: Pick<IncomingMessage, "headers">,
+  input: { device: unknown; origin: string; port: number; requireRemoteDevices: boolean },
+) {
+  const host = req.headers.host ?? "";
+  const requestOrigin = req.headers.origin;
+  return (
+    !forwardedRequest(req) &&
+    !input.device &&
+    [new URL(input.origin).host, `localhost:${input.port}`].includes(host) &&
+    (!requestOrigin ||
+      [input.origin, `http://localhost:${input.port}`].includes(requestOrigin)) &&
+    (!input.requireRemoteDevices || req.headers["x-tot-host-ui"] === "1")
+  );
+}
+
 export const PAIRING_SCOPES = [
   "read",
   "chat:write",

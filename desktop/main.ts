@@ -719,9 +719,20 @@ async function start() {
     if (cookies.length)
       headers.set("cookie", cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join("; "));
     headers.set("origin", origin);
+    // Node fetch skips session.webRequest; the hosting process uses the same host-window mark.
+    headers.set("x-tot-host-ui", "1");
     return fetch(input, { ...options, headers, redirect: "error" });
   };
   fetchHost = hostFetch;
+  // The preview partition must not look like the host window.
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: [`${origin}/*`] },
+    (details, callback) => {
+      if (URL.canParse(details.url) && new URL(details.url).origin === origin)
+        details.requestHeaders["x-tot-host-ui"] = "1";
+      callback({ requestHeaders: details.requestHeaders });
+    },
+  );
   // Unsigned Mac apps cannot use Electron's updater, so Tot verifies and swaps the exact release itself.
   const macApp =
     process.platform === "darwin" && app.isPackaged
