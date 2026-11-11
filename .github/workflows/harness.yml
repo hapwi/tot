@@ -60,6 +60,7 @@ jobs:
           test/running-recovery.test.ts
           test/task-resumption.test.ts
           test/instruction-bound.test.ts
+          test/routines.test.ts
           test/personas.test.ts
           test/queue.test.ts
           test/prepared-brief-dispatch.test.ts

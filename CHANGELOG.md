@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Schedule one-time routines for a specific future date, including persona jobs. Keep their history and wait through downtime without automatically repeating; show their date and completed state in Routines.
+
 - Have Tot, personas and workers discover and prefer available provider apps/plugins and native web tools before falling back to the browser. Keep website sign-in separate from connector availability instead of treating a signed-out page as proof that an existing provider connection cannot be used.
 
 - Show persona requests and native worker approvals in the main chat, with responses sent to their original threads. Open persona conversations through the native viewer instead of the repository resolver. Permit authenticated responses to existing worker/persona requests without enabling their general composers. Saved personas keep their read-only sandbox while normal sandboxed reads of their skill/context no longer need repeated command approval.

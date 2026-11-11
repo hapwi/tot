@@ -8,6 +8,7 @@ type ChatRecord0 = {
   prompt?: string;
   timeZone?: string;
   schedule?:
+    | { type: "once"; runAt: string }
     | { type: "interval"; everyMs: number }
     | { type: "fixed_time"; timeOfDay: string; weekdays?: Array<number> };
 };

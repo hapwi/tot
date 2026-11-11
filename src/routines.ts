@@ -4,6 +4,7 @@ import type { Store } from "./store.ts";
 import { isRecord } from "./shared/json.ts";
 
 export type RoutineSchedule =
+  | { type: "once"; runAt: string }
   | { type: "interval"; everyMs: number }
   | { type: "fixed_time"; timeOfDay: string; weekdays?: number[] };
 export type RunStatus =
@@ -60,7 +61,14 @@ const text = (value: unknown, field: string, limit: number) => {
   return value.trim();
 };
 function scheduleOf(value: unknown): RoutineSchedule {
-  if (!isRecord(value)) throw new Error("Provide a structured interval or fixed_time schedule.");
+  if (!isRecord(value)) throw new Error("Provide a once, interval or fixed_time schedule.");
+  if (
+    value.type === "once" && typeof value.runAt === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.runAt) &&
+    Number.isFinite(Date.parse(value.runAt)) &&
+    new Date(`${value.runAt.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) === value.runAt.slice(0, 10)
+  )
+    return { type: "once", runAt: new Date(value.runAt).toISOString() };
   if (
     value.type === "interval" &&
     Number.isSafeInteger(value.everyMs) &&
@@ -88,7 +96,7 @@ function scheduleOf(value: unknown): RoutineSchedule {
       ...(Array.isArray(days) ? { weekdays: [...new Set(days as number[])].sort() } : {}),
     };
   }
-  throw new Error("Use an interval of at least one minute or a fixed_time in HH:MM format.");
+  throw new Error("Use once with an ISO runAt including its UTC offset, an interval of at least one minute, or fixed_time in HH:MM format.");
 }
 /** Follow the chosen IANA zone, including DST; never repeat a wall-clock occurrence on the same day. */
 export function nextRoutineAt(
@@ -97,6 +105,8 @@ export function nextRoutineAt(
   after: number,
   previous?: string,
 ) {
+  if (schedule.type === "once")
+    return !previous && Date.parse(schedule.runAt) > after ? schedule.runAt : null;
   if (schedule.type === "interval") return new Date(after + schedule.everyMs).toISOString();
   const format = new Intl.DateTimeFormat("en-CA", {
     timeZone,
@@ -132,7 +142,7 @@ export const routineTools = [
   {
     name: "tot_routine",
     description:
-      "Manage Tot-owned recurring routines, never T3 scheduled tasks. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat; they can inspect T3 through normal tools, with existing action permissions. For an Act As persona's recurring job, set actAs to its /command: the routine then runs in that persona's thread and its reply appears under its name. Report the returned timezone and nextRunAt.",
+      "Manage Tot-owned one-time and recurring routines, never T3 scheduled tasks. For a request to run something once or at a specific future date, use {type:'once',runAt:'ISO timestamp with UTC offset'} and never turn it into a recurring schedule. Resolve the requested date and time in the user's IANA timeZone. When the user describes something that recurs (every morning, daily, weekly, \"I always check…\") without asking for a schedule, offer once to set it up as a routine; create it only after they agree. List/history reads need no evidence. To create/update/pause/resume/delete, quote the user's scheduling instruction in evidence. Create needs stable clientRequestId, title, prompt describing authorized work, structured schedule and an IANA timeZone. Daily 9 AM: {type:'fixed_time',timeOfDay:'09:00'}. Weekdays use Sunday=0..Saturday=6. Runs return to Tot chat with existing action permissions. For an Act As persona's scheduled job, set actAs to its /command: the routine then runs in that persona's thread and its reply appears under its name. Report the returned timezone and nextRunAt. One-time routines keep their outcome and never automatically repeat; rescheduling needs a new future runAt.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -150,6 +160,15 @@ export const routineTools = [
         timeZone: { type: "string" },
         schedule: {
           oneOf: [
+            {
+              type: "object",
+              properties: {
+                type: { const: "once" },
+                runAt: { type: "string", description: "Future ISO timestamp including Z or a UTC offset; runs once." },
+              },
+              required: ["type", "runAt"],
+              additionalProperties: false,
+            },
             {
               type: "object",
               properties: {
@@ -320,6 +339,8 @@ export class RoutineScheduler {
       }
       if (this.list().length >= 100)
         throw new Error("Tot supports up to 100 active or paused routines.");
+      const nextRunAt = nextRoutineAt(schedule, timeZone, at);
+      if (!nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
       const routine: Routine = {
         id,
         sourceWorkId,
@@ -328,7 +349,7 @@ export class RoutineScheduler {
         timeZone,
         schedule,
         enabled: true,
-        nextRunAt: nextRoutineAt(schedule, timeZone, at),
+        nextRunAt,
         lastRunAt: null,
         lastRunStatus: "never",
         lastError: null,
@@ -351,12 +372,13 @@ export class RoutineScheduler {
     if (args.action === "pause" || args.action === "resume") {
       const enabled = args.action === "resume";
       if (routine.enabled === enabled) return routine;
+      const nextRunAt = enabled ? nextRoutineAt(routine.schedule, routine.timeZone, at) : null;
+      if (enabled && !nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
       routine.enabled = enabled;
-      routine.nextRunAt = routine.enabled
-        ? nextRoutineAt(routine.schedule, routine.timeZone, at)
-        : null;
+      routine.nextRunAt = nextRunAt;
     } else if (args.action === "update") {
-      const priorSchedule = JSON.stringify([routine.schedule, routine.timeZone]);
+      const priorSchedule = JSON.stringify(routine.schedule);
+      const priorTimeZone = routine.timeZone;
       const priorPrompt = routine.prompt;
       if (args.title !== undefined) routine.title = text(args.title, "title", 120);
       if (args.prompt !== undefined) routine.prompt = text(args.prompt, "prompt", 6000);
@@ -370,11 +392,12 @@ export class RoutineScheduler {
         if (actAs) routine.actAs = actAs;
         else delete routine.actAs;
       }
-      if (priorSchedule !== JSON.stringify([routine.schedule, routine.timeZone])) {
+      if (priorSchedule !== JSON.stringify(routine.schedule) ||
+        (routine.schedule.type !== "once" && priorTimeZone !== routine.timeZone)) {
+        const nextRunAt = nextRoutineAt(routine.schedule, routine.timeZone, at);
+        if (!nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
         this.cancelPending(routine);
-        routine.nextRunAt = routine.enabled
-          ? nextRoutineAt(routine.schedule, routine.timeZone, at)
-          : null;
+        routine.nextRunAt = routine.enabled ? nextRunAt : null;
       } else if (priorPrompt !== routine.prompt) this.cancelPending(routine);
     } else throw new Error("Unknown Tot routine action.");
     if (args.action === "pause") this.cancelPending(routine);
