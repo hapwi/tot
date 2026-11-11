@@ -81,7 +81,7 @@ import { PreferencesProvider, usePreferences } from "@/components/preferences";
 import { SettingsDialog, type SettingsTab } from "@/components/settings-dialog";
 import { ProviderUpdateNotice } from "@/components/provider-updates";
 import { DesktopUpdateButton } from "@/components/desktop-updates";
-import { Welcome } from "@/components/welcome";
+import { ConversationStart, Welcome } from "@/components/welcome";
 import { BrowserSurfaceView } from "@/components/workbench/browser-surface";
 import { closePendingBrowsers } from "@/components/workbench/browser-opening";
 import { desktopBridge } from "@/lib/workbench-bridge";
@@ -1144,6 +1144,7 @@ function ShellStage({
     >
       {directChat ? (
         <DirectTimeline
+          emptyState={<ConversationStart name={name} onSuggest={suggest} />}
           composerInset={composerInset}
           scrollToEndRef={scrollToEndRef}
           onError={showNotice}

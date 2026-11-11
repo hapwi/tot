@@ -38,6 +38,34 @@ type WelcomeProps = {
   onSuggest: (text: string) => void;
 };
 
+export function ConversationStart({ name, onSuggest }: Pick<WelcomeProps, "name" | "onSuggest">) {
+  return (
+    <section
+      className="m-auto flex w-full max-w-lg flex-col gap-6 px-6 py-8"
+      aria-labelledby="conversation-start-title"
+    >
+      <Companion className="size-16 self-center" shadow label={name} />
+      <h2 id="conversation-start-title" className="text-center text-2xl font-semibold tracking-tight">
+        What are we working on?
+      </h2>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Button
+          variant="outline"
+          onClick={() => onSuggest("Look across my projects and tell me what needs attention first.")}
+        >
+          Review my projects
+        </Button>
+        <Button
+          variant="outline"
+          onClick={() => onSuggest("Summarize what changed recently in my projects, with evidence.")}
+        >
+          Recent changes
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
   const state = useChatModelMeta();
   const stage = setupStage(state);
@@ -134,36 +162,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       setBusy(false);
     }
   }
-  if (stage === "ready")
-    return (
-      <section
-        className="m-auto flex w-full max-w-lg flex-col gap-6 px-6 py-12"
-        aria-labelledby="welcome-title"
-      >
-        <Companion className="size-16 self-center" shadow label={name} />
-        <h2 id="welcome-title" className="text-center text-2xl font-semibold tracking-tight">
-          What are we working on?
-        </h2>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <Button
-            variant="outline"
-            onClick={() =>
-              onSuggest("Look across my projects and tell me what needs attention first.")
-            }
-          >
-            Review my projects
-          </Button>
-          <Button
-            variant="outline"
-            onClick={() =>
-              onSuggest("Summarize what changed recently in my projects, with evidence.")
-            }
-          >
-            Recent changes
-          </Button>
-        </div>
-      </section>
-    );
+  if (stage === "ready") return <ConversationStart name={name} onSuggest={onSuggest} />;
   return (
     <section
       aria-labelledby="welcome-title"
