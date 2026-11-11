@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.15.1
+## 0.15.1 - 2026-11-11
+
+Published as [`v0.15.1`](https://github.com/hapwi/tot/releases/tag/v0.15.1) from `e9e7d1d14c255bf5f0c23abef8d1ab8b34d37334` by [release workflow run 43065926985](https://github.com/hapwi/tot/actions/runs/43065926985). GitHub release ID `441963247` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac. Both platforms passed packaging, asset verification and isolated startup, including the real Mac desktop entry. Publication does not install or restart Tot.
 
 - Fix desktop startup after updating so the hosting app can restart its existing backend and connected devices can reconnect.
 
