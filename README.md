@@ -77,7 +77,7 @@ You can authorize a bounded local change while retaining control over merging, s
 
 ## Current release and product direction
 
-The latest published stable release is [0.15.2](https://github.com/hapwi/tot/releases/tag/v0.15.2). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
+The latest published stable release is [0.15.3](https://github.com/hapwi/tot/releases/tag/v0.15.3). It supports an ongoing conversation, durable project knowledge, task tracking, worker activity, local file and Git views, and recorded PR and verified shipment cards. Availability depends on the installed client and host, provider readiness, connection grants, and workspace access. Existing alpha clients require a one-time manual stable installation; later updater checks select official stable releases. iPhone remains on independent development builds.
 
 - Optional built-in Tailscale hosting gives the Tot host its own private HTTPS address. Connecting devices keep using Tailscale and pair with the same host. See [private connections](docs/private-network.md).
 - Tot's task bar tracks accepted direct, deferred, and delegated work. Task details retain the next step, blockers, plan, worker references, and delivery evidence. Finishing a worker turn or closing a thread does not complete a task.
