@@ -15,6 +15,7 @@ import {
   applyMemoryCandidates,
   memoryProfile,
   exportPersonalMemory,
+  preserveKnowledge,
   safeMemoryText,
 } from "../src/personal-memory.ts";
 import { readMemory } from "../src/memory.ts";
@@ -151,6 +152,40 @@ test("additive migration preserves legacy text/details/messages, indexes history
   store = new Store(dir);
   assert.deepEqual(store.all("knowledge")[0], prior);
   assert.equal(store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
+});
+test("knowledge history ids differ when concatenated fields match", (t) => {
+  const f = fixture(t);
+  const snapshot = (project_id: string, text: string, details: string) =>
+    preserveKnowledge(f.store, { project_id, text, details, updated_at: "2026-10-01" });
+  assert.equal("ab" + "c", "a" + "bc");
+  snapshot("ab", "c", "{}");
+  snapshot("a", "bc", "{}");
+  assert.equal("p" + "ab" + "c", "p" + "a" + "bc");
+  snapshot("p", "ab", "c");
+  snapshot("p", "a", "bc");
+  const ids = f.store.db.prepare("SELECT id FROM knowledge_history").all().map((row) => row.id);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 4);
+});
+test("knowledge history drops the oldest snapshot past 50 and export keeps the newest", (t) => {
+  const f = fixture(t);
+  for (let i = 0; i <= 50; i++)
+    preserveKnowledge(f.store, {
+      project_id: "p",
+      text: `snapshot ${i}`,
+      details: "{}",
+      updated_at: "2026-10-01",
+    });
+  const kept = f.store.db
+    .prepare("SELECT text FROM knowledge_history ORDER BY recorded_at ASC, rowid ASC")
+    .all()
+    .map((row) => row.text);
+  assert.deepEqual(kept, Array.from({ length: 50 }, (_, i) => `snapshot ${i + 1}`));
+  const exported = exportPersonalMemory(f.store, { projectId: "p" });
+  const lines = (exported.split("# Legacy knowledge snapshots\n")[1] ?? "").split("\n").filter(Boolean);
+  assert.equal(lines.length, 50);
+  assert.equal(lines.some((line) => line.includes("snapshot 0")), false);
+  assert.equal(lines.some((line) => line.includes("snapshot 50")), true);
 });
 test("keyed updates keep history and explicit corrections win over model memory and legacy merges", (t) => {
   const f = fixture(t);
