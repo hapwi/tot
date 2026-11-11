@@ -18,6 +18,7 @@ type AgentRow = Pick<T3ToolOutput<"t3_thread_list">["threads"][number],
   requestedAt?: string | null;
   runId?: string | null;
   role?: string | null;
+  attention?: "question" | "approval";
 };
 const running = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
@@ -90,6 +91,9 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
         itemCount: thread.visibleItemCount ?? thread.itemCount, runId,
         startedAt: runId === thread.latestRunId ? thread.latestRunStartedAt : thread.activityRunStartedAt,
         requestedAt: runId === thread.latestRunId ? thread.latestRunRequestedAt : null,
+        ...(thread.pendingRuntimeRequest
+          ? { attention: thread.pendingRuntimeRequest.kind === "user_input" ? "question" as const : "approval" as const }
+          : {}),
       });
     }
   } else for (let index = 0; index < projects.length; index += 4) {
@@ -273,7 +277,7 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
           requestedAt: row.requestedAt,
           runId: row.runId,
           ownedByTot: owned.has(row.threadId),
-          attention: questionThreads.has(row.threadId) ? "question" : null,
+          attention: row.attention ?? (questionThreads.has(row.threadId) ? "question" : null),
         })),
     ),
   };

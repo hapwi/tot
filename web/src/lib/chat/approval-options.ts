@@ -21,8 +21,8 @@ export function approvalOptions(item: ApprovalItem | undefined): readonly Approv
   ];
 }
 
-export function approvalTitle(item: ApprovalItem | undefined, kind: string): string {
+export function approvalTitle(item: ApprovalItem | undefined, kind: string, owner = "Tot"): string {
   if (item?.title) return item.title;
   if (item?.appName) return `${item.appName} needs your permission`;
-  return kind === "mcp-elicitation" ? "Permission requested" : "Tot needs your approval";
+  return kind === "mcp-elicitation" ? "Permission requested" : `${owner} needs your approval`;
 }

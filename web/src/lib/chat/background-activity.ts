@@ -191,7 +191,7 @@ export function backgroundActivity(input: {
       agent.status,
       agent.role === "research" ? "Research" : agent.title,
       input.agentsLive ? "live" : "disconnected",
-      agent.attention === "question",
+      Boolean(agent.attention),
     );
     rows.push({
       id: `agent:${agent.environmentId ?? ""}:${agent.threadId}`,

@@ -30,7 +30,7 @@ test("one shared inventory refresh covers many projects with exact run metadata 
   const result = await agents(t3, store, [], async () => {
     inventoryReads++;
     return { threads: [thread,
-      { ...thread, id: "child", lineage: { parentThreadId: "worker" } },
+      { ...thread, id: "child", lineage: { parentThreadId: "worker" }, pendingRuntimeRequest: { kind: "command" } },
       { ...thread, id: "grandchild", lineage: { parentThreadId: "child" } },
       { ...thread, id: "main" }, { ...thread, id: "background" },
       { ...thread, id: "research", lineage: { parentThreadId: "main" } },
@@ -40,6 +40,7 @@ test("one shared inventory refresh covers many projects with exact run metadata 
   assert.equal(inventoryReads, 1);
   assert.deepEqual(result.agents.map(row => row.threadId).sort(), ["child", "grandchild", "research", "worker"]);
   assert.deepEqual(result.paused, []);
+  assert.equal(result.agents.find(row => row.threadId === "child")?.attention, "approval");
   for (const row of result.agents) {
     assert.equal(row.environmentId, "env");
     assert.equal(row.runId, "run");

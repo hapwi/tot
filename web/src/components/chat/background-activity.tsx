@@ -31,6 +31,7 @@ import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
 import { WorkingCard } from "./working-indicator";
+import { personaThreadAgent } from "@/lib/native-thread-agent";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -156,7 +157,9 @@ function PersonaActivityCard({ persona, agents, environmentId }: {
   const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
   const visit = (threadId: string) => {
     setOpen(false);
-    navigation?.thread(threadId, environmentId);
+    const agent = children.find(agent => agent.threadId === threadId) ??
+      (environmentId ? personaThreadAgent(persona, environmentId) : undefined);
+    navigation?.thread(threadId, environmentId, agent);
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>

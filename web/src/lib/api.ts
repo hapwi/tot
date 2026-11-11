@@ -173,7 +173,7 @@ export type Agent = {
   parentThreadId: string | null;
   ownedByTot: boolean;
   /** A verified pending question for this agent, when the service reports it. Absent on older services. */
-  attention?: "question" | null;
+  attention?: "question" | "approval" | null;
 };
 export type ThreadItem = {
   itemId?: string;

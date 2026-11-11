@@ -397,6 +397,37 @@ describe("CodexAdapterV2 assistant message streaming", () => {
 });
 
 describe("CodexAdapterV2 runtime policy", () => {
+  it.effect("allows sandboxed persona skill reads without weakening its sandbox or explicit policies", () =>
+    Effect.gen(function* () {
+      const previousGateway = process.env.TOT_CHAT_GATEWAY_URL;
+      const previousInstructions = process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+      process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4617/chat/mcp";
+      process.env.TOT_CHAT_INSTRUCTIONS_FILE = "/tmp/tot-persona-policy/instructions.txt";
+      try {
+        const build = (threadId: string, cwd: string, approvalPolicy?: "never") =>
+          CodexAdapterV2.buildCodexTurnStartParams({
+            nativeThreadId: "native-persona", threadId, codexInput: [{ type: "text", text: "Read your saved skill." }],
+            runtimePolicy: { runtimeMode: "approval-required", interactionMode: "default", cwd,
+              ...(approvalPolicy ? { approvalPolicy } : {}) },
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          });
+        const persona = yield* build("tot-persona:day-planner", "/tmp/tot-persona-policy/workspace");
+        assert.equal(persona.approvalPolicy, "on-request");
+        assert.equal(persona.sandboxPolicy?.type, "readOnly");
+        const unrelated = yield* build("project-worker", "/tmp/other-project");
+        assert.equal(unrelated.approvalPolicy, "untrusted");
+        const explicit = yield* build("tot-persona:day-planner", "/tmp/tot-persona-policy/workspace", "never");
+        assert.equal(explicit.approvalPolicy, "never");
+        assert.equal(explicit.sandboxPolicy?.type, "readOnly");
+      } finally {
+        if (previousGateway === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+        else process.env.TOT_CHAT_GATEWAY_URL = previousGateway;
+        if (previousInstructions === undefined) delete process.env.TOT_CHAT_INSTRUCTIONS_FILE;
+        else process.env.TOT_CHAT_INSTRUCTIONS_FILE = previousInstructions;
+      }
+    }),
+  );
+
   it.effect("derives concrete Codex turn policies from every T3 runtime mode", () =>
     Effect.gen(function* () {
       const build = (

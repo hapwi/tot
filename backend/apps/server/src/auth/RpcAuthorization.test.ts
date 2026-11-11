@@ -7,6 +7,8 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
   ThreadId,
+  CommandId,
+  RuntimeRequestId,
   AuthOrchestrationOperateScope,
   ORCHESTRATION_V2_WS_METHODS,
   AuthOrchestrationReadScope,
@@ -221,6 +223,33 @@ it("requires operate permission for tool updates even alongside a read-only chec
 });
 
 describe("RPC scope middleware", () => {
+  it.effect.each([
+    { scopes: [AuthOrchestrationReadScope], allowed: false },
+    { scopes: [AuthOrchestrationOperateScope], allowed: true },
+  ])("persona responses retain operate-scope enforcement (allowed=$allowed)", ({ scopes, allowed }) =>
+    Effect.gen(function* () {
+      const method = ORCHESTRATION_V2_WS_METHODS.dispatchCommand;
+      const commands = WsRpcGroup.omit(...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof method> => tag !== method,
+      ));
+      let handled = 0;
+      const client = yield* RpcTest.makeClient(commands).pipe(Effect.provide(Layer.mergeAll(
+        commands.toLayerHandler(method, () => Effect.sync(() => { handled++; return { sequence: 1 }; })),
+        RpcAuthorization.layer(scopes, true),
+      )));
+      const response = client[method]({ type: "runtime-request.respond",
+        commandId: CommandId.make("persona-response"), threadId: ThreadId.make("tot-persona:day-planner"),
+        requestId: RuntimeRequestId.make("pending"), decision: "accept" });
+      if (allowed) {
+        expect(yield* response).toEqual({ sequence: 1 });
+        expect(handled).toBe(1);
+      } else {
+        expect(yield* response.pipe(Effect.flip)).toMatchObject({ requiredScope: AuthOrchestrationOperateScope });
+        expect(handled).toBe(0);
+      }
+    }),
+  );
+
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
   const group = WsRpcGroup.omit(
     ...[...WsRpcGroup.requests.keys()].filter(
