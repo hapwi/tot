@@ -608,6 +608,7 @@ test("signed persona consultation stays on its exact native source and cannot ch
 
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
   const f = fixture(t);
+  f.chat.routines = {} as never;
   const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
   actAs.save({ id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." });
   const threadId = "tot-persona:fantasy";
@@ -639,6 +640,7 @@ test("registered personas have native browser tools with exact per-request devic
   assert.notEqual(listed.result.isError, true, "The backend's user-created persona record must retain its tools");
   const tools = listed.result.tools;
   assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.ok(tools.some((tool: { name: string }) => tool.name === "tot_routine"));
   assert.ok(!tools.some((tool: { name: string }) => tool.name === "tot_remember"));
   projection.thread.createdBy = "system";
   const systemTools = (await f.invoke(undefined, {}, claims)).result.tools;

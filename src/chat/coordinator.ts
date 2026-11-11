@@ -1,4 +1,5 @@
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
+import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { resultPreviewView } from "./result-previews.ts";
 import { harnessTiming, harnessLatency, harnessPerformanceEnabled } from "./harness-performance.ts";
 import { acceptedRun } from "../accepted-runs.ts";
@@ -3308,6 +3309,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               ? (await this.nativeMcp.catalog(claims)).filter(tool => !consultation || consultationToolAllowed(tool.name))
               : await this.nativeMcp.advertised(claims)),
             ...(registeredPersona() ? [personaCollaborationTool] : []),
+            ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
               ? []
               : [
@@ -3330,6 +3332,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
+        if (child && params.name === personaRoutineTool.name) {
+          if (!registeredPersona() || !childProjection)
+            throw new Error("Only a registered active persona can manage its own routines.");
+          result = await personaRoutine(this, claims, (params.arguments ?? {}) as Record<string, unknown>, childProjection, assertInvocation);
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         if (params.name === personaCollaborationTool.name) {
           if (!registeredPersona() || !childProjection)
             throw new Error("Peer consultation is available only to a registered active persona.");

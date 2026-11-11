@@ -105,6 +105,7 @@ jobs:
           test/compact-tool-context.test.ts
           test/chat-direct-session.test.ts
           test/persona-outbox.test.ts
+          test/persona-routines.test.ts
           test/state-feed-work-cache.test.ts
           test/chat-direct-thread.test.ts
           test/thread-watches.test.ts
