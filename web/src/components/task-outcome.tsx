@@ -159,7 +159,7 @@ export function OutcomeCard({
       role="region"
       aria-label={`${outcome.title}: ${outcome.status}`}
       data-slot="task-outcome"
-      className="tot-card group/outcome mt-2 min-w-0 px-2.5 py-1.5 text-xs"
+      className="tot-card group/outcome mt-2 min-w-0 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <CollapsibleTrigger asChild>
@@ -499,7 +499,7 @@ export function CatchUpPanel({
       className="tot-card pointer-events-auto flex min-h-0 min-w-0 shrink flex-col bg-(--tot-composer-surface) p-1 text-xs shadow-(--tot-shadow-popover)"
     >
       <div className="flex min-w-0 shrink-0 items-center gap-2 py-1 pr-0.5 pl-2.5">
-        <span className="shrink-0 text-ui font-semibold text-foreground">While you were away</span>
+        <span className="shrink-0 text-ui font-medium text-foreground">While you were away</span>
         <span className="min-w-0 truncate text-muted-foreground">{summary}</span>
         <Button
           variant="ghost"

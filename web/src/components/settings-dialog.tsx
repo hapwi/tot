@@ -129,7 +129,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "routines",
         label: "Routines",
-        keywords: "schedule scheduled automation recurring",
+        keywords: "schedule scheduled automation recurring once one time",
         icon: CalendarClockIcon,
       },
       {
@@ -281,7 +281,7 @@ export function SettingsDialog({
           }
         >
           <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
-            <h2 id={`settings-page-${value}`} className="text-xl font-semibold tracking-tight">
+            <h2 id={`settings-page-${value}`} className="text-xl font-medium">
               {info.label}
             </h2>
           </div>
@@ -304,8 +304,8 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-52 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
-            <DialogTitle className="px-5 pt-4 pb-3 text-[0.9375rem] font-semibold tracking-tight sm:px-5 sm:pt-5 sm:pb-4">
+          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
+            <DialogTitle className="px-5 pt-4 pb-3 text-base font-medium sm:px-5 sm:pt-5 sm:pb-4">
               Settings
             </DialogTitle>
             {wide && (
@@ -332,7 +332,7 @@ export function SettingsDialog({
               </div>
             )}
             {wide ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-3">
+              <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pb-3">
                 {visiblePages.length === 0 && (
                   <p className="px-2.5 text-ui-xs text-muted-foreground">No settings match.</p>
                 )}
@@ -340,7 +340,7 @@ export function SettingsDialog({
                   .filter((group) => group.pages.some((page) => visiblePages.includes(page)))
                   .map((group) => (
                     <div key={group.label} className="flex flex-col gap-1">
-                      <p className="px-2.5 pb-0.5 text-xs font-medium text-muted-foreground/70">
+                      <p className="px-2.5 pb-1 text-xs text-muted-foreground">
                         {group.label}
                       </p>
                       <TabsList
@@ -804,7 +804,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
   ];
   return (
     <>
-      <div className="flex items-center gap-4 tot-card px-5 py-4">
+      <div className="flex items-center gap-4 tot-card p-4">
         <Companion
           className="size-16"
           color={prefs.color}
@@ -825,7 +825,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
             onKeyDown={(event) => {
               if (event.key === "Enter") event.currentTarget.blur();
             }}
-            className="h-9 w-full max-w-64 text-base font-semibold"
+            className="h-9 w-full max-w-64 text-base font-medium"
           />
           {devLook && (
             <p className="text-xs text-muted-foreground">

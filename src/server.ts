@@ -1158,7 +1158,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/selection") {
         const selected = await chatProvider.select(selectionInput({
           ...input, runtimeMode: input.runtimeMode ?? chatProvider.session()?.selection.runtimeMode ?? store.get("chat-access-ceiling", "approval-required"),
-        }));
+        }), { authorizeRuntimeMode: Object.hasOwn(input, "runtimeMode") });
         if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {
           const prepared = await chatHandoff.prepare();
           await chatHandoff.activate({ epoch: prepared.epoch, resume: false });

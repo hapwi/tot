@@ -45,7 +45,7 @@ export function SettingsSectionHeader({
     <div className="flex min-h-7 items-end justify-between gap-4">
       <div className="flex min-w-0 flex-col gap-0.5">
         {title && (
-          <h3 className="truncate text-[0.8125rem] font-semibold tracking-tight text-foreground">
+          <h3 className="truncate text-sm font-medium text-foreground">
             {title}
           </h3>
         )}
@@ -83,7 +83,7 @@ export function SettingsRow({
 }) {
   return (
     <div className="flex flex-col gap-3 px-4 py-4">
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="flex min-w-[min(100%,8rem)] flex-1 flex-col gap-0.5">
           <div className="text-sm font-medium text-foreground">{title}</div>
           {description && (
@@ -116,12 +116,12 @@ export function SettingsEmpty({
   return (
     <div
       className={cn(
-        "flex flex-col items-center gap-4 rounded-xl bg-muted/60 px-5 py-8 text-center",
+        "flex flex-col items-center gap-4 rounded-xl border border-dashed border-border px-6 py-8 text-center",
         className,
       )}
     >
       {icon && (
-        <span className="flex size-10 items-center justify-center rounded-xl border bg-card text-muted-foreground shadow-xs [&_svg]:size-5">
+        <span className="flex size-10 items-center justify-center rounded-lg text-muted-foreground [&_svg]:size-5">
           {icon}
         </span>
       )}

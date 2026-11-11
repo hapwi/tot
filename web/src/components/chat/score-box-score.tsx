@@ -29,10 +29,11 @@ export function ScoreBoxScore({ card, messageId, onResolved }: {
   card: ScoreCard; messageId?: string; onResolved: (result: { card: ScoreCard; corrected: boolean }) => void;
 }) {
   const session = useDirectChat();
+  const [attempted, setAttempted] = useState(false);
   const [busy, setBusy] = useState(false), [sent, setSent] = useState(false), [error, setError] = useState<string | null>(null);
   async function load() {
     if (busy) return;
-    setBusy(true); setError(null);
+    setAttempted(true); setBusy(true); setError(null);
     try {
       // Public sports data only. The host fetches a fixed feed, never an arbitrary card URL.
       const input = { type: card.type, league: card.league, status: card.status, teams: card.teams, source: card.source, ...(card.date ? { date: card.date } : {}) };
@@ -53,16 +54,18 @@ export function ScoreBoxScore({ card, messageId, onResolved }: {
     } catch (error) { setError(error instanceof Error ? error.message : "The box score request could not be sent."); }
     finally { setBusy(false); }
   }
-  if (!card.boxScore) return card.status === "live" || card.status === "final" ? <ResultDisclosure title="Box score">
-    <p className="text-xs leading-relaxed text-muted-foreground">{sent ? "Tot will reply with the player stats here." : "Load both teams’ player stats and totals inside this card."}</p>
-    <div className="mt-3 flex flex-wrap gap-2">
-      <Button size="sm" variant="outline" disabled={busy || sent} onClick={() => void load()}>{busy ? "Loading…" : "Get box score"}</Button>
-      {error && session?.thread.threadId.startsWith("tot-chat:") && <Button size="sm" variant="ghost" disabled={busy || sent} onClick={() => void requestAnotherSource()}>{sent ? "Requested" : "Ask Tot to check another source"}</Button>}
-    </div>
-    {error && <p role="alert" className="mt-3 text-xs leading-relaxed text-muted-foreground">{error}</p>}
+  const open = (expanded: boolean) => {
+    if (expanded && !attempted && !busy) void load();
+  };
+  if (!card.boxScore) return card.status === "live" || card.status === "final" ? <ResultDisclosure title="Box score" onOpenChange={open}>
+    <p role="status" className="text-xs leading-relaxed text-muted-foreground">{sent ? "Tot will reply with the player stats here." : busy || !attempted ? "Loading both teams’ statistics…" : "Statistics could not be loaded"}</p>
+    {error && <><p role="alert" className="mt-3 text-xs leading-relaxed text-muted-foreground">{error}</p><div className="mt-3 flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" disabled={busy || sent} onClick={() => void load()}>Try again</Button>
+      {session?.thread.threadId.startsWith("tot-chat:") && <Button size="sm" variant="ghost" disabled={busy || sent} onClick={() => void requestAnotherSource()}>{sent ? "Requested" : "Ask Tot to check another source"}</Button>}
+    </div></>}
   </ResultDisclosure> : null;
   const box = card.boxScore;
-  return <ResultDisclosure title="Box score" defaultOpen={box.expanded}>
+  return <ResultDisclosure title="Box score" defaultOpen={box.expanded} onOpenChange={open}>
     <Tabs defaultValue="0">
       <TabsList className="mb-3 w-full" aria-label="Box score teams">
         {card.teams.map((team, index) => <TabsTrigger key={index} value={String(index)} className="min-w-0 flex-1 gap-2">
@@ -71,6 +74,7 @@ export function ScoreBoxScore({ card, messageId, onResolved }: {
         </TabsTrigger>)}
       </TabsList>
       {box.teams.map(stats => <TabsContent key={stats.team} value={String(stats.team)}>
+        {box.title && <p className="mb-3 font-medium">{box.title}</p>}
         <PlayerTable columns={box.columns} stats={stats} title={`${card.teams[stats.team].name} player stats`} />
         {box.groups?.map((group, index) => {
           const team = group.teams.find(entry => entry.team === stats.team);
@@ -78,5 +82,10 @@ export function ScoreBoxScore({ card, messageId, onResolved }: {
         })}
       </TabsContent>)}
     </Tabs>
+    <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-3">
+      <span className="text-xs text-muted-foreground">{card.checkedAt ? "Stats when checked" : "Saved statistics"}</span>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void load()}>{busy ? "Refreshing…" : "Refresh stats"}</Button>
+    </div>
+    {error && <p role="alert" className="mt-3 text-xs leading-relaxed text-muted-foreground">{error}</p>}
   </ResultDisclosure>;
 }

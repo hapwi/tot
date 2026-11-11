@@ -302,7 +302,7 @@ export function WorkerEnvironments({
           title="Tot host"
           description={
             local.enabled
-              ? `Runs new project work in the Tot host’s T3${localEnv ? ` · ${plural(localEnv.projectCount, "project")}` : ""}. Turn off to use only the computers below; Tot Chat and existing runs stay here.`
+              ? `Runs new project work here${localEnv ? ` (${plural(localEnv.projectCount, "project")})` : ""}. Turn off to use only the computers below; existing runs stay here.`
               : readyRemotes.length
                 ? "Off. New project work runs only on the computers below. Tot Chat and existing runs stay here."
                 : "Off. Turn on a connected computer below before starting new project work."

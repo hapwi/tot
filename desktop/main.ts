@@ -1,7 +1,7 @@
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
-import { browserViewport } from "./browser-viewport.ts";
+import { AUTOMATION_VIEWPORT, browserViewport } from "./browser-viewport.ts";
 import { repairAppImageLauncher } from "./appimage-launcher.ts";
 import { homedir } from "node:os";
 import type {
@@ -258,8 +258,11 @@ const emit = () => {
   if (composerView && !composerView.webContents.isDestroyed()) composerView.webContents.send("tot:desktop-state",snapshot());
 };
 const hide = (tab: NativePreview) => {
-  tab.view.setVisible(false);
+  tab.view.setVisible(Boolean(tab.painting));
+  if (tab.painting && window && !window.isDestroyed()) window.contentView.addChildView(tab.view, 0);
   tab.attached = false;
+  tab.view.setBounds({ x: 0, y: 0, ...(tab.state.viewport ?? AUTOMATION_VIEWPORT) });
+  applyViewport(tab);
   tab.view.webContents.setAudioMuted(true);
 };
 function current(id: string) {
@@ -414,6 +417,7 @@ async function createTab(
       origin: input.origin && ["tot", "popup"].includes(input.origin) ? input.origin : "user",
       requestId: input.origin === "tot" ? (input.requestId ?? null) : null,
       creationKey: input.creationKey ?? null,
+      ...(browserKey ? { viewport: { ...AUTOMATION_VIEWPORT } } : {}),
     },
   };
   tabs.set(id, tab);
@@ -426,6 +430,7 @@ async function createTab(
   }
   window.contentView.addChildView(view);
   view.setVisible(false);
+  view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   const wc = view.webContents;
   wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
     if (wc.isDestroyed() || event.senderFrame !== wc.mainFrame || !input || typeof input!=="object" || !("direction" in input)) return;
@@ -466,6 +471,7 @@ async function createTab(
   });
   wc.on("did-start-loading", () => sync(tab));
   wc.on("did-stop-loading", () => sync(tab));
+  wc.on("did-finish-load", () => { tab.viewportReady = true; applyViewport(tab); });
   wc.on("did-navigate", () => sync(tab));
   wc.on("did-navigate-in-page", () => sync(tab));
   wc.on("page-title-updated", () => sync(tab));
@@ -485,7 +491,7 @@ async function createTab(
   });
   wc.setWindowOpenHandler(({ url: target }) => {
     try {
-      void create({ url: target, projectId: tab.state.projectId, origin: "popup" }).catch(() => {});
+      void create({ url: target, projectId: tab.state.projectId, origin: "popup", activate: tab.attached && activeTabId === id }).catch(() => {});
     } catch {}
     return { action: "deny" };
   });
@@ -497,6 +503,7 @@ async function createTab(
     }
   });
   wc.on("render-process-gone", () => {
+    tab.viewportReady = false;
     tab.state.error = "The preview process stopped. Reload this tab.";
     tab.state.loading = false;
     emit();
@@ -637,9 +644,9 @@ async function command(input: DesktopCommand) {
 }
 function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
-  if (wc.isDestroyed()) return;
-  const viewport = tab.state.viewport;
-  if (!viewport) return;
+  if (wc.isDestroyed() || !tab.viewportReady) return;
+  const viewport = tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null);
+  if (!viewport) { wc.disableDeviceEmulation(); return; }
   const bounds = tab.view.getBounds();
   if (bounds.width < 1 || bounds.height < 1) return;
   wc.enableDeviceEmulation({
@@ -672,13 +679,14 @@ async function bounds(input: PreviewBounds) {
     return;
   }
   tab.view.setBounds(rectangle);
-  applyViewport(tab);
   const resuming = !tab.attached;
   if (!tab.attached) {
+    window.contentView.addChildView(tab.view);
     tab.view.setVisible(true);
     tab.attached = true;
     tab.view.webContents.invalidate();
   }
+  applyViewport(tab);
   tab.view.webContents.setAudioMuted(false);
   syncComposerOverlay();
   if (resuming) {
@@ -1287,6 +1295,15 @@ async function start() {
       return { id: tab.state.id, wc: tab.view.webContents };
     },
     closePage: (tabId) => command({ type: "close", tabId }),
+    painting: (tabId, enabled) => {
+      const tab = tabs.get(tabId);
+      if (!tab || tab.view.webContents.isDestroyed()) return;
+      tab.painting = enabled;
+      if (tab.attached || !window || window.isDestroyed()) return;
+      // Capture behind the opaque app without activating a tab, panel or OS window.
+      if (enabled) window.contentView.addChildView(tab.view, 0);
+      tab.view.setVisible(enabled);
+    },
     changed: emit,
   });
   void browserAutomation.start().catch((error) => {

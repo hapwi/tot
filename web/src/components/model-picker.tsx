@@ -1,7 +1,7 @@
-import { ModelEffort, useModelEffort } from "@/components/model-effort";
+import { useModelEffort } from "@/components/model-effort";
 import { ComposerSettings } from "@/components/composer-settings";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, SlidersHorizontalIcon, StarIcon } from "@/components/icons";
+import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
 import { compactModelLabel } from "@/lib/model-label";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
@@ -300,7 +300,6 @@ function LegacyModelPicker({
   } | null>(null);
   const favoriting = useRef(false);
   const [query, setQuery] = useState("");
-  const [controlsOpen, setControlsOpen] = useState(false);
   const [railProvider, setRailProvider] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const storedKey = selectionKey(state.selection);
@@ -337,8 +336,8 @@ function LegacyModelPicker({
   const saving = modelSaving || effort.pending;
   const effortRef = useRef<HTMLDivElement>(null);
   const focusEffort = () => requestAnimationFrame(() => {
-    const input = effortRef.current?.querySelector<HTMLInputElement>('input:checked:not(:disabled)')
-      ?? effortRef.current?.querySelector<HTMLInputElement>('input:not(:disabled)');
+    const input = effortRef.current?.querySelector<HTMLElement>('[role="combobox"]:not(:disabled)')
+      ?? effortRef.current?.querySelector<HTMLElement>('button:not(:disabled)');
     input?.focus();
   });
   const stored = savedFavorites(saved.favoriteModels);
@@ -439,10 +438,10 @@ function LegacyModelPicker({
   lockedNow.current = locked;
   const listOpen = open && !locked;
   useEffect(() => {
-    if (!listOpen || controlsOpen) return;
+    if (!listOpen) return;
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
-  }, [listOpen, controlsOpen]);
+  }, [listOpen]);
   useEffect(() => {
     if (!listOpen) return;
     return () => {
@@ -456,7 +455,6 @@ function LegacyModelPicker({
   }, []);
 
   function onOpenChange(next: boolean) {
-    if (!next) setControlsOpen(false);
     if (!next) {
       opening.current += 1;
       popup.current?.release();
@@ -563,7 +561,7 @@ function LegacyModelPicker({
         align="start"
         side="top"
         collisionPadding={8}
-        className={cn("flex h-[min(24rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(34rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
+        className={cn("flex h-[min(22rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(34rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
         onKeyDown={(event) => {
           if (!composer) return;
           if (event.key === "ArrowRight" && inputRef.current === event.target && inputRef.current.selectionStart === query.length) {
@@ -577,24 +575,9 @@ function LegacyModelPicker({
           inputRef.current?.focus();
         }}
       >
-        {composer && controlsOpen ? (
-          <section className="flex min-h-0 w-full flex-col" aria-label="Conversation controls">
-            <header className="flex items-center gap-3 border-b px-3 py-2">
-              <Button autoFocus variant="ghost" size="sm" onClick={() => setControlsOpen(false)}>
-                <ArrowLeftIcon className="size-3.5" /> Models
-              </Button>
-              <span className="text-xs text-muted-foreground">Conversation controls</span>
-            </header>
-            <ComposerSettings
-              inline dockedEffort
-              locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
-              canReconcile={canReconcile} onError={onError} onChanged={onChanged}
-            />
-          </section>
-        ) : (<>
         <nav
           aria-label="Providers"
-          className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-muted/40 py-2"
+          className="flex w-10 shrink-0 sm:w-12 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-muted/40 py-2"
         >
           <Tooltip>
             <TooltipTrigger asChild>
@@ -669,20 +652,11 @@ function LegacyModelPicker({
             />
           </CommandList>
         </Command>
-        {composer && (
-          <section ref={effortRef} className="flex min-h-0 w-36 shrink-0 flex-col border-l">
-            <header className="flex h-11 shrink-0 items-center justify-between gap-1 px-2.5">
-              <span className="text-xs font-medium text-muted-foreground">Reasoning</span>
-              <Button variant="ghost" size="icon-xs" aria-label="Conversation controls"
-                title="Conversation controls" onClick={() => setControlsOpen(true)}>
-                <SlidersHorizontalIcon className="size-3.5" />
-              </Button>
-            </header>
-            <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)}
-              heading={false} className="w-full border-0 pt-0" />
-          </section>
-        )}
-        </>)}
+        {composer && <section ref={effortRef} className="w-40 shrink-0 border-l sm:w-52" aria-label="Conversation controls">
+          <ComposerSettings inline locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
+            canReconcile={canReconcile} onError={onError} onChanged={onChanged} />
+        </section>}
+
       </PopoverContent>
     </Popover>
   );

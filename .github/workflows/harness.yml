@@ -122,6 +122,9 @@ jobs:
           test/app-connection-gateway.test.ts
           test/worker-browser-routing.test.ts
           test/device-browser.test.ts
+          test/browser-background-surface.test.ts
+          test/browser-automation-focus.test.ts
+          test/browser-viewport-resize.test.ts
           test/browser-agent-cursor.test.ts
           test/chat-attachment-upload.test.ts
           test/chat-idle-connection.test.ts

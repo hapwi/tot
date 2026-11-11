@@ -273,7 +273,7 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
           )}
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-sm leading-5 font-semibold break-words">{title}</p>
+          <p className="text-sm leading-5 font-medium break-words">{title}</p>
           {!working && !failed && !singleOutcome && (
             <p
               className={`text-xs text-muted-foreground tabular-nums ${manual.length ? "break-words" : "truncate"}`}

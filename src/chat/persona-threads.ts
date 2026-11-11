@@ -5,7 +5,9 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 
-type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[] };
+type PersonaSendResult = { delivered: boolean; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
+type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string };
+type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[]; title?: string };
 type Item = { id?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown };
 type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
@@ -25,6 +27,7 @@ export class PersonaThreads {
   private checking = false;
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
+  private sending = new Map<string, Promise<PersonaSendResult>>();
   private attention = new Map<string, "approval" | "question">();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
@@ -54,9 +57,16 @@ export class PersonaThreads {
   }
 
   activity(id: string) {
-    const attention = this.attention.get(id);
-    return { working: this.working(id), startedAt: this.pending(id)[0]?.startedAt ?? null,
-      ...(attention ? { attention } : {}) };
+    const pending = this.pending(id);
+    const threads = this.actAs.threadIdsOf(id).map(threadId => ({
+      threadId, title: pending.find(item => item.threadId === threadId)?.title ?? (threadId === this.actAs.threadOf(id) ? "Main thread" : "Independent thread"), working: pending.some(item => item.threadId === threadId),
+      startedAt: pending.find(item => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
+      ...(this.attention.get(`${id}:${threadId}`) ? { attention: this.attention.get(`${id}:${threadId}`) } : {}),
+    }));
+    const attention = threads.some(thread => thread.attention === "approval") ? "approval" as const
+      : threads.some(thread => thread.attention === "question") ? "question" as const : undefined;
+    return { working: this.working(id), startedAt: pending.find(item => item.startedAt)?.startedAt ?? null,
+      threads, threadIds: threads.map(thread => thread.threadId), ...(attention ? { attention } : {}) };
   }
 
   /** Persona-bound routines run in the persona's thread; their status follows its reply. */
@@ -69,6 +79,7 @@ export class PersonaThreads {
           `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}):\n${run.prompt}`,
           `routine:${run.id}`,
           run.sourceWorkId,
+          [], { jobKey: run.routineId },
         );
         if ("messageId" in sent && sent.messageId) this.main.store.set(`act-as-routine:${run.id}`, sent.messageId);
       },
@@ -88,23 +99,33 @@ export class PersonaThreads {
     };
   }
 
-  private async thread(id: string) {
-    const existing = this.actAs.threadOf(id);
-    if (existing) return existing;
-    let pending = this.creating.get(id);
+  private async thread(id: string, options: ThreadOptions = {}, sourceMessageId?: string) {
+    if (options.threadId) {
+      if (!this.actAs.threadIdsOf(id).includes(options.threadId)) throw new Error("That thread does not belong to this persona.");
+      return options.threadId;
+    }
+    if (options.newThread) return this.createThread(id, sourceMessageId ? `request:${sourceMessageId}` : undefined);
+    const key = options.jobKey ? `act-as-job-thread:${id}:${options.jobKey}` : null;
+    const existing = key ? this.main.store.get<string>(key) : this.actAs.threadOf(id);
+    if (existing && this.actAs.threadIdsOf(id).includes(existing)) return existing;
+    const creationKey = JSON.stringify([id, options.jobKey ?? null]);
+    let pending = this.creating.get(creationKey);
     if (!pending) {
-      pending = this.createThread(id).finally(() => this.creating.delete(id));
-      this.creating.set(id, pending);
+      pending = this.createThread(id, options.jobKey ? `job:${options.jobKey}` : "main").then(threadId => {
+        if (key) this.main.store.set(key, threadId);
+        return threadId;
+      }).finally(() => this.creating.delete(creationKey));
+      this.creating.set(creationKey, pending);
     }
     return pending;
   }
 
-  private async createThread(id: string) {
-    const existing = this.actAs.threadOf(id);
-    if (existing) return existing;
+  private async createThread(id: string, creationKey?: string) {
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
-    const threadId = `tot-persona:${randomBytes(16).toString("hex")}`;
+    const key = creationKey ? `act-as-thread-create:${id}:${creationKey}` : null;
+    const threadId = (key ? this.main.store.get<string>(key) : null) ?? `tot-persona:${randomBytes(16).toString("hex")}`;
+    if (key) this.main.store.set(key, threadId);
     const mode = session.selection.runtimeMode ?? "approval-required";
     await this.main.command({
       type: "thread.create",
@@ -120,12 +141,20 @@ export class PersonaThreads {
       createdBy: "system",
       creationSource: "server",
     } as ChatCommand);
-    this.actAs.bindThread(id, threadId);
+    this.actAs.bindThread(id, threadId, creationKey === "main");
     return threadId;
   }
 
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
-  async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = []) {
+  async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = [], options: ThreadOptions = {}): Promise<PersonaSendResult> {
+    const key = sourceMessageId ? JSON.stringify([id, sourceMessageId]) : null;
+    if (key && this.sending.has(key)) return this.sending.get(key)!;
+    const delivery = this.deliver(id, text, sourceMessageId, sourceWorkId, attachments, options);
+    if (key) this.sending.set(key, delivery);
+    try { return await delivery; } finally { if (key && this.sending.get(key) === delivery) this.sending.delete(key); }
+  }
+
+  private async deliver(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = [], options: ThreadOptions = {}): Promise<PersonaSendResult> {
     if (sourceMessageId) {
       const key = `act-as-delivered:${sourceMessageId}`;
       const delivered = this.main.store.get<{ messageId?: string } | boolean>(key);
@@ -137,8 +166,10 @@ export class PersonaThreads {
     this.starting.set(id, (this.starting.get(id) ?? 0) + 1);
     this.actAs.changed();
     try {
-      const threadId = await this.thread(id);
-      const briefed = this.main.store.get<string>(`act-as-skill:${id}`);
+      const threadId = await this.thread(id, options, sourceMessageId);
+      const skillKey = `act-as-thread-skill:${id}:${threadId}`;
+      const briefed = this.main.store.get<string>(skillKey) ??
+        (threadId === this.actAs.threadOf(id) ? this.main.store.get<string>(`act-as-skill:${id}`) : undefined);
       const skill = this.actAs.brief(persona);
       const skillVersion = createHash("sha256").update(skill).digest("hex");
       const brief =
@@ -163,10 +194,10 @@ export class PersonaThreads {
         modelSelection: this.main.modelSelection(session.selection),
         dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
       } as unknown as ChatCommand);
-      this.main.store.set(`act-as-skill:${id}`, skillVersion);
+      this.main.store.set(skillKey, skillVersion);
       this.main.store.set(`act-as-pending:${id}`, [
         ...this.pending(id).filter(item => item.messageId !== messageId),
-        { threadId, messageId, at: new Date().toISOString() } satisfies Pending,
+        { threadId, messageId, at: new Date().toISOString(), title: text.replace(/\s+/g, " ").slice(0, 120) } satisfies Pending,
       ]);
       if (sourceMessageId) this.main.store.set(`act-as-delivered:${sourceMessageId}`, { messageId });
       this.actAs.changed();
@@ -187,9 +218,10 @@ export class PersonaThreads {
   }
 
   /** Tot owns every persona: it can read any persona's thread at any time. */
-  async read(id: string, limit = 20) {
+  async read(id: string, limit = 20, selectedThreadId?: string) {
     const persona = this.actAs.get(id);
-    const threadId = this.actAs.threadOf(id);
+    const threadId = selectedThreadId ?? this.actAs.threadOf(id) ?? this.actAs.threadIdsOf(id)[0];
+    if (threadId && !this.actAs.threadIdsOf(id).includes(threadId)) throw new Error("That thread does not belong to this persona.");
     if (!threadId) return { persona: persona.name, started: false, messages: [] };
     const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
     const messages = itemsOf(projection)
@@ -202,7 +234,7 @@ export class PersonaThreads {
           text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text,
         };
       });
-    return { persona: persona.name, threadId, working: this.working(id), messages };
+    return { persona: persona.name, threadId, ...this.activity(id), messages };
   }
 
   private watch() {
@@ -239,11 +271,12 @@ export class PersonaThreads {
           }
           const waiting = (projection.runtimeRequests ?? []).find(request =>
             request.status === "pending" && request.responseCapability.type !== "message" &&
-            projection.nodes?.some(node => node.id === request.nodeId && node.runId === run!.id));
+            projection.nodes?.some(node => node.id === request.nodeId && runs.some(owner => owner.id === node.runId && ACTIVE.includes(owner.status))));
           const attention = waiting ? (waiting.kind === "user_input" ? "question" : "approval") : undefined;
-          if (attention !== this.attention.get(id)) {
-            if (attention) this.attention.set(id, attention);
-            else this.attention.delete(id);
+          const attentionKey = `${id}:${pending.threadId}`;
+          if (attention !== this.attention.get(attentionKey)) {
+            if (attention) this.attention.set(attentionKey, attention);
+            else this.attention.delete(attentionKey);
             this.actAs.changed();
           }
           const pause = this.main.store.get("chat-update-pause");

@@ -56,11 +56,7 @@ export function TotHostLinksSettings({
   }
   return (
     <SettingsSection title="Linked Tot hosts">
-      <FieldDescription>
-        Connect Tot hosts for project status, questions, automatic watches and thread organization.
-        Starting jobs on these hosts is not available yet. Your desktop's saved host connections
-        remain separate.
-      </FieldDescription>
+      <SettingsRow title="Connect another Tot" description="Share project status and questions between hosts. Starting jobs on a linked host is not supported yet." />
       {view?.hosts.map((host) => (
         <SettingsRow
           key={host.id}
@@ -79,8 +75,10 @@ export function TotHostLinksSettings({
         />
       ))}
       {manage && view && (
+        <details className="px-4 py-4">
+          <summary className="cursor-pointer text-sm font-medium">Link another Tot host</summary>
         <form
-          className="flex flex-col gap-3"
+          className="mt-4 flex flex-col gap-4"
           onSubmit={(event) => {
             event.preventDefault();
             void change("/api/host-links/connect", { link });
@@ -90,9 +88,7 @@ export function TotHostLinksSettings({
             <FieldLabel htmlFor="tot-host-link-origin">This host's address</FieldLabel>
             <Input id="tot-host-link-origin" readOnly value={view.origin} />
             <FieldDescription>
-              On the other Tot host, open Host &amp; devices → Pair device. Create an invitation for
-              this exact address, then paste its link below. Choose control access for answers and
-              organization.
+              On the other Tot, open Host &amp; devices and create a pairing invitation for this address. Paste that link below.
             </FieldDescription>
           </Field>
           <Field>
@@ -109,10 +105,11 @@ export function TotHostLinksSettings({
               required
             />
           </Field>
-          <Button type="submit" variant="outline" disabled={busy || !link}>
+          <Button type="submit" className="self-start" variant="outline" disabled={busy || !link}>
             Link Tot host
           </Button>
         </form>
+        </details>
       )}
     </SettingsSection>
   );

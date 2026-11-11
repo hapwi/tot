@@ -202,29 +202,38 @@ test("a stalled replay resubscribes on the healthy socket without replaying comm
   assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 0);
 });
 
-test("a timed-out mutation retires the stalled stream instead of leaving the PWA falsely live", async () => {
+test("a slow mutation receipt keeps a healthy active stream and never resends", async () => {
   const { rpc, sockets } = connection(5);
   const store = new ChatThreadStore("thread", rpc);
-  store.start();
-  await tick();
-  sockets[0].receive({
-    _tag: "Chunk",
-    requestId: sockets[0].sent[0].id,
-    values: [snapshot(42), { kind: "synchronized" }],
-  });
-  await assert.rejects(
-    store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }),
-    ChatAcceptanceUnknown,
-  );
-  await tick();
-  assert.equal(sockets[0].readyState, 3);
+  store.start(); await tick();
+  const socket = sockets[0];
+  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  const state = store.getState();
+  await assert.rejects(store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }), ChatAcceptanceUnknown);
+  assert.equal(socket.readyState, 1);
+  assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+  socket.receive({ _tag: "Pong" }); await tick();
+  assert.equal(store.getState(), state);
+  assert.equal(sockets.length, 1);
+  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 1);
+  store.close();
+});
+
+test("an uncertain mutation reconnects only after its transport fails the liveness probe", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { rpc, sockets } = connection(5), store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close()); store.start(); await tick();
+  const socket = sockets[0];
+  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  const result = store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }).catch(error => error);
+  await tick(); t.mock.timers.tick(5); await tick();
+  assert.ok(await result instanceof ChatAcceptanceUnknown);
+  assert.equal(socket.readyState, 1);
+  t.mock.timers.tick(5); await tick();
+  assert.equal(socket.readyState, 3);
   assert.equal(sockets.length, 2);
   assert.equal(store.getState().status, "synchronizing");
-  assert.equal(
-    sockets[1].sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
-    0,
-  );
-  store.close();
+  assert.equal(sockets[1].sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 0);
 });
 
 test("snapshot and replay use one native subscription and cancel it on stop", async () => {

@@ -212,6 +212,9 @@ export function HostConnections({
           >
             {!data?.host.networkManaged && (
               <div className="flex flex-col gap-3">
+                <details>
+                  <summary className="cursor-pointer text-xs text-muted-foreground">Connection options</summary>
+                  <div className="mt-3 flex flex-col gap-3">
                 <ToggleGroup type="single" value={mode} disabled={busy || data?.host.network?.enabled} onValueChange={value => {
                   if (value === "embedded" || value === "system") { setMode(value); setPort(null); }
                 }} aria-label="Private connection mode">
@@ -221,8 +224,10 @@ export function HostConnections({
                 {mode === "embedded" && <Field>
                   <FieldLabel htmlFor="tot-tailnet-name">Tot device name</FieldLabel>
                   <Input id="tot-tailnet-name" value={deviceName} disabled={busy || network?.enabled} maxLength={63} onChange={event => setHostname(event.target.value)} />
-                  <FieldDescription>Appears as a separate device on your tailnet. Changing connection mode or address requires pairing your devices again.</FieldDescription>
+                  <FieldDescription>Appears as a separate device on your tailnet. Changing the connection address requires pairing devices again.</FieldDescription>
                 </Field>}
+                  </div>
+                </details>
                 {mode === "embedded" && network?.authUrl && <a href={network.authUrl} target="_blank" rel="noreferrer" className="text-sm underline">Sign in to Tailscale</a>}
                 {mode === "embedded" && network?.state === "needs_https" && <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noreferrer" className="text-sm underline">Open Tailscale DNS settings</a>}
                 {mode === "embedded" && network?.state === "needs_approval" && <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noreferrer" className="text-sm underline">Approve Tot in Tailscale</a>}

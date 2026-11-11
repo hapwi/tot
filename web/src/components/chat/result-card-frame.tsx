@@ -34,15 +34,15 @@ export function ResultFrame({ title, source, checkedAt, date, details, wide = fa
 export function ResultFields({ fields }: { fields: ResultField[] }) {
   return <dl className="flex flex-col gap-3">
     {fields.map((field, index) => <div key={index} className="flex min-w-0 items-baseline justify-between gap-4">
-      <dt className="text-muted-foreground">{field.label}</dt><dd className="max-w-[65%] text-right tabular-nums">{field.value}</dd>
+      <dt className="text-muted-foreground">{field.label}</dt><dd className="max-w-[65%] text-right tabular-nums [overflow-wrap:anywhere]">{field.value}</dd>
     </div>)}
   </dl>;
 }
 
-export function ResultDisclosure({ title = "Details", children, defaultOpen = false }: { title?: string; children: ReactNode; defaultOpen?: boolean }) {
+export function ResultDisclosure({ title = "Details", children, defaultOpen = false, onOpenChange }: { title?: string; children: ReactNode; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(defaultOpen);
-  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)} className="group/result-details mt-4 border-t border-border pt-3">
-    <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+  return <details open={open} onToggle={event => { const next = event.currentTarget.open; if (next !== open) { setOpen(next); onOpenChange?.(next); } }} className="group/result-details mt-4 border-t border-border pt-3">
+    <summary data-result-details className="flex cursor-pointer list-none items-center justify-between gap-3 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
       {title}<span aria-hidden className="text-base leading-none group-open/result-details:rotate-45">+</span>
     </summary><div className="mt-4">{children}</div>
   </details>;

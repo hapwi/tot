@@ -356,18 +356,21 @@ test("persona feed publishes preparation, reported start and completion without 
   const initial = feed.snapshot().personasRevision;
   const send = threads.send("fantasy", "Review roster");
   assert.notEqual(feed.snapshot().personasRevision, initial);
-  assert.deepEqual(threads.activity("fantasy"), { working: true, startedAt: null });
+  assert.equal(threads.activity("fantasy").working, true);
+  assert.equal(threads.activity("fantasy").startedAt, null);
   await send;
   const check = () => (threads as unknown as { check(): Promise<void> }).check();
   run = { ...run, status: "running", startedAt: "2026-11-02T10:00:27Z" };
   await check();
-  assert.deepEqual(threads.activity("fantasy"), { working: true, startedAt: run.startedAt });
+  assert.equal(threads.activity("fantasy").working, true);
+  assert.equal(threads.activity("fantasy").startedAt, run.startedAt);
   const started = feed.snapshot().personasRevision;
   await check();
   assert.equal(feed.snapshot().personasRevision, started);
   run = { ...run, status: "completed" };
   await check();
-  assert.deepEqual(threads.activity("fantasy"), { working: false, startedAt: null });
+  assert.equal(threads.activity("fantasy").working, false);
+  assert.equal(threads.activity("fantasy").startedAt, null);
   assert.notEqual(feed.snapshot().personasRevision, started);
 });
 
@@ -483,4 +486,102 @@ test("persona dispatch retries keep the same identity and image attachments afte
   assert.match(commands[1]!.text, /For a confirmed sign-in page/);
   await threads.send("fantasy", "Continue", "next-source", "device-request");
   assert.equal(commands[2]!.text, "Continue", "unchanged recovery instructions are not repeated");
+});
+
+test("independent persona jobs retain registered roots, exact follow-ups and per-thread skill briefs", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-multiple-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store); actAs.save(persona);
+  const commands: Record<string, unknown>[] = [], projections = new Map<string, { runs: unknown[]; turnItems: unknown[] }>();
+  const main = { store, requireSession: () => ({ projectId: "scratch", selection: { runtimeMode: "approval-required" } }),
+    active: () => true, session: () => ({}), modelSelection: () => ({ instanceId: "provider", model: "model" }),
+    nativeMcp: { bindPersonaBrowser() {} },
+    rpc: { request: async (_: string, input: { threadId: string }) => projections.get(input.threadId) ?? { runs: [], turnItems: [] } },
+    command: async (command: Record<string, unknown>) => { commands.push(command); },
+  };
+  const threads = new PersonaThreads(main as never, actAs); actAs.delivery = threads;
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const first = await threads.send("fantasy", "Review roster", "first") as { threadId: string };
+  const second = await actAs.command({ action: "send", id: "fantasy", message: "Independent league review", newThread: true }) as { threadId: string };
+  assert.notEqual(first.threadId, second.threadId);
+  assert.equal(actAs.threadOf("fantasy"), first.threadId, "the original root remains stable for existing callers");
+  assert.deepEqual(actAs.threadIdsOf("fantasy"), [first.threadId, second.threadId]);
+  assert.equal(actAs.ownsThread(second.threadId), true);
+  assert.equal(threads.activity("fantasy").threads.length, 2);
+  assert.equal(threads.activity("fantasy").threads.every(thread => thread.working), true);
+  for (const command of commands.filter(item => item.type === "message.dispatch")) assert.match(String(command.text), /Review the team/);
+  await actAs.command({ action: "send", id: "fantasy", message: "Continue the independent review", threadId: second.threadId });
+  assert.equal(commands.at(-1)?.threadId, second.threadId);
+  assert.doesNotMatch(String(commands.at(-1)?.text), /Review the team/, "the same thread is already briefed");
+  await assert.rejects(async () => actAs.command({ action: "send", id: "fantasy", message: "Wrong owner", threadId: "not-owned" }), /does not belong/);
+  await assert.rejects(async () => actAs.command({ action: "send", id: "fantasy", message: "Ambiguous", threadId: first.threadId, newThread: true }), /existing thread or start/);
+  const read = await threads.read("fantasy", 20, second.threadId);
+  assert.equal(read.threadId, second.threadId);
+  assert.equal(read.threads.length, 2);
+});
+
+test("persona routines use independent persistent threads without relaunching duplicate occurrences", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-routine-threads-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store); actAs.save(persona);
+  const commands: Record<string, unknown>[] = [];
+  const main = { store, requireSession: () => ({ projectId: "scratch", selection: {} }), active: () => true, session: () => ({}),
+    modelSelection: () => ({ instanceId: "provider", model: "model" }), nativeMcp: { bindPersonaBrowser() {} },
+    rpc: { request: async () => ({ runs: [], turnItems: [] }) }, command: async (command: Record<string, unknown>) => { commands.push(command); } };
+  const threads = new PersonaThreads(main as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const run = { id: "occurrence-one", routineId: "daily-review", actAs: "fantasy", title: "Review", scheduledFor: "2026-11-11T16:00:00Z", timeZone: "UTC", prompt: "Review roster", status: "pending", error: null } as const;
+  await threads.routineRunner().start(run);
+  await threads.send("fantasy", "Ongoing chat", "chat");
+  await threads.routineRunner().start(run);
+  await threads.routineRunner().start({ ...run, id: "occurrence-two" });
+  const dispatches = commands.filter(command => command.type === "message.dispatch");
+  assert.equal(dispatches.length, 3);
+  assert.notEqual(dispatches[0].threadId, dispatches[1].threadId);
+  assert.equal(dispatches[0].threadId, dispatches[2].threadId);
+  assert.equal(commands.filter(command => command.type === "thread.create").length, 2);
+});
+
+test("persona attention remains attached to each active root when another request is queued", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-root-attention-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store); actAs.save(persona);
+  actAs.bindThread("fantasy", "main-persona"); actAs.bindThread("fantasy", "routine-persona", false);
+  const pending = [
+    { threadId: "main-persona", messageId: "main-message", at: "2026-11-11T12:00:00Z" },
+    { threadId: "main-persona", messageId: "queued-message", at: "2026-11-11T12:00:01Z" },
+    { threadId: "routine-persona", messageId: "routine-message", at: "2026-11-11T12:00:00Z" },
+  ];
+  store.set("act-as-pending:fantasy", pending);
+  const main = { store,
+    rpc: { request: async (_tag: string, { threadId }: { threadId: string }) => ({
+      runs: pending.filter(item => item.threadId === threadId).map(item => ({ id: item.messageId, userMessageId: item.messageId,
+        status: item.messageId === "queued-message" ? "queued" : "waiting" })),
+      nodes: [{ id: "question", runId: threadId === "main-persona" ? "main-message" : "routine-message" }],
+      runtimeRequests: [{ id: "request", nodeId: "question", status: "pending", kind: threadId === "main-persona" ? "mcp-elicitation" : "user_input", responseCapability: { type: "live" } }],
+      turnItems: [],
+    }) },
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  await (threads as unknown as { check(): Promise<void> }).check();
+  assert.deepEqual(threads.activity("fantasy").threads.map(thread => [thread.threadId, thread.attention]), [["main-persona", "approval"], ["routine-persona", "question"]]);
+  assert.equal(threads.activity("fantasy").attention, "approval");
+});
+
+test("concurrent duplicate independent persona delivery creates and dispatches only once", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-concurrent-send-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store); actAs.save(persona);
+  const commands: Record<string, unknown>[] = [];
+  const main = { store, requireSession: () => ({ projectId: "scratch", selection: {} }), modelSelection: () => ({}),
+    nativeMcp: { bindPersonaBrowser() {} }, rpc: { request: async () => ({ runs: [], turnItems: [] }) },
+    command: async (command: Record<string, unknown>) => { commands.push(command); },
+  };
+  const threads = new PersonaThreads(main as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const results = await Promise.all([1, 2].map(() => threads.send("fantasy", "Independent review", "same-source", "request", [], { newThread: true })));
+  assert.equal(results[0].threadId, results[1].threadId);
+  assert.equal(commands.filter(command => command.type === "thread.create").length, 1);
+  assert.equal(commands.filter(command => command.type === "message.dispatch").length, 1);
 });

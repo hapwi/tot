@@ -96,7 +96,7 @@ test("late CDP replies never cross into a new connection generation", async (t) 
   }
 });
 
-test("native viewport snapshots resize copied pixels without CDP capture or viewport commands", async (t) => {
+test("native viewport snapshots retain pixel coordinates without resizing the live page", async (t) => {
   for (const width of [900, 2400]) {
     const bridge = fixture();
     t.mock.method(bridge, "post", async () => ({}));
@@ -135,8 +135,8 @@ test("native viewport snapshots resize copied pixels without CDP capture or view
     }));
     assert.deepEqual(await done, { id: 11, sessionId: "t3-preview-page", result: { data: encoded.toString("base64") } });
     assert.equal(captures, 1);
-    assert.deepEqual(commands, [], "no live compositor capture, resize or navigation");
-    assert.deepEqual(sizes, width > 1280 ? [{ width: 1280 }] : [], "small screenshots are not upscaled");
+    assert.deepEqual(commands, ["Emulation.setFocusEmulationEnabled"], "DOM focus never activates the OS window or resizes the page");
+    assert.deepEqual(sizes, [], "native pixels keep their page coordinates at every viewport size");
     bridge.stop();
   }
 });
@@ -164,6 +164,7 @@ test("human input stays immediate during automation, interrupts its result and d
   const debug = Object.assign(new EventEmitter(), {
     isAttached: () => true, attach() {},
     sendCommand: async (method: string) => {
+      if (method === "Emulation.setFocusEmulationEnabled") return {};
       nativeCalls.push(method);
       return nativeCalls.length === 1 ? pending : { result: "fresh" };
     },
@@ -179,6 +180,7 @@ test("human input stays immediate during automation, interrupts its result and d
   const relay = bridge.relay(bridge.attached.get("page")!);
   const call = (id: number) => relay.receive(JSON.stringify({ id, sessionId: "t3-preview-page", method: "Runtime.evaluate", params: { expression: "readPage()" } }));
   call(1);
+  await new Promise(resolve => setImmediate(resolve));
   let prevented = false;
   wc.emit("before-input-event", { preventDefault: () => { prevented = true; } });
   assert.equal(prevented, false, "automation never blocks local human input");

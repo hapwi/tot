@@ -35,12 +35,11 @@ export async function capturePage(
   throw error;
 }
 
-/** Resize a captured image, never the live page's compositor surface. */
+/** Preserve native pixels so screenshot and page coordinate spaces stay consistent. */
 export async function captureBrowserSnapshot(
   wc: Pick<WebContents, "isDestroyed" | "capturePage">,
   current = () => true,
 ) {
   const image = await capturePage(wc, current, { stayHidden: true });
-  const scaled = image.getSize().width > 1280 ? image.resize({ width: 1280 }) : image;
-  return scaled.toPNG({ scaleFactor: 1 });
+  return image.toPNG({ scaleFactor: 1 });
 }

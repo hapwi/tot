@@ -76,8 +76,7 @@ export function SharedBrowserView({
       ) : (
         <>
           <p className="text-sm text-muted-foreground">
-            Browse here with Tot. Take control to interact, then hand the page back when you’re
-            ready.
+            Open a page here. Tot can use its other tabs in the background.
           </p>
           <Address
             initial=""
@@ -484,7 +483,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
         <span>
           {previewStreamControlLabel(control)}
-          {tab.threadId !== browser.threadId ? " · Specialist tab" : " · Shared with Tot"}
+
         </span>
         <Button
           variant="ghost"
@@ -494,7 +493,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
             send({ type: control?.controller === "you" ? "releaseControl" : "takeControl" })
           }
         >
-          {control?.controller === "you" ? "Hand back" : "Take control"}
+          {control?.controller === "you" ? "Let Tot use this tab" : "Use this tab"}
         </Button>
       </div>
       {(error || state.error) && (

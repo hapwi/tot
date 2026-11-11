@@ -23,7 +23,7 @@ function ImportSection({ onboarding, control, children }: { onboarding: boolean;
   return onboarding ? (
     <div className="flex min-w-0 flex-col gap-4">{control}{children}</div>
   ) : (
-    <SettingsRow title="Import from T3 Code" description="Add previously connected repository folders. Code and existing threads stay in place." control={control}>
+    <SettingsRow title="Import from T3 Code" description="Reuse repository folders; existing threads stay in T3 Code." control={control}>
       {children}
     </SettingsRow>
   );
@@ -110,10 +110,7 @@ export function ProjectSettings({ onError, onboarding = false, importOpen, onImp
         </Button>
       ) : (
         <div className="flex flex-col items-start gap-2 px-4 py-4 text-sm">
-          <p className="text-muted-foreground">No projects yet. Add a folder from the Tot host to start.</p>
-          <Button size="sm" onClick={() => setAdding(true)}>
-            <PlusIcon /> Add project
-          </Button>
+          <p className="text-muted-foreground">Add a repository folder from this host to start</p>
         </div>
       ))}
       {!(onboarding && connecting) && view?.projects.map((project) => (
@@ -167,7 +164,7 @@ export function ProjectSettings({ onError, onboarding = false, importOpen, onImp
           >
             {onboarding && <DownloadIcon data-icon="inline-start" className="shrink-0 text-muted-foreground" />}
             <span className={onboarding ? "flex min-w-0 flex-1 flex-col gap-1" : undefined}>
-              <span>{view?.importSource?.connected ? "Import projects" : view?.importSource?.endpoint ? "Reconnect T3 Code" : "Import from T3 Code"}</span>
+              <span>{view?.importSource?.connected ? "Import projects" : view?.importSource?.endpoint ? "Reconnect T3 Code" : onboarding ? "Import from T3 Code" : "Import"}</span>
               {onboarding && <span className="text-xs leading-relaxed font-normal text-muted-foreground">Use your existing repository folders</span>}
             </span>
             {onboarding && <ChevronRightIcon data-icon="inline-end" className="text-muted-foreground" />}

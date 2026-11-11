@@ -14,8 +14,11 @@ export function BackgroundRequests({ onError }: { onError: (message: string) => 
   const agents = useAgentList();
   if (!main) return null;
   const sources = new Map<string, string>();
-  for (const persona of personas) if (persona.attention && persona.threadId && persona.threadId !== main.thread.threadId)
-    sources.set(persona.threadId, persona.name);
+  for (const persona of personas) {
+    const threads = persona.threads?.length ? persona.threads : persona.threadId ? [persona] : [];
+    for (const thread of threads) if (thread.attention && thread.threadId && thread.threadId !== main.thread.threadId)
+      sources.set(thread.threadId, persona.name);
+  }
   for (const agent of agents) if (agent.ownedByTot && agent.attention === "approval" &&
       agent.environmentId === main.environmentId && agent.threadId !== main.thread.threadId)
     sources.set(agent.threadId, sources.get(agent.threadId) ?? agent.title);

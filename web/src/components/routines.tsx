@@ -33,7 +33,7 @@ function RunsAs({ id }: { id: string }) {
   const persona = usePersonas().find((item) => item.id === id);
   return (
     <span className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground">
-      {persona && <PersonaIcon persona={persona} className="size-4 rounded-[5px]" />}
+      {persona && <PersonaIcon persona={persona} className="size-4 rounded" />}
       Runs as <span className="font-medium text-foreground/80">{persona?.name ?? `/${id}`}</span>
     </span>
   );
@@ -102,8 +102,8 @@ function upcoming(at: Date, timeZone: string) {
 const statusTone: Partial<Record<Routine["lastRunStatus"], string>> = {
   succeeded: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
   failed: "bg-destructive/12 text-destructive",
-  running: "bg-primary/12 text-primary",
-  pending: "bg-primary/12 text-primary",
+  running: "bg-muted text-foreground",
+  pending: "bg-muted text-foreground",
   skipped: "bg-(--tot-waiting)/15 text-(--tot-waiting)",
 };
 
@@ -155,7 +155,7 @@ function RoutineGroups({
               key={idea.title}
               type="button"
               onClick={() => window.dispatchEvent(new CustomEvent("tot-compose", { detail: idea.prompt }))}
-              className="tot-card tot-card-interactive focus-ring flex flex-col items-start gap-0.5 px-3.5 py-2.5 text-left text-sm hover:bg-accent"
+              className="tot-card tot-card-interactive focus-ring flex flex-col items-start gap-0.5 px-4 py-3 text-left text-sm hover:bg-accent"
             >
               <span className="font-medium">{idea.title}</span>
             </button>
@@ -269,7 +269,7 @@ export function Routines({
           {!embedded && (
             <div className="flex flex-wrap items-end justify-between gap-4">
               <div className="flex flex-col gap-1">
-                <h1 className="text-2xl font-semibold tracking-tight">Routines</h1>
+                <h1 className="text-2xl font-medium">Routines</h1>
                 <p className="text-sm text-muted-foreground">
                   Schedule work once or on a recurring basis. Schedules and run history stay in Tot.
                   {data && ` Read ${relativeTime(data.checkedAt)}.`}
@@ -343,11 +343,11 @@ function RoutineRow({ task, history, onChange }: {
     ["succeeded", "failed", "cancelled", "skipped"].includes(task.lastRunStatus);
   return (
     <li className="tot-card min-w-0">
-      <div className="flex min-w-0 items-start gap-3.5 p-4">
+      <div className="flex min-w-0 items-start gap-3 p-4">
         <span
           className={cn(
             "flex size-10 shrink-0 items-center justify-center rounded-xl [&_svg]:size-5",
-            task.enabled ? "bg-primary/12 text-primary" : "bg-muted text-muted-foreground",
+            "bg-muted text-muted-foreground",
           )}
         >
           <CalendarClockIcon />
@@ -380,7 +380,7 @@ function RoutineRow({ task, history, onChange }: {
       <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
         <span
           className={cn(
-            "rounded-full px-2 py-0.5 font-medium",
+            "rounded-md px-2 py-1",
             statusTone[task.lastRunStatus] ?? "bg-muted text-muted-foreground",
           )}
         >

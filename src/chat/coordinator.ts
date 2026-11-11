@@ -306,7 +306,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     return this.discovery;
   }
-  async select(input: Pick<Selection, "providerId" | "modelId" | "options" | "runtimeMode">) {
+  async select(input: Pick<Selection, "providerId" | "modelId" | "options" | "runtimeMode">, authority: { authorizeRuntimeMode?: boolean } = {}) {
     const session = this.session();
     if (
       (session && !["idle", "running", "waiting"].includes(session.state)) ||
@@ -364,7 +364,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("Choose the intended Tot Chat access policy explicitly.");
     const rank = (value: string) =>
       ["approval-required", "auto-accept-edits", "auto", "full-access"].indexOf(value);
-    const ceiling = this.store.get("chat-access-ceiling", "approval-required");
+    const explicitlyAuthorized = authority.authorizeRuntimeMode === true && input.runtimeMode !== undefined;
+    const ceiling = explicitlyAuthorized ? runtimeMode : this.store.get("chat-access-ceiling", "approval-required");
     if (
       !(
         provider.supportedRuntimeModes?.length
@@ -383,14 +384,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       runtimeMode,
       environmentId: catalog.environmentId,
     };
-    this.store.set("chat-selection", selection);
-    if (session?.threadId) {
-      this.store.set(`chat-pending-selection:${session.id}`, {
-        selection,
-        commandId: randomUUID(),
-      });
-      await this.applyPendingSelection();
-    }
+    this.store.transaction(() => {
+      if (explicitlyAuthorized) this.store.set("chat-access-ceiling", runtimeMode);
+      this.store.set("chat-selection", selection);
+      if (session?.threadId) this.store.set(`chat-pending-selection:${session.id}`, { selection, commandId: randomUUID() });
+    });
+    if (session?.threadId) await this.applyPendingSelection();
     this.notify(["connection"]);
     return selection;
   }
@@ -3246,9 +3245,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const invocationInput = !child && session.activeInputId
         ? this.store.get(`provider-input:${session.activeInputId}`) : null;
       let assertInvocation = this.nativeMcp.invocationGuard(claims);
-      const registeredPersona = () => Boolean(child && this.actAs?.list().some(
-        (persona) => this.actAs!.threadOf(persona.id) === claims.threadId,
-      ));
+      const registeredPersona = () => Boolean(child && this.actAs?.ownsThread(claims.threadId));
       // A registered persona may be resuming its provider while MCP initializes. Reading its
       // provider-backed projection here can wait on that same resume and exhaust MCP startup.
       // Signed credentials + exact registration suffice for transport/catalog metadata; every

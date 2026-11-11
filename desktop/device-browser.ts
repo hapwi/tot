@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
 import { captureBrowserSnapshot } from "./capture.ts";
+import { BrowserAutomationFocus } from "./browser-automation-focus.ts";
 import {
   readBrowserLines,
   desktopBrowserKey,
@@ -20,6 +21,7 @@ type Attached = Page & {
   agentAt: number;
   pendingCommands: number;
   closing: boolean;
+  focus: BrowserAutomationFocus;
   dispose: () => void;
 };
 /** The page stays in Electron on this device; only native automation messages reach the host. */
@@ -32,6 +34,7 @@ export class DeviceBrowser {
   pages: () => Page[];
   closePage: (id: string) => Promise<unknown>;
   changed: () => void;
+  painting: (id: string, enabled: boolean) => void;
   clientId?: string;
   error?: string;
   attached = new Map<string, Attached>();
@@ -53,6 +56,7 @@ export class DeviceBrowser {
     pages: DeviceBrowser["pages"];
     closePage: DeviceBrowser["closePage"];
     changed: () => void;
+    painting?: (id: string, enabled: boolean) => void;
   }) {
     Object.assign(this, options);
     this.origin = options.origin;
@@ -63,6 +67,7 @@ export class DeviceBrowser {
     this.pages = options.pages;
     this.closePage = options.closePage;
     this.changed = options.changed;
+    this.painting = options.painting ?? (() => {});
   }
   async post(input: Record<string, unknown>) {
     const response = await this.fetchHost(`${this.origin}/api/desktop-browser`, {
@@ -135,7 +140,7 @@ export class DeviceBrowser {
   reconnect(reason: string) {
     this.outbox = [];
     this.outboxBytes = 0;
-    for (const tab of this.attached.values()) tab.relay = null;
+    for (const tab of this.attached.values()) { tab.relay = null; tab.focus?.reset(); }
     this.error = reason;
     this.duplex?.close();
     this.connection?.abort();
@@ -192,7 +197,7 @@ export class DeviceBrowser {
           this.changed();
         }
       }
-      for (const tab of this.attached.values()) tab.relay = null;
+      for (const tab of this.attached.values()) { tab.relay = null; tab.focus?.reset(); }
       this.connection?.abort();
       this.duplex = undefined;
       this.usingDuplex = false;
@@ -237,11 +242,16 @@ export class DeviceBrowser {
     existing?.dispose();
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
-    const tab: Attached = { ...page, key, relay: null, humanAt: 0, humanRevision: 0, agentAt: 0, pendingCommands: 0, closing: false, dispose: () => {} };
+    const focus = new BrowserAutomationFocus(
+      enabled => wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled }),
+      enabled => this.painting(page.id, enabled),
+    );
+    const tab: Attached = { ...page, key, relay: null, humanAt: 0, humanRevision: 0, agentAt: 0, pendingCommands: 0, closing: false, focus, dispose: () => {} };
     const message = (_event: unknown, method: string, params: unknown, sessionId: string) =>
       tab.relay?.event(method, params, sessionId);
     const detached = () => {
       tab.relay = null;
+      focus.reset();
       this.send({ type: "detached", ...key });
     };
     const input = () => {
@@ -264,6 +274,7 @@ export class DeviceBrowser {
     wc.on("devtools-closed", reopenDebugger);
     wc.once("destroyed", closed);
     tab.dispose = () => {
+      focus.close();
       // Electron has already torn down native debugger/ipc getters at destroyed.
       if (wc.isDestroyed()) return;
       wc.debugger.off("message", message);
@@ -307,7 +318,12 @@ export class DeviceBrowser {
           const humanRevision = tab.humanRevision;
           const started = performance.now();
           tab.pendingCommands++;
-          try {
+          try { return await tab.focus.run(async () => {
+            if (interactive && humanRevision !== tab.humanRevision)
+              throw new Error("The user interacted with this local browser during automation. Refresh the page observation before acting again.");
+            const stream = sessionId ?? "main";
+            if (method === "Page.startScreencast") tab.focus.stream(stream, true);
+            if (method === "Page.stopScreencast") tab.focus.stream(stream, false);
             if (method === "Page.captureScreenshot" && !sessionId &&
                 params.fromSurface === false && params.format === "png" && !params.clip) {
               const png = await captureBrowserSnapshot(tab.wc, () =>
@@ -316,10 +332,13 @@ export class DeviceBrowser {
               );
               return { data: png.toString("base64") };
             }
-            const value = await tab.wc.debugger.sendCommand(method, params, sessionId);
+            let value;
+            try { value = await tab.wc.debugger.sendCommand(method, params, sessionId); }
+            catch (error) { if (method === "Page.startScreencast") tab.focus.stream(stream, false); throw error; }
             if (interactive && humanRevision !== tab.humanRevision)
               throw new Error("The user interacted with this local browser during automation. Refresh the page observation before acting again.");
             return value;
+          }, method === "Page.captureScreenshot");
           } finally {
             tab.pendingCommands--;
             if (process.env.TOT_BROWSER_TIMING === "1")
@@ -408,6 +427,7 @@ export class DeviceBrowser {
       this.relay(tab).receive(command.message);
     if (command.type === "release") {
       tab.relay = null;
+      tab.focus.reset();
       tab.wc.send("tot:browser-agent-pointer", null);
     }
     if (command.type === "close") await this.closePage(tab.id);

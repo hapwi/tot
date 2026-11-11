@@ -13,7 +13,7 @@ function ScoreResult({ card: original, messageId }: { card: ScoreCard; messageId
   const [fresh, setFresh] = useState<{ identity: string; card: ScoreCard; corrected: boolean } | null>(null);
   const card = fresh?.identity === identity ? fresh.card : original;
   const high = Math.max(...card.teams.map(team => team.score ?? -1));
-  return <Frame title={`${card.league} score`} wide={Boolean(card.boxScore)} source={card.source} details={card.details} checkedAt={card.checkedAt} date={card.date}>
+  return <Frame title={`${card.league} score`} wide source={card.source} details={card.details} checkedAt={card.checkedAt} date={card.date}>
     <div className="mb-4 flex items-center justify-between gap-4 text-xs text-muted-foreground">
       <span>{card.league}</span><span>{SCORE_STATUS[card.status]}</span>
     </div>
