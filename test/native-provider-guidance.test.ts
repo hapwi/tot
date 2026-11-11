@@ -28,6 +28,9 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /native tool search or the current tool catalog/);
     assert.match(instructions, /website login is separate from a provider app connection/);
     assert.match(instructions, /respect disabled tools, account permissions, task scope and user stops/);
+    assert.match(instructions, /retain those exact references in apps when saving a routine or persona/);
+    assert.match(instructions, /tot_context kind=apps/);
+    assert.match(instructions, /not authentication or permission grants/);
     assert.equal(instructions.split("Provider tools.").length, 2);
     assert.match(instructions, /Native result cards/);
     assert.match(instructions, /routine and persona results/);
@@ -35,7 +38,7 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /Use any accurate sports source/);
     assert.match(instructions, /Score cards show the result only/);
     assert.doesNotMatch(instructions, /include boxScore|boxScore\.groups|boxScore\.expanded/);
-    assert.match(instructions, /source URLs are hidden provenance metadata/);
+    assert.match(instructions, /source URLs are internal provenance metadata, not visible source footers or outbound actions/);
     assert.match(instructions, /Match the requested teams, calendar date, season and user timezone/);
   }
   delete process.env.TOT_CHAT_GATEWAY_URL;

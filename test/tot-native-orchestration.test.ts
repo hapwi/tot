@@ -1485,3 +1485,18 @@ test("concurrent discovery shares only catalog I/O, while every signed call rech
   assert.equal(catalogReads, 1, "warm discovery adds no backend catalog requests");
   assert.equal(projectionReads - before, 10, "warm observations do not cache authority");
 });
+
+test("app reference discovery uses the signed live provider binding without mutating extensions", async t => {
+  const f = fixture(t);
+  const reference = { instanceId: "fixture-provider", profileKey: "personal", kind: "app", id: "calendar", name: "Calendar" };
+  let reads = 0;
+  f.chat.appCatalog = async query => { reads++; assert.equal(query, "calendar"); return { apps: [{ reference }], available: true }; };
+  const result = await f.invoke("tot_context", { kind: "apps", query: "calendar" });
+  assert.notEqual(result.result?.isError, true, JSON.stringify(result));
+  assert.ok(JSON.stringify(result.result).includes("personal"));
+  assert.equal(reads, 1);
+  assert.equal(f.nativeCalls.length, 0);
+  f.parent.providerThreads[0]!.providerSessionId = "replaced-provider-session";
+  assert.equal((await f.invoke("tot_context", { kind: "apps", query: "calendar" })).result?.isError, true);
+  assert.equal(reads, 1, "a replaced provider session cannot discover the old profile");
+});

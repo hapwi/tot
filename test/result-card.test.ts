@@ -44,6 +44,39 @@ test("calendar cards preserve all-day dates, timezone and cancellation without a
   assert.ok(parse({ ...event, allDay: false, start: "2026-11-12T09:00:00-07:00", end: "2026-11-12T10:00:00-07:00" }));
 });
 
+test("calendar metadata preserves observed colors and status while rejecting unsafe or invented forms", () => {
+  const event = { ...resultCardFixtures.event, color: "#abc", calendar: { name: "Work", color: "#7986CB" }, status: "confirmed" };
+  assert.deepEqual(parse(event), event);
+  assert.ok(parse({ ...event, status: "cancelled", cancelled: true }));
+  for (const bad of [
+    { ...event, color: "url(https://example.com/image)" },
+    { ...event, color: "var(--primary)" },
+    { ...event, color: "tomato" },
+    { ...event, color: "#123456;display:none" },
+    { ...event, calendar: { name: "Work", color: "7" } },
+    { ...event, calendar: { color: "#abc" } },
+    { ...event, status: "maybe confirmed" },
+    { ...event, cancelled: "false" },
+  ]) assert.equal(parse(bad), null, JSON.stringify(bad));
+  // Midnight is still a timed event; only explicit all-day date semantics select the all-day group.
+  const midnight = { ...event, start: "2026-11-11T00:00:00-07:00", end: "2026-11-12T00:00:00-07:00", allDay: false };
+  assert.deepEqual(parse(midnight), midnight);
+  assert.equal(parse({ ...midnight, allDay: true }), null);
+});
+
+test("agendas retain requested dates, mixed event types and old source-only payloads", () => {
+  const agenda = resultCardFixtures.agenda;
+  assert.deepEqual(parse(agenda), agenda);
+  assert.ok(parse({ ...agenda, events: [], date: "2026-11-11" }));
+  assert.equal(parse({ ...agenda, date: "2026-02-30" }), null);
+  assert.equal(parse({ ...agenda, events: [{ ...agenda.events[0], color: "red" }] }), null);
+  assert.equal(parse({ ...agenda, events: Array(9).fill(agenda.events[0]) }), null);
+  const legacy = { type: "event", title: "Planning", start: "2026-11-12", allDay: true, timeZone: "America/Phoenix", source: { label: "Calendar" } };
+  assert.deepEqual(parse(legacy), legacy);
+  const generic = { type: "facts", title: "Today's calendar", rows: [{ label: "Veterans Day", value: "U.S. public holiday" }], source: legacy.source };
+  assert.deepEqual(parse(generic), generic);
+});
+
 test("team artwork uses source metadata or known NBA team codes with a safe fallback", () => {
   const card = parse(score);
   assert.ok(card?.type === "score");

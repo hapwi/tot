@@ -2,7 +2,8 @@
 export type ResultSource = { label: string; url?: string; logoUrl?: string };
 export type ScoreTeam = { name: string; abbreviation?: string; score: number | null; logoUrl?: string };
 export type WeatherCondition = "clear" | "cloudy" | "rain" | "snow" | "storm" | "fog" | "wind";
-export type EventEntry = { title: string; start: string; end?: string; allDay: boolean; location?: string; cancelled?: boolean };
+export type EventEntry = { title: string; start: string; end?: string; allDay: boolean; location?: string; cancelled?: boolean;
+  calendar?: { name: string; color?: string }; color?: string; status?: "confirmed" | "tentative" | "cancelled" };
 export type ResultBrand = { name: string; logoUrl?: string };
 export type StatValue = string | number;
 export type ResultField = { label: string; value: StatValue };
@@ -10,13 +11,12 @@ export type FlightStop = { code: string; time: string; city?: string; date?: str
 export type TotResultCard = (
   | { type: "score"; league: string; status: "scheduled" | "live" | "final" | "postponed" | "cancelled";
       teams: [ScoreTeam, ScoreTeam]; source: ResultSource & { url: string }; detail?: string; checkedAt?: string; date?: string }
-  | { type: "event"; title: string; start: string; end?: string; allDay: boolean; timeZone: string;
-      location?: string; cancelled?: boolean; source: ResultSource }
+  | (EventEntry & { type: "event"; timeZone: string; source: ResultSource })
   | { type: "facts"; title: string; detail?: string; rows: { label: string; value: string; logoUrl?: string }[];
       source: ResultSource; checkedAt?: string }
   | { type: "table"; title: string; league?: string; columns: string[];
       rows: { label: string; abbreviation?: string; logoUrl?: string; values: StatValue[] }[]; source: ResultSource; checkedAt?: string }
-  | { type: "agenda"; title: string; timeZone: string; events: EventEntry[]; source: ResultSource }
+  | { type: "agenda"; title: string; date?: string; timeZone: string; events: EventEntry[]; source: ResultSource }
   | { type: "weather"; location: string; temperature: string; condition: WeatherCondition; summary?: string;
       high?: string; low?: string; feelsLike?: string; wind?: string; humidity?: string; alert?: string;
       forecast?: { label: string; temperature: string; condition: WeatherCondition }[]; source: ResultSource; checkedAt?: string }
@@ -63,6 +63,7 @@ const optionalText = (value: unknown, max: number) => value === undefined || tex
 const source = (value: unknown): value is ResultSource => record(value) && text(value.label, 80) &&
   (value.url === undefined || resultHttpsUrl(value.url)) && logo(value.logoUrl);
 const logo = (value: unknown) => value === undefined || resultHttpsUrl(value);
+const calendarColor = (value: unknown) => value === undefined || (typeof value === "string" && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value));
 
 export function parseTotResultCard(raw: string): TotResultCard | null {
   if (raw.length > 64000) return null;
@@ -84,11 +85,11 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
     return summary as TotResultCard;
   }
   if (value.type === "event") {
-    if (!text(value.title, 160) || typeof value.allDay !== "boolean" || !text(value.timeZone, 80) ||
-      !optionalText(value.location, 160) || (value.cancelled !== undefined && typeof value.cancelled !== "boolean")) return null;
-    try { new Intl.DateTimeFormat("en", { timeZone: value.timeZone }).format(); } catch { return null; }
-    const date = (v: unknown) => value.allDay ? text(v, 10) && /^\d{4}-\d{2}-\d{2}$/.test(v) &&
-      Number.isFinite(Date.parse(v)) && new Date(v).toISOString().slice(0, 10) === v : instant(v);
+    if (!text(value.title, 160) || typeof value.allDay !== "boolean" || !zone(value.timeZone) ||
+      !optionalText(value.location, 160) || (value.cancelled !== undefined && typeof value.cancelled !== "boolean") ||
+      !calendarColor(value.color) || (value.calendar !== undefined && (!record(value.calendar) || !text(value.calendar.name, 80) || !calendarColor(value.calendar.color))) ||
+      (value.status !== undefined && !["confirmed", "tentative", "cancelled"].includes(String(value.status)))) return null;
+    const date = (v: unknown) => value.allDay ? day(v) : instant(v);
     if (!date(value.start) || (value.end !== undefined && (!date(value.end) || Date.parse(String(value.end)) < Date.parse(String(value.start))))) return null;
     return value as TotResultCard;
   }
@@ -106,7 +107,7 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
     return value as TotResultCard;
   }
   if (value.type === "agenda") {
-    if (!text(value.title, 160) || !zone(value.timeZone) || !list(value.events, 8, entry => record(entry) &&
+    if (!text(value.title, 160) || (value.date !== undefined && !day(value.date)) || !zone(value.timeZone) || !list(value.events, 8, entry => record(entry) &&
       parseTotResultCard(JSON.stringify({ ...entry, type: "event", timeZone: value.timeZone, source: value.source })) !== null)) return null;
     return value as TotResultCard;
   }
@@ -170,19 +171,21 @@ export function scoreTeamLogo(team: ScoreTeam, league: string): string | undefin
   return code ? `https://a.espncdn.com/i/teamlogos/${name === "NBA" ? "nba" : definition.path}/500/${code}.png` : undefined;
 }
 
-export const TOT_RESULT_CARD_GUIDANCE = `Native result cards. Present factual sports answers with a compact native card, including routine and persona results. Use score for a two-team score or matchup; facts for concise sports news details and other simple sourced results. Use the dedicated agenda, weather, flight, delivery, email, quote and work layouts below for those domains; event is for a single calendar event. Use table for standings and player/team statistics. These are native read-only displays, not HTML or action approvals. In your final reply include a fenced tot-result block containing valid JSON with one of these shapes:
+export const TOT_RESULT_CARD_GUIDANCE = `Native result cards. Present factual sports answers with a compact native card, including routine and persona results. Use score for a two-team score or matchup; facts for concise sports news details and other simple sourced results. Calendar/day-schedule answers MUST use agenda (or event for one event), never generic facts/table rows: structured dates enable the calendar dateplate, all-day section and timed schedule. Use the dedicated weather, flight, delivery, email, quote and work layouts below for those domains. Use table for standings and player/team statistics. These are native read-only displays, not HTML or action approvals. In your final reply include a fenced tot-result block containing valid JSON with one of these shapes:
 score: {"type":"score","league":string,"status":"scheduled"|"live"|"final"|"postponed"|"cancelled","teams":[{"name":string,"abbreviation"?:string,"score":number|null,"logoUrl"?:httpsURL},{same fields}],"source":{"label":string,"url":httpsURL,"logoUrl"?:httpsURL},"detail"?:string,"checkedAt"?:ISOtimestamp,"date"?:YYYY-MM-DD}
-event: {"type":"event","title":string,"start":ISOtimestamp,"end"?:ISOtimestamp,"allDay":boolean,"timeZone":IANAzone,"location"?:string,"cancelled"?:boolean,"source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL}}. All-day start/end are YYYY-MM-DD, end exclusive.
+event: {"type":"event","title":string,"start":ISOtimestamp,"end"?:ISOtimestamp,"allDay":boolean,"timeZone":IANAzone,"location"?:string,"cancelled"?:boolean,"calendar"?:{"name":string,"color"?:hexColor},"color"?:hexColor,"status"?:"confirmed"|"tentative"|"cancelled","source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL}}. All-day start/end are YYYY-MM-DD, end exclusive.
 facts: {"type":"facts","title":string,"detail"?:string,"rows":[{"label":string,"value":string,"logoUrl"?:httpsURL}],"source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL},"checkedAt"?:ISOtimestamp}. Use 1-8 rows.
 Score cards show the result only. Do not add boxScore data or retrieve player-by-player statistics just to show a score. All card types also support optional details:{"title"?:string,"fields":[{"label":string,"value":string|number}]} (1-12 rows) for extra observed information without crowding the summary. Omit absent optional fields.
+Use actual source-confirmed artwork where the domain fields support it: team logoUrl, facts/table row logoUrl, airline.logoUrl, carrier.logoUrl, provider.logoUrl, company logoUrl and email sender avatarUrl. Preserve the observed brand/sender names so known exact app identities can use Tot's vendored brand marks when artwork is absent. Do not invent image URLs, use guessed logo endpoints, substitute a source logo for a sender/company, or add random colors to compensate for missing artwork. Weather condition, quote direction, event/calendar color and observed status provide their own meaningful visual color. Keep unknown identities and unrecognized status prose neutral; source objects remain internal provenance.
 Additional layouts (all require source as above; checkedAt is optional for snapshots):
 table: {"type":"table","title":string,"league"?:string,"columns":[string],"rows":[{"label":string,"abbreviation"?:string,"logoUrl"?:httpsURL,"values":[string]}],"source":source}. Up to 5 columns, 12 rows; each values array matches columns. Use source-confirmed NBA/NFL/MLB/NHL/WNBA abbreviations for team artwork.
-agenda: {"type":"agenda","title":string,"timeZone":IANAzone,"events":[{"title":string,"start":ISOtimestamp,"end"?:ISOtimestamp,"allDay":boolean,"location"?:string,"cancelled"?:boolean}],"source":source}. Up to 8 events; all-day dates are YYYY-MM-DD with exclusive end. An empty events array means no events were returned.
+agenda: {"type":"agenda","title":string,"date"?:YYYY-MM-DD,"timeZone":IANAzone,"events":[{"title":string,"start":ISOtimestamp,"end"?:ISOtimestamp,"allDay":boolean,"location"?:string,"cancelled"?:boolean,"calendar"?:{"name":string,"color"?:hexColor},"color"?:hexColor,"status"?:"confirmed"|"tentative"|"cancelled"}],"source":source}. Up to 8 events; all-day dates are YYYY-MM-DD with exclusive end. Supply date for a requested single-day agenda, including empty results. An empty events array means no events were returned.
+For calendar answers always use agenda or event, never a facts/table card with event titles as labels and time descriptions as values. Keep each event structured so Tot can separate all-day events from chronological timed events. Read allDay from the source's date-only/all-day semantics; midnight timestamps alone do not mean all-day. Preserve actual offsets for timed events and use the requested IANA timeZone. Keep an all-day exclusive end as provided; never timezone-shift date-only values. Calendar names, event colors, calendar colors, location and status must come from observed data. Colors are #RGB or #RRGGBB; event color takes precedence over calendar color. Resolve provider color IDs through its supported color metadata when available, otherwise omit colors rather than guessing. Missing colors render neutrally. Do not invent a calendar name, location or confirmation status. Existing generic cards are retained as written; do not infer calendar fields by parsing their prose.
 weather: {"type":"weather","location":string,"temperature":string,"condition":"clear"|"cloudy"|"rain"|"snow"|"storm"|"fog"|"wind","summary"?:string,"high"?:string,"low"?:string,"feelsLike"?:string,"wind"?:string,"humidity"?:string,"alert"?:string,"forecast"?:[{"label":string,"temperature":string,"condition":condition}],"source":source}. Include observed units; up to 8 forecast entries.
 flight: {"type":"flight","airline":{"name":string,"logoUrl"?:httpsURL},"number":string,"status":string,"departure":{"code":string,"time":string,"city"?:string,"date"?:string,"gate"?:string,"terminal"?:string},"arrival":sameShape,"duration"?:string,"source":source}. Times/dates are source-provided airport-local display strings, never guessed conversions.
 delivery: {"type":"delivery","title":string,"carrier":{"name":string,"logoUrl"?:httpsURL},"status":string,"eta"?:string,"trackingNumber"?:string,"steps"?:[{"label":string,"state":"complete"|"current"|"pending","at"?:string}],"source":source}. Up to 6 observed tracking steps; no invented progress or ETA.
 email: {"type":"email","title":string,"messages":[{"from":string,"subject":string,"preview"?:string,"body"?:string,"receivedAt"?:ISOtimestamp,"avatarUrl"?:httpsURL,"unread"?:boolean}],"source":source}. Up to 6 actual messages; body is optional plain text returned by a native message read (up to 6000 characters), expandable inside Tot. Omit private identifiers not needed for the request.
 quote: {"type":"quote","symbol":string,"name":string,"price":string,"change"?:string,"changePercent"?:string,"direction":"up"|"down"|"flat"|"unknown","logoUrl"?:httpsURL,"marketState"?:string,"history"?:[number],"period"?:string,"fields"?:[{"label":string,"value":string}],"source":source}. Price/change include source units. A chart needs 2-60 real observations and period, otherwise omit history.
 work: {"type":"work","kind":"pull-request"|"deployment"|"task"|"check","title":string,"provider":{"name":string,"logoUrl"?:httpsURL},"status":string,"detail"?:string,"fields"?:[{"label":string,"value":string}],"checks"?:[{"label":string,"state":"passed"|"failed"|"pending"|"neutral"}],"source":source}. Use observed native results only. Existing task/delivery controls remain authoritative; a summary card never proves shipment or releases a gate.
-Keep all cards inside Tot: source URLs are hidden provenance metadata, not outbound actions. Do not add outbound links in prose unless the user specifically asks for a source link. Use any accurate sports source, preferring primary league/team or established data feeds when available. Match the requested teams, calendar date, season and user timezone before presenting a score or player statistics; a season-labelled archive URL does not establish the game date. Include the confirmed game date when available. Never substitute an old matchup for a game tonight. An inaccessible saved link is not proof that the data is unavailable: try other accurate sources or structured game feeds. Keep actual source attribution rather than relabelling it as ESPN. Verify the matchup, date and game state before reporting a score.
+Keep all cards inside Tot: source labels, source artwork and source URLs are internal provenance metadata, not visible source footers or outbound actions. Preserve the source object accurately, but do not add a Source line to prose or card details. Do not add outbound links in prose unless the user specifically asks for a source link. Use any accurate sports source, preferring primary league/team or established data feeds when available. Match the requested teams, calendar date, season and user timezone before presenting a score or player statistics; a season-labelled archive URL does not establish the game date. Include the confirmed game date when available. Never substitute an old matchup for a game tonight. An inaccessible saved link is not proof that the data is unavailable: try other accurate sources or structured game feeds. Keep actual source attribution rather than relabelling it as ESPN. Verify the matchup, date and game state before reporting a score.
 Fill fields with actual observed tool/source results, not these schema placeholders. Never invent scores, events, status, logos, timestamps or source links; do not convert an unavailable score into zero. Use null scores before a game. Include source-confirmed team abbreviations for NBA/NFL/MLB/NHL/WNBA artwork; other logos use actual source metadata. Keep live scores clearly dated when available. A brief takeaway may accompany the card; avoid repeating all its data in prose. Use more than one block for separate results when helpful; ordinary discussion needs no card. Calendar cards never assert a successful account change without a successful native result. Cards grant no new permissions.`;

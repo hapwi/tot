@@ -65,6 +65,8 @@ jobs:
           test/persona-presentation.test.ts
           test/persona-delivery-order.test.ts
           test/thread-reply.test.ts
+          test/app-references.test.ts
+          test/app-mentions.test.ts
           test/queue.test.ts
           test/prepared-brief-dispatch.test.ts
           test/task-evidence.test.ts

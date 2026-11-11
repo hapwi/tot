@@ -99,6 +99,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   routines?: RoutineScheduler;
   processes?: Processes;
   actAs?: ActAs;
+  /** Read-only installed native integrations for the currently selected provider profile. */
+  appCatalog?: (query: string) => Promise<unknown>;
   store: Store;
   worker: T3;
   dataDir: string;
@@ -1024,6 +1026,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return { saved, rejected: Math.max(proposed - saved, 0) };
     }
     if (name !== "tot_context") throw new Error("Unknown Tot tool.");
+    if (args.kind === "apps") {
+      if (!this.appCatalog) return { available: false, apps: [], note: "App discovery is unavailable on this host. Check Apps & connections for the selected provider." };
+      const result = await this.appCatalog((args.query ?? "").slice(0, 300));
+      this.source(binding).assertCurrent();
+      return result;
+    }
     const projectId = args.projectId ?? "__workspace__";
     if (
       projectId !== "__workspace__" &&

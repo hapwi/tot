@@ -14,6 +14,8 @@ import { refreshPersonas, usePersonaSettings, type PersonaSummary } from "@/lib/
 import { PersonaGlyph, personaGlyphs, personaSwatches, personaTiles } from "@/lib/act-as-icons";
 import { cn } from "@/lib/utils";
 import { personaStatus } from "@/lib/persona-presentation";
+import type { AppReference } from "../../../src/shared/app-references.ts";
+import { AppMentionChips } from "./chat/app-mentions";
 import {
   PERSONA_COLORS,
   PERSONA_ICON_KEYS,
@@ -39,6 +41,7 @@ export type Persona = {
   routineIds: string[];
   updatedAt: string;
   threadId?: string | null;
+  apps?: AppReference[];
 };
 
 const IDEAS = [
@@ -388,6 +391,7 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; on
           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
             {persona.description || "No description yet."}
           </p>
+          {persona.apps?.length ? <div className="mt-2"><AppMentionChips apps={persona.apps} /></div> : null}
           <p className="mt-1.5 flex flex-wrap gap-x-3 text-[0.7rem] text-muted-foreground">
             <span role="status" className={cn("inline-flex items-center gap-2", status.state === "attention" && "text-(--tot-waiting)")}>
               <span aria-hidden className={cn("size-1.5 rounded-full", status.state === "attention" ? "bg-(--tot-waiting)" : status.state === "working" ? "bg-foreground/60" : "bg-muted-foreground/40")} />

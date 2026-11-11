@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { usePersonas } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
+import { AppMentionChips } from "./chat/app-mentions";
 import {
   ArrowLeftIcon,
   CalendarClockIcon,
@@ -368,6 +369,7 @@ function RoutineRow({ task, history, onChange }: {
             )}
           </p>
           <p className="line-clamp-2 pt-0.5 text-xs leading-relaxed text-muted-foreground">{task.prompt}</p>
+          {task.apps?.length ? <AppMentionChips apps={task.apps} /> : null}
           {task.lastError && <p className="text-xs text-destructive">{task.lastError}</p>}
         </div>
         {!finishedOnce && <Switch

@@ -331,6 +331,7 @@
   --tot-bench: #ffffff;
   --tot-waiting: #b45309;
   --tot-settled: #047857;
+  --tot-weather-cool: #0369a1;
   /* Elevation: cards rest on a faint shadow; menus and popovers float; dialogs float highest. */
   --tot-shadow-card: 0 1px 2px rgb(0 0 0 / 4%), 0 1px 1px rgb(0 0 0 / 2%);
   --tot-card-border-hover: #d4d4d8;
@@ -414,6 +415,7 @@
   --tot-bench: #0a0a0a;
   --tot-waiting: #fbbf24;
   --tot-settled: #34d399;
+  --tot-weather-cool: #7dd3fc;
   --tot-shadow-card: inset 0 1px 0 rgb(255 255 255 / 3.5%);
   --tot-card-border-hover: rgb(255 255 255 / 14%);
   --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 50%), 0 12px 32px -8px rgb(0 0 0 / 70%);
