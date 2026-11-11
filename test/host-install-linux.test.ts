@@ -178,7 +178,9 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
         },
       });
     }
-    throw new TypeError("No listener");
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    });
   });
   const { installHost } = await import("../scripts/host-install.ts");
   const busy = await installHost(bundle);
