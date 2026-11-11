@@ -63,15 +63,9 @@ test("every dedicated layout accepts its bounded source data without requiring e
   }
 });
 
-test("box scores retain both teams and refuse mismatched or invented statistic columns", () => {
-  const fixture = resultCardFixtures.score;
-  const card = parse(fixture);
-  assert.ok(card?.type === "score");
-  assert.deepEqual(card.boxScore?.teams.map(team => team.team), [0, 1]);
-  assert.equal(parse({ ...fixture, boxScore: { ...fixture.boxScore, teams: [fixture.boxScore.teams[0], fixture.boxScore.teams[0]] } }), null);
-  assert.equal(parse({ ...fixture, boxScore: { ...fixture.boxScore, teams: [fixture.boxScore.teams[0]] } }), null);
-  assert.equal(parse({ ...fixture, boxScore: { ...fixture.boxScore, columns: ["PTS"] } }), null);
-  assert.equal(parse({ ...fixture, boxScore: { ...fixture.boxScore, teams: fixture.boxScore.teams.map(team => ({ ...team, players: [{ name: "Missing stats", values: [null, null, null, null] }] })) } }), null);
+test("saved score cards discard retired box-score data and retain the score summary", () => {
+  assert.deepEqual(parse({ ...score, boxScore: { expanded: true, columns: ["PTS"], teams: [] } }), score);
+  assert.deepEqual(parse({ ...score, boxScore: "legacy incomplete result" }), score);
 });
 
 test("domain layouts reject malformed or unbounded data instead of inventing missing values", () => {
@@ -101,36 +95,4 @@ test("other supported leagues use source-confirmed team identities without path 
   for (const [league, abbreviation, path] of [["NFL", "NE", "nfl/500/ne"], ["MLB", "BOS", "mlb/500/bos"], ["NHL", "NJD", "nhl/500/nj"], ["WNBA", "NYL", "wnba/500/ny"]])
     assert.equal(scoreTeamLogo({ name: "Team", abbreviation, score: null }, league!), `https://a.espncdn.com/i/teamlogos/${path}.png`);
   assert.equal(scoreTeamLogo({ name: "Team", abbreviation: "../../bad", score: null }, "NFL"), undefined);
-});
-
-import { boxScoreRequest } from "../web/src/lib/chat/result-card-request.ts";
-import { nativeMessage, nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
-import type { ChatSessionState } from "../web/src/lib/chat/session.ts";
-
-test("box-score clicks retain their original message, model and conversation without steering active work", () => {
-  const threadId = "tot-chat:fixture";
-  const message = nativeMessage("score-message", { role: "assistant", threadId, text: "Saved score", runId: "source-run" });
-  const state: ChatSessionState = {
-    projection: nativeProjection({ thread: nativeThread(threadId), messages: [message], runs: [nativeRun("other-work", threadId, "running")] }),
-    sequence: 1, status: "live", error: null, pending: null, optimistic: [], accepted: null,
-    history: { cursor: null, hasMore: false, latestLocalTurnOrdinal: 1 },
-  };
-  const card = parse(resultCardFixtures.score);
-  assert.ok(card?.type === "score");
-  const before = JSON.stringify(state);
-  const command = boxScoreRequest(state, "fixture", threadId, "tot-chat-message:fixture:score-message", card);
-  assert.equal(command.threadId, threadId);
-  assert.equal(command.createdBy, "user");
-  assert.deepEqual(command.modelSelection, state.projection!.thread.modelSelection);
-  assert.deepEqual(command.dispatchMode, { type: "queue_after_active" });
-  assert.equal(command.deliveryIntent, undefined);
-  assert.equal(JSON.stringify(state), before);
-  const reply = command.context!.records[0] as { payload: { messageId: string; threadId: string; runId: string } };
-  assert.equal(reply.payload.messageId, message.id);
-  assert.equal(reply.payload.threadId, threadId);
-  assert.equal(reply.payload.runId, "source-run");
-  assert.throws(() => boxScoreRequest(state, "other-environment", threadId, "tot-chat-message:fixture:score-message", card), /another Tot environment/);
-  assert.throws(() => boxScoreRequest(state, "fixture", "project-thread", message.id, card), /main conversation/);
-  assert.throws(() => boxScoreRequest({ ...state, status: "disconnected" }, "fixture", threadId, message.id, card), /reconnect/);
-  assert.throws(() => boxScoreRequest(state, "fixture", threadId, "unknown", card), /Reopen/);
 });

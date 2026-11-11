@@ -1443,3 +1443,45 @@ test("persona browser discovery does not wait for its provider projection during
   actAs.delete("fantasy");
   assert.equal((await f.invoke(undefined, {}, claims)).result.isError, true);
 });
+
+test("concurrent discovery shares only catalog I/O, while every signed call rechecks authority", async t => {
+  const f = fixture(t);
+  const original = f.chat.nativeMcp.client({ nativeAuthorizationHeader: "fixture" });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  t.after(() => release());
+  let catalogReads = 0;
+  let entered!: () => void;
+  const catalogEntered = new Promise<void>(resolve => { entered = resolve; });
+  t.mock.method(f.chat.nativeMcp, "client", () => ({
+    rpc: async (method: string, input: { name?: string }, timeout?: number) => {
+      if (method === "tools/call" && input.name === "orchestrator_capabilities") {
+        catalogReads++; entered(); await gate;
+      }
+      return original.rpc(method, input, timeout);
+    },
+  }));
+  const read = f.chat.rpc.request.bind(f.chat.rpc);
+  let projectionReads = 0;
+  let allSources!: () => void;
+  const sources = new Promise<void>(resolve => { allSources = resolve; });
+  t.mock.method(f.chat.rpc, "request", async (...args: Parameters<typeof read>) => {
+    projectionReads++; if (projectionReads === 10) allSources();
+    return read(...args);
+  });
+  const calls = Array.from({ length: 10 }, () => f.invoke("orchestrator_capabilities"));
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all([catalogEntered, sources]),
+    new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error("Catalog burst did not reach its expected source boundary")), 5000); }),
+  ]).finally(() => clearTimeout(deadline));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(projectionReads, 10, "each signed invocation validates its live source");
+  assert.equal(catalogReads, 1, "only identical catalog observations join in flight");
+  release();
+  for (const result of await Promise.all(calls)) assert.notEqual(result.result?.isError, true, JSON.stringify(result));
+  const before = projectionReads;
+  for (let index = 0; index < 10; index++) await f.invoke("orchestrator_capabilities");
+  assert.equal(catalogReads, 1, "warm discovery adds no backend catalog requests");
+  assert.equal(projectionReads - before, 10, "warm observations do not cache authority");
+});

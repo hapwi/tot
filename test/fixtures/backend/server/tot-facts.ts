@@ -225,6 +225,25 @@ it.layer(layerTest)("Tot facts", (it) => {
     }),
   );
 
+  it.effect("a persona reply keeps signed context without starting a coordinator run", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("tot-fact-reply-context");
+      yield* seedThread(threadId, ProjectId.make("tot-fact-reply-context-project"));
+      const context = { version: 1 as const, records: [{ version: 1, contextId: "reply-original", kind: "tot-reply", label: "Reply", payload: { environmentId: "native", threadId, messageId: "original", runId: null, quote: "Original response" } }] };
+      const command = { ...fact(threadId, "reply", "Make this shorter"), role: "user" as const, context };
+      const proof = totFactProof(command, secret);
+      const forged = yield* Effect.flip(orchestrator.dispatch({ ...command, context: { version: 1, records: [] }, proof }));
+      assert.ok(forged !== undefined);
+      assert.strictEqual((yield* orchestrator.getThreadProjection(threadId)).messages.length, 0);
+      yield* orchestrator.dispatch({ ...command, proof, commandId: CommandId.make("command:fact:reply:valid") });
+      const projection = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepStrictEqual(projection.messages[0]?.context, context);
+      assert.strictEqual(projection.messages[0]?.role, "user");
+      assert.strictEqual(projection.runs.length, 0);
+    }),
+  );
+
   it.effect(
     "signed attachments ride on the message and its turn item, and any change is rejected",
     () =>

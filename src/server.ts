@@ -81,7 +81,6 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
-import { SportsDetails } from "./sports-details.ts";
 import { RoutineScheduler } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
@@ -244,7 +243,6 @@ setTimeout(() => {
     if (provider.enabled && provider.installed)
       void providerPlugins.list(provider.instanceId).catch(() => {});
 }, 15_000).unref();
-const sportsDetails = new SportsDetails();
 const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
@@ -771,6 +769,13 @@ const server = createServer(async (req, res) => {
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
         const attachments = (Array.isArray(input.attachments) ? input.attachments : []) as ChatMessage["attachments"];
+        let context: NonNullable<ChatMessage["context"]> | undefined;
+        if (input.context !== undefined) {
+          if (!isRecord(input.context) || input.context.version !== 1 || !Array.isArray(input.context.records) ||
+            input.context.records.length > 20 || JSON.stringify(input.context).length > 20000)
+            return json(res, 400, { error: "The reply context is unreadable. Your draft is retained." });
+          context = { version: 1, records: input.context.records };
+        }
         workArea.bind(messageId, input.clientToken, access);
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll("<", "\\u003c");
         const recorded = await chatProvider.recordFact({
@@ -779,9 +784,10 @@ const server = createServer(async (req, res) => {
           attachments,
           attempt: 1,
           role: "user",
+          ...(context ? { context } : {}),
         });
         if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
-        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId, attachments));
+        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId, attachments, { context }));
       }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))
@@ -1722,13 +1728,6 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/workbench/result-preview")
       return json(res, 200, await readResultPreview(store, t3, url.searchParams.get("id")));
-    if (url.pathname === "/api/results/score-details") {
-      const input = url.searchParams.get("card");
-      if (!input || input.length > 12000) return json(res, 400, { error: "Choose a saved score card." });
-      let card;
-      try { card = JSON.parse(input); } catch { return json(res, 400, { error: "The score card could not be read." }); }
-      return json(res, 200, await sportsDetails.load(card, url.searchParams.get("timeZone") || "UTC"));
-    }
     if (url.pathname === "/api/routines") {
       const history = url.searchParams.get("history");
       if (history) return json(res, 200, routines.history(history));

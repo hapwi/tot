@@ -4,12 +4,7 @@ export const resultCardFixtures = {
   score: { type: "score", league: "NBA", status: "final", date: "2026-11-10", teams: [
     { name: "Boston Celtics", abbreviation: "BOS", score: 123 },
     { name: "Philadelphia 76ers", abbreviation: "PHI", score: 101 },
-  ], source: { label: "ESPN", url: "https://www.espn.com/nba/scoreboard" }, boxScore: {
-    columns: ["MIN", "PTS", "REB", "AST"], teams: [
-      { team: 0, players: [{ name: "Boston player", values: [32, 28, 8, 6], starter: true }], totals: [240, 123, 44, 27] },
-      { team: 1, players: [{ name: "Philadelphia player", values: [34, 24, 10, 4], starter: true }], totals: [240, 101, 39, 20] },
-    ],
-  } },
+  ], source: { label: "ESPN", url: "https://www.espn.com/nba/scoreboard" } },
   event: { type: "event", title: "Planning session", start: "2026-11-12T09:00:00-07:00", end: "2026-11-12T10:00:00-07:00", allDay: false, timeZone: "America/Phoenix", location: "Studio", source: { label: "Google Calendar" }, details: { fields: [{ label: "Organizer", value: "Project team" }] } },
   facts: { type: "facts", title: "Project summary", rows: [{ label: "Open tasks", value: "3" }], source },
   table: { type: "table", title: "Eastern conference", league: "NBA", columns: ["W", "L", "PCT"], rows: [

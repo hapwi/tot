@@ -11,6 +11,7 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { attachProof, type ProofFile, type ProofPost } from "../src/proof-attachments.ts";
 import { totFactProof } from "../src/worker-facts.ts";
+import { totFactProof as backendFactProof } from "../backend/apps/server/src/totFact.ts";
 
 const PNG = Buffer.concat([
   Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
@@ -227,6 +228,15 @@ test("the signature covers the attachments and is unchanged for a message withou
     totFactProof({ ...claim, attachments: [{ ...attachments[0], id: "b" }] }, secret),
   );
   assert.equal(totFactProof({ ...claim, attachments: [] }, secret), plain);
+});
+
+test("persona reply context is signed identically by the service and native backend", () => {
+  const claim = { threadId: "main", messageId: "reply", text: "Make this shorter", role: "user" as const,
+    context: { version: 1 as const, records: [{ kind: "tot-reply", payload: { messageId: "original", quote: "Original reply" } }] } };
+  const signed = totFactProof(claim, "secret");
+  assert.equal(signed, backendFactProof(claim, "secret"));
+  assert.notEqual(signed, backendFactProof({ ...claim, context: { version: 1, records: [] } }, "secret"));
+  assert.notEqual(signed, totFactProof({ ...claim, context: undefined }, "secret"));
 });
 
 test("local image retry reuses durable upload identity and posts natively without projection reads", async (t) => {

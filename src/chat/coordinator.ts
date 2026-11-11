@@ -2686,6 +2686,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     attachments?: FactAttachment[];
     /** "user" records the user's message to an Act As persona; no run starts. */
     role?: "user";
+    context?: NonNullable<ChatMessage["context"]>;
   }) {
     const session = this.session();
     if (!this.active() || !session) return null;
@@ -2700,6 +2701,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         text: fact.text,
         ...(fact.attachments?.length ? { attachments: fact.attachments } : {}),
         ...(fact.role ? { role: fact.role } : {}),
+        ...(fact.context ? { context: fact.context } : {}),
         proof: totFactProof(
           {
             threadId: session.threadId,
@@ -2707,6 +2709,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             text: fact.text,
             ...(fact.attachments ? { attachments: fact.attachments } : {}),
             ...(fact.role ? { role: fact.role } : {}),
+            ...(fact.context ? { context: fact.context } : {}),
           },
           secret,
         ),

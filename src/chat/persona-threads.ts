@@ -5,8 +5,8 @@ import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
 
-type PersonaSendResult = { delivered: boolean; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
-type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string };
+type PersonaSendResult = { delivered: boolean; status?: "queued" | "reply_pending" | "already_replied"; replyMessageId?: string; runId?: string; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
+type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string; context?: NonNullable<ChatMessage["context"]> };
 type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[]; title?: string };
 type Item = { id?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown };
 type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
@@ -145,6 +145,18 @@ export class PersonaThreads {
     return threadId;
   }
 
+  private receipt(base: PersonaSendResult): PersonaSendResult {
+    const result = base.messageId ? this.main.store.get<{ delivered: boolean; messageId?: string; runId?: string }>(`act-as-result:${base.messageId}`) : null;
+    return {
+      ...base,
+      status: result?.delivered ? "already_replied" : result ? "reply_pending" : "queued",
+      ...(result?.delivered ? { replyMessageId: result.messageId, runId: result.runId } : {}),
+      note: result?.delivered
+        ? "The persona's response is already in the conversation. Do not announce a future reply or repeat it."
+        : "The persona's own response is posted directly. Do not send a separate acknowledgement or promise a future reply.",
+    };
+  }
+
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
   async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = [], options: ThreadOptions = {}): Promise<PersonaSendResult> {
     const key = sourceMessageId ? JSON.stringify([id, sourceMessageId]) : null;
@@ -158,8 +170,8 @@ export class PersonaThreads {
     if (sourceMessageId) {
       const key = `act-as-delivered:${sourceMessageId}`;
       const delivered = this.main.store.get<{ messageId?: string } | boolean>(key);
-      if (delivered) return { delivered: true, duplicate: true,
-        ...(typeof delivered === "object" ? delivered : {}) };
+      if (delivered) return this.receipt({ delivered: true, duplicate: true,
+        ...(typeof delivered === "object" ? delivered : {}) });
     }
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
@@ -188,6 +200,7 @@ export class PersonaThreads {
         messageId,
         threadId,
         text: brief + text,
+        ...(options.context ? { context: options.context } : {}),
         attachments,
         createdBy: "user",
         creationSource: "server",
@@ -195,20 +208,15 @@ export class PersonaThreads {
         dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
       } as unknown as ChatCommand);
       this.main.store.set(skillKey, skillVersion);
+      const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
       this.main.store.set(`act-as-pending:${id}`, [
         ...this.pending(id).filter(item => item.messageId !== messageId),
-        { threadId, messageId, at: new Date().toISOString(), title: text.replace(/\s+/g, " ").slice(0, 120) } satisfies Pending,
+        ...(!result?.delivered ? [{ threadId, messageId, at: new Date().toISOString(), title: text.replace(/\s+/g, " ").slice(0, 120) } satisfies Pending] : []),
       ]);
-      if (sourceMessageId) this.main.store.set(`act-as-delivered:${sourceMessageId}`, { messageId });
+      if (sourceMessageId) this.main.store.set(`act-as-delivered:${sourceMessageId}`, { messageId, threadId, persona: persona.name });
       this.actAs.changed();
       this.watch();
-      return {
-        delivered: true,
-        persona: persona.name,
-        threadId,
-        messageId,
-        note: "Its reply will appear in the conversation under its name.",
-      };
+      return this.receipt({ delivered: true, persona: persona.name, threadId, messageId });
     } finally {
       const remaining = (this.starting.get(id) ?? 1) - 1;
       if (remaining) this.starting.set(id, remaining);

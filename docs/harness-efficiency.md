@@ -143,3 +143,52 @@ phase changes retain their stable caption. The full transcript remains provider-
 Twelve focused instruction-bound and activity-caption checks pass. The changed policy has
 not been verified against another live compaction of the long conversation. This presentation
 and guidance change does not establish shorter provider compaction or a zero-duplicate rate.
+
+## Concurrent discovery and tool presentation (2026-11-11)
+
+The current pass compares the exact Tot parent source at
+`266a73e4cdbf44693099160cf2e031fa4548f13c` with the modified cache and project-tool presentation.
+[The measurement record](measurements/2026-11-11-catalog-burst.json) contains source hashes,
+Node version, sample count and fixture settings. Reproduce it from the repository with:
+
+```sh
+node scripts/benchmark-catalog-burst.ts 266a73e4cdbf44693099160cf2e031fa4548f13c
+```
+
+| Controlled workflow | Parent source | Current source |
+| --- | --- | --- |
+| Ten concurrent identical cold catalog reads | 10 backend requests; p50 40.80 ms, p95 42.00 ms | 1 backend request; p50 4.84 ms, p95 5.03 ms |
+| Ten warm catalog reads | 0 backend requests; p50 0.76 ms, p95 0.84 ms | 0 backend requests; p50 0.69 ms, p95 0.76 ms |
+| 500 warm project tool-list reads | Rebuilt each presentation; p50 1.13 ms, p95 1.23 ms | Reused the current presentation; p50 0.08 ms, p95 0.16 ms |
+
+The cold fixture serializes backend observations with a 4 ms artificial delay. Twenty samples
+follow three warmups. These are host-side microbenchmarks, not provider inference, network,
+physical Mac, Tailscale or whole-task timings. Warm discovery was already fast; its small timing
+difference is not a claimed user-visible speedup. Model tool boundaries remain ten, and response
+bytes remain unchanged. The changes remove redundant backend work and repeated schema allocation.
+
+Identical in-flight catalog observations share only the same credential/run/query scope.
+`fresh:true` starts a new observation; an older late result or failure cannot overwrite or
+invalidate the fresh cache. Errors are not cached. Pure project-tool schemas are reused only
+while the raw catalog array and availability of remote environment choice remain unchanged.
+A refreshed catalog replaces that presentation. These caches do not establish authority.
+
+The signed-gateway regression uses actual Tot request/ownership checks with fixture RPCs: ten
+concurrent signed calls still make ten live authority projection reads, while making one catalog
+request. Ten subsequent warm calls still make ten authority reads and add no catalog RPCs. The
+existing request-operation regression confirms one projection is reused within an invocation,
+instead of fetching it twice; a later invocation must validate again. No permission/stop checks
+are cached, and no model or account action runs in these checks.
+
+The read-only T3 reference at `c82e1ba515c88922306a92a42c5ff1b0f686205f` routes
+`apps/server/src/mcp/toolkits/orchestrator/handlers.ts` directly into
+`OrchestratorMcpService.capabilities`, which reads caller, providers and settings in-process.
+Tot additionally validates its persistent request owner before forwarding to its own backend.
+Those architectures have different boundaries, so the controlled Tot before/after result is
+**not** a live T3 speed comparison or proof of parity across all orchestration, tools or UI.
+Provider scheduling, first-token latency, full conversation painting and physical-device capture
+still need comparable end-to-end measurements before any broad performance claim.
+
+Focused checks: `test/catalog-cache.test.ts`, `test/compact-tool-context.test.ts` and the
+`concurrent discovery`, `request tools reuse` and `catalog` cases in
+`test/tot-native-orchestration.test.ts`.

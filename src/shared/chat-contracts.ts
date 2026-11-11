@@ -3575,6 +3575,7 @@ type ChatRecord212 = {
   threadId: string;
   messageId: string;
   text: string;
+  context?: { [key: string]: unknown; version: 1; records: Array<unknown> } | null;
   role?: "assistant" | "user" | null;
   attachments?: Array<ChatRecord207 | ChatRecord126 | ChatRecord127> | null;
   proof: string;

@@ -1,0 +1,73 @@
+{
+  "benchmark": "catalog-and-tool-presentation",
+  "baselineCommit": "266a73e4cdbf44693099160cf2e031fa4548f13c",
+  "baselineSourceSha256": "21b0d0ef76fe7906a588c40d6662c87a67705caf7ca534d561ac94d5c60f1b79",
+  "currentSourceSha256": "12685d9ec5695dcb8ac6bdbc462fe2599c62cf4ae144f1d6044058c10dd2a77e",
+  "node": "v26.13.0",
+  "samples": 20,
+  "serializedFixtureDelayMs": 4,
+  "requestsPerBurst": 10,
+  "baseline": {
+    "cold": {
+      "backendCallsPerBurst": [
+        10
+      ],
+      "modelToolBoundariesPerBurst": 10,
+      "responseBytesPerBurst": [
+        22492
+      ],
+      "p50Ms": 40.8,
+      "p95Ms": 42
+    },
+    "warm": {
+      "backendCallsPerBurst": [
+        0
+      ],
+      "modelToolBoundariesPerBurst": 10,
+      "responseBytesPerBurst": [
+        3800
+      ],
+      "p50Ms": 0.76,
+      "p95Ms": 0.84
+    }
+  },
+  "current": {
+    "cold": {
+      "backendCallsPerBurst": [
+        1
+      ],
+      "modelToolBoundariesPerBurst": 10,
+      "responseBytesPerBurst": [
+        22492
+      ],
+      "p50Ms": 4.84,
+      "p95Ms": 5.03
+    },
+    "warm": {
+      "backendCallsPerBurst": [
+        0
+      ],
+      "modelToolBoundariesPerBurst": 10,
+      "responseBytesPerBurst": [
+        3800
+      ],
+      "p50Ms": 0.69,
+      "p95Ms": 0.76
+    }
+  },
+  "warmToolPresentation": {
+    "baseline": {
+      "readsPerSample": 500,
+      "rawTools": 6,
+      "p50Ms": 1.13,
+      "p95Ms": 1.23
+    },
+    "current": {
+      "readsPerSample": 500,
+      "rawTools": 6,
+      "p50Ms": 0.08,
+      "p95Ms": 0.16
+    }
+  },
+  "limits": "Controlled serialized backend and schema-presentation fixtures, not actual provider/model/Tailscale latency or a live T3 Code comparison. No model turns or account actions."
+}

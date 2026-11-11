@@ -8,11 +8,11 @@ The audit found duplicate project actions, flush-to-border host forms, repeated 
 
 ## Acceptance
 
-- The actual Dev Bruins/Panthers card loads on expansion, retains all 21 skater columns and shows Forwards, Defense and Goalies for both teams: 19 rows per team. The expansion control retains its vertical position, card width stays fixed, the main draft is preserved and no source link leaves Tot.
+- Score cards retain summary data and discard retired box-score fields; there is no automatic stats loading or expansion.
 - Actual Dev Full access selection succeeds and remains selected after reopening the compact model/reasoning/access/workflow popover. The authenticated choice changes the ceiling; programmatic elevation remains rejected.
 - Actual Dev Projects has one Add project action and collapsed, padded linked-host setup. Apps starts on Browse. The inert UI fixture covers provider switching, Installed, categories, missing names, optional setup and mobile popover bounds.
 - The multi-root persona fixture answers questions and approvals in their exact source threads without clearing the main draft. Routine roots, duplicate requests, restarts and pending states have focused store/transport coverage.
 - Native Codex and Claude plugin checks use actual installed binaries with disposable profiles and networking blocked. Other provider behavior checks retain truthful native/manual capability boundaries. They do not certify authenticated access to every connected service.
-- Shared card rendering checks cover all 11 layouts, expansion, missing data and mobile width. Actual NBA/NHL/NFL/MLB/WNBA feed retrieval is verified, including baseball pitching and all ten football sections; calendar/mail/travel accounts were not mutated or newly authenticated for visual checks.
+- Shared card rendering checks cover all 11 layouts, expansion, missing data and mobile width. The former automatic sports-statistics reader has been removed; calendar/mail/travel accounts were not mutated or newly authenticated for visual checks.
 
 Native Electron acceptance passed for two independent hidden tabs, 1280×800 DOM viewports and separate input, without mapping or focusing an OS window. All 33 focused browser checks passed. Native PNG capture could not be certified with an unmapped window; this host has no isolated virtual display. The separate capture fixture requires explicit mapped-display flags. Physical Mac behavior remains a separate acceptance check. A source change or successful test is not a release, installation or proof of physical Mac behavior. Production remains on its installed artifact until an authorized update.
