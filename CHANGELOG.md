@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep persona setup cards on actual creation and save turns instead of wrapping unrelated later replies. Settings suggestions clear a previously selected persona so routine requests reach Tot normally.
+
 - Schedule one-time routines for a specific future date, including persona jobs. Keep their history and wait through downtime without automatically repeating; show their date and completed state in Routines.
 
 - Have Tot, personas and workers discover and prefer available provider apps/plugins and native web tools before falling back to the browser. Keep website sign-in separate from connector availability instead of treating a signed-out page as proof that an existing provider connection cannot be used.

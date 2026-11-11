@@ -193,6 +193,15 @@ export function DirectComposer({
   const personas = usePersonas();
   // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
   const [invoked, setInvoked] = useState<string | null>(null);
+  useEffect(() => {
+    const receive = (event: Event) => {
+      const text = (event as CustomEvent<unknown>).detail;
+      // A Settings suggestion starts a new request, rather than inheriting an old persona chip.
+      if (typeof text === "string" && text.trim()) setInvoked(null);
+    };
+    window.addEventListener("tot-compose", receive);
+    return () => window.removeEventListener("tot-compose", receive);
+  }, []);
   const [caret, setCaret] = useState<number | null>(null);
   const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
   const beforeCaret = draft.slice(0, caret ?? draft.length);

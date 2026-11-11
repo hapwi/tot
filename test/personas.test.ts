@@ -117,7 +117,7 @@ test("a late old-host persona fetch never replaces the selected host's list", as
   assert.deepEqual(catalog.getSnapshot(), ["current"]);
 });
 
-test("setup framing spans follow-up questions and ends after an observed save", () => {
+test("setup framing stays with explicit creation and successful save turns", () => {
   const setup = personaSetupMessages([
     create,
     reply("question"),
@@ -129,9 +129,23 @@ test("setup framing spans follow-up questions and ends after an observed save", 
     reply("normal", "next-run"),
   ]);
   assert.deepEqual(setup.get("question"), { phase: "setup" });
-  assert.deepEqual(setup.get("question2"), { phase: "setup" });
+  assert.equal(setup.has("question2"), false);
   assert.deepEqual(setup.get("saved"), { phase: "saved", id: "fantasy", name: "Fantasy Manager" });
   assert.equal(setup.has("normal"), false);
+});
+
+test("unrelated routine requests and background replies never inherit persona setup", () => {
+  const setup = personaSetupMessages([
+    { ...create, runId: "setup-run" },
+    reply("setup-question", "setup-run"),
+    { id: "background", type: "user_message", createdBy: "agent", text: "A worker finished" },
+    reply("background-reply", "background-run"),
+    { id: "routine", type: "user_message", text: 'Set up a routine in two minutes\n<tot-act-as>{"available":[]}</tot-act-as>' },
+    reply("routine-reply", "routine-run"),
+    { id: "routine-again", type: "user_message", text: "Set up a routine in two minutes" },
+    reply("second-reply", "another-run"),
+  ]);
+  assert.deepEqual([...setup.keys()], ["setup-question"]);
 });
 
 test("reply prose, failed saves and wrong output cannot manufacture a saved persona", () => {

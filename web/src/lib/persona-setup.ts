@@ -65,18 +65,19 @@ function savedPersona(value: unknown, id: string, depth = 0): { id: string; name
 export function personaSetupMessages(items: readonly SetupItem[]) {
   const result = new Map<string, PersonaSetup>();
   let setup: PersonaSetup | null = null;
+  let setupRun: string | null = null;
   let savedRun: string | null = null;
   let savedMessage: string | null = null;
   for (const item of items) {
-    if (item.type === "user_message" && item.createdBy !== "agent") {
+    if (item.type === "user_message" && (item.createdBy === undefined || item.createdBy === "user")) {
       const note = actAsNote(item.text ?? "");
       if (note && "create" in note) {
         setup = { phase: "setup" };
+        setupRun = item.runId ?? null;
         savedRun = null;
         savedMessage = null;
-      } else if ((note && "invoke" in note) || setup?.phase === "saved") setup = null;
+      } else setup = null;
     }
-    if (!setup) continue;
     const input = object(item.input);
     if (
       item.type === "dynamic_tool" &&
@@ -89,9 +90,12 @@ export function personaSetupMessages(items: readonly SetupItem[]) {
       if (saved) {
         setup = { phase: "saved", ...saved };
         savedRun = item.runId ?? null;
+        savedMessage = null;
       }
     }
+    if (!setup) continue;
     if (item.type === "assistant_message" && !/^\s*\[\[act-as:/.test(item.text ?? "")) {
+      if (setup.phase === "setup" && setupRun && item.runId !== setupRun) continue;
       if (setup.phase === "saved" && item.runId !== savedRun) continue;
       if (setup.phase === "saved" && savedMessage) result.set(savedMessage, { phase: "setup" });
       result.set(item.id, setup);
