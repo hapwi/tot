@@ -1,4 +1,6 @@
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+import { claudeNativeExtensionSettings, redactClaudeExtensionSettings } from "../../provider/Drivers/ClaudeNativeExtensions.ts";
+import { isTotPersonaRuntime } from "@t3tools/provider-core/server/runtimeInstructions";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
   dynamicToolTitle,
@@ -414,6 +416,7 @@ export interface ClaudeAgentSdkQuerySession {
   readonly applyFlagSettings: (
     settings: ClaudeFlagSettings,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
+  readonly reloadPlugins?: () => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
   readonly setPermissionMode: (
     mode: PermissionMode,
   ) => Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
@@ -660,7 +663,7 @@ export function loggedClaudeQueryOptions(
     ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     ...(options.allowedTools === undefined ? {} : { allowedTools: options.allowedTools }),
     ...(options.disallowedTools === undefined ? {} : { disallowedTools: options.disallowedTools }),
-    ...(options.settings === undefined ? {} : { settings: options.settings }),
+    ...(options.settings === undefined ? {} : { settings: redactClaudeExtensionSettings(options.settings) }),
     ...(options.effort === undefined ? {} : { effort: options.effort }),
     ...(options.includePartialMessages === true ? { includePartialMessages: true } : {}),
     ...(options.pathToClaudeCodeExecutable === undefined
@@ -883,11 +886,15 @@ export const layerQueryRunner: Layer.Layer<
                   stage: "decoded",
                   payload: {
                     type: "query.apply_flag_settings",
-                    settings,
+                    settings: redactClaudeExtensionSettings(settings),
                   },
                 }),
               ),
             ),
+          reloadPlugins: () => Effect.tryPromise({
+            try: async () => { await queryRuntime.reloadPlugins(); },
+            catch: (cause) => queryRunnerError(cause, "reloadPlugins"),
+          }),
           setPermissionMode: (mode) =>
             Effect.tryPromise({
               try: () => queryRuntime.setPermissionMode(mode),
@@ -1060,13 +1067,13 @@ function claudeLiveSelectionFlagSettings(
 
 /**
  * Tot's coordinator runs as its own harness: no user, project or local settings (so no CLAUDE.md,
- * plugins, hooks or permission rules), no discovered skills and only the MCP servers Tot passes.
+ * global hooks or permission rules). Native plugin settings are passed explicitly. MCP discovery
+ * stays native: strictMcpConfig would also suppress servers bundled inside enabled plugins.
  * Login is unaffected; project threads keep the user's full Claude setup.
  */
 export const TOT_COORDINATOR_CLAUDE_ISOLATION = {
   settingSources: [],
-  strictMcpConfig: true,
-  skills: [],
+  strictMcpConfig: false,
 } as const;
 
 export function makeClaudeQueryOptions(input: {
@@ -1123,8 +1130,17 @@ export function makeClaudeQueryOptions(input: {
           ...(typeof querySettings === "object" && querySettings !== null ? querySettings : {}),
           autoCompactWindow: Number(input.settings.autoCompactWindow),
         } as ClaudeSdkSettings);
-  const effectiveQuerySettings = compactedQuerySettings;
-  const coordinator = isTotCoordinatorRuntime(input.cwd, input.threadId);
+  const coordinator = isTotCoordinatorRuntime(input.cwd, input.threadId) || isTotPersonaRuntime(input.cwd, input.threadId);
+  const effectiveQuerySettings = coordinator && typeof compactedQuerySettings !== "string" ? {
+    ...claudeNativeExtensionSettings(input.environment),
+    ...(typeof compactedQuerySettings === "object" && compactedQuerySettings !== null ? compactedQuerySettings : {}),
+  } : compactedQuerySettings;
+  const disallowedTools = coordinator ? Array.from(new Set([
+    ...(input.disallowedTools ?? []),
+    ...["t3", "t3-code", "t3code", "t3_code"]
+      .filter(name => input.mcpServers?.[name] === undefined)
+      .map(name => `mcp__${name}__*`),
+  ])) : input.disallowedTools;
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     tools: claudeAgentSdkQueryToolsForSdk(selectedTools),
@@ -1142,7 +1158,7 @@ export function makeClaudeQueryOptions(input: {
     ...threadIdentity,
     ...(input.resumeSessionAt === undefined ? {} : { resumeSessionAt: input.resumeSessionAt }),
     ...(input.allowedTools === undefined ? {} : { allowedTools: [...input.allowedTools] }),
-    ...(input.disallowedTools === undefined ? {} : { disallowedTools: [...input.disallowedTools] }),
+    ...(disallowedTools === undefined ? {} : { disallowedTools: [...disallowedTools] }),
     ...(input.canUseTool === undefined ? {} : { canUseTool: input.canUseTool }),
     ...(input.allowDangerouslySkipPermissions === true
       ? { allowDangerouslySkipPermissions: true }
@@ -1185,7 +1201,6 @@ export function makeClaudeQueryOptions(input: {
       ? {
           settingSources: [...TOT_COORDINATOR_CLAUDE_ISOLATION.settingSources],
           strictMcpConfig: TOT_COORDINATOR_CLAUDE_ISOLATION.strictMcpConfig,
-          skills: [...TOT_COORDINATOR_CLAUDE_ISOLATION.skills],
         }
       : {}),
   };
@@ -8797,6 +8812,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return false;
           }),
+          refreshPlugins: () => Effect.gen(function* () {
+            const live = yield* Ref.get(queryContext);
+            if (live === null) return; // The next query reads the current profile.
+            if ((yield* Ref.get(activeTurn)) !== null || (yield* liveProcessRunsBackgroundWork(live)))
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({ driver: CLAUDE_PROVIDER, detail: "Wait for Claude's active work before refreshing extensions." });
+            if (live.query.reloadPlugins === undefined)
+              return yield* new ProviderAdapter.ProviderAdapterProtocolError({ driver: CLAUDE_PROVIDER, detail: "This Claude runtime does not support plugin refresh." });
+            if (isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId) || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId)) {
+              const settings = yield* Effect.try(() => claudeNativeExtensionSettings(adapterOptions.environment));
+              yield* live.query.applyFlagSettings(settings);
+            }
+            yield* live.query.reloadPlugins();
+          }).pipe(Effect.mapError(cause => new ProviderAdapter.ProviderAdapterProtocolError({ driver: CLAUDE_PROVIDER, detail: "Failed to refresh Claude extensions. Check the provider profile on the Tot host.", payload: cause }))),
           hasPendingBackgroundWorkForThread: (providerThread) =>
             Effect.gen(function* () {
               const nativeThreadId = providerThread.nativeThreadRef?.nativeId;

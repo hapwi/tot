@@ -481,7 +481,7 @@ export class ProviderPlugins {
           entries.push(...apps.map(app => ({
             id: app.id, name: app.runtimeName ?? app.id,
             description: app.callable
-              ? "Available in Codex’s saved tool snapshot. Reuse this connection; access is checked when used."
+              ? "Tools are listed in this Codex profile. Refresh conversation tools after changes; access is checked when used."
               : "Reported by Codex. Its current configuration does not expose callable tools.",
             kind: "app" as const, scope: "user" as const,
             state: app.enabled ? "configured" as const : "disabled" as const,

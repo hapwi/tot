@@ -2,7 +2,7 @@ import type { PluginSetup } from "./shared/provider-plugins.ts";
 import type { CodexPluginDetail } from "./codex-app-server.ts";
 
 export const SESSION_PLUGIN_NOTICE =
-  "After setup, refresh conversation tools and send a read-only access check here. Codex applies the refresh on this conversation's next turn, without a new chat. Other providers may require their native refresh flow. A queued refresh or metadata listing does not confirm authentication or successful access.";
+  "After setup, refresh conversation tools and send a read-only access check here. Codex applies the refresh on this conversation's next turn, without a new chat. Supported Claude runtimes reload plugins in the existing conversation. Other providers may require their native refresh flow. A queued refresh or metadata listing does not confirm authentication or successful access.";
 
 // Setup opens the provider's connection form. Tot never accepts connector passwords or tokens.
 export function codexSetupUrl(value: string | null | undefined): string | null {

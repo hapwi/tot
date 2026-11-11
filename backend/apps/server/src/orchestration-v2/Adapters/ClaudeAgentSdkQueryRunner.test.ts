@@ -22,12 +22,16 @@ import {
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
-it.effect("logs successful task stops for replay and omits failed stops", () =>
+it.effect("handles native task and plugin controls without logging private plugin options", () =>
   Effect.gen(function* () {
     const writes: unknown[] = [];
     const stopTask = vi.fn(async (_taskId: string) => {});
+    const reloadPlugins = vi.fn(async () => ({}));
+    const applyFlagSettings = vi.fn(async (_settings: unknown) => {});
     const query = vi.spyOn(ClaudeSdk, "query").mockReturnValue({
       stopTask,
+      reloadPlugins,
+      applyFlagSettings,
     } as unknown as ClaudeSdk.Query);
     yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
     const threadId = ThreadId.make("thread-stop");
@@ -63,6 +67,12 @@ it.effect("logs successful task stops for replay and omits failed stops", () =>
       stopTask.mockRejectedValueOnce(new Error("Stop failed"));
       assert.isTrue(Exit.isFailure(yield* Effect.exit(session.stopTask("failed-task"))));
       assert.equal(writes.length, 1);
+      yield* session.reloadPlugins!();
+      assert.equal(reloadPlugins.mock.calls.length, 1);
+      const settings = { enabledPlugins: { "sample@fixture": true }, pluginConfigs: { token: "fixture-private-value" } };
+      yield* session.applyFlagSettings(settings as never);
+      assert.deepEqual(applyFlagSettings.mock.calls, [[settings]]);
+      assert.notInclude(JSON.stringify(writes), "fixture-private-value");
     }).pipe(
       Effect.provide(
         layerQueryRunner.pipe(

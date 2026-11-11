@@ -78,7 +78,7 @@ type ActionMessage = { text: string; error: boolean };
 function RowStatus({ app }: { app: CatalogApp }) {
   const { entry } = app;
   if (entry.kind === "app")
-    return <span className="text-xs text-muted-foreground">{entry.state === "disabled" ? "Disabled in Codex" : entry.runtimeCallable ? "Available in Codex" : "Not available to tools"}</span>;
+    return <span className="text-xs text-muted-foreground">{entry.state === "disabled" ? "Disabled in Codex" : entry.runtimeCallable ? "Tools listed in profile" : "Not available to tools"}</span>;
   if (entry.kind === "skill")
     return <span className="text-xs text-muted-foreground">Available</span>;
   if (entry.state === "disabled")

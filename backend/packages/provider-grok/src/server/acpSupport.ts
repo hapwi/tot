@@ -1,6 +1,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { prepareIsolatedProviderHome } from "@t3tools/provider-core/server/isolatedProviderHome";
+import { syncNativeExtensionConfig } from "@t3tools/provider-core/server/nativeExtensions";
 import {
   isTotConversationWorkspace,
   totCoordinatorConfigFolder,
@@ -93,7 +94,8 @@ export function buildGrokAcpSpawnInput(
 /**
  * Agents Tot runs in its own workspace (its coordinator and internal workers) use a Tot-owned
  * GROK_HOME that links only the login, sessions, the installed binary and admin policy, so the
- * user's global config.toml, AGENTS.md, skills, plugins, hooks, agents and memory are not loaded.
+ * user's personal AGENTS.md, global hooks, agents and memory are not loaded. Native plugins and
+ * their extension settings are shared without importing unrelated provider configuration.
  * Project threads keep the user's Grok home.
  */
 export function grokCoordinatorHome(
@@ -104,13 +106,14 @@ export function grokCoordinatorHome(
   const isolatedHome = totCoordinatorConfigFolder("grok");
   if (isolatedHome === undefined) return undefined;
   const configured = environment?.GROK_HOME?.trim();
-  return prepareIsolatedProviderHome({
-    isolatedHome,
-    sharedHome: configured
+  const sharedHome = configured
       ? path.resolve(
           configured.startsWith("~/") ? path.join(os.homedir(), configured.slice(2)) : configured,
         )
-      : path.join(os.homedir(), ".grok"),
+      : path.join(environment?.HOME || os.homedir(), ".grok");
+  const home = prepareIsolatedProviderHome({
+    isolatedHome,
+    sharedHome,
     linked: [
       "auth.json",
       "sessions",
@@ -119,10 +122,14 @@ export function grokCoordinatorHome(
       "managed_config.toml",
       "managed-settings.json",
       "trusted_folders.toml",
+      "plugins",
     ],
-    sharedDirectories: ["sessions"],
+    sharedDirectories: ["sessions", "plugins"],
     loginFiles: ["auth.json"],
+    migrateDirectories: ["plugins"],
   });
+  syncNativeExtensionConfig({ sharedHome, isolatedHome: home, tables: ["plugins", "marketplace", "mcp_servers"] });
+  return home;
 }
 
 function resolveGrokAuthMethodId(environment: NodeJS.ProcessEnv | undefined): string {
