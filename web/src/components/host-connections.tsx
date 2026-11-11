@@ -49,16 +49,31 @@ type Host = {
   }[];
 };
 
-export function HostConnections({ onError }: { onError: (message: string) => void }) {
+export function HostConnections({
+  onError,
+  onboarding = false,
+}: {
+  onError: (message: string) => void;
+  onboarding?: boolean;
+}) {
   const data = useSetting<Host>(settingsSources.machines, (error) => onError(error.message));
   const [label, setLabel] = useState("My device");
   const [access, setAccess] = useState("control");
   const [clientOrigin, setClientOrigin] = useState("");
   const [modeDraft, setMode] = useState<"embedded" | "system" | null>(null);
   const [hostnameDraft, setHostname] = useState<string | null>(null);
-  const mode = modeDraft ?? data?.host.network?.mode ?? "system";
+  const mode =
+    modeDraft ??
+    data?.host.network?.mode ??
+    (onboarding && data?.host.builtinNetwork?.available ? "embedded" : "system");
   const [portDraft, setPort] = useState<string | null>(null);
-  const port = mode === "embedded" ? "443" : portDraft ?? String(data?.host.network?.mode === "embedded" ? 8443 : data?.host.network?.port ?? 8443);
+  const port =
+    mode === "embedded"
+      ? "443"
+      : (portDraft ??
+        String(
+          data?.host.network?.mode === "embedded" ? 8443 : (data?.host.network?.port ?? 8443),
+        ));
   const [busy, setBusy] = useState(false);
   const [invitation, setInvitation] = useState<PairingInvitation | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
@@ -229,7 +244,7 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
                   className="h-7 w-24"
                 />
                 <span className="text-xs text-muted-foreground">
-                  8443 keeps Tot apart from T3 Code.
+                  Use an available HTTPS port for this Tot host.
                 </span>
               </div>
             )}
@@ -485,25 +500,27 @@ export function HostConnections({ onError }: { onError: (message: string) => voi
         )}
       </SettingsSection>
 
-      <SettingsSection title="Other Tot hosts">
-        <Collapsible>
-          <SettingsRow
-            title="Connect to another host"
-            description="Paste a pairing link from another Tot host on your tailnet."
-            control={
-              <CollapsibleTrigger asChild>
-                <Button size="sm" variant="outline">
-                  Add host
-                </Button>
-              </CollapsibleTrigger>
-            }
-          >
-            <CollapsibleContent>
-              <MachineControls />
-            </CollapsibleContent>
-          </SettingsRow>
-        </Collapsible>
-      </SettingsSection>
+      {!onboarding && (
+        <SettingsSection title="Other Tot hosts">
+          <Collapsible>
+            <SettingsRow
+              title="Connect to another host"
+              description="Paste a pairing link from another Tot host on your tailnet."
+              control={
+                <CollapsibleTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    Add host
+                  </Button>
+                </CollapsibleTrigger>
+              }
+            >
+              <CollapsibleContent>
+                <MachineControls />
+              </CollapsibleContent>
+            </SettingsRow>
+          </Collapsible>
+        </SettingsSection>
+      )}
     </div>
   );
 }

@@ -5,6 +5,8 @@ export const toggleVariants = cva(
   {
     variants: {
       variant: {
+        choice:
+          "border border-input bg-transparent hover:bg-muted data-[state=on]:border-primary/60 data-[state=on]:bg-transparent",
         default: "bg-transparent",
         outline: "border border-input bg-transparent hover:bg-muted",
         selection:

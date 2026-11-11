@@ -710,6 +710,8 @@ export interface Settings {
   "tot-native-project-dispatch": { environmentId: string };
   "tot-project-pending-auth": PendingAuth;
   "tot-project-import-source": { environmentId: string; projects: DiscoveryRecord["projects"] };
+  "tot-project-import-connection": ConnectionRecord;
+  "tot-project-import-pending-auth": PendingAuth;
   "tot-project-import-completed": { imported: string[]; unavailable: { title: string; reason: string }[] };
   "runtime-migration": RuntimeMigration;
   [key: `runtime-handoff:${string}`]: RuntimeHandoff;

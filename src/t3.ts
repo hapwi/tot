@@ -112,16 +112,22 @@ export class T3 {
   verifiedAt: number;
   reads: Map<string, Promise<unknown>>;
   roles?: Connections;
+  readonly authorizationScopes?: readonly string[];
+  readonly clientName?: string;
   constructor(
     store: Pick<Store, "get" | "set">,
     {
       fetchImpl = fetch,
       role = "worker",
       authorizedEndpoint = null,
+      authorizationScopes,
+      clientName,
     }: {
       fetchImpl?: typeof fetch;
       role?: string;
       authorizedEndpoint?: string | null;
+      authorizationScopes?: readonly string[];
+      clientName?: string;
     } = {},
   ) {
     const remote = REMOTE_SLOT.test(role);
@@ -130,6 +136,8 @@ export class T3 {
     if (remote !== Boolean(authorizedEndpoint))
       throw new Error("A worker environment needs its authorized endpoint.");
     this.role = role;
+    this.authorizationScopes = authorizationScopes;
+    this.clientName = clientName;
     this.authorizedEndpoint = authorizedEndpoint;
     this.connectionKey = remote
       ? (`connection:${role}` as `connection:env-${string}`)
@@ -254,11 +262,12 @@ export class T3 {
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           client_name:
-            this.role === "managed"
+            this.clientName ??
+            (this.role === "managed"
               ? "Tot managed coordinator"
               : this.authorizedEndpoint
                 ? "Tot worker environment"
-                : "Tot project workers",
+                : "Tot project workers"),
           redirect_uris: [redirectUri],
           token_endpoint_auth_method: "none",
         }),
@@ -285,6 +294,7 @@ export class T3 {
       code_challenge_method: "S256",
       state: pending.state,
       resource: `${endpoint}/mcp`,
+      ...(this.authorizationScopes ? { scope: this.authorizationScopes.join(" ") } : {}),
     }).toString();
     return { url: url.href };
   }
@@ -319,6 +329,12 @@ export class T3 {
     ]);
     if (descriptor.environmentId !== p.descriptor.environmentId)
       throw new Error("The T3 environment changed during connection.");
+    if (this.authorizationScopes) {
+      const granted = token.scope.split(/\s+/).filter(Boolean);
+      if (granted.some(scope => !this.authorizationScopes!.includes(scope)) ||
+          this.authorizationScopes.some(scope => !granted.includes(scope)))
+        throw new Error("Choose read-only access on the T3 Code approval page for project import, then retry.");
+    }
     if (this.authorizedEndpoint && p.endpoint !== this.authorizedEndpoint)
       throw new Error("This worker environment is no longer authorized for that address.");
     this.roles?.assertDistinctEnvironment(this, descriptor.environmentId);

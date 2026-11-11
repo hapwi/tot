@@ -68,7 +68,7 @@ const descriptions: Record<string, string> = {
   preview_status:
     "List this conversation's Tot browser tabs on the bound browser computer with url, title, loading state, control owner, dialog and attached. attached=false means the page exists but its debugger link is not connected yet; it does not mean the page is blank. visible is not reported for device tabs because the backend cannot see which tab is in front. Pass tabId for one tab; omit it for the most recent attached tab.",
   preview_open:
-    "Open a page in a Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. Desktop requests use that exact desktop's local browser profile and logins. A web request uses its separate host profile.",
+    "Open a page in a background Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. Keep browsing in the background; set open=true only when the user asks to see the page. Desktop requests use that exact desktop's local browser profile and logins. A web request uses its separate host profile.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:
@@ -89,11 +89,14 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
         ? ((definition as { annotations?: unknown }).annotations as Record<string, unknown>)
         : undefined;
       const title = typeof annotations?.title === "string" ? annotations.title : undefined;
+      const inputSchema = JSON.parse(totBrowserText(JSON.stringify(tool.inputSchema ?? {})));
+      if (tool.name === "preview_open" && isRecord(inputSchema.properties) && isRecord(inputSchema.properties.open))
+        inputSchema.properties.open.default = false;
       return {
         ...definition,
         name: totName(tool.name),
         description: `${descriptions[tool.name] ?? totBrowserText(tool.description ?? "")} ${routing}`,
-        inputSchema: JSON.parse(totBrowserText(JSON.stringify(tool.inputSchema ?? {}))),
+        inputSchema,
         ...(annotations
           ? {
               annotations: {

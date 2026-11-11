@@ -54,6 +54,7 @@ jobs:
           test/native-worker-continuation.test.ts
           test/native-project-dispatch.test.ts
           test/tot-projects.test.ts
+          test/onboarding.test.ts
           test/worker-handoff.test.ts
           test/request-lifecycle.test.ts
           test/running-recovery.test.ts

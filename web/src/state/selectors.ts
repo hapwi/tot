@@ -161,6 +161,11 @@ export function useShellFrame() {
       state.work.find((work) => !TERMINAL.has(work.status) || (work.error && !work.result));
     return {
       stage,
+      onboarding:
+        stage !== "ready" &&
+        state.messageIds.length === 0 &&
+        !state.meta?.coordinator?.session?.threadId &&
+        !state.meta?.coordinator?.session?.nativeThreadId,
       showWelcome:
         stage !== "ready" ||
         (!state.meta?.coordinator?.nativeClient && state.meta?.coordinator?.backend !== "paused" && state.messageIds.length === 0),
@@ -168,7 +173,7 @@ export function useShellFrame() {
         stage === "connect"
           ? "Set up Tot Chat to start…"
           : stage === "discover"
-            ? "Waiting for T3 discovery…"
+            ? "Checking Tot’s providers…"
             : stage === "model"
               ? "Choose a lead model to start…"
               : null,
@@ -232,12 +237,12 @@ export function useComposerGate() {
         state.meta?.coordinator?.backend === "paused"
           ? "Tot is paused. Resume in Settings."
           : frame === "connect"
-          ? "Connect T3 to start…"
-          : frame === "discover"
-            ? "Waiting for T3 discovery…"
-            : frame === "model"
-              ? "Choose a lead model to start…"
-              : null,
+            ? "Set up Tot to start…"
+            : frame === "discover"
+              ? "Checking Tot’s providers…"
+              : frame === "model"
+                ? "Choose a lead model to start…"
+                : null,
       starting:
         !liveRun &&
         !activeWork?.run_id &&

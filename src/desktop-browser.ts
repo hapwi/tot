@@ -793,6 +793,8 @@ export class DesktopBrowsers {
     if (name === "preview_open") {
       const value = await invoke(name, {
         ...args,
+        // Autonomous Tot/persona browsing must not reveal the work area by default.
+        open: args.open ?? args.show ?? false,
         profileId: args.profileId ?? "default",
         ...(tab && args.reuseExistingTab !== false
           ? { tabId: tab.tabId }

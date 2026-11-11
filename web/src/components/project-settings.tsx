@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
-import { PlusIcon, TriangleAlertIcon } from "@/components/icons";
+import { useEffect, useState, type ReactNode } from "react";
+import { ChevronRightIcon, DownloadIcon, FolderIcon, PlusIcon, TriangleAlertIcon } from "@/components/icons";
 import { post, type Project } from "@/lib/api";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { AddProjectDialog, shortPath } from "@/components/add-project-dialog";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -14,14 +16,45 @@ type Projects = {
   error: string | null;
   projects: Project[];
   importResult: ImportResult | null;
+  importSource?: { connected: boolean; endpoint: string | null; projectCount?: number };
 };
 
-export function ProjectSettings({ onError }: { onError: (message: string) => void }) {
+function ImportSection({ onboarding, control, children }: { onboarding: boolean; control: ReactNode; children: ReactNode }) {
+  return onboarding ? (
+    <div className="flex min-w-0 flex-col gap-4">{control}{children}</div>
+  ) : (
+    <SettingsRow title="Import from T3 Code" description="Add previously connected repository folders. Code and existing threads stay in place." control={control}>
+      {children}
+    </SettingsRow>
+  );
+}
+
+export function ProjectSettings({ onError, onboarding = false, importOpen, onImportChange }: {
+  onError: (message: string) => void;
+  onboarding?: boolean;
+  importOpen?: boolean;
+  onImportChange?: (open: boolean) => void;
+}) {
   const view = useSetting<Projects>(settingsSources.projects, (error) => onError(error.message));
   const known = useKnownProjects();
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [home, setHome] = useState<string | null>(null);
+  const [importing, setImporting] = useState(false);
+  const connecting = importOpen ?? importing;
+  function setConnecting(open: boolean) {
+    setImporting(open);
+    onImportChange?.(open);
+  }
+  const [endpoint, setEndpoint] = useState("http://127.0.0.1:3773/mcp");
+  const [authUrl, setAuthUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const refresh = () => {
+      void loadSetting<Projects>(settingsSources.projects).catch(() => {});
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
   async function action(run: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -44,9 +77,10 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
   }, [hasProjects, home]);
   return (
     <SettingsSection
-      title="Your projects"
+      bare={onboarding}
+      title={onboarding ? (hasProjects && !connecting ? "Added projects" : undefined) : "Your projects"}
       action={
-        <Button size="sm" variant="outline" disabled={busy || !view?.ready} onClick={() => setAdding(true)}>
+        (!onboarding || (hasProjects && !connecting)) && <Button size="sm" variant="outline" disabled={busy || !view?.ready} onClick={() => setAdding(true)}>
           <PlusIcon /> Add project
         </Button>
       }
@@ -65,15 +99,24 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
           {view.error}
         </p>
       )}
-      {view?.ready && !view.projects.length && (
+      {view?.ready && !view.projects.length && !(onboarding && connecting) && (onboarding ? (
+        <Button variant="ghost" disabled={busy} onClick={() => setAdding(true)} className="h-auto w-full justify-start gap-3 rounded-lg bg-muted/40 p-4 text-left whitespace-normal transition-colors">
+          <FolderIcon data-icon="inline-start" className="shrink-0 text-muted-foreground" />
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span>Add a project folder</span>
+            <span className="text-xs leading-relaxed font-normal text-muted-foreground">Choose a repository on your Tot host</span>
+          </span>
+          <ChevronRightIcon data-icon="inline-end" className="text-muted-foreground" />
+        </Button>
+      ) : (
         <div className="flex flex-col items-start gap-2 px-4 py-4 text-sm">
           <p className="text-muted-foreground">No projects yet. Add a folder from the Tot host to start.</p>
           <Button size="sm" onClick={() => setAdding(true)}>
             <PlusIcon /> Add project
           </Button>
         </div>
-      )}
-      {view?.projects.map((project) => (
+      ))}
+      {!(onboarding && connecting) && view?.projects.map((project) => (
         <SettingsRow
           key={project.id}
           title={
@@ -103,24 +146,84 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
           }
         />
       ))}
-      <SettingsRow
-        title="Import from T3 Code"
-        description="Add previously connected repository folders. Code and existing threads stay in place."
+      <ImportSection
+        onboarding={onboarding}
         control={
-          <Button
-            variant="outline"
-            size="sm"
+          !(onboarding && connecting) && <Button
+            variant={onboarding ? "ghost" : "outline"}
+            size={onboarding ? "default" : "sm"}
+            className={onboarding ? "h-auto w-full justify-start gap-3 rounded-lg bg-muted/40 p-4 text-left whitespace-normal transition-colors" : undefined}
             disabled={busy || !view?.ready}
-            onClick={() =>
-              void action(async () => {
-                await post("/api/projects/import", {});
-              })
-            }
+            onClick={() => {
+              if (
+                view?.importSource?.connected ||
+                (!view?.importSource?.endpoint && (view?.importSource?.projectCount || view?.importResult?.imported.length))
+              ) void action(async () => { await post("/api/projects/import", {}); });
+              else {
+                setEndpoint(view?.importSource?.endpoint ?? endpoint);
+                setConnecting(true);
+              }
+            }}
           >
-            Import
+            {onboarding && <DownloadIcon data-icon="inline-start" className="shrink-0 text-muted-foreground" />}
+            <span className={onboarding ? "flex min-w-0 flex-1 flex-col gap-1" : undefined}>
+              <span>{view?.importSource?.connected ? "Import projects" : view?.importSource?.endpoint ? "Reconnect T3 Code" : "Import from T3 Code"}</span>
+              {onboarding && <span className="text-xs leading-relaxed font-normal text-muted-foreground">Use your existing repository folders</span>}
+            </span>
+            {onboarding && <ChevronRightIcon data-icon="inline-end" className="text-muted-foreground" />}
           </Button>
         }
       >
+        {connecting && (
+          <div className="flex flex-col gap-3">
+            <Field>
+              <FieldLabel htmlFor="project-import-address">T3 Code address on this host</FieldLabel>
+              <Input
+                id="project-import-address"
+                type="url"
+                value={endpoint}
+                onChange={(event) => setEndpoint(event.target.value)}
+              />
+              <FieldDescription>
+                Keep T3 Code open on this host and approve read-only access. For approval from
+                another device, use T3 Code’s private HTTPS address.
+              </FieldDescription>
+            </Field>
+            <Button
+              disabled={busy}
+              className={onboarding ? "w-full" : "self-start"}
+              onClick={() => {
+                const popup = window.open("about:blank", "_blank");
+                if (popup) popup.opener = null;
+                void action(async () => {
+                  try {
+                    const result = await post<{ url: string }>("/api/projects/import/connect", {
+                      endpoint,
+                    });
+                    setAuthUrl(result.url);
+                    if (popup) popup.location.href = result.url;
+                  } catch (error) {
+                    popup?.close();
+                    throw error;
+                  }
+                });
+              }}
+            >
+              Connect and import
+            </Button>
+            {authUrl && (
+              <p className="text-sm text-muted-foreground">
+                <a href={authUrl} target="_blank" rel="noreferrer" className="underline">
+                  Open project approval
+                </a>
+                , then return here.{" "}
+                <Button variant="link" size="sm" onClick={() => void action(async () => {})}>
+                  Refresh projects
+                </Button>
+              </p>
+            )}
+          </div>
+        )}
         {view?.importResult && (
           <div className="space-y-1 text-xs text-muted-foreground" role="status">
             <p>{view.importResult.imported.length} projects imported.</p>
@@ -131,7 +234,7 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
             ))}
           </div>
         )}
-      </SettingsRow>
+      </ImportSection>
     </SettingsSection>
   );
 }

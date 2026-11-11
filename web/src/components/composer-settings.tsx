@@ -29,6 +29,7 @@ type ComposerSettingsProps = {
   /** Why model options cannot change right now, or null when they can. */
   locked: string | null;
   dockedEffort?: boolean;
+  triggerLabel?: string;
   /** Offers Reconcile when there is live or failed work to compare against T3. */
   canReconcile?: boolean;
   onError: (message: string) => void;
@@ -39,6 +40,7 @@ type ComposerSettingsProps = {
 export function ComposerSettings({
   locked,
   dockedEffort = false,
+  triggerLabel,
   canReconcile,
   onError,
   onChanged,
@@ -172,7 +174,15 @@ export function ComposerSettings({
           title="Run settings"
         >
           <SlidersHorizontalIcon />
-          <span className="hidden sm:inline">{[reasoningLabel, accessValue && runtimeModeLabel(accessValue)].filter(Boolean).join(" · ") || "Settings"}</span>
+          {(triggerLabel || !dockedEffort) && (
+            <span>
+              {triggerLabel ??
+                ([reasoningLabel, accessValue && runtimeModeLabel(accessValue)]
+                  .filter(Boolean)
+                  .join(" · ") ||
+                  "Settings")}
+            </span>
+          )}
         </InputGroupButton>
       </PopoverTrigger>
       <PopoverContent

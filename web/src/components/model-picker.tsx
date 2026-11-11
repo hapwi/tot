@@ -1,4 +1,5 @@
 import { ModelEffort, useModelEffort } from "@/components/model-effort";
+import { ComposerSettings } from "@/components/composer-settings";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
 
@@ -80,6 +81,8 @@ type ModelPickerProps = {
   onError: (message: string) => void;
   onChanged: () => void;
   locked?: string | null;
+  settingsLocked?: string | null;
+  canReconcile?: boolean;
   size?: "sm" | "default";
   className?: string;
   id?: string;
@@ -270,6 +273,8 @@ function LegacyModelPicker({
   onChanged,
   composer = false,
   locked,
+  settingsLocked,
+  canReconcile = false,
   size = "sm",
   className,
   id,
@@ -634,9 +639,21 @@ function LegacyModelPicker({
             />
           </CommandList>
         </Command>
-        {composer && <div ref={effortRef} className="flex min-h-0">
-          <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)} />
-        </div>}
+        {composer && (
+          <div ref={effortRef} className="flex min-h-0 flex-col">
+            <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)} />
+            <div className="mt-auto border-t border-l p-2">
+              <ComposerSettings
+                dockedEffort
+                triggerLabel="Settings"
+                locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
+                canReconcile={canReconcile}
+                onError={onError}
+                onChanged={onChanged}
+              />
+            </div>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
