@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Candidate: 0.15.4
+
+- Keep Tot follow-ups immediately sendable while earlier acknowledgements or history are pending. Persist independent message receipts across reloads and reconcile them without automatic resubmission.
+- Link messages to their requesting device before dispatch, with link-only recovery if registration is temporarily unavailable, without holding the next draft. Isolate worker observer failures from unrelated Orchestrator V2 requests and accept valid large native projections.
+- Reduce notification overhead by reading accepted worker ownership directly instead of loading every historical prompt, and keep notification bookkeeping from invalidating task caches.
+
 ## 0.15.3 - 2026-11-11
 
 Published as [`v0.15.3`](https://github.com/hapwi/tot/releases/tag/v0.15.3) from `52a74c7b7646fc1630c715e7dd957b8623df9f4d` using the local release workflow. GitHub release ID `442089994` is Latest stable with twelve verified assets: the standard Linux/Mac updater files and installer, plus two native build receipts. Linux passed 22 milestone checks and 1,088 focused checks (one skipped). Both platforms passed packaging, source/digest verification, isolated packaged host/backend startup and the real desktop-entry check. The CI-only Mac LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.

@@ -105,8 +105,9 @@ export class Store {
     // Advance before deferred transaction notifications so reads within a transaction
     // cannot reuse state from before its writes. Rollbacks safely invalidate it too.
     this.readRevision++;
-    // Transport cursors do not change task membership, decisions, or report evidence.
-    if (table !== "settings" || !/^(chat-cursor:|worker-stream-cursor:)/.test(key ?? ""))
+    // Transport cursors and notification delivery receipts do not change task membership,
+    // decisions or report evidence. Push polling must not invalidate every task read cache.
+    if (table !== "settings" || !/^(chat-cursor:|worker-stream-cursor:|push-)/.test(key ?? ""))
       this.taskReadRevision++;
     if (this.pendingChanges) {
       this.pendingChanges.push([table, key]);
