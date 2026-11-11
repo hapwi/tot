@@ -1,0 +1,35 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { totChatApplicationInstructions } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
+
+test("Tot, personas and workers prefer observed provider capabilities before browser login", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-provider-guidance-"));
+  const prior = { gateway: process.env.TOT_CHAT_GATEWAY_URL, instructions: process.env.TOT_CHAT_INSTRUCTIONS_FILE };
+  process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4617/chat/mcp";
+  process.env.TOT_CHAT_INSTRUCTIONS_FILE = join(directory, "instructions.txt");
+  writeFileSync(process.env.TOT_CHAT_INSTRUCTIONS_FILE, "Tot's configured coordinator role.");
+  t.after(() => {
+    for (const [name, value] of [["TOT_CHAT_GATEWAY_URL", prior.gateway], ["TOT_CHAT_INSTRUCTIONS_FILE", prior.instructions]]) {
+      if (value === undefined) delete process.env[name!]; else process.env[name!] = value;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  for (const [threadId, workspace] of [
+    ["tot-chat:main", join(directory, "workspace")],
+    ["tot-persona:planner", join(directory, "workspace")],
+    ["thread:delegated-task:research", join(directory, "workspace")],
+    ["project-worker", join(directory, "repository")],
+  ]) {
+    const instructions = totChatApplicationInstructions(workspace, threadId);
+    assert.match(instructions, /connected apps, plugins and native web\/search tools/);
+    assert.match(instructions, /native tool search or the current tool catalog/);
+    assert.match(instructions, /website login is separate from a provider app connection/);
+    assert.match(instructions, /respect disabled tools, account permissions, task scope and user stops/);
+    assert.equal(instructions.split("Provider tools.").length, 2);
+  }
+  delete process.env.TOT_CHAT_GATEWAY_URL;
+  assert.doesNotMatch(totChatApplicationInstructions(join(directory, "repository"), "external-worker"), /Provider tools\./);
+});

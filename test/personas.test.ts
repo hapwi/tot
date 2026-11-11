@@ -18,6 +18,9 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   const saved = actAs.save(persona);
   const brief = actAs.brief(saved);
   assert.match(brief, /Tot's native tot_browser_\*/);
+  assert.match(brief, /connected apps, plugins and native web\/search tools first/);
+  assert.match(brief, /A provider app connection and a website login are separate/);
+  assert.doesNotMatch(brief, /browser tools whenever/);
   assert.doesNotMatch(brief, /native t3-code/);
   assert.match(brief, /Preserve all user permissions, stops and approval gates/);
 });
