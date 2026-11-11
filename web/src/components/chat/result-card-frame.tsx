@@ -1,34 +1,54 @@
 import { useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import type { ResultField, ResultSource, TotResultCard } from "../../../../backend/packages/shared/src/totResultCard.ts";
+import { Card, CardHeader, CardTitle, CardDescription, CardAction, CardContent, CardFooter } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleTrigger, CollapsibleContent } from "@/components/ui/collapsible";
+import { Separator } from "@/components/ui/separator";
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { AppIcon } from "@/components/app-icon";
+import { brandIcons } from "@/lib/brand-icons";
+import type { ResultBrand, ResultField, ResultSource, TotResultCard } from "../../../../backend/packages/shared/src/totResultCard.ts";
 
 export function ResultLogo({ src, name, size = 10 }: { src?: string; name: string; size?: 4 | 6 | 10 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const dimensions = size === 4 ? "size-4" : size === 6 ? "size-6" : "size-10";
+  const brand = name.trim().toLowerCase().replace(/\s+/g, "");
+  if ((!src || failed === src) && Object.hasOwn(brandIcons, brand)) return <AppIcon icon={brand} name={name} className={dimensions} />;
   return src && failed !== src ? <img src={src} alt="" aria-hidden loading="lazy" decoding="async"
     referrerPolicy="no-referrer" onError={() => setFailed(src)} className={cn("shrink-0 object-contain", dimensions)} />
     : <span aria-hidden className={cn("flex shrink-0 items-center justify-center rounded-lg bg-muted text-xs text-muted-foreground", dimensions)}>
       {name.split(/\s+/).map(word => word[0]).slice(0, 2).join("")}
     </span>;
 }
-export function ResultFrame({ title, source, checkedAt, date, details, wide = false, children }: {
-  title: string; source: ResultSource; checkedAt?: string; date?: string; wide?: boolean; details?: TotResultCard["details"]; children: ReactNode;
+export function ResultFrame({ title, description, action, leading, brand, source, checkedAt, date, details, wide = false, children }: {
+  title: string; description?: ReactNode; action?: ReactNode; leading?: ReactNode; brand?: ResultBrand; source: ResultSource; checkedAt?: string; date?: string; wide?: boolean; details?: TotResultCard["details"]; children: ReactNode;
 }) {
   const when = date || checkedAt;
-  return <section aria-label={title} data-slot="tot-result-card"
-    className={cn("my-1 w-full overflow-hidden rounded-xl border border-border bg-card text-sm", wide ? "max-w-3xl" : "max-w-md")}>
-    <div className="p-4">
-      {source.logoUrl && <div className="mb-3 flex items-center gap-1.5 text-xs text-muted-foreground"><ResultLogo src={source.logoUrl} name={source.label} size={4} /><span>{source.label}</span></div>}
-      {children}
-      {details && <ResultDisclosure title={details.title}><ResultFields fields={details.fields} /></ResultDisclosure>}
-      <span className="sr-only">Source: {source.label}</span>
-      {when && <div className="mt-4 text-xs text-muted-foreground">
-        <time dateTime={when} title={`Source: ${source.label}${checkedAt ? ` · ${new Date(checkedAt).toLocaleString()}` : ""}`}>
+  return <section aria-label={title} data-slot="tot-result-card" data-result-source={source.label}
+    className={cn("my-1 w-full min-w-0", wide ? "max-w-3xl" : "max-w-md")}>
+    <Card>
+      <CardHeader className="flex flex-wrap justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          {leading}
+          {brand && <ResultLogo src={brand.logoUrl} name={brand.name} />}
+          <div className="min-w-0 [overflow-wrap:anywhere]">
+            <CardTitle>{title}</CardTitle>
+            {description && <CardDescription className="mt-1">{description}</CardDescription>}
+          </div>
+        </div>
+        {action && <CardAction className="max-w-full [&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:min-h-5 [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal">{action}</CardAction>}
+      </CardHeader>
+      <CardContent className="min-w-0 [overflow-wrap:anywhere]">
+        {children}
+        {details && <ResultDisclosure title={details.title}><ResultFields fields={details.fields} /></ResultDisclosure>}
+      </CardContent>
+      {when && <CardFooter>
+        <time className="text-xs text-muted-foreground tabular-nums" dateTime={when} title={checkedAt ? `Checked ${new Date(checkedAt).toLocaleString()}` : undefined}>
           {!date && checkedAt ? new Date(checkedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
             : new Date(`${date}T00:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}
         </time>
-      </div>}
-    </div>
+      </CardFooter>}
+    </Card>
   </section>;
 }
 export function ResultFields({ fields }: { fields: ResultField[] }) {
@@ -41,9 +61,15 @@ export function ResultFields({ fields }: { fields: ResultField[] }) {
 
 export function ResultDisclosure({ title = "Details", children, defaultOpen = false, onOpenChange }: { title?: string; children: ReactNode; defaultOpen?: boolean; onOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(defaultOpen);
-  return <details open={open} onToggle={event => { const next = event.currentTarget.open; if (next !== open) { setOpen(next); onOpenChange?.(next); } }} className="group/result-details mt-4 border-t border-border pt-3">
-    <summary data-result-details className="flex cursor-pointer list-none items-center justify-between gap-3 rounded text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-      {title}<span aria-hidden className="text-base leading-none group-open/result-details:rotate-45">+</span>
-    </summary><div className="mt-4">{children}</div>
-  </details>;
+  return <Collapsible open={open} onOpenChange={next => { setOpen(next); onOpenChange?.(next); }} className="mt-4">
+    <Separator className="mb-2" />
+    <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm" data-result-details className="w-full justify-between">
+      {title}<span aria-hidden>{open ? "−" : "+"}</span>
+    </Button></CollapsibleTrigger>
+    <CollapsibleContent><div className="pt-4">{children}</div></CollapsibleContent>
+  </Collapsible>;
+}
+
+export function ResultEmpty({ children }: { children: ReactNode }) {
+  return <Empty><EmptyHeader><EmptyTitle>{children}</EmptyTitle></EmptyHeader></Empty>;
 }

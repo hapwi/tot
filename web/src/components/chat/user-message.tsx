@@ -6,6 +6,8 @@ import type { PendingMessage } from "@/lib/chat/session";
 import { taskMessage } from "@/lib/task-context";
 import { messageReply, stripReplyLink } from "@/lib/chat/reply-context";
 import { ReplyPreview } from "./reply-preview";
+import { messageAppMentions, stripAppMentionLinks } from "@/lib/chat/app-mentions";
+import { AppMentionChips } from "./app-mentions";
 import { ImageView } from "@/components/chat-media";
 import { Markdown } from "@/components/markdown";
 import { Bubble, BubbleContent } from "@/components/ui/bubble";
@@ -61,11 +63,12 @@ export const UserMessageRow = memo(function UserMessageRow({
   context?: unknown;
 }) {
   const session = useDirectChat();
-  const visibleText = stripReplyLink(taskMessage(text).text);
+  const visibleText = stripAppMentionLinks(stripReplyLink(taskMessage(text).text));
   const source = useSyncExternalStore(session?.subscribe ?? noSubscription,
     () => session?.getState().projection?.messages.find(message => message.id === messageId),
     () => undefined);
   const reply = messageReply(taskMessage(text).text, source?.context ?? context);
+  const apps = messageAppMentions(text, source?.context ?? context);
   if (isAgentMessage(source)) return <AgentMessageRow text={visibleText}
     senderThreadId={source?.senderThreadId} environmentId={session?.environmentId}>
     {attachments.map(attachment => <ChatAttachment key={attachment.id} attachment={attachment} />)}
@@ -80,6 +83,7 @@ export const UserMessageRow = memo(function UserMessageRow({
       <ActAsMarker text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
         <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">
+          {apps.length > 0 && <div className={visibleText || reply ? "mb-2" : undefined}><AppMentionChips apps={apps.map(record => record.payload)} /></div>}
           {reply && <ReplyPreview reply={reply} />}
           {visibleText && (
             <Markdown

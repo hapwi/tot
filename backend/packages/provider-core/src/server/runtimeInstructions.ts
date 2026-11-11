@@ -72,10 +72,11 @@ When the t3-code MCP server exposes link_pull_request, you must use it to regist
 </pull_request_linking>`;
 
 const PROVIDER_TOOLS = "Provider tools. Prefer the selected provider's available connected apps, plugins and native web/search tools for the task. Discover the relevant service through native tool search or the current tool catalog before choosing a browser or reporting missing access. A website login is separate from a provider app connection: a signed-out site does not establish that its connector is unavailable. Use Tot's browser when website interaction is requested or a suitable native tool is actually unavailable. Check observed runtime capability, respect disabled tools, account permissions, task scope and user stops; an installed package alone is not proof of authenticated service access.";
+const APP_REFERENCES = "App references. A t3_context record of kind tot-app identifies the user's selected integration by instanceId, profileKey, kind and id. Use matching native tools and retain those exact references in apps when saving a routine or persona. To choose an integration yourself, use tot_context kind=apps with a service query when needed, rather than guessing identifiers. References are tool preferences, not authentication or permission grants. Recheck the current profile and enabled tools; report unavailable references instead of silently substituting another account, provider or browser.";
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = totRoleInstructions(workspace, threadId);
-  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${role}` : role;
+  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${APP_REFERENCES}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${role}` : role;
 }
 
 function totRoleInstructions(

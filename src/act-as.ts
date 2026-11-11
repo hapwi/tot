@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./chat/contracts.ts";
 import type { Store } from "./store.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
+import { appReferenceGuidance, appReferenceSchema, parseAppReferences, type AppReference } from "./shared/app-references.ts";
 
 /**
  * Act As personas: Tot-only skills. Each lives at `<data>/act-as/<command>/SKILL.md`, written in
@@ -19,6 +20,7 @@ export interface Persona {
   icon: string | null;
   color: (typeof PERSONA_COLORS)[number];
   routineIds: string[];
+  apps?: AppReference[];
   updatedAt: string;
 }
 
@@ -54,6 +56,7 @@ export const actAsTools = [
         icon: { enum: PERSONA_ICON_KEYS, description: "The icon that best fits the persona. An uploaded picture is kept unless replaced." },
         color: { enum: PERSONA_COLORS, description: "Its icon tile's color." },
         routineIds: { type: "array", items: string, maxItems: 20 },
+        apps: { type: "array", items: appReferenceSchema, maxItems: 12, description: "save: exact native app references from user selections or tot_context kind=apps. Omit to retain; [] clears. Preferences never grant account permissions." },
         limit: { type: "integer", minimum: 1, maximum: 50 },
         files: {
           type: "object",
@@ -171,6 +174,7 @@ export class ActAs {
       icon: typeof fields.icon === "string" && /^(hi:[a-z]+|file:icon\.[a-z]+)$/.test(fields.icon) ? fields.icon : null,
       color: PERSONA_COLORS.includes(fields.color as never) ? (fields.color as Persona["color"]) : "slate",
       routineIds: Array.isArray(fields.routines) ? fields.routines.filter((item) => typeof item === "string") : [],
+      ...(fields.apps !== undefined ? { apps: parseAppReferences(fields.apps) } : {}),
       updatedAt: typeof fields.updated === "string" ? fields.updated : "",
     };
   }
@@ -190,6 +194,7 @@ export class ActAs {
       icon: persona.icon ?? "",
       color: persona.color,
       routines: persona.routineIds,
+      ...(persona.apps !== undefined ? { apps: persona.apps } : {}),
       updated: persona.updatedAt,
     };
     const description = persona.description || `Act as ${persona.name} for Tot's user.`;
@@ -246,6 +251,7 @@ export class ActAs {
       icon,
       color: (input.color as Persona["color"] | undefined) ?? prior?.color ?? "slate",
       routineIds: [...new Set(routineIds as string[])],
+      ...(input.apps !== undefined ? { apps: parseAppReferences(input.apps) } : prior?.apps !== undefined ? { apps: prior.apps } : {}),
       updatedAt: new Date().toISOString(),
     };
     if (input.files !== undefined) {
@@ -327,7 +333,7 @@ export class ActAs {
 
   /** The private thread's standing brief: the persona's skill, then the user's request. */
   brief(persona: Persona) {
-    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Follow this skill for everything in this thread:\n\n${persona.instructions}\n\nYour notes live in ${this.folderOf(persona.id)} (${["SKILL.md", ...this.files(persona.id)].join(", ")}); read them when useful and keep reference notes there. Use the provider's available connected apps, plugins and native web/search tools first. Search the available tool catalog for the service and task before choosing a browser or reporting a missing connection. A provider app connection and a website login are separate: a signed-out Google Calendar page does not mean the connected Calendar app is unavailable. Use Tot's native tot_browser_* tools when the user requests website interaction or an appropriate provider tool is actually unavailable, never preview_* tools from a connected T3 app or another plugin. Those external integrations are not bound to this persona; their outside-thread errors do not mean the user needs to reconnect or log in. For public information, use native web/search when available. Use the Tot browser for interactive website work, keeping the requesting computer and your claimed tabs. It shares the user's sign-ins, so open the sites you need in your own tabs and check whether you are already signed in before asking the user to sign in. Propose changes and wait for the user's confirmation before acting on their accounts, unless your skill pre-approves that action; then confirm what you did. If blocked, explain the observed cause and one concrete recovery action. A missing device binding, disconnected device, unavailable browser automation, site sign-in page, and site permission denial require different actions; never guess that the user must log in. For a confirmed sign-in page, ask them to sign in in that browser, never send credentials in chat. Retain the original request and resume it after the user resolves the blocker, within existing permissions. Continue the user's conversation naturally: answer the request directly, use your existing related context, and do not introduce yourself again or narrate a handoff back to Tot. Give a short progress update only for longer work and a separate final outcome. Stay in this role. Your replies are posted straight into the user's conversation under your name, so write them for the user, briefly. Tot, the assistant you work within, can read this thread. Preserve all user permissions, stops and approval gates; this persona grants no extra authority.\n\nRequest:\n`;
+    return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Follow this skill for everything in this thread:\n\n${persona.instructions}\n\n${appReferenceGuidance(persona.apps ?? [])}\n\nYour notes live in ${this.folderOf(persona.id)} (${["SKILL.md", ...this.files(persona.id)].join(", ")}); read them when useful and keep reference notes there. Use the provider's available connected apps, plugins and native web/search tools first. Search the available tool catalog for the service and task before choosing a browser or reporting a missing connection. A provider app connection and a website login are separate: a signed-out Google Calendar page does not mean the connected Calendar app is unavailable. Use Tot's native tot_browser_* tools when the user requests website interaction or an appropriate provider tool is actually unavailable, never preview_* tools from a connected T3 app or another plugin. Those external integrations are not bound to this persona; their outside-thread errors do not mean the user needs to reconnect or log in. For public information, use native web/search when available. Use the Tot browser for interactive website work, keeping the requesting computer and your claimed tabs. It shares the user's sign-ins, so open the sites you need in your own tabs and check whether you are already signed in before asking the user to sign in. Propose changes and wait for the user's confirmation before acting on their accounts, unless your skill pre-approves that action; then confirm what you did. If blocked, explain the observed cause and one concrete recovery action. A missing device binding, disconnected device, unavailable browser automation, site sign-in page, and site permission denial require different actions; never guess that the user must log in. For a confirmed sign-in page, ask them to sign in in that browser, never send credentials in chat. Retain the original request and resume it after the user resolves the blocker, within existing permissions. Continue the user's conversation naturally: answer the request directly, use your existing related context, and do not introduce yourself again or narrate a handoff back to Tot. Give a short progress update only for longer work and a separate final outcome. Stay in this role. Your replies are posted straight into the user's conversation under your name, so write them for the user, briefly. Tot, the assistant you work within, can read this thread. Preserve all user permissions, stops and approval gates; this persona grants no extra authority.\n\nRequest:\n`;
   }
 }
 

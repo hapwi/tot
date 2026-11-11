@@ -1,4 +1,6 @@
 // Generated from Tot's public MCP tool catalog by scripts/generate-tool-contracts.ts.
+import type { AppReference } from "./app-references.ts";
+
 type ChatRecord0 = {
   action: "list" | "history" | "create" | "update" | "pause" | "resume" | "delete";
   id?: string;
@@ -6,6 +8,7 @@ type ChatRecord0 = {
   evidence?: string;
   title?: string;
   prompt?: string;
+  apps?: AppReference[];
   timeZone?: string;
   schedule?:
     | { type: "once"; runAt: string }
@@ -196,7 +199,8 @@ type ChatRecord14 = {
     | "workflow"
     | "guide"
     | "reply"
-    | "recovery";
+    | "recovery"
+    | "apps";
   query?: string;
   projectId?: string;
   workId?: string;

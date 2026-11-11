@@ -237,6 +237,31 @@ const providerPlugins = new ProviderPlugins({
     }
   },
 });
+chatProvider.appCatalog = async query => {
+  const instanceId = store.get("chat-selection")?.providerId;
+  const note = "Installed references are tool preferences, not proof of sign-in or account permissions. Recheck the selected profile and enabled native tools at use time; use Apps & connections to resolve missing integrations.";
+  if (!instanceId) return { available: false, apps: [], note: "Select a provider in Providers before choosing apps." };
+  const view = await providerPlugins.list(instanceId);
+  if (store.get("chat-selection")?.providerId !== instanceId)
+    throw new Error("The selected provider changed during app discovery. Retry for the current provider.");
+  const search = query.toLowerCase().trim();
+  const matches = view.entries.filter(entry =>
+    ["installed", "configured"].includes(entry.state) &&
+    (!search || `${entry.name ?? ""} ${entry.id} ${entry.description ?? ""}`.toLowerCase().includes(search)));
+  return {
+    available: true,
+    instanceId,
+    profileKey: view.profileKey,
+    total: matches.length,
+    apps: matches.slice(0, 24).map(entry => ({
+      reference: { instanceId, profileKey: view.profileKey, kind: entry.kind, id: entry.id, name: (entry.name || entry.id).slice(0, 160) },
+      state: entry.state,
+      ...(entry.runtimeCallable !== undefined ? { runtimeCallable: entry.runtimeCallable } : {}),
+      ...(entry.description ? { description: entry.description.slice(0, 500) } : {}),
+    })),
+    note,
+  };
+};
 // Warm installed entries only; marketplace discovery waits until Browse opens.
 setTimeout(() => {
   for (const provider of store.get("chat-catalog")?.providers ?? [])

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rework native result cards with shadcn composition and content-specific layouts. Calendar cards use a red-and-white date block, separate all-day and timed events, and retain supplied calendar colors. Use real artwork and meaningful weather, market and work-state colors; hide visible source footers while retaining provenance internally.
+
+- Select installed provider apps, plugins, servers and skills with `@` in Tot chat. Keep exact app references in sent messages, drafts, routines and persona setup, and let Tot discover and save the same references through its native tools. References express tool preferences and retain existing account permissions.
+
 - Reduce sent reply references to one quiet line. Remove the generic label and quote border, and cap the preview width so a long source message does not stretch a short reply.
 
 - Recognize natural requests to named personas while keeping questions to Tot about apps, extensions and settings in the main conversation. Keep handoffs quiet and preserve quoted reply context when messaging a persona. Sent replies retain a compact source preview with a jump back to the original message.

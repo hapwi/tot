@@ -3,7 +3,7 @@ import { canSendChatMessage } from "@/lib/chat/thread";
 import { useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
 import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
-import { useContext, useEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useEffect, useId, useRef, useState, type RefObject } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
 import { nudgePersonas, refreshPersonas, usePersonas, withActAs } from "@/lib/act-as";
@@ -58,6 +58,9 @@ import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { composerEnterSubmits } from "@/lib/composer-key";
 import { legacyThreadReplyKey, workerReplyReference } from "@/lib/thread-reply";
+import { appMentionRecord, appMentionRecords, asAppMentionRecord, withAppMentionLinks } from "@/lib/chat/app-mentions";
+import { AppMentionChips, AppMentionPicker, useMentionApps, type MentionApp } from "./app-mentions";
+import { appReferenceKey } from "../../../../src/shared/app-references.ts";
 import {
   BrowserReferences,
   browserReferences,
@@ -222,6 +225,33 @@ export function DirectComposer({
         ].filter((option) => option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery));
   const [slashIndex, setSlashIndex] = useState(0);
   const slashPick = slashOptions[Math.min(slashIndex, slashOptions.length - 1)];
+  const appPickerId = useId();
+  const [dismissedApp, setDismissedApp] = useState<string | null>(null);
+  const appToken = busy ? null : /(^|\s)@([^\s@]*)$/.exec(beforeCaret);
+  const appOpen = Boolean(appToken && `${appToken.index}:${appToken[2]}` !== dismissedApp);
+  const selectedApps = appMentionRecords(records);
+  const configuredProvider = useStoreSelector(store => store.meta?.selection?.providerId ?? null);
+  const providerInstance = typeof state.projection?.thread.modelSelection.instanceId === "string" ? state.projection.thread.modelSelection.instanceId : configuredProvider;
+  const mentionApps = useMentionApps(providerInstance, appOpen);
+  const appQuery = appToken?.[2]?.toLowerCase() ?? "";
+  const appOptions = mentionApps.options.filter(option =>
+    !selectedApps.some(record => appReferenceKey(record.payload) === appReferenceKey(option.reference)) &&
+    option.app.name.toLowerCase().replaceAll(" ", "").includes(appQuery.replaceAll(" ", "")),
+  ).slice(0, 30);
+  const [appIndex, setAppIndex] = useState(0);
+  const appPick = appOptions[Math.min(appIndex, appOptions.length - 1)];
+  const dismissApps = () => appToken && setDismissedApp(`${appToken.index}:${appToken[2]}`);
+  const chooseApp = (option: MentionApp) => {
+    if (!appToken) return;
+    if (selectedApps.length >= 12) { onError("Choose up to 12 app references."); return; }
+    const start = appToken.index + appToken[1]!.length;
+    const after = draft.slice(caret ?? draft.length);
+    update(draft.slice(0, start) + after);
+    changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
+    setAppIndex(0);
+    setCaret(start);
+    requestAnimationFrame(() => { editorRef.current?.focus(); editorRef.current?.setSelectionRange(start, start); });
+  };
   const invokedPersona = invoked && invoked !== "actas" ? personas.find((persona) => persona.id === invoked) : null;
   const chooseSlash = (id: string) => {
     if (!slashToken) return;
@@ -336,7 +366,7 @@ export function DirectComposer({
   }[state.status];
   const hasReadyDraft = Boolean(
     !busy &&
-    draft.trim().length + photos.length > 0 &&
+    draft.trim().length + photos.length + selectedApps.length > 0 &&
     !readingFiles &&
     photos.every(
       (photo) => (photo.photo || photo.file) && !photo.error && !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
@@ -446,7 +476,7 @@ export function DirectComposer({
   async function send() {
     if (shell.getState().meta?.coordinator?.backend === "paused") return;
     if (!ready || !state.projection || sendStarted.current ||
-      (!latest.current.draft.trim() && !latest.current.photos.length)) return;
+      (!latest.current.draft.trim() && !latest.current.photos.length && !appMentionRecords(latest.current.records).length)) return;
     sendStarted.current = true;
     const sent = latest.current;
     let submitted = false;
@@ -466,7 +496,7 @@ export function DirectComposer({
     const invocation = personaInvocation(draft, personas, invoked);
     const target = invocation.type === "invoke" ? personas.find(persona => persona.id === invocation.id) : undefined;
     if (target) {
-      const text = withReplyLink((invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim(), records);
+      const text = withReplyLink(withAppMentionLinks((invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim(), records), records);
       try {
         setBusy(true);
         const photoIds = photos.map(photo => photo.id);
@@ -503,7 +533,7 @@ export function DirectComposer({
     try {
       const command = chatMessageCommand({
         thread: state.projection.thread,
-        text: withActAs(attachTaskReferences(withReplyLink(draft, records), tasks), personas, invoked),
+        text: withActAs(attachTaskReferences(withReplyLink(withAppMentionLinks(draft, records), records), tasks), personas, invoked),
         attachments: [],
         projection: state.projection,
       });
@@ -775,6 +805,7 @@ export function DirectComposer({
           aria-label="Upload photos or files"
           onChange={(event) => void attach(event.target.files)}
         />
+        <AppMentionPicker open={appOpen} id={appPickerId} options={appOptions} selected={appPick ? appReferenceKey(appPick.reference) : ""} loading={mentionApps.loading} error={mentionApps.error} onSelect={chooseApp} onHighlight={key => setAppIndex(Math.max(0, appOptions.findIndex(option => appReferenceKey(option.reference) === key)))} onDismiss={dismissApps} onRetry={mentionApps.reload} />
         {/* Portaled: the composer shell scrolls and would clip a list floating above it. */}
         <Popover open={slashOptions.length > 0}>
           <PopoverAnchor className="pointer-events-none absolute top-0 left-0 size-px" />
@@ -825,6 +856,7 @@ export function DirectComposer({
           <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">{blocked}</p>
         )}
         <div data-slot="composer-previews" className="tot-composer-previews">
+          {selectedApps.length > 0 && <div className="px-3 pt-2.5"><AppMentionChips apps={selectedApps.map(record => record.payload)} onRemove={app => changeRecords(records.filter(record => appMentionRecords([record])[0]?.contextId !== appMentionRecord(app).contextId))} /></div>}
           {reply && (
             <div className="w-full px-3 pt-2.5">
               <div
@@ -869,10 +901,10 @@ export function DirectComposer({
               </div>
             </div>
           )}
-          {records.some((record) => !asReplyRecord(record) && !isBrowserReference(record)) && (
+          {records.some((record) => !asReplyRecord(record) && !isBrowserReference(record) && !asAppMentionRecord(record)) && (
             <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
               {records.map((record, index) =>
-                asReplyRecord(record) || isBrowserReference(record) ? null : (
+                asReplyRecord(record) || isBrowserReference(record) || asAppMentionRecord(record) ? null : (
                   <span
                     key={index}
                     className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
@@ -976,6 +1008,14 @@ export function DirectComposer({
             placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
             className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
             onKeyDown={(event) => {
+              if (appOpen && event.key === "Escape") { event.preventDefault(); dismissApps(); return; }
+              if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+                event.preventDefault();
+                setAppIndex((appOptions.indexOf(appPick) + (event.key === "ArrowDown" ? 1 : -1) + appOptions.length) % appOptions.length);
+                return;
+              }
+              if (appOpen && appPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) { event.preventDefault(); chooseApp(appPick); return; }
+              if (appOpen && (mentionApps.loading || mentionApps.error) && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return; }
               if (
                 isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))
               )
@@ -1075,12 +1115,12 @@ export function DirectComposer({
             sending={busy}
             starting={!messageReady}
             onAttach={() => fileInput.current?.click()}
-            stopAction={Boolean(working && !draft.trim() && !photos.length)}
+            stopAction={Boolean(working && !draft.trim() && !photos.length && !selectedApps.length)}
             stopping={Boolean(stopping)}
             canSend={ready}
             onStop={() => void stop()}
             label={
-              working && !draft.trim() && !photos.length
+              working && !draft.trim() && !photos.length && !selectedApps.length
                 ? "Stop response"
                 : busy && state.pending?.phase === "sending"
                   ? "Waiting for message acceptance"

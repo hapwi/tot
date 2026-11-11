@@ -138,3 +138,11 @@ Apps & connections opens the selected provider’s Browse catalog, grouped by ca
 Direct connections are services attached to Tot itself, separate from provider apps. The custom endpoint form is disclosed on demand. Existing explicit conversation grants, reconnect behavior and provider action approvals remain intact. Browsing or installing does not verify account access.
 
 The presentation applies [Unslop by Damir Sokolovsky](https://github.com/heydamir/unslop), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): Tot’s existing neutral surfaces and font, clear headings, consistent row spacing and source logos as content. Shared Settings rows use 16px padding, empty states avoid nested decorative cards, and optional setup stays behind compact disclosures. Model, reasoning, access and Hapstack share one composer popover; only the model list scrolls. The native user selection endpoint retains authority for explicit access changes.
+
+## Select apps in chat
+
+Type `@` in a Tot thread to search the selected provider's installed apps, plugins, MCP servers and skills. Choose a result to attach its reference to the message. References remain visible in the composer and sent message, can be removed before sending, and survive draft restoration. Disabled entries, uninstalled marketplace items and apps reported unavailable are not offered.
+
+The same chat picker works while asking Tot to create a routine or persona. Tot saves the selected references in that setup's `apps` field, and they are shown in Routines and Personas. Tot can discover canonical references through `tot_context kind=apps` when choosing the appropriate integration itself. Scheduled occurrences retain the reference snapshot without changing the saved prompt.
+
+References identify the exact provider instance and profile. They contain no credentials and do not establish sign-in or grant account permissions. A changed provider/profile or missing tool requires a current availability check and an actionable explanation, rather than silently choosing a different account or browser login. Each provider uses its existing native installed catalog; unsupported catalog discovery is reported in the picker and retains the draft.

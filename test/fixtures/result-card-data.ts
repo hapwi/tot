@@ -5,15 +5,17 @@ export const resultCardFixtures = {
     { name: "Boston Celtics", abbreviation: "BOS", score: 123 },
     { name: "Philadelphia 76ers", abbreviation: "PHI", score: 101 },
   ], source: { label: "ESPN", url: "https://www.espn.com/nba/scoreboard" } },
-  event: { type: "event", title: "Planning session", start: "2026-11-12T09:00:00-07:00", end: "2026-11-12T10:00:00-07:00", allDay: false, timeZone: "America/Phoenix", location: "Studio", source: { label: "Google Calendar" }, details: { fields: [{ label: "Organizer", value: "Project team" }] } },
+  event: { type: "event", title: "Planning session", start: "2026-11-12T09:00:00-07:00", end: "2026-11-12T10:00:00-07:00", allDay: false, timeZone: "America/Phoenix", location: "Studio", calendar: { name: "Studio", color: "#7986cb" }, status: "tentative", source: { label: "Google Calendar" }, details: { fields: [{ label: "Organizer", value: "Project team" }] } },
   facts: { type: "facts", title: "Project summary", rows: [{ label: "Open tasks", value: "3" }], source },
   table: { type: "table", title: "Eastern conference", league: "NBA", columns: ["W", "L", "PCT"], rows: [
     { label: "Boston Celtics", abbreviation: "BOS", values: [8, 3, ".727"] },
     { label: "Philadelphia 76ers", abbreviation: "PHI", values: [7, 4, ".636"] },
   ], source },
-  agenda: { type: "agenda", title: "Thursday, November 12", timeZone: "America/Phoenix", events: [
-    { title: "Planning session", start: "2026-11-12T09:00:00-07:00", end: "2026-11-12T10:00:00-07:00", allDay: false, location: "Studio" },
-    { title: "Project review", start: "2026-11-12T14:00:00-07:00", allDay: false },
+  agenda: { type: "agenda", title: "Today's calendar", date: "2026-11-11", timeZone: "America/Phoenix", events: [
+    { title: "Project review", start: "2026-11-11T14:00:00-07:00", end: "2026-11-11T14:30:00-07:00", allDay: false, calendar: { name: "Studio", color: "#7986cb" }, status: "tentative" },
+    { title: "Veterans Day", start: "2026-11-11", end: "2026-11-12", allDay: true, calendar: { name: "U.S. holidays", color: "#0b8043" } },
+    { title: "Planning session", start: "2026-11-11T16:00:00Z", end: "2026-11-11T17:00:00Z", allDay: false, location: "Studio", calendar: { name: "Studio", color: "#7986cb" }, color: "#d50000" },
+    { title: "Midnight check-in", start: "2026-11-11T00:00:00-07:00", allDay: false },
   ], source: { label: "Google Calendar" } },
   weather: { type: "weather", location: "Phoenix", temperature: "72 °F", condition: "clear", summary: "Clear skies", high: "78°", low: "58°", wind: "NW 6 mph", humidity: "24%", forecast: [
     { label: "Now", temperature: "72°", condition: "clear" }, { label: "11 AM", temperature: "74°", condition: "clear" }, { label: "12 PM", temperature: "76°", condition: "cloudy" },

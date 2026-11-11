@@ -14,6 +14,7 @@ import {
 import { RoutineChatRunner } from "../src/chat/routines.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
+import { appReferenceGuidance } from "../src/shared/app-references.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-routines-"));
@@ -64,6 +65,46 @@ function fixture(t: test.TestContext) {
     },
   };
 }
+
+test("routine app references persist with immutable prompts and exact create identities", async t => {
+  const f = fixture(t);
+  const app = { instanceId: "codex", profileKey: "profile-a", kind: "app" as const, id: "calendar", name: "Google Calendar" };
+  const input = { ...f.input, apps: [app] };
+  const routine = f.scheduler.command(input, "user-source") as Routine;
+  assert.deepEqual(routine.apps, [app]);
+  assert.equal((f.scheduler.command(input, "user-source") as Routine).id, routine.id);
+  assert.throws(() => f.scheduler.command({ ...input, apps: [{ ...app, profileKey: "other-profile" }] }, "user-source"), /different content/);
+  f.reopen();
+  assert.deepEqual(f.scheduler.list()[0]?.apps, [app]);
+  f.scheduler.command({ action: "update", id: routine.id, title: "New title" }, "user-source");
+  assert.deepEqual(f.scheduler.list()[0]?.apps, [app]);
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.deepEqual(f.calls[0]?.apps, [app]);
+  assert.ok(f.calls[0]?.prompt.includes(appReferenceGuidance([app])));
+  assert.equal(f.scheduler.list()[0]?.prompt, f.input.prompt);
+  assert.deepEqual(f.scheduler.history(routine.id)[0]?.apps, [app]);
+  f.scheduler.command({ action: "update", id: routine.id, apps: [] }, "user-source");
+  assert.deepEqual(f.scheduler.list()[0]?.apps, []);
+  assert.deepEqual(f.scheduler.history(routine.id)[0]?.apps, [app]);
+});
+
+test("routine app reference updates cancel pending snapshots and reject invalid references", async t => {
+  const f = fixture(t);
+  const app = { instanceId: "codex", profileKey: "profile-a", kind: "app" as const, id: "calendar", name: "Google Calendar" };
+  const routine = f.scheduler.command({ ...f.input, apps: [app] }, "user-source") as Routine;
+  f.ready(false);
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history(routine.id)[0]?.status, "pending");
+  assert.throws(() => f.scheduler.command({ action: "update", id: routine.id, apps: [{ ...app, kind: "unknown" }] }, "user-source"));
+  assert.deepEqual(f.scheduler.list()[0]?.apps, [app]);
+  f.scheduler.command({ action: "update", id: routine.id, apps: [] }, "user-source");
+  assert.equal(f.scheduler.history(routine.id)[0]?.status, "cancelled");
+  f.ready(true);
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 0);
+});
 
 test("Tot owns durable schedules and idempotent create identities without T3 projects", (t) => {
   const f = fixture(t),

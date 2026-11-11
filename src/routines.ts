@@ -2,6 +2,7 @@ import { specialistRoutinePrompt } from "./specialists.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import { isRecord } from "./shared/json.ts";
+import { appReferenceGuidance, appReferenceSchema, parseAppReferences, type AppReference } from "./shared/app-references.ts";
 
 export type RoutineSchedule =
   | { type: "once"; runAt: string }
@@ -28,6 +29,7 @@ export type RoutineRun = {
   outcome?: { text: string; runId: string; messageId: string; delivered: boolean };
   /** The Act As persona whose thread runs this occurrence. */
   actAs?: string;
+  apps?: AppReference[];
 };
 export type Routine = {
   id: string;
@@ -44,6 +46,7 @@ export type Routine = {
   deletedAt?: string;
   /** Runs in this Act As persona's own thread instead of Tot's. */
   actAs?: string;
+  apps?: AppReference[];
 };
 export type RoutineRunner = {
   ready: () => boolean;
@@ -157,6 +160,7 @@ export const routineTools = [
         title: { type: "string", maxLength: 120 },
         prompt: { type: "string", maxLength: 6000 },
         actAs: { type: "string", description: "Act As persona /command that runs this routine in its own thread; an empty string returns it to Tot." },
+        apps: { type: "array", items: appReferenceSchema, maxItems: 12, description: "Exact native app references from user selections or tot_context kind=apps. Omit on update to retain; [] clears. References preserve tool preferences, never account permissions." },
         timeZone: { type: "string" },
         schedule: {
           oneOf: [
@@ -325,12 +329,13 @@ export class RoutineScheduler {
       new Intl.DateTimeFormat("en", { timeZone }).format();
       const schedule = scheduleOf(args.schedule);
       const actAs = this.persona(args.actAs);
+      const apps = parseAppReferences(args.apps);
       const prior = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);
       if (prior) {
         const saved = this.get(id);
         if (
-          JSON.stringify([saved.title, saved.prompt, saved.timeZone, saved.schedule]) !==
-          JSON.stringify([title, prompt, timeZone, schedule])
+          JSON.stringify([saved.title, saved.prompt, saved.timeZone, saved.schedule, saved.actAs, saved.apps ?? []]) !==
+          JSON.stringify([title, prompt, timeZone, schedule, actAs, apps])
         )
           throw new Error(
             "This create identity has different content. Inspect the routine before changing it.",
@@ -354,6 +359,7 @@ export class RoutineScheduler {
         lastRunStatus: "never",
         lastError: null,
         ...(actAs ? { actAs } : {}),
+        ...(args.apps !== undefined ? { apps } : {}),
       };
       this.save(routine);
       return routine;
@@ -380,6 +386,8 @@ export class RoutineScheduler {
       const priorSchedule = JSON.stringify(routine.schedule);
       const priorTimeZone = routine.timeZone;
       const priorPrompt = routine.prompt;
+      const priorApps = JSON.stringify(routine.apps ?? []);
+      const priorActAs = routine.actAs;
       if (args.title !== undefined) routine.title = text(args.title, "title", 120);
       if (args.prompt !== undefined) routine.prompt = text(args.prompt, "prompt", 6000);
       if (args.timeZone !== undefined) {
@@ -392,13 +400,14 @@ export class RoutineScheduler {
         if (actAs) routine.actAs = actAs;
         else delete routine.actAs;
       }
+      if (args.apps !== undefined) routine.apps = parseAppReferences(args.apps);
       if (priorSchedule !== JSON.stringify(routine.schedule) ||
         (routine.schedule.type !== "once" && priorTimeZone !== routine.timeZone)) {
         const nextRunAt = nextRoutineAt(routine.schedule, routine.timeZone, at);
         if (!nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
         this.cancelPending(routine);
         routine.nextRunAt = routine.enabled ? nextRunAt : null;
-      } else if (priorPrompt !== routine.prompt) this.cancelPending(routine);
+      } else if (priorPrompt !== routine.prompt || priorApps !== JSON.stringify(routine.apps ?? []) || priorActAs !== routine.actAs) this.cancelPending(routine);
     } else throw new Error("Unknown Tot routine action.");
     if (args.action === "pause") this.cancelPending(routine);
     this.save(routine);
@@ -458,8 +467,9 @@ export class RoutineScheduler {
             routineId: routine.id,
             sourceWorkId: routine.sourceWorkId,
             title: routine.title,
-            prompt: specialistRoutinePrompt(this.store, routine.id, routine.prompt),
+            prompt: [specialistRoutinePrompt(this.store, routine.id, routine.prompt), appReferenceGuidance(routine.apps ?? [])].filter(Boolean).join("\n\n"),
             ...(routine.actAs ? { actAs: routine.actAs } : {}),
+            ...(routine.apps !== undefined ? { apps: routine.apps } : {}),
             timeZone: routine.timeZone,
             scheduledFor,
             // T3 skips fixed-time deliveries over ten minutes late; avoid stale morning reports.
