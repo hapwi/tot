@@ -1,7 +1,8 @@
 import { ModelEffort, useModelEffort } from "@/components/model-effort";
 import { ComposerSettings } from "@/components/composer-settings";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
+import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, SlidersHorizontalIcon, StarIcon } from "@/components/icons";
+import { compactModelLabel } from "@/lib/model-label";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
 import { useMeta, useChatModelMeta } from "@/state/selectors";
@@ -158,6 +159,7 @@ function ModelPickerButton({
   known,
   driverKind,
   label,
+  effortLabel,
   ...triggerProps
 }: ComponentProps<typeof Button> & {
   size: "sm" | "default";
@@ -165,6 +167,7 @@ function ModelPickerButton({
   known: boolean;
   driverKind?: string | null;
   label: string;
+  effortLabel?: string;
 }) {
   return (
     <Button
@@ -174,7 +177,7 @@ function ModelPickerButton({
       variant="ghost"
       size={size}
       disabled={disabled}
-      aria-label={`Model that leads Tot: ${label}`}
+      aria-label={`Model that leads Tot: ${label}${effortLabel ? ` ${effortLabel}` : ""}`}
       // Saving keeps full opacity; the spinner already says the choice is on its way.
       className={cn("min-w-0 justify-start gap-1.5", saving && "disabled:opacity-100", className)}
     >
@@ -183,7 +186,10 @@ function ModelPickerButton({
       ) : (
         known && <ProviderIcon driverKind={driverKind} className="size-3.5" />
       )}
-      <span className="truncate">{label}</span>
+      <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="truncate text-foreground/80">{label}</span>
+        {effortLabel && <span className="shrink-0 text-muted-foreground/75">{effortLabel}</span>}
+      </span>
       <ChevronDownIcon className="ml-auto opacity-60" />
     </Button>
   );
@@ -248,7 +254,7 @@ export function ModelPicker(props: ModelPickerProps) {
       state.coordinator.backend === "paused"
         ? "Coordinator paused"
         : selection
-          ? `${selection.modelId} · ${selection.effort} · ${selection.serviceTier}`
+          ? `${compactModelLabel(selection.modelId)} ${selection.effort}`
           : "Coordinator choice required";
     return (
       <Button
@@ -294,6 +300,7 @@ function LegacyModelPicker({
   } | null>(null);
   const favoriting = useRef(false);
   const [query, setQuery] = useState("");
+  const [controlsOpen, setControlsOpen] = useState(false);
   const [railProvider, setRailProvider] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const storedKey = selectionKey(state.selection);
@@ -483,7 +490,8 @@ function LegacyModelPicker({
       saving={saving}
       known={known}
       driverKind={activeProvider?.driverKind}
-      label={composer && effort.label ? `${label} · ${effort.label}` : label}
+      label={compactModelLabel(label)}
+      effortLabel={composer ? effort.label : undefined}
     />
   );
 
@@ -503,14 +511,14 @@ function LegacyModelPicker({
         // Pointer and keyboard share cmdk's highlight; the current model keeps a check instead of a
         // fill, so the two never read alike. `--muted` is almost `--popover` in dark, hence foreground.
         className={cn(
-          "gap-2.5 py-2 data-selected:bg-foreground/[0.07] dark:data-selected:bg-foreground/10 [&>svg:last-child]:hidden",
+          "group/model-row gap-2.5 py-2 data-selected:bg-foreground/[0.07] dark:data-selected:bg-foreground/10 [&>svg:last-child]:hidden",
           selected && "font-medium",
         )}
       >
         {showProvider && (
           <ProviderIcon driverKind={entry.provider.driverKind} className="size-3.5" />
         )}
-        <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+        <span className="min-w-0 flex-1 truncate">{compactModelLabel(entry.name)}</span>
         {selected && (
           <span className="text-primary">
             <CheckIcon aria-hidden className="size-3.5" />
@@ -523,6 +531,7 @@ function LegacyModelPicker({
           type="button"
           aria-label={`${favorite ? "Unfavorite" : "Favorite"} ${entry.name}`}
           aria-pressed={favorite}
+          className={cn("transition-opacity group-hover/model-row:opacity-100 group-focus-within/model-row:opacity-100 pointer-coarse:opacity-100", !favorite && "opacity-0")}
           onPointerDown={(event) => event.stopPropagation()}
           // Keeps focus, and so arrow keys, in the search field.
           onMouseDown={(event) => event.preventDefault()}

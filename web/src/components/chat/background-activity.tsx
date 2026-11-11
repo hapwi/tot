@@ -58,7 +58,6 @@ export function BackgroundActivity() {
     !["user_message", "checkpoint"].includes(item.type));
   const model = run?.modelSelection.model;
   const local = Boolean(chat && chatWorking(chat));
-  const mood = useCompanionMood(Boolean(run) || local);
   const name = prefs.nickname.trim() || "Tot";
   const rows = backgroundActivity({
     children: projection?.subagents ?? [],
@@ -91,8 +90,11 @@ export function BackgroundActivity() {
   const personas = usePersonas();
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  // A worker/persona result or a progress reply must not hide an active main turn.
-  const working = Boolean(coordinator && (run || local) && !awaiting);
+  const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
+  const backgroundWorking = rows.some(row => !row.id.startsWith("coordinator:") && row.spinning) ||
+    personas.some(persona => persona.working);
+  const working = foregroundWorking || backgroundWorking;
+  const mood = useCompanionMood(working);
   return (
     <>
       {/* Tot's own card always comes first, ahead of project work. */}
@@ -100,8 +102,8 @@ export function BackgroundActivity() {
         visible={working}
         name={name}
         startedAt={run?.startedAt ?? run?.requestedAt ?? chat?.pending?.submittedAt}
-        label={coordinator?.label ?? `${name} is working`}
-        attention={coordinator?.attention ?? false}
+        label={foregroundWorking ? (coordinator?.label ?? `${name} is working`) : `${name} is working`}
+        attention={foregroundWorking && (coordinator?.attention ?? false)}
         animate={animate}
         mood={mood}
       />

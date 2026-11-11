@@ -372,6 +372,7 @@ export function ComposerToolbar({
         data-slot="composer-model-strip"
         className="tot-composer-models flex min-w-0 flex-1 items-center gap-1"
       >
+        {leading}
         {coordinator ? (
           <span
             className="truncate px-1.5 text-xs text-muted-foreground"
@@ -401,7 +402,6 @@ export function ComposerToolbar({
             onChanged={onSent}
           />
         )}
-        {leading}
       </div>
       <div data-tot-composer-actions="" className="ml-auto flex shrink-0 items-center gap-1">
         <ComposerSendButton
