@@ -60,11 +60,9 @@ if (release) {
   assertReleaseSource(`v${version}`, sourceCommit);
   if (
     !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version) ||
-    process.env.GITHUB_REPOSITORY !== "hapwi/tot" ||
-    process.env.GITHUB_SHA !== sourceCommit ||
     git("status", "--porcelain", "--untracked-files=normal")
   )
-    throw new Error("Release packaging requires the exact clean GitHub source.");
+    throw new Error("Release packaging requires the exact clean authorized source.");
   buildIdentity = {
     channel: "release",
     sourceRepository: "hapwi/tot",

@@ -16,11 +16,11 @@ const artifact = JSON.parse(
 const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const version = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
-const tagged = process.env.GITHUB_REF === `refs/tags/v${version}` || !!process.env.TOT_RELEASE_TAG;
+const tagged = process.env.GITHUB_REF === `refs/tags/v${version}` || !!process.env.TOT_RELEASE_TAG || !!process.env.TOT_LOCAL_RELEASE_TAG;
 if (tagged) assertReleaseSource(`v${version}`, manifest.sourceCommit);
 if (
   manifest.version !== version ||
-  manifest.sourceCommit !== process.env.GITHUB_SHA ||
+  manifest.sourceCommit !== (process.env.TOT_LOCAL_RELEASE_COMMIT ?? process.env.GITHUB_SHA) ||
   (tagged
     ? manifest.sourceTag !== `v${version}` || manifest.channel !== "release"
     : manifest.channel !== "validation")

@@ -9,6 +9,9 @@ import { smokeDesktopEntry } from "./desktop-entry-smoke.ts";
 const exec = promisify(execFile);
 
 const target = process.argv[2];
+const local = process.argv[3] === "--local";
+if (local && process.env.GITHUB_ACTIONS === "true")
+  throw new Error("The local smoke mode cannot replace the CI installation gate.");
 const root = resolve(import.meta.dirname, "..");
 const artifact = JSON.parse(
   await readFile(join(root, `out/desktop-artifact-${target}.json`), "utf8"),
@@ -98,12 +101,16 @@ try {
     throw new Error("Old conversation links do not return to Tot.");
   if ((await fetch(`http://127.0.0.1:${port}/code/assets/retired.js`)).status !== 404)
     throw new Error("Retired chat client chunks must stay unavailable.");
-  if (process.platform === "darwin") {
+  if (process.platform === "darwin" || local) {
     console.log("Starting the real desktop entry against an isolated fixture host.");
     await smokeDesktopEntry(
-      join(root, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
-      join(artifact.bundle, "Contents/Resources/app"),
+      join(root, "node_modules/electron/dist", process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron"),
+      process.platform === "darwin" ? join(artifact.bundle, "Contents/Resources/app") : join(artifact.path, "resources/app"),
     );
+  }
+  // launchd labels share the logged-in user's domain even with an isolated HOME.
+  // Local verification must never replace or stop an installed hosting app's services.
+  if (process.platform === "darwin" && !local) {
     console.log("Checking fresh Mac host installation and reopening.");
     // Only the disposable Mac runner uses these separate state and LaunchAgent files. The home stays
     // short because the host's private Unix sockets must fit macOS's 104-byte socket path limit.
@@ -143,7 +150,7 @@ try {
       try {
         await exec(node, ["--input-type=module", "-e", cleanup], { env, timeout: 30000 });
       } finally {
-        await rm(home, { recursive: true, force: true });
+        await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
       }
     }
   }

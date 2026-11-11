@@ -12,8 +12,6 @@ on:
         description: Only verify update staging for this exact published release version
         required: false
         type: string
-  push:
-    tags: ['v*.*.*']
 
 permissions:
   contents: read
