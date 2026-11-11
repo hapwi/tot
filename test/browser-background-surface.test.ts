@@ -3,11 +3,38 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { AUTOMATION_VIEWPORT } from "../desktop/browser-viewport.ts";
+import { initialWorkbench, surfaces, workbenchReducer, type WorkbenchAction } from "../web/src/lib/workbench.ts";
 
 const source = stripTypeScriptTypes(readFileSync(new URL("../desktop/main.ts", import.meta.url), "utf8"), { mode: "strip" });
 const from = source.indexOf("const hide = ");
 assert.notEqual(from, -1);
 const code = source.slice(from, source.indexOf("function current(", from));
+
+test("automation tabs register without revealing or switching the work area", () => {
+  const hook = stripTypeScriptTypes(readFileSync(new URL("../web/src/components/workbench/use-opened-previews.ts", import.meta.url), "utf8"), { mode: "strip" });
+  const functionCode = hook.slice(hook.indexOf("export function useOpenedPreviews")).replace("export function", "function");
+  let state = initialWorkbench;
+  const actions: WorkbenchAction[] = [];
+  const snapshot = { tabs: [{ id: "automation", origin: "tot", projectId: null }] };
+  const seen = { current: new Set<string>() };
+  const apply = new Function("useEffect", "useRef", "useDesktop", "surfaces", `${functionCode}; return useOpenedPreviews`)(
+    (effect: () => void) => effect(), () => seen, () => ({ snapshot }), surfaces,
+  );
+  const dispatch = (action: WorkbenchAction) => { actions.push(action); state = workbenchReducer(state, action); };
+  apply(dispatch);
+  assert.equal(state.open, false);
+  assert.equal(state.activeId, null);
+  assert.equal(state.surfaces[0].id, "browser:automation");
+  assert.equal(actions[0].type, "register");
+  state = workbenchReducer(state, { type: "open", surface: surfaces.file("project", "README.md") });
+  const active = state.activeId;
+  snapshot.tabs.push({ id: "another-background-tab", origin: "tot", projectId: null });
+  apply(dispatch);
+  assert.equal(state.activeId, active, "automation preserves the user's current surface");
+  snapshot.tabs.push({ id: "user-popup", origin: "popup", projectId: null });
+  apply(dispatch);
+  assert.equal(state.activeId, "browser:user-popup");
+});
 
 test("closing a panel retains a full desktop viewport without selecting or showing the tab", () => {
   const calls: unknown[] = [];
@@ -40,6 +67,16 @@ test("popups follow their originating tab's visible state instead of opening a b
   );
   assert.deepEqual(callbacks[0]({ url: "https://example.com" }), { action: "deny" });
   assert.equal(opens[0].activate, false);
+  assert.equal(opens[0].origin, "tot", "background page popups must not look like foreground user popups");
+  tab.attached = true;
+  const foreground: ((input: { url: string }) => unknown)[] = [];
+  new Function("wc", "create", "tab", "activeTabId", "id", handler)(
+    { setWindowOpenHandler: (callback: (input: { url: string }) => unknown) => foreground.push(callback) },
+    async (input: Record<string, unknown>) => opens.push(input), tab, "visible", "visible",
+  );
+  foreground[0]({ url: "https://example.com" });
+  assert.equal(opens[1].origin, "popup");
+  assert.equal(opens[1].activate, true);
 });
 
 test("hidden manual tabs emulate the default canvas, while visible manual tabs regain normal sizing", () => {

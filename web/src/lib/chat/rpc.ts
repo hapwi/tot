@@ -180,7 +180,9 @@ export class ChatRpc {
   private receive(socket: WebSocket, event: MessageEvent) {
     if (this.socket !== socket) return;
     try {
-      if (typeof event.data !== "string" || event.data.length > 4 * 1024 * 1024)
+      // The authenticated backend bounds snapshots/replay. An extra client-only size cutoff
+      // closes valid history frames and can trap this conversation in a reconnect loop.
+      if (typeof event.data !== "string")
         throw new Error("Invalid conversation frame.");
       const frame = JSON.parse(event.data);
       this.probe?.finish(true);

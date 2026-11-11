@@ -2,7 +2,14 @@
 
 ## Unreleased
 
-Candidate: 0.15.2
+- Keep loaded conversations sendable during history replay and reconnects. Accept valid large history frames without repeatedly closing the connection, and allow saved-message recovery while replay catches up.
+- Show direct persona messages immediately from durable local receipts, accept follow-ups without waiting for earlier acknowledgements, and retain exact recipients and attachments for retry.
+- Keep autonomous browser tabs and their page popups in the background without opening the work area; retain normal foreground popup behavior.
+- Reuse unchanged work summaries during live updates to reduce repeated database reads and history processing on busy hosts.
+
+## 0.15.2 - 2026-11-11
+
+Published as [`v0.15.2`](https://github.com/hapwi/tot/releases/tag/v0.15.2) from `6b83d2d7deebe10f9a6e594abe5a6acccc5e64d4`. Both platform jobs in [release workflow run 43072553570](https://github.com/hapwi/tot/actions/runs/43072553570) passed packaging, asset verification and isolated startup. GitHub blocked the final publication job because of the account's Actions limit; the existing local publication command verified and published the ten release assets instead. Publication does not install or restart Tot.
 
 - Steer an active persona with follow-up messages instead of waiting for its turn to finish. Clear the composer when a persona message is saved, preserve newly typed drafts, and settle follow-ups against their shared run.
 - Keep browser tools discoverable while personas reconnect with connected apps enabled. Preserve an in-flight tool's original request when a normal follow-up steers the same run; real stops and session changes still revoke access.

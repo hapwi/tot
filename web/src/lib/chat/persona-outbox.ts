@@ -1,0 +1,77 @@
+import type { PendingMessage } from "./session.ts";
+
+export type PersonaSend = PendingMessage & {
+  recipient: { id: string; name: string; text: string };
+};
+type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
+
+/** Persona HTTP delivery has its own receipt; it must never retry through Tot's turn transport. */
+export class PersonaOutbox {
+  private items: PersonaSend[] = [];
+  private listeners = new Set<() => void>();
+  private inFlight = new Map<string, Promise<void>>();
+  private closed = false;
+  private storage: Storage;
+  private key: string;
+  private threadId: string;
+  constructor(storage: Storage, key: string, threadId: string) {
+    this.storage = storage;
+    this.key = key;
+    this.threadId = threadId;
+    try {
+      const saved = JSON.parse(storage.getItem(key) ?? "[]");
+      if (Array.isArray(saved)) this.items = saved.filter(item =>
+        item?.command?.type === "message.dispatch" && item.command.threadId === threadId &&
+        typeof item.command.messageId === "string" && typeof item.command.text === "string" &&
+        Array.isArray(item.command.attachments) && typeof item.recipient?.id === "string" &&
+        typeof item.recipient.name === "string" && typeof item.recipient.text === "string",
+      ).map(item => ({ ...item, phase: "unconfirmed" }));
+    } catch { /* An unreadable receipt never launches a request. */ }
+  }
+  getState = () => this.items;
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  private save(items: PersonaSend[]) {
+    // Persist before changing the composer or making a request. Accepted rows only bridge timeline replay.
+    const pending = items.filter(item => item.phase !== "accepted");
+    if (pending.length) this.storage.setItem(this.key, JSON.stringify(pending));
+    else this.storage.removeItem(this.key);
+    this.items = items;
+    for (const listener of this.listeners) listener();
+  }
+  stage(item: PersonaSend) {
+    if (this.closed) throw new Error("The conversation closed. Your draft is retained.");
+    if (item.command.threadId !== this.threadId) throw new Error("The conversation identity changed.");
+    if (this.items.some(old => old.command.messageId === item.command.messageId))
+      throw new Error("This message already has a delivery receipt.");
+    this.save([...this.items, { ...item, phase: "sending", submittedAt: new Date().toISOString() }]);
+  }
+  observe(visible: Set<string>) {
+    const next = this.items.filter(item => item.phase !== "accepted" || !visible.has(item.command.messageId));
+    if (next.length !== this.items.length) this.save(next);
+  }
+  deliver(messageId: string, send: (item: PersonaSend) => Promise<unknown>) {
+    if (this.closed) return Promise.reject(new Error("The conversation closed."));
+    const active = this.inFlight.get(messageId);
+    if (active) return active;
+    const item = this.items.find(item => item.command.messageId === messageId);
+    if (!item || item.phase === "accepted") return Promise.resolve();
+    const update = (phase: PersonaSend["phase"]) => {
+      if (!this.closed) this.save(this.items.map(current =>
+        current.command.messageId === messageId ? { ...current, phase } : current));
+    };
+    update("sending");
+    const attempt = Promise.resolve().then(() => {
+      if (this.closed) throw new Error("The conversation closed before sending.");
+      return send(item);
+    }).then(
+      () => { update("accepted"); },
+      error => { update("unconfirmed"); throw error; },
+    ).finally(() => { this.inFlight.delete(messageId); });
+    this.inFlight.set(messageId, attempt);
+    return attempt;
+  }
+  close() { this.closed = true; this.listeners.clear(); }
+}

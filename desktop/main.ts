@@ -493,7 +493,8 @@ async function createTab(
   });
   wc.setWindowOpenHandler(({ url: target }) => {
     try {
-      void create({ url: target, projectId: tab.state.projectId, origin: "popup", activate: tab.attached && activeTabId === id }).catch(() => {});
+      const foreground = tab.attached && activeTabId === id;
+      void create({ url: target, projectId: tab.state.projectId, origin: foreground ? "popup" : "tot", activate: foreground }).catch(() => {});
     } catch {}
     return { action: "deny" };
   });
@@ -1294,7 +1295,7 @@ async function start() {
         .filter((tab) => !tab.view.webContents.isDestroyed())
         .map((tab) => ({ id: tab.state.id, wc: tab.view.webContents })),
     create: async (url, key) => {
-      await createTab({ url, origin: "popup", activate: false }, key);
+      await createTab({ url, origin: "tot", activate: false }, key);
       const tab = [...tabs.values()].find(
         (tab) => tab.browserKey?.threadId === key.threadId && tab.browserKey?.tabId === key.tabId,
       );

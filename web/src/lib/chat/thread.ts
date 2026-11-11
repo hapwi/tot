@@ -13,10 +13,9 @@ export type ChatThreadState = {
   history: { cursor: string | null; hasMore: boolean; latestLocalTurnOrdinal: number | null };
 };
 
-/** Loaded history may catch up independently of a healthy authenticated RPC connection. */
+/** A loaded conversation can stage sends while transport/history reconnects independently. */
 export function canSendChatMessage(state: ChatThreadState) {
-  return Boolean(state.projection && (state.status === "live" ||
-    (state.status === "synchronizing" && state.connected === true)));
+  return Boolean(state.projection && state.status !== "closed");
 }
 
 /** Snapshot and replay share one subscription, so there is no fetch/subscribe race. */

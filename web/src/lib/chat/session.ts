@@ -2,6 +2,7 @@ import type { Photo } from "../api.ts";
 import type { ChatCommand, ChatProjection } from "../../../../src/chat/contracts.ts";
 import { ChatAcceptanceUnknown, ChatRpc } from "./rpc.ts";
 import { canSendChatMessage, ChatThreadStore, type ChatThreadState } from "./thread.ts";
+import { PersonaOutbox, type PersonaSend } from "./persona-outbox.ts";
 
 export type MessageCommand = Extract<ChatCommand, { type: "message.dispatch" }>;
 export type PendingMessage = {
@@ -16,6 +17,7 @@ export type ChatSessionState = ChatThreadState & {
   optimistic: PendingMessage[];
   accepted: MessageCommand | null;
   acceptedDraft?: PendingMessage["draft"];
+  personaSends: PersonaSend[];
 };
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem" | "removeItem">;
 
@@ -81,6 +83,8 @@ export function chatMessageCommand(input: {
 
 /** A durable browser receipt; reconnect only observes acceptance and never resubmits a command. */
 export class ChatSession {
+  readonly personas: PersonaOutbox;
+  private releasePersonas: () => void;
   private restoredUpload = false;
   draftImportWarning?: string;
   readonly environmentId: string;
@@ -101,6 +105,7 @@ export class ChatSession {
     this.thread = new ChatThreadStore(threadId, rpc);
     this.storage = storage;
     this.key = `tot:chat-pending:${environmentId}:${threadId}`;
+    this.personas = new PersonaOutbox(storage, `tot:persona-pending:${environmentId}:${threadId}`, threadId);
     let pending: PendingMessage | null = null;
     try {
       const saved = JSON.parse(storage.getItem(this.key) ?? "null");
@@ -125,9 +130,19 @@ export class ChatSession {
     this.state = {
       ...this.thread.getState(),
       pending,
-      optimistic: pending ? [pending] : [],
+      optimistic: [...(pending ? [pending] : []), ...this.personas.getState()],
       accepted: null,
+      personaSends: this.personas.getState(),
     };
+    this.releasePersonas = this.personas.subscribe(() => {
+      const visible = new Set(this.state.projection?.messages.map(message => message.id));
+      const oldIds = new Set(this.state.personaSends.map(item => item.command.messageId));
+      this.set({ ...this.state, personaSends: this.personas.getState(), optimistic: [
+        ...this.state.optimistic.filter(item => !oldIds.has(item.command.messageId)),
+        ...this.personas.getState().filter(item => !visible.has(item.command.messageId)),
+      ] });
+      this.personas.observe(visible);
+    });
     this.release = this.thread.subscribe(() => {
       const projection = this.thread.getState().projection;
       const command = this.state.pending?.command;
@@ -159,7 +174,9 @@ export class ChatSession {
         pending: found ? null : this.state.pending,
         accepted: found ? command : this.state.accepted,
         acceptedDraft: found ? this.state.pending?.draft : this.state.acceptedDraft,
+        personaSends: this.personas.getState(),
       });
+      this.personas.observe(new Set(projection?.messages.map(message => message.id)));
     });
   }
 
@@ -382,7 +399,7 @@ export class ChatSession {
   async retryPending() {
     const pending = this.state.pending;
     if (this.closed || !pending || pending.phase !== "unconfirmed") return;
-    if (this.thread.getState().status !== "live")
+    if (!canSendChatMessage(this.thread.getState()))
       throw new Error("Wait for Tot to reconnect before sending.");
     if (await this.reconcile()) return;
     if (
@@ -421,5 +438,7 @@ export class ChatSession {
     this.thread.stop();
     this.thread.rpc.close();
     this.release();
+    this.releasePersonas();
+    this.personas.close();
   }
 }
