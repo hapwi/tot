@@ -1,5 +1,5 @@
 import { DatabaseSync, type StatementSync, type SQLInputValue } from "node:sqlite";
-import { mkdirSync, chmodSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { Tables } from "./shared/records.ts";
 import type { Settings, WorkerRecord } from "./shared/settings.ts";
@@ -47,6 +47,17 @@ export function migrateWorkerWakes(db: DatabaseSync) {
     throw error;
   }
 }
+/** WAL sidecars are created with the process umask. Keep the database and both sidecars owner-only. */
+function restrictSqlite(databasePath: string) {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    try {
+      chmodSync(databasePath + suffix, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
+}
+
 export class Store {
   readRevision = 0;
   taskReadRevision = 0;
@@ -60,8 +71,14 @@ export class Store {
     this.listeners = new Set();
     this.pendingChanges = null;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.db = new DatabaseSync(join(directory, "tot.sqlite"));
-    chmodSync(join(directory, "tot.sqlite"), 0o600);
+    const databasePath = join(directory, "tot.sqlite");
+    try {
+      closeSync(openSync(databasePath, "wx", 0o600));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    chmodSync(databasePath, 0o600);
+    this.db = new DatabaseSync(databasePath);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS messages (
@@ -89,6 +106,7 @@ export class Store {
       this.db.exec("ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     migratePersonalMemory(this.db);
     migrateWorkerWakes(this.db);
+    restrictSqlite(databasePath);
   }
   statement(sql: string) {
     if (!this.statements.has(sql)) {
