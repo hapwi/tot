@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep saved photos readable after the data directory moves. New records store a file name resolved under the current photos directory, and older absolute paths still open when that file is there.
+
 ## 0.15.4 - 2026-11-11
 
 Published as [`v0.15.4`](https://github.com/hapwi/tot/releases/tag/v0.15.4) from `0d3e7d756d68492dc2ced24ed425259577d29c8a` using native local builds. GitHub release ID `442137976` is Latest stable with twelve verified assets, including both native build receipts. Linux passed 22 milestone checks and 1,117 focused checks (one skipped). Both platforms passed packaging, asset verification, isolated packaged host/backend startup and the real desktop-entry check. Mac verification resumed successfully after freeing duplicate temporary build staging; the CI-only LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.

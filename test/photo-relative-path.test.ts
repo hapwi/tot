@@ -1,0 +1,50 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { T3 } from "../src/t3.ts";
+import { Store } from "../src/store.ts";
+import { photoBytes, uploadPhoto } from "../src/photos.ts";
+
+test("saved photos use a file name and stay readable when the data directory moves", async (t) => {
+  const parent = mkdtempSync(join(tmpdir(), "tot-photo-paths-"));
+  const source = join(parent, "data");
+  mkdirSync(source);
+  let open = new Store(source);
+  t.after(() => {
+    open.close();
+    rmSync(parent, { recursive: true, force: true });
+  });
+  const photo = await uploadPhoto(
+    new T3(open),
+    open,
+    source,
+    "text/plain",
+    "notes.txt",
+    Buffer.from("kept"),
+    "session",
+  );
+  const saved = open.get(`photo:${photo.id}`);
+  assert.ok(saved);
+  assert.equal(isAbsolute(saved.path), false);
+  assert.equal(saved.path.includes(source), false);
+  open.close();
+  const moved = join(parent, "moved");
+  renameSync(source, moved);
+  assert.equal(existsSync(source), false);
+  open = new Store(moved);
+  assert.equal(photoBytes(open, photo.id).bytes.toString(), "kept");
+  const legacy = join(parent, "legacy.png");
+  writeFileSync(legacy, "legacy");
+  open.set("photo:legacy", {
+    id: "legacy",
+    path: legacy,
+    type: "file",
+    name: "legacy.png",
+    mimeType: "image/png",
+    sizeBytes: 6,
+    uploadedAt: Date.now(),
+  });
+  assert.equal(photoBytes(open, "legacy").bytes.toString(), "legacy");
+});

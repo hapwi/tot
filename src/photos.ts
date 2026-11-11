@@ -1,6 +1,6 @@
 import type { T3 } from "./t3.ts";
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { MAX_PHOTO_BYTES, MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "./photo-limits.ts";
 import type { Store } from "./store.ts";
@@ -23,6 +23,22 @@ export const photoView = (photo: StoredPhoto) => ({
   sizeBytes: photo.sizeBytes,
   url: `/api/photo?id=${photo.id}`,
 });
+
+function dataDirectory(store: Store): string {
+  const rows = store.statement("PRAGMA database_list").all() as { name: string; file: string }[];
+  const file = rows.find((row) => row.name === "main")?.file;
+  if (!file) throw new Error("Photo storage is unavailable.");
+  return dirname(file);
+}
+
+// Records store a file name so a moved data directory still resolves. Legacy rows may be absolute.
+export function resolvePhotoPath(store: Store, storedPath: string): string {
+  if (isAbsolute(storedPath)) return storedPath;
+  const name = basename(storedPath);
+  if (!name || name !== storedPath || name === "." || name === "..")
+    throw new Error("Photo not found.");
+  return join(dataDirectory(store), "photos", name);
+}
 
 export async function uploadPhoto(
   t3: T3,
@@ -95,13 +111,9 @@ export async function uploadPhoto(
     }
   }
   const id = randomUUID();
+  const fileName = `${id}.${imageMime(mimeType) ? formats[mimeType] : "bin"}`;
   mkdirSync(join(directory, "photos"), { recursive: true, mode: 0o700 });
-  const path = join(
-    directory,
-    "photos",
-    `${id}.${imageMime(mimeType) ? formats[mimeType] : "bin"}`,
-  );
-  writeFileSync(path, bytes, { mode: 0o600 });
+  writeFileSync(join(directory, "photos", fileName), bytes, { mode: 0o600 });
   const connection = t3.connection();
   if (!providerSessionId && (!prepared || !connection))
     throw new Error("The T3 attachment connection changed.");
@@ -115,7 +127,7 @@ export async function uploadPhoto(
   const photo: StoredPhoto = {
     id,
     type,
-    path,
+    path: fileName,
     name,
     mimeType,
     sizeBytes: bytes.length,
@@ -183,7 +195,7 @@ export async function discardPhoto(
   }
   store.set(`photo:${id}`, null);
   try {
-    unlinkSync(photo.path);
+    unlinkSync(resolvePhotoPath(store, photo.path));
   } catch (error) {
     if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
   }
@@ -196,6 +208,6 @@ export function photoBytes(store: Store, id: string | null) {
     mimeType: photo.mimeType,
     type: photo.type ?? "image",
     name: photo.name,
-    bytes: readFileSync(photo.path),
+    bytes: readFileSync(resolvePhotoPath(store, photo.path)),
   };
 }
