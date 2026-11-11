@@ -104,3 +104,14 @@ test("an installed remote Codex app reads its name, summary, maker and site icon
   });
   assert.deepEqual(await cachedPluginPresentation(home, "openai-curated-remote", "../escape"), {});
 });
+
+
+test("opaque package ids stay private to actions while unknown installed apps remain manageable", () => {
+  const id = "app-68d579f7b0948191a7da3124a3b560f7@openai-curated-remote";
+  const unnamed = describeApp({ ...entry(id, "installed"), name: "app-68d579f7b0948191a7da3124a3b560f7", actions: ["remove"] }, 0);
+  assert.equal(unnamed.name, "Unnamed app");
+  assert.equal(unnamed.unnamed, true);
+  assert.equal(unnamed.entry.id, id);
+  assert.deepEqual(unnamed.entry.actions, ["remove"]);
+  assert.equal(describeApp({ ...unnamed.entry, name: "Calendar" }, 0).unnamed, false);
+});

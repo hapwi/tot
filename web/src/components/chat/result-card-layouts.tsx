@@ -12,7 +12,7 @@ const WEATHER_LABELS = { clear: "Clear", cloudy: "Cloudy", rain: "Rain", snow: "
 const WEATHER_ICONS = { clear: SunIcon, cloudy: CloudIcon, rain: CloudRainIcon, snow: CloudSnowIcon, storm: ZapIcon, fog: CloudFogIcon, wind: WindIcon };
 function WeatherIcon({ condition, large = false }: { condition: WeatherCondition; large?: boolean }) {
   const Icon = WEATHER_ICONS[condition];
-  return <Icon aria-hidden className={cn("shrink-0 text-muted-foreground", large ? "size-12" : "size-5")} />;
+  return <span className="inline-flex shrink-0" role="img" aria-label={WEATHER_LABELS[condition]}><Icon aria-hidden className={cn("text-muted-foreground", large ? "size-12" : "size-5")} /></span>;
 }
 function Sparkline({ values, period }: { values: number[]; period: string }) {
   const low = Math.min(...values), high = Math.max(...values), span = high - low;
@@ -51,10 +51,11 @@ export function DomainResultCard({ card }: { card: DomainCard }) {
     {!card.events.length ? <p className="text-muted-foreground">No events in this period</p> : <ol className="flex flex-col divide-y divide-border">
       {card.events.map((event, index) => {
         const start = new Date(event.allDay ? `${event.start}T00:00:00Z` : event.start);
-        const time = event.allDay ? "All day" : start.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: card.timeZone });
+        const clock = (value: Date) => value.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone: card.timeZone });
+        const time = event.allDay ? "All day" : `${clock(start)}${event.end ? ` – ${clock(new Date(event.end))}` : ""}`;
         const date = start.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric", timeZone: event.allDay ? "UTC" : card.timeZone });
         return <li key={index} className="flex gap-4 py-3 first:pt-0 last:pb-0">
-          <div className="w-20 shrink-0"><time dateTime={event.start} className="text-xs tabular-nums">{time}</time><p className="mt-1 text-xs text-muted-foreground">{date}</p></div>
+          <div className="w-24 shrink-0"><time dateTime={event.start} className="text-xs tabular-nums">{time}</time><p className="mt-1 text-xs text-muted-foreground">{date}</p></div>
           <div className="min-w-0"><p className={cn("font-medium", event.cancelled && "text-muted-foreground line-through")}>{event.title}</p>
             {event.cancelled && <p className="mt-1 text-xs text-muted-foreground">Cancelled</p>}
             {event.location && <p className="mt-1 text-xs text-muted-foreground">{event.location}</p>}
@@ -113,7 +114,7 @@ export function DomainResultCard({ card }: { card: DomainCard }) {
         {step.at && <span className="max-w-[40%] text-right text-muted-foreground">{step.at}</span>}
       </li>)}
     </ol> : null}
-    {card.trackingNumber && <p className="mt-4 text-xs text-muted-foreground tabular-nums">{card.trackingNumber}</p>}
+    {card.trackingNumber && <p className="mt-4 text-xs text-muted-foreground tabular-nums">Tracking {card.trackingNumber}</p>}
   </Frame>;
 
   if (card.type === "email") return <Frame title={card.title} source={card.source} details={card.details} checkedAt={card.checkedAt}>

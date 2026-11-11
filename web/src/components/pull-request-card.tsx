@@ -14,12 +14,12 @@ function stateLabel(pr: PullRequest) {
 
 function stateTone(pr: PullRequest) {
   if (pr.state === "merged") return "text-(--tot-settled)";
-  if (pr.state === "open" && !pr.isDraft) return "text-primary";
+  if (pr.state === "open" && !pr.isDraft) return "text-foreground";
   return "text-muted-foreground";
 }
 
 function sourceLabel(pr: PullRequest) {
-  return pr.source === "github_live" ? "Verified on GitHub" : "T3 last known state";
+  return pr.source === "github_live" ? "Verified on GitHub" : "Saved state";
 }
 
 function checkSummary(checks: PullRequest["checks"]) {
@@ -60,7 +60,7 @@ function PullRequestChecks({ pr }: { pr: PullRequest }) {
 // T3 ThreadPullRequestsMiniList identity/state presentation, expanded for chat.
 export function PullRequestCard({ pr }: { pr: PullRequest }) {
   return (
-    <article aria-label={`Pull request ${pr.repository} #${pr.number}`} className="tot-card p-3.5">
+    <article aria-label={`Pull request ${pr.repository} #${pr.number}`} className="tot-card p-4">
       <div className="flex items-start gap-3">
         <span aria-hidden className={cn("tot-card-tile size-8", stateTone(pr))}>
           <GitPullRequestIcon className="size-4" />

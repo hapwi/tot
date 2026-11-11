@@ -8,7 +8,7 @@ export type StatValue = string | number;
 export type ResultField = { label: string; value: StatValue };
 export type BoxScoreTeam = { team: 0 | 1; players: { name: string; values: StatValue[]; starter?: boolean }[]; totals?: StatValue[] };
 export type BoxScoreGroup = { title: string; columns: string[]; teams: BoxScoreTeam[] };
-export type BoxScore = { expanded?: boolean; columns: string[]; teams: BoxScoreTeam[]; groups?: BoxScoreGroup[] };
+export type BoxScore = { expanded?: boolean; title?: string; columns: string[]; teams: BoxScoreTeam[]; groups?: BoxScoreGroup[] };
 export type FlightStop = { code: string; time: string; city?: string; date?: string; gate?: string; terminal?: string };
 export type TotResultCard = (
   | { type: "score"; league: string; status: "scheduled" | "live" | "final" | "postponed" | "cancelled";
@@ -85,7 +85,7 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
     if (value.boxScore !== undefined) {
       const box = value.boxScore;
       const group = (entry: unknown): boolean => {
-        if (!record(entry) || !list(entry.columns, 20, v => text(v, 24), 1)) return false;
+        if (!record(entry) || !list(entry.columns, 32, v => text(v, 24), 1)) return false;
         return list(entry.teams, 2, team => record(team) && [0, 1].includes(Number(team.team)) && typeof team.team === "number" &&
           list(team.players, 40, player => record(player) && text(player.name, 80) &&
             Array.isArray(player.values) && player.values.length === (entry.columns as unknown[]).length && player.values.every(scalar) &&
@@ -93,8 +93,8 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
           (team.totals === undefined || Array.isArray(team.totals) && team.totals.length === (entry.columns as unknown[]).length && team.totals.every(scalar)), 2) &&
           new Set((entry.teams as { team: number }[]).map(team => team.team)).size === 2;
       };
-      if (!record(box) || (box.expanded !== undefined && typeof box.expanded !== "boolean") || !group(box) ||
-        !optionalList(box.groups, 8, entry => record(entry) && text(entry.title, 80) && group(entry))) return null;
+      if (!record(box) || !optionalText(box.title, 80) || (box.expanded !== undefined && typeof box.expanded !== "boolean") || !group(box) ||
+        !optionalList(box.groups, 15, entry => record(entry) && text(entry.title, 80) && group(entry))) return null;
     }
     return value as TotResultCard;
   }
@@ -186,10 +186,10 @@ export function scoreTeamLogo(team: ScoreTeam, league: string): string | undefin
 }
 
 export const TOT_RESULT_CARD_GUIDANCE = `Native result cards. Present factual sports answers with a compact native card, including routine and persona results. Use score for a two-team score or matchup; facts for concise sports news details and other simple sourced results. Use the dedicated agenda, weather, flight, delivery, email, quote and work layouts below for those domains; event is for a single calendar event. Use table for standings and player/team statistics. These are native read-only displays, not HTML or action approvals. In your final reply include a fenced tot-result block containing valid JSON with one of these shapes:
-score: {"type":"score","league":string,"status":"scheduled"|"live"|"final"|"postponed"|"cancelled","teams":[{"name":string,"abbreviation"?:string,"score":number|null,"logoUrl"?:httpsURL},{same fields}],"source":{"label":string,"url":httpsURL,"logoUrl"?:httpsURL},"detail"?:string,"checkedAt"?:ISOtimestamp,"date"?:YYYY-MM-DD,"boxScore"?:{"expanded"?:boolean,"columns":[string],"teams":[{"team":0,"players":[{"name":string,"values":[string|number],"starter"?:boolean}],"totals"?:[string|number]},{"team":1,sameFields}]}}
+score: {"type":"score","league":string,"status":"scheduled"|"live"|"final"|"postponed"|"cancelled","teams":[{"name":string,"abbreviation"?:string,"score":number|null,"logoUrl"?:httpsURL},{same fields}],"source":{"label":string,"url":httpsURL,"logoUrl"?:httpsURL},"detail"?:string,"checkedAt"?:ISOtimestamp,"date"?:YYYY-MM-DD,"boxScore"?:{"expanded"?:boolean,"title"?:string,"columns":[string],"teams":[{"team":0,"players":[{"name":string,"values":[string|number],"starter"?:boolean}],"totals"?:[string|number]},{"team":1,sameFields}]}}
 event: {"type":"event","title":string,"start":ISOtimestamp,"end"?:ISOtimestamp,"allDay":boolean,"timeZone":IANAzone,"location"?:string,"cancelled"?:boolean,"source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL}}. All-day start/end are YYYY-MM-DD, end exclusive.
 facts: {"type":"facts","title":string,"detail"?:string,"rows":[{"label":string,"value":string,"logoUrl"?:httpsURL}],"source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL},"checkedAt"?:ISOtimestamp}. Use 1-8 rows.
-For live/final scores, retrieve accurate box-score player statistics and include boxScore for BOTH teams whenever available, up to 20 columns and 40 players per team. Additional statistical sections (passing/rushing/pitching and similar) use optional boxScore.groups:[{"title":string,"columns":[string],"teams":sameShape}] with up to 8 sections. Team 0/1 refers to the corresponding score teams. Every player/totals values array matches columns. Do not fabricate missing player stats or totals. The user can expand this data within Tot. Set boxScore.expanded:true when the user explicitly asks for the full box score, so it opens immediately. All card types also support optional details:{"title"?:string,"fields":[{"label":string,"value":string|number}]} (1-12 rows) for extra observed information without crowding the summary. Omit absent optional fields.
+For live/final scores, retrieve accurate box-score player statistics and include boxScore for BOTH teams whenever available, up to 32 columns and 40 players per team. Include every populated section (hockey forwards, defense AND goalies; football passing/rushing/receiving; baseball batting AND pitching), never only the first or easiest category. Give boxScore.title the first section’s name. Additional statistical sections use optional boxScore.groups:[{"title":string,"columns":[string],"teams":sameShape}] with up to 15 sections. Team 0/1 refers to the corresponding score teams. Every player/totals values array matches columns. Do not fabricate missing player stats or totals. The user can expand this data within Tot. Set boxScore.expanded:true when the user explicitly asks for the full box score, so it opens immediately. All card types also support optional details:{"title"?:string,"fields":[{"label":string,"value":string|number}]} (1-12 rows) for extra observed information without crowding the summary. Omit absent optional fields.
 Additional layouts (all require source as above; checkedAt is optional for snapshots):
 table: {"type":"table","title":string,"league"?:string,"columns":[string],"rows":[{"label":string,"abbreviation"?:string,"logoUrl"?:httpsURL,"values":[string]}],"source":source}. Up to 5 columns, 12 rows; each values array matches columns. Use source-confirmed NBA/NFL/MLB/NHL/WNBA abbreviations for team artwork.
 agenda: {"type":"agenda","title":string,"timeZone":IANAzone,"events":[{"title":string,"start":ISOtimestamp,"end"?:ISOtimestamp,"allDay":boolean,"location"?:string,"cancelled"?:boolean}],"source":source}. Up to 8 events; all-day dates are YYYY-MM-DD with exclusive end. An empty events array means no events were returned.

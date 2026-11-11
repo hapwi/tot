@@ -133,7 +133,7 @@ const [directory] = await packager({
   afterCopy: [({ buildPath }) => restoreSymlinks(desktopSource, buildPath)],
   prune: true,
   icon,
-  ignore: [/^\/verify(?:-workbench)?\.js$/],
+  ignore: [/^\/verify(?:-workbench|-background-browser)?\.js$/],
 });
 const bundle = platform === "darwin" ? join(directory, "Tot.app") : directory;
 if (development)

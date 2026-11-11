@@ -51,7 +51,7 @@ export function withWorkflowContext(message: string, workflow: WorkflowPin) {
 }
 
 /** Accepted receipts establish initialization. The native worker retains its
- * context through follow-ups; resend policy only when its configuration changes.
+ * full context through follow-ups; retain a compact engineering reminder while its pin stays the same.
  */
 export function workerWorkflowContext(
   message: string,
@@ -70,8 +70,12 @@ export function workerWorkflowContext(
       (initialized.enabled &&
         initialized.bundle.commit === workflow.bundle.commit &&
         initialized.bundle.entryPath === workflow.bundle.entryPath));
-  if (same) return message;
+  if (same) {
+    if (!workflow.enabled) return message;
+    const reminder = `For engineering work, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Apply the relevant hap-mode playbook under the existing project/user rules; ordinary chat/status needs no workflow. State the workflow actually applied in progress or the result, never unperformed steps.`;
+    return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
+  }
   return withWorkflowContext(message, workflow) + handoff + (workflow.enabled
-    ? "\nName the workflow you actually applied in your progress or result; never claim unperformed steps."
+    ? "\nFor engineering work apply hap-mode. Read project .agent-workflow/hapstack.md before global configuration; missing files keep documented defaults. Prefer the current provider’s available native tools, apps and plugins before recreating them or falling back to a browser. Name the workflow you actually applied in your progress or result; never claim unperformed steps."
     : "");
 }

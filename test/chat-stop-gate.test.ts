@@ -288,3 +288,31 @@ for (const invalid of ["expired", "other environment"])
     await f.chat.select({ providerId: "provider", modelId: "old", options: {} });
     assert.equal(discover.mock.callCount(), 1);
   });
+
+test("explicit authenticated access selection updates the ceiling while programmatic escalation stays gated", async t => {
+  const f = fixture(t);
+  f.store.set("chat-catalog", { environmentId: "tot", checkedAt: new Date().toISOString(), sourceError: null, hostSetupNotice: null,
+    providers: [{ instanceId: "provider", enabled: true, supportedRuntimeModes: ["approval-required", "full-access"], models: [{ slug: "old" }] }] } as never);
+  const input = { providerId: "provider", modelId: "old", options: {}, runtimeMode: "full-access" as const };
+  await assert.rejects(f.chat.select(input), /explicitly authorized/);
+  assert.equal(f.store.get("chat-access-ceiling", "approval-required"), "approval-required");
+  await f.chat.select(input, { authorizeRuntimeMode: true });
+  assert.equal(f.store.get("chat-access-ceiling"), "full-access");
+  assert.equal(f.chat.session()?.selection.runtimeMode, "full-access");
+  assert.ok(f.commands.some(command => command.type === "thread.runtime-mode.set" && command.runtimeMode === "full-access"));
+  await f.chat.select({ ...input, runtimeMode: "approval-required" }, { authorizeRuntimeMode: true });
+  assert.equal(f.store.get("chat-access-ceiling"), "approval-required");
+  await assert.rejects(f.chat.select(input), /explicitly authorized/);
+});
+
+test("explicit access authorization cannot bypass pending decisions or provider mode support", async t => {
+  const f = fixture(t);
+  f.store.set("chat-catalog", { environmentId: "tot", checkedAt: new Date().toISOString(), sourceError: null, hostSetupNotice: null,
+    providers: [{ instanceId: "provider", enabled: true, supportedRuntimeModes: ["approval-required"], models: [{ slug: "old" }] }] } as never);
+  const input = { providerId: "provider", modelId: "old", runtimeMode: "full-access" as const };
+  await assert.rejects(f.chat.select(input, { authorizeRuntimeMode: true }), /explicitly authorized/);
+  assert.equal(f.store.get("chat-access-ceiling", "approval-required"), "approval-required");
+  f.chat.saveSession({ ...f.chat.requireSession(), state: "running" });
+  await assert.rejects(f.chat.select(input, { authorizeRuntimeMode: true }), /access policy/);
+  assert.equal(f.store.get("chat-access-ceiling", "approval-required"), "approval-required");
+});

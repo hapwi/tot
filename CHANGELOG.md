@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Preserve full sports box scores, including hockey forwards, defense and goalies with all skater columns. Expand to load directly, refresh older saved stats, and keep the reader’s position and card width stable.
+- Compact model, reasoning, access and Hapstack into one popover. Explicit access choices update Tot’s authorized ceiling; programmatic calls cannot elevate it. Polish settings, projects, linked hosts, routine and result cards; Browse is the default apps view with a separate installed list.
+- Give independent persona jobs and routines their own registered threads, expose every thread and pending response in the main chat, and retain healthy streams when a mutation acknowledgement is slow. Keep pinned Hapstack guidance visible to project workers across follow-ups.
+- Give background browser tabs independent full-size viewports and DOM focus, preserve screenshot coordinates, and keep browser popups and capture painting out of the foreground. Keep human control and exact computer routing intact.
+
 - Present sourced scores/matchups, standings/stats, calendar events/agendas, weather, flights, deliveries, email, quotes and project status with dedicated native chat cards. Expand box scores for both teams, forecasts, message bodies and extra details inside Tot. Keep real artwork, dates and unknown data clear, preserve native action gates, and remove outbound card links. Load both teams’ box scores directly into older cards from a read-only sports feed, matching the teams and date. Tot can use any accurate alternate source when needed, without clearing the draft or interrupting other work.
 
 - Keep persona setup cards on actual creation and save turns instead of wrapping unrelated later replies. Settings suggestions clear a previously selected persona so routine requests reach Tot normally.

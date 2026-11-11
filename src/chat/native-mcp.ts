@@ -223,7 +223,7 @@ export class NativeMcp {
     const seen = new Set<string>();
     while (thread.id !== session.threadId) {
       // Personas are registered persistent roots, not disposable research descendants.
-      if (this.chat.actAs?.list().some((persona) => this.chat.actAs!.threadOf(persona.id) === thread.id)) {
+      if (this.chat.actAs?.ownsThread(thread.id)) {
         // The backend records app-created threads as user-created at its public boundary.
         // Ownership comes from the host's exact persona registration, not that display field.
         if (thread.projectId !== session.projectId || thread.creationSource !== "server")

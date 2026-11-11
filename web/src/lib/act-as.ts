@@ -4,7 +4,10 @@ import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
 
+export type PersonaThreadSummary = { threadId: string; title?: string; working?: boolean; startedAt?: string | null; attention?: "approval" | "question" };
 export type PersonaSummary = Persona & {
+  threadIds?: string[];
+  threads?: PersonaThreadSummary[];
   threadId?: string | null;
   working?: boolean;
   startedAt?: string | null;

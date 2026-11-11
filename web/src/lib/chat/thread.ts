@@ -208,9 +208,10 @@ export class ChatThreadStore {
     return this.rpc
       .request("orchestration.dispatchCommand", command, { mutation: true })
       .catch((error) => {
-        // Retire the stalled transport and observe the saved command on a fresh subscription.
-        // Reconnecting never replays a mutation.
-        if (error instanceof ChatAcceptanceUnknown) this.reconnect();
+        // A slow command receipt does not prove that the event stream failed. Keep an active
+        // stream when its liveness probe succeeds; the saved receipt is reconciled separately.
+        // A frozen connection still retires through the normal liveness path, without resending.
+        if (error instanceof ChatAcceptanceUnknown) void this.resume();
         throw error;
       });
   }

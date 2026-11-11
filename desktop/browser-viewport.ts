@@ -21,6 +21,8 @@ export const DEVICE_PRESETS = [
 
 export type DevicePresetId = (typeof DEVICE_PRESETS)[number]["id"];
 export type BrowserViewport = { width: number; height: number; presetId?: DevicePresetId };
+// Each hidden page keeps a usable desktop canvas independent of its panel.
+export const AUTOMATION_VIEWPORT = { width: 1280, height: 800 } as const;
 export const MIN_VIEWPORT = 240;
 export const MAX_VIEWPORT = 3840;
 export const MAX_VIEWPORT_AREA = 3840 * 2160;

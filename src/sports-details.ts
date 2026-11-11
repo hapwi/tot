@@ -6,7 +6,7 @@ type Competitor = { team?: FeedTeam; score?: string | number };
 type FeedStatus = { type?: { completed?: boolean; state?: string; name?: string } };
 type FeedEvent = { id?: string; date?: string; status?: FeedStatus; competitions?: { date?: string; status?: FeedStatus; competitors?: Competitor[] }[] };
 type Athlete = { athlete?: { displayName?: string; fullName?: string }; didNotPlay?: boolean; starter?: boolean; stats?: unknown[] };
-type Statistics = { name?: string; displayName?: string; labels?: unknown[]; athletes?: Athlete[]; totals?: unknown[] };
+type Statistics = { name?: string; type?: string; text?: string; displayName?: string; labels?: unknown[]; athletes?: Athlete[]; totals?: unknown[] };
 type FeedData = { events?: FeedEvent[]; header?: FeedEvent; boxscore?: { players?: { team?: FeedTeam; statistics?: Statistics[] }[] } };
 const feeds: Record<string, string> = { NBA: "basketball/nba", WNBA: "basketball/wnba", NFL: "football/nfl", MLB: "baseball/mlb", NHL: "hockey/nhl" };
 const day = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
@@ -16,10 +16,13 @@ const teamsOf = (event: FeedEvent) => event.competitions?.[0]?.competitors ?? []
 const matchingGame = (card: ScoreCard, event: FeedEvent) => {
   const teams = teamsOf(event);
   const matched = card.teams.map(input => teams.find((entry) => matches(input, entry.team ?? {})));
-  return teams.length === 2 && matched.every(Boolean) && new Set(matched.map((team: FeedTeam) => team.team?.id ?? team.team?.displayName)).size === 2;
+  return teams.length === 2 && matched.every(Boolean) && new Set(matched.map(team => team?.team?.id ?? team?.team?.displayName)).size === 2;
 };
+const groupKey = (group: Statistics) => group.name ? `name:${group.name}` : group.type ? `type:${group.type}` : `columns:${JSON.stringify(group.labels)}`;
 const scalar = (value: unknown) => typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
 const array = <T>(value: T[] | undefined): T[] => Array.isArray(value) ? value : [];
+const SECTION_TITLES: Record<string, string> = { forwards: "Forwards", defenses: "Defense", skaters: "Skaters", goalies: "Goalies", defensive: "Defense", players: "Players" };
+const sectionTitle = (name: string) => SECTION_TITLES[name] ?? name.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]/g, " ").replace(/^./, value => value.toUpperCase());
 const cells = (values: unknown[]): StatValue[] => values.map(value => {
   if (!scalar(value)) throw new Error("The feed returned invalid statistic values.");
   return value === "" ? "–" : value as StatValue;
@@ -99,14 +102,15 @@ export class SportsDetails {
     const actualTeams = card.teams.map(input => teamsOf(header).find((entry) => matches(input, entry.team ?? {})));
     const players = actualTeams.map(team => array(data.boxscore?.players).find(entry => String(entry.team?.id) === String(team?.team?.id)));
     if (players.some(team => !team)) throw new Error("Player statistics were not returned for both teams. Ask Tot to check another accurate source.");
-    const names = [...new Set(players.flatMap(team => array(team!.statistics).map(group => String(group.name ?? "players"))))];
+    const names = [...new Set(players.flatMap(team => array(team!.statistics).map(groupKey)))];
     const groups: NonNullable<BoxScore["groups"]> = [];
-    if (names.length > 9) throw new Error("This game has too many statistic sections for one card.");
+    if (names.length > 16) throw new Error("This game has too many statistic sections for one card.");
     for (const name of names) {
-      const paired = players.map(team => array(team!.statistics).find(group => String(group.name ?? "players") === name));
+      const paired = players.map(team => array(team!.statistics).find(group => groupKey(group) === name));
       const first = paired.find(Boolean)!;
       const rawLabels = first.labels;
-      if (!Array.isArray(rawLabels) || !rawLabels.length || rawLabels.length > 20 || !rawLabels.every((value: unknown) => typeof value === "string" && value.length <= 24)) continue;
+      if (!Array.isArray(rawLabels) || !rawLabels.length || rawLabels.length > 32 || !rawLabels.every((value: unknown) => typeof value === "string" && value.length > 0 && value.length <= 24))
+        throw new Error("A statistic section could not be represented completely. Ask Tot to check another accurate source.");
       const labels = rawLabels as string[];
       if (paired.some(group => group && JSON.stringify(group.labels) !== JSON.stringify(labels))) throw new Error("Team statistics used inconsistent columns. Ask Tot to check another source.");
       const stats = paired.map((group, index) => {
@@ -122,7 +126,7 @@ export class SportsDetails {
           ...(Array.isArray(group?.totals) && group.totals.length === labels.length && group.totals.every(scalar) ? { totals: cells(group.totals) } : {}) };
       });
       if (!stats.some(team => team.players.length)) continue;
-      groups.push({ title: String(first.displayName ?? name).slice(0, 80), columns: labels, teams: stats });
+      groups.push({ title: sectionTitle(String(first.displayName ?? first.name ?? first.type ?? first.text ?? "players")).slice(0, 80), columns: labels, teams: stats });
     }
     const first = groups.shift();
     if (!first) throw new Error("Player statistics are not available yet. Ask Tot to check another accurate source.");
@@ -138,7 +142,7 @@ export class SportsDetails {
       type: "score", league: card.league.toUpperCase(), status, date: gameDate, teams: observed,
       source: { label: "ESPN", url: `https://www.espn.com/${path.split("/")[1]}/boxscore/_/gameId/${eventId}` },
       checkedAt: new Date(this.clock()).toISOString(),
-      boxScore: { expanded: true, columns: first.columns, teams: first.teams, ...(groups.length ? { groups } : {}) },
+      boxScore: { expanded: true, title: first.title, columns: first.columns, teams: first.teams, ...(groups.length ? { groups } : {}) },
       ...(card.details ? { details: card.details } : {}),
     }));
     if (!result || result.type !== "score") throw new Error("The returned player data was incomplete or invalid. Ask Tot to check another source.");

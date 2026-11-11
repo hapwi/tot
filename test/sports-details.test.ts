@@ -68,3 +68,48 @@ test("oversized and unreadable feeds fail without rendering partial data", async
     await assert.rejects(sports.load(card), /unreadable|data limit/);
   }
 });
+
+test("hockey retains all 21 skater columns plus forwards, defense and goalies for both teams", async () => {
+  const summary = data();
+  const columns = ["BS", "HT", "TK", "+/-", "TOI", "PPTOI", "SHTOI", "ESTOI", "SHFT", "G", "YTDG", "A", "S", "SM", "SOG", "FW", "FL", "FO%", "GV", "PN", "PIM"];
+  for (const t of summary.boxscore.players) t.statistics = ["forwards", "defenses", "skaters", "goalies"].map(name => ({
+    name, labels: name === "goalies" ? ["GA", "SA", "SV", "SV%"] : columns,
+    athletes: name === "skaters" ? [] : [{ athlete: { displayName: `${t.team.id} ${name} player` }, stats: Array(name === "goalies" ? 4 : 21).fill("1"), starter: true }],
+    totals: Array(name === "goalies" ? 4 : 21).fill("1"),
+  }));
+  const result = await reader(summary).sports.load(card);
+  const box = result.card.boxScore!;
+  assert.equal(box.title, "Forwards");
+  assert.equal(box.columns.length, 21);
+  assert.deepEqual(box.groups?.map(section => section.title), ["Defense", "Goalies"]);
+  for (const section of [box, ...box.groups!]) assert.deepEqual(section.teams.map(t => t.players.length), [1, 1]);
+});
+
+test("oversized sections are reported explicitly instead of silently dropping skaters", async () => {
+  const summary = data();
+  for (const t of summary.boxscore.players) {
+    t.statistics[0].labels = Array(33).fill("STAT");
+    t.statistics[0].athletes[0].stats = Array(33).fill("1");
+  }
+  await assert.rejects(reader(summary).sports.load(card), /represented completely/);
+});
+
+test("baseball type-only groups preserve pitching as well as batting", async () => {
+  const summary = data();
+  for (const t of summary.boxscore.players) t.statistics = [
+    { ...structuredClone(t.statistics[0]), ...{ type: "batting" } },
+    { ...structuredClone(t.statistics[0]), ...{ type: "pitching" }, labels: ["IP", "K"] },
+  ];
+  const box = (await reader(summary).sports.load(card)).card.boxScore!;
+  assert.equal(box.title, "Batting"); assert.equal(box.groups?.[0].title, "Pitching");
+  assert.deepEqual(box.groups?.[0].teams.map(t => t.players.length), [2, 2]);
+});
+
+test("football preserves ten populated statistic categories without losing special teams", async () => {
+  const summary = data();
+  const names = ["passing", "rushing", "receiving", "fumbles", "defensive", "interceptions", "kickReturns", "puntReturns", "kicking", "punting"];
+  for (const t of summary.boxscore.players) t.statistics = names.map(name => ({ ...structuredClone(t.statistics[0]), ...{ name } }));
+  const box = (await reader(summary).sports.load(card)).card.boxScore!;
+  assert.equal(box.title, "Passing");assert.equal(box.groups?.length,9);
+  assert.deepEqual(box.groups?.slice(-2).map(g=>g.title),["Kicking", "Punting"]);
+});

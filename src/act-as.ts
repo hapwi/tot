@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { ChatMessage } from "./chat/contracts.ts";
 import type { Store } from "./store.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
 
@@ -35,7 +36,7 @@ export const actAsTools = [
   {
     name: "tot_act_as",
     description:
-      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. When repeated user requests reveal a recurring job, suggest one focused persona, explain what it would handle, and offer /actas. Reuse an existing matching persona first; respect declined suggestions and never silently create or schedule one. A user message may end with a hidden <tot-act-as> note. {create:true} (the user typed /actas) starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which sites or accounts it uses (if a site needs a sign-in, say they can sign in once from the browser and the persona will reuse it); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Create personas only from /actas. A persona has one persistent private thread; read its prior work and send bounded follow-up questions there when needed to fulfill the user’s authorized job, without inventing new permissions. {invoke:id} means the user called that persona by /command: the host has already delivered the message to its thread and will post its reply under its name, so reply with nothing. {available:[...]} lists the user's personas: when a request clearly falls within one's job (for example an update on their fantasy team when a fantasy manager exists), or the user is answering a persona's last reply, use send with that persona's id and the user's words, then reply with at most a few words; its reply appears under its name. Otherwise answer as Tot. Tot owns every persona: read shows any persona's thread (its recent messages and whether it is working) so you can answer questions about what it did. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions are the skill body in Markdown (role, what it checks, what it does after confirmation, how it answers, what it never does, which signed-in sites it uses). files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. A persona's recurring job is a tot_routine with actAs set to its /command; offer one when its job recurs. The persona thread shares Tot's browser and its sign-ins.",
+      "Act As personas: Tot-only skills, each run in its own private thread while Tot stays Tot. When repeated user requests reveal a recurring job, suggest one focused persona, explain what it would handle, and offer /actas. Reuse an existing matching persona first; respect declined suggestions and never silently create or schedule one. A user message may end with a hidden <tot-act-as> note. {create:true} (the user typed /actas) starts creation. Use what the user already said and ask only for what is missing, one short question at a time, each with a suggested answer they can accept: what the persona does and how often; which sites or accounts it uses (if a site needs a sign-in, say they can sign in once from the browser and the persona will reuse it); what it may do on its own and what it must ask before doing; how it reports back. Then propose a name, /command, icon and color. Show the complete draft as a short readable summary (name, /command, icon, what it does, sites, what needs confirmation) followed by the full instructions, and ask whether to save or change anything. Save only after the user approves; then tell them how to call it (/command or by name) and offer a routine when the job recurs. Create personas only from /actas. A persona has persistent private threads. Continue related work using its exact threadId; use newThread:true only for a separate authorized job that can run independently. Read lists its registered threads and reads the selected thread (the original main thread by default), without inventing new permissions. {invoke:id} means the user called that persona by /command: the host has already delivered the message to its thread and will post its reply under its name, so reply with nothing. {available:[...]} lists the user's personas: when a request clearly falls within one's job (for example an update on their fantasy team when a fantasy manager exists), or the user is answering a persona's last reply, use send with that persona's id and the user's words, then reply with at most a few words; its reply appears under its name. Otherwise answer as Tot. Tot owns every persona: read shows any persona's thread (its recent messages and whether it is working) so you can answer questions about what it did. save writes the whole persona as a standard SKILL.md: id is the lowercase /command and skill name, description is the skill description (what it does and when to call it, one sentence), instructions are the skill body in Markdown (role, what it checks, what it does after confirmation, how it answers, what it never does, which signed-in sites it uses). files adds reference notes beside SKILL.md (for example sleeper.md); get returns the folder and files. list/get read personas. delete removes the persona only, never routines or running work. Writes need the user's exact words as evidence. A persona's recurring job is a tot_routine with actAs set to its /command; offer one when its job recurs. The persona thread shares Tot's browser and its sign-ins.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -44,6 +45,8 @@ export const actAsTools = [
         action: { enum: ["list", "get", "save", "delete", "send", "read"] },
         message: { type: "string", description: "send: the user’s request or Tot’s bounded follow-up within that authorized job." },
         id: string,
+        threadId: { type: "string", description: "send/read: an exact registered thread of this persona. Related follow-ups stay on their existing thread." },
+        newThread: { type: "boolean", description: "send: start an independent authorized job in another private thread; never relaunch existing work." },
         evidence: string,
         name: string,
         description: string,
@@ -97,8 +100,8 @@ function frontmatter(source: string) {
 }
 
 export interface PersonaDelivery {
-  send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string): Promise<unknown>;
-  read(id: string, limit?: number): Promise<unknown>;
+  send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments?: ChatMessage["attachments"], options?: { threadId?: string; newThread?: boolean }): Promise<unknown>;
+  read(id: string, limit?: number, threadId?: string): Promise<unknown>;
   working(id: string): boolean;
 }
 
@@ -126,9 +129,19 @@ export class ActAs {
   threadOf(id: string) {
     return this.store.get<string>(`act-as-thread:${id}`) ?? null;
   }
-  bindThread(id: string, threadId: string) {
+  threadIdsOf(id: string) {
+    const saved = this.store.get<string[]>(`act-as-threads:${id}`);
+    return [...new Set([this.threadOf(id), ...(Array.isArray(saved) ? saved : [])]
+      .filter((value): value is string => typeof value === "string" && value.length > 0))];
+  }
+  ownsThread(threadId: string) {
+    return this.list().some(persona => this.threadIdsOf(persona.id).includes(threadId));
+  }
+  bindThread(id: string, threadId: string, primary = true) {
     this.get(id);
-    this.store.set(`act-as-thread:${id}`, threadId);
+    const threads = this.threadIdsOf(id);
+    if (primary && !this.threadOf(id)) this.store.set(`act-as-thread:${id}`, threadId);
+    this.store.set(`act-as-threads:${id}`, [...new Set([...threads, threadId])]);
     this.changed();
   }
 
@@ -287,14 +300,19 @@ export class ActAs {
         personas: this.list().map(({ instructions: _instructions, ...rest }) => ({
           ...rest,
           threadId: this.threadOf(rest.id),
+          threadIds: this.threadIdsOf(rest.id),
           working: this.delivery?.working(rest.id) ?? false,
         })),
       };
     if (args.action === "send" || args.action === "read") {
       if (!this.delivery) throw new Error("Persona threads are unavailable until Tot Chat is connected.");
       const persona = this.get(args.id);
-      if (args.action === "read") return this.delivery.read(persona.id, typeof args.limit === "number" ? args.limit : 20);
-      return this.delivery.send(persona.id, text(args.message, "The message", 20000), undefined, sourceWorkId);
+      const threadId = args.threadId === undefined ? undefined : text(args.threadId, "The thread", 200);
+      if (threadId && !this.threadIdsOf(persona.id).includes(threadId)) throw new Error("That thread does not belong to this persona.");
+      if (args.newThread !== undefined && typeof args.newThread !== "boolean") throw new Error("newThread must be a boolean.");
+      if (args.newThread && threadId) throw new Error("Choose an existing thread or start a new one.");
+      if (args.action === "read") return this.delivery.read(persona.id, typeof args.limit === "number" ? args.limit : 20, threadId);
+      return this.delivery.send(persona.id, text(args.message, "The message", 20000), undefined, sourceWorkId, [], { threadId, newThread: args.newThread === true });
     }
     if (args.action === "get") return this.detail(args.id);
     if (args.action === "delete") return this.delete(args.id);
@@ -304,7 +322,7 @@ export class ActAs {
 
   detail(id: unknown) {
     const persona = this.get(id);
-    return { ...persona, threadId: this.threadOf(persona.id), folder: this.folderOf(persona.id), files: this.files(persona.id) };
+    return { ...persona, threadId: this.threadOf(persona.id), threadIds: this.threadIdsOf(persona.id), folder: this.folderOf(persona.id), files: this.files(persona.id) };
   }
 
   /** The private thread's standing brief: the persona's skill, then the user's request. */

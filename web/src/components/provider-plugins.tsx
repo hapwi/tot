@@ -9,7 +9,6 @@ import {
   SearchIcon,
   TriangleAlertIcon,
 } from "@/components/icons";
-import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
 import { PluginDetailDialog, prefetchPluginDetail } from "@/components/plugin-detail-dialog";
 import { ProviderIcon } from "@/components/provider-icon";
@@ -52,7 +51,7 @@ import type {
 /** What the provider has installed, then its full catalog; each shows as soon as it arrives. */
 type Listing = { installed?: PluginManagerView; catalog?: PluginManagerView; error?: string };
 const kindSections: { kind: ExtensionKind; title: string }[] = [
-  { kind: "app", title: "Codex apps" },
+  { kind: "app", title: "Connected apps" },
   { kind: "plugin", title: "Plugins" },
   { kind: "mcp", title: "MCP servers" },
   { kind: "skill", title: "Skills" },
@@ -76,10 +75,10 @@ const progressLabels: Record<ExtensionAction, string> = {
 type PendingAction = { request: ExtensionRequest; name: string };
 type ActionMessage = { text: string; error: boolean };
 
-function RowStatus({ app }: { app: CatalogApp }) {
+function RowStatus({ app, providerName }: { app: CatalogApp; providerName: string }) {
   const { entry } = app;
   if (entry.kind === "app")
-    return <span className="text-xs text-muted-foreground" title={entry.runtimeCallable ? "Codex reports this app’s tools as enabled. Account access is checked when a tool is used." : undefined}>{entry.state === "disabled" ? "Disabled in Codex" : entry.runtimeCallable ? "Enabled in Codex" : "Tools unavailable"}</span>;
+    return <span className="text-xs text-muted-foreground" title={entry.runtimeCallable ? `${providerName} reports this app’s tools as enabled. Account access is checked when used.` : undefined}>{entry.state === "disabled" ? "Disabled" : entry.runtimeCallable ? "Enabled" : "Unavailable"}</span>;
   if (entry.kind === "skill")
     return <span className="text-xs text-muted-foreground">Available</span>;
   if (entry.state === "disabled")
@@ -100,6 +99,7 @@ function RowStatus({ app }: { app: CatalogApp }) {
 function AppRow({
   app,
   disabled,
+  providerName,
   pending,
   onChoose,
   onOpen,
@@ -107,6 +107,7 @@ function AppRow({
 }: {
   app: CatalogApp;
   disabled: boolean;
+  providerName: string;
   pending: ExtensionAction | null;
   onChoose: (action: ExtensionAction, kind: ExtensionKind, id: string) => void;
   /** Opens the plugin's page, when the provider has one. */
@@ -125,11 +126,11 @@ function AppRow({
         onClick={onOpen}
         onPointerEnter={onPrefetch}
         aria-label={onOpen ? `Open ${app.name}` : undefined}
-        className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl p-1.5 text-left outline-none transition-colors enabled:hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default"
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-2 text-left outline-none transition-colors enabled:hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default"
       >
-        <AppIcon icon={app.icon} source={app.nativeIcon} name={app.name} className="size-11 rounded-[0.8rem]" />
+        <AppIcon icon={app.icon} source={app.nativeIcon} name={app.name} className="size-10 rounded-lg" />
         <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium" title={entry.id}>
+          <p className="truncate text-sm font-medium">
             {app.name}
           </p>
           <p className="truncate text-xs text-muted-foreground">
@@ -156,7 +157,7 @@ function AppRow({
         ) : entry.state === "available" ? (
           <span className="text-xs text-muted-foreground">Set up in provider</span>
         ) : (
-          <RowStatus app={app} />
+          <RowStatus app={app} providerName={providerName} />
         )}
         {manage.length > 0 && (
           <DropdownMenu>
@@ -220,7 +221,7 @@ export function AppsConnections({
   const [message, setMessage] = useState<ActionMessage | null>(null);
   const [sessionRefresh, setSessionRefresh] = useState<{ instanceId: string; pending: boolean; result?: PluginSessionRefresh } | null>(null);
   const sessionRefreshLock = useRef(false);
-  const [tab, setTab] = useState<"installed" | "browse">("installed");
+  const [tab, setTab] = useState<"installed" | "browse">("browse");
   const [opened, setOpened] = useState<CatalogApp | null>(null);
   const [filter, setFilter] = useState<CatalogFilter>({ query: "", category: "all" });
   const epoch = machineEpoch();
@@ -281,14 +282,16 @@ export function AppsConnections({
         }));
     }
   }
-  // Browse can be large and is fetched only when the user opens it.
+  // Independent native listings render as soon as each arrives.
   async function loadAll(target: string, refresh = false) {
     const started = machineEpoch();
     setRefreshing(true);
     setStates(current => ({ ...current, [target]: { ...current[target], error: undefined } }));
     try {
-      if (refresh || !states[target]?.installed) await load(target, false, refresh);
-      if (started === machineEpoch() && tab === "browse") await load(target, true, refresh);
+      await Promise.all([
+        ...(refresh || !states[target]?.installed ? [load(target, false, refresh)] : []),
+        ...(tab === "browse" ? [load(target, true, refresh)] : []),
+      ]);
     } finally {
       if (started === machineEpoch()) setRefreshing(false);
     }
@@ -384,10 +387,10 @@ export function AppsConnections({
     .filter(isAdded)
     .map(describeApp), [listing?.installed, view]);
   // Some catalogs list apps only by an opaque id; with no name there is nothing to choose from.
-  const opaque = (app: CatalogApp) => /^app-[0-9a-f]{16,}$/i.test(app.name);
+  const opaque = (app: CatalogApp) => app.unnamed;
   const fullCatalog = useMemo(() => (listing?.catalog?.entries ?? []).map(describeApp), [listing?.catalog]);
-  const catalogApps = fullCatalog.filter((app) => !opaque(app));
-  const unnamed = fullCatalog.length - catalogApps.length;
+  const catalogApps = (listing?.catalog ? fullCatalog : installedApps).filter((app) => !opaque(app));
+  const unnamed = listing?.catalog ? fullCatalog.length - catalogApps.length : 0;
   const browsing = tab === "browse";
   const pool = browsing ? catalogApps : installedApps;
   // Apps the provider describes properly (a real name and icon) lead; bare catalog ids follow.
@@ -405,19 +408,19 @@ export function AppsConnections({
     })),
   ];
   const providerName = selected ? selected.name : "this provider";
-  const sections = kindSections
-    .map((section) => {
+  const sections = browsing
+    ? groupApps(matches).map(({ category, apps }) => ({ key: category, title: category, total: apps.length, rows: apps.slice(0, RENDER_LIMIT) }))
+    : kindSections.map((section) => {
       const rows = matches.filter((app) => app.entry.kind === section.kind);
-      return { ...section, total: rows.length, rows: rows.slice(0, RENDER_LIMIT) };
-    })
-    .filter((section) => section.total > 0);
+      return { key: section.kind, title: section.title, total: rows.length, rows: rows.slice(0, RENDER_LIMIT) };
+    }).filter((section) => section.total > 0);
 
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
-            Manage {providerName} apps, plugins and tools on this Tot host. Available features depend on the provider.
+            Use apps already available to {providerName}, or add something new.
           </p>
         </div>
         {providers.length > 1 && (
@@ -514,8 +517,8 @@ export function AppsConnections({
               <div role="tablist" aria-label="Apps view" className="flex shrink-0 rounded-lg bg-muted p-0.5">
                 {(
                   [
-                    ["installed", "Added", installedApps.length],
-                    ["browse", "Browse", listing?.catalog ? catalogApps.length : null],
+                    ["browse", "Browse", null],
+                    ["installed", "Installed", listing?.installed ? installedApps.length : null],
                   ] as const
                 ).map(([value, label, count]) => (
                   <button
@@ -524,7 +527,7 @@ export function AppsConnections({
                     role="tab"
                     aria-selected={tab === value}
                     onClick={() => setTab(value)}
-                    className="flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs"
+                    className="flex h-8 items-center gap-2 rounded-md px-3 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 aria-selected:bg-background aria-selected:text-foreground aria-selected:shadow-xs"
                   >
                     {label}
                     {count !== null && <span className="tabular-nums text-muted-foreground">{count}</span>}
@@ -564,7 +567,7 @@ export function AppsConnections({
                     aria-pressed={filter.category === chip.value}
                     onClick={() => setFilter({ ...filter, category: chip.value })}
                     className={cn(
-                      "h-6 shrink-0 rounded-full px-2.5 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
+                      "h-8 shrink-0 rounded-lg px-3 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50",
                       filter.category === chip.value
                         ? "bg-foreground text-background"
                         : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -618,11 +621,11 @@ export function AppsConnections({
           )}
 
           {!view && !listing?.error && (
-            <div className="flex flex-col gap-2" aria-hidden>
+            <div className="flex flex-col gap-2" role="status" aria-label="Loading apps">
               {[0, 1, 2].map((row) => (
                 <div key={row} className="flex items-center gap-3 py-2">
-                  <span className="size-9 shrink-0 animate-pulse rounded-lg bg-muted motion-reduce:animate-none" />
-                  <span className="h-3 w-40 animate-pulse rounded bg-muted motion-reduce:animate-none" />
+                  <span className="size-9 shrink-0 rounded-lg bg-muted " />
+                  <span className="h-3 w-40 rounded bg-muted " />
                 </div>
               ))}
             </div>
@@ -632,7 +635,7 @@ export function AppsConnections({
               {browsing && !listing?.catalog && !listing?.error && (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
                   <Spinner className="size-3" />
-                  Loading {providerName}'s catalog…
+                  Loading {providerName}'s catalog…{installedApps.length > 0 ? " Your installed apps are available below." : ""}
                 </p>
               )}
               {(!browsing || listing?.catalog) && sections.length === 0 && (
@@ -644,9 +647,10 @@ export function AppsConnections({
                       : `${providerName} has nothing installed yet. Browse to add apps.`}
                 </p>
               )}
+              {browsing && unnamed > 0 && <p className="text-xs text-muted-foreground">{unnamed.toLocaleString()} {unnamed === 1 ? "app is" : "apps are"} missing a name. Refresh to try again.</p>}
               {sections.map((section) => (
-                <section key={section.kind} className="space-y-1" aria-label={section.title}>
-                  <h4 className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <section key={section.key} className="space-y-2" aria-label={section.title}>
+                  <h4 className="flex items-center gap-2 text-sm font-medium">
                     {section.title}
                     <span className="tabular-nums">{section.total}</span>
                   </h4>
@@ -655,6 +659,7 @@ export function AppsConnections({
                       <AppRow
                         key={app.key}
                         app={app}
+                        providerName={providerName}
                         disabled={!local || Boolean(pending)}
                         pending={pending && pending.request.id === app.entry.id && pending.request.kind === app.entry.kind
                           ? pending.request.action : null}
@@ -675,12 +680,7 @@ export function AppsConnections({
                       Showing {section.rows.length} of {section.total}. Search to find another.
                     </p>
                   )}
-                  {browsing && section.kind === "plugin" && unnamed > 0 && (
-                    <p className="pt-1 text-xs text-muted-foreground">
-                      Plus {unnamed.toLocaleString()} apps {providerName} lists without names. Add those from{" "}
-                      {providerName} itself.
-                    </p>
-                  )}
+
                 </section>
               ))}
             </div>

@@ -55,7 +55,7 @@ function ReleaseList({ title, items, icon }: { title: string; items: string[]; i
         {keyedItems(items, String).map(({ key, item }) => (
           <li key={key} className="flex min-w-0 gap-2">
             {icon ? (
-              <CheckIcon aria-hidden className="mt-[0.1875rem] size-3.5 shrink-0 text-primary" />
+              <CheckIcon aria-hidden className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
             ) : (
               <span
                 aria-hidden
@@ -83,7 +83,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
   return (
     <article
       aria-label={`${release.projectTitle} ${version} shipped${verified ? " and verified" : ""}`}
-      className="tot-card px-4 py-3.5"
+      className="tot-card p-4"
     >
       <header className="flex min-w-0 items-start gap-3">
         <span aria-hidden className="tot-card-tile mt-px size-8 text-(--tot-settled)">
@@ -91,7 +91,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight">
+            <h3 className="min-w-0 truncate text-sm font-medium">
               {release.projectTitle}
             </h3>
             <span className="rounded-md bg-muted px-1.5 font-mono text-xs leading-5 tabular-nums">
@@ -106,7 +106,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
               ) : (
                 <CheckIcon aria-hidden className="size-3.5" />
               )}
-              {verified ? "Shipped · Verified" : "Shipped"}
+              {verified ? "Verified shipment" : "Shipped"}
             </span>
             <time
               dateTime={release.shippedAt}

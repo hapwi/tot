@@ -94,7 +94,9 @@ export function BackgroundActivity() {
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
   const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
   const backgroundWorking = rows.some(row => !row.id.startsWith("coordinator:") && row.spinning) ||
-    personas.some(persona => persona.working && !persona.attention);
+    personas.some(persona => persona.threads?.length
+      ? persona.threads.some(thread => thread.working && !thread.attention)
+      : persona.working && !persona.attention);
   const working = foregroundWorking || backgroundWorking;
   const mood = useCompanionMood(working);
   return (
@@ -151,34 +153,38 @@ function PersonaActivityCard({ persona, agents, environmentId }: {
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
   if (!persona.working) return null;
-  const children = persona.threadId && environmentId
-    ? personaThreadAgents(agents, persona.threadId, environmentId) : [];
+  const roots = persona.threads?.length ? persona.threads : persona.threadId
+    ? [{ threadId: persona.threadId, title: "Main thread", working: persona.working, attention: persona.attention, startedAt: persona.startedAt }] : [];
+  const children = environmentId ? [...new Map(roots.flatMap(root =>
+    personaThreadAgents(agents, root.threadId, environmentId)).map(agent => [agent.threadId, agent])).values()] : [];
   const needsInput = Boolean(persona.attention);
   const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
   const visit = (threadId: string) => {
     setOpen(false);
     const agent = children.find(agent => agent.threadId === threadId) ??
-      (environmentId ? personaThreadAgent(persona, environmentId) : undefined);
+      (environmentId ? personaThreadAgent({ ...persona, ...roots.find(root => root.threadId === threadId), threadId }, environmentId) : undefined);
     navigation?.thread(threadId, environmentId, agent);
   };
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" aria-label={`View ${persona.name} threads`}
-          disabled={!persona.threadId || !environmentId || !navigation}
+          disabled={!roots.length || !environmentId || !navigation}
           className="tot-card inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <PersonaIcon persona={persona} className="ml-0.5 size-5 rounded-md" />
           <span role="status" className={needsInput ? "text-(--tot-waiting)" : "text-foreground/80"}>{label}</span>
           {!needsInput && persona.startedAt && <AgentElapsed status="running" startedAt={persona.startedAt} />}
-          {children.length > 0 && <span className="text-muted-foreground tabular-nums">{children.length + 1}</span>}
+          {children.length + roots.length > 1 && <span className="text-muted-foreground tabular-nums">{children.length + roots.length}</span>}
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" side="top" className="max-h-72 gap-1 overflow-y-auto">
-        <button type="button" onClick={() => visit(persona.threadId!)}
-          className="rounded-lg px-2 py-2 text-left hover:bg-accent">
-          <span className="block text-sm font-medium">{persona.name}</span>
-          <span className="text-xs text-muted-foreground">{needsInput ? "Waiting for your response" : "Main thread"}</span>
-        </button>
+        {roots.map(root => <button key={root.threadId} type="button" onClick={() => visit(root.threadId)}
+          className="rounded-lg px-2 py-2 text-left hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <span className="block line-clamp-2 text-sm font-medium">{root.title || persona.name}</span>
+          <span className={cn("text-xs", root.attention ? "text-(--tot-waiting)" : "text-muted-foreground")}>
+            {root.attention ? "Waiting for your response" : root.working ? "Working" : "Previous work"}
+          </span>
+        </button>)}
         {children.map(agent => (
           <button key={agent.threadId} type="button" onClick={() => visit(agent.threadId)}
             className="rounded-lg px-2 py-2 text-left hover:bg-accent">

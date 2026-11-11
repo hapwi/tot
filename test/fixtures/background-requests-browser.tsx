@@ -9,20 +9,21 @@ import type { ChatCommand, ChatProjection } from "../../src/chat/contracts.ts";
 import "../../web/src/index.css";
 
 const at = "2026-11-10T12:00:00Z";
-const pending = new Set(["permission", "question"]);
+const threadIds = ["persona-thread", "routine-thread"];
+const pending = new Map(threadIds.map(threadId => [threadId, new Set(["permission", "question"])]));
 const commands: ChatCommand[] = [];
 let sequence = 1;
-let receive: ((value: unknown) => void) | undefined;
-const projection = (): ChatProjection => nativeProjection({
-  thread: nativeThread("persona-thread"),
+const receivers = new Map<string, (value: unknown) => void>();
+const projection = (threadId: string): ChatProjection => nativeProjection({
+  thread: nativeThread(threadId),
   runtimeRequests: ["permission", "question"].map(id => ({
     id, nodeId: id, providerTurnId: "turn", nativeRequestRef: null,
     kind: id === "permission" ? "mcp-elicitation" : "user_input",
-    status: pending.has(id) ? "pending" : "resolved",
+    status: pending.get(threadId)!.has(id) ? "pending" : "resolved",
     responseCapability: { type: "live", providerSessionId: "provider" }, createdAt: at, resolvedAt: null,
   })),
   turnItems: ["permission", "question"].map(id => ({
-    id, threadId: "persona-thread", runId: "run", nodeId: id, providerThreadId: "provider-thread",
+    id, threadId, runId: "run", nodeId: id, providerThreadId: "provider-thread",
     providerTurnId: "turn", nativeItemRef: null, parentItemId: null, ordinal: id === "permission" ? 1 : 2,
     status: "waiting", title: null, startedAt: at, completedAt: null, updatedAt: at, requestId: id,
     ...(id === "permission" ? {
@@ -41,23 +42,24 @@ const projection = (): ChatProjection => nativeProjection({
 });
 const rpc = {
   request: async (tag: string, command: ChatCommand) => {
-    if (tag === "orchestration.getThreadProjection") return projection();
-    if (tag !== "orchestration.dispatchCommand" || command.type !== "runtime-request.respond" || command.threadId !== "persona-thread")
+    if (tag === "orchestration.getThreadProjection") return projection(command.threadId);
+    if (tag !== "orchestration.dispatchCommand" || command.type !== "runtime-request.respond" || !threadIds.includes(command.threadId))
       throw Error("A response reached the wrong fixture thread.");
-    commands.push(command); pending.delete(command.requestId);
-    receive?.({ kind: "snapshot", snapshotSequence: ++sequence, projection: projection() });
-    receive?.({ kind: "synchronized" });
+    commands.push(command); pending.get(command.threadId)!.delete(command.requestId);
+    receivers.get(command.threadId)?.({ kind: "snapshot", snapshotSequence: ++sequence, projection: projection(command.threadId) });
+    receivers.get(command.threadId)?.({ kind: "synchronized" });
     return { sequence };
   },
-  subscribe: (_tag: string, _input: unknown, next: (value: unknown) => void) => {
-    receive = next;
-    queueMicrotask(() => { next({ kind: "snapshot", snapshotSequence: sequence, projection: projection() }); next({ kind: "synchronized" }); });
+  subscribe: (_tag: string, input: { threadId: string }, next: (value: unknown) => void) => {
+    receivers.set(input.threadId, next);
+    queueMicrotask(() => { next({ kind: "snapshot", snapshotSequence: sequence, projection: projection(input.threadId) }); next({ kind: "synchronized" }); });
     return { done: new Promise(() => {}), cancel() {} };
   }, reset() {}, close() {},
 };
-const source = new ChatSession("fixture", "persona-thread", rpc as never, localStorage);
+const sources = new Map(threadIds.map(threadId => [threadId, new ChatSession("fixture", threadId, rpc as never, localStorage)]));
 nativeThreadSessions.get = (environmentId, threadId) => {
-  if (environmentId !== "fixture" || threadId !== "persona-thread") throw Error("Wrong native request source.");
+  const source = sources.get(threadId);
+  if (environmentId !== "fixture" || !source) throw Error("Wrong native request source.");
   source.thread.start(); return source;
 };
 nativeThreadSessions.retain = () => () => {};
