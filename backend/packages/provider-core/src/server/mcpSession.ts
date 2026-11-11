@@ -7,6 +7,8 @@ export interface McpProviderSessionConfig {
   readonly providerInstanceId: ProviderInstanceId;
   readonly endpoint: string;
   readonly authorizationHeader: string;
+  /** Set only after the host's signed, thread-scoped Tot gateway is validated. */
+  readonly serverName?: "tot";
   /** Original registry credential when a host gateway wraps the provider-facing header. */
   readonly nativeAuthorizationHeader?: string;
   /**

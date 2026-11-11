@@ -561,6 +561,24 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
     assert.deepEqual(overrides, {});
   });
 
+  it("uses Tot tool selectors while retaining the read-only allowlist", () => {
+    const session = {
+      ...mcpSessionFor(ThreadId.make("tot-persona:test")),
+      serverName: "tot" as const,
+    };
+    for (const readOnlySandbox of [true, false]) {
+      const external = ClaudeAdapterV2.claudeMcpQueryOverrides({
+        mcpSession: { ...session, serverName: undefined }, readOnlySandbox,
+      });
+      const native = ClaudeAdapterV2.claudeMcpQueryOverrides({ mcpSession: session, readOnlySandbox });
+      assert.deepEqual(native.allowedTools, external.allowedTools?.map((name) =>
+        name.replace("mcp__t3-code__", "mcp__tot__"),
+      ));
+      assert.deepEqual(Object.keys(native.mcpServers ?? {}), ["tot"]);
+      if (readOnlySandbox) assert.notInclude(native.allowedTools ?? [], "mcp__tot__*");
+    }
+  });
+
   it("preserves an explicit allowlist when no MCP session exists", () => {
     const overrides = ClaudeAdapterV2.claudeMcpQueryOverrides({
       mcpSession: undefined,

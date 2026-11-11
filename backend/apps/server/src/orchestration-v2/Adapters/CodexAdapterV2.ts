@@ -1334,9 +1334,16 @@ export function codexThreadRuntimeParams(input: {
         ? {}
         : {
             mcp_servers: {
-              "t3-code": {
+              [mcpSession.serverName ?? "t3-code"]: {
                 url: mcpSession.endpoint,
                 tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
+                // The verified Tot gateway enforces live thread authority, runtime
+                // permissions and connection grants itself. Do not add a second
+                // generic MCP invocation approval to native coordination. This
+                // does not approve other configured servers or their elicitations.
+                ...(mcpSession.serverName === "tot"
+                  ? { default_tools_approval_mode: "approve" }
+                  : {}),
                 http_headers: {
                   Authorization: mcpSession.authorizationHeader,
                 },

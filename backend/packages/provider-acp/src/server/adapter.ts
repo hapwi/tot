@@ -530,6 +530,7 @@ function negotiatedCapabilities(
 }
 
 interface AcpMcpContext {
+  readonly serverName?: string;
   readonly servers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly processEnvironment?: NodeJS.ProcessEnv;
@@ -549,9 +550,10 @@ function acpMcpContext(
   // both drop them), so every ACP session gets the `t3 acp-mcp-bridge` stdio
   // server, which forwards JSON-RPC to T3's authenticated MCP endpoint.
   return {
+    serverName: session.serverName ?? "t3-code",
     servers: [
       {
-        name: "t3-code",
+        name: session.serverName ?? "t3-code",
         command: self.command,
         args: [...selfInvocationArgs(self, ["acp-mcp-bridge"])],
         env: [
@@ -561,7 +563,11 @@ function acpMcpContext(
         ],
       },
     ],
-    acpServers: [{ type: "acp", name: "t3-code", serverId: "t3-code" }],
+    acpServers: [{
+      type: "acp",
+      name: session.serverName ?? "t3-code",
+      serverId: session.serverName ?? "t3-code",
+    }],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
     processEnvironment: {
@@ -5549,6 +5555,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             return undefined;
           }
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
+            serverName: mcpContext.serverName,
             endpoint: mcpContext.endpoint,
             authorization: mcpContext.authorization,
             allocateConnectionId: crypto.randomUUIDv4().pipe(Effect.orDie),

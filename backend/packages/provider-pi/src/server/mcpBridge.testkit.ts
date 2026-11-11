@@ -44,6 +44,7 @@ export async function loadMcpBridge(
     readonly toolSearchDisabled?: boolean;
     readonly allowsTool?: (name: string) => boolean;
     readonly runtimeMode?: string;
+    readonly serverName?: string;
   } = {},
 ) {
   const handlers = new Map<string, AgentStartHook>();
@@ -86,6 +87,7 @@ export async function loadMcpBridge(
       env: {
         T3_MCP_URL: "http://fixture.invalid/mcp",
         T3_MCP_BEARER_TOKEN: "fixture-token",
+        T3_MCP_SERVER_NAME: options.serverName,
         T3_PI_MCP_EXTENSION_PATH: "/fixture/pi-t3-extension.ts",
         T3_PI_RUNTIME_MODE: options.runtimeMode,
       },
