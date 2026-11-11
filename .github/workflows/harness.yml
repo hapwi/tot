@@ -111,6 +111,7 @@ jobs:
           test/chat-request-state.test.ts
           test/chat-approval-options.test.ts
           test/model-label.test.ts
+          test/native-provider-guidance.test.ts
           test/outcome-hosts.test.ts
           test/card-summary-performance.test.ts
           test/provider-maintenance.test.ts

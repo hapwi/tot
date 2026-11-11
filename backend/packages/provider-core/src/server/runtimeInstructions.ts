@@ -70,7 +70,14 @@ const PULL_REQUEST_LINKING_INSTRUCTIONS = `<pull_request_linking>
 When the t3-code MCP server exposes link_pull_request, you must use it to register every pull request you create or work on for this thread. Call link_pull_request with the full PR URL immediately after creating a PR or starting work on an existing PR. For a stack, call it for every layer, not just the current branch or the top PR. This applies when creating or updating PRs through gh, gh stack, another CLI, or the host API: those operations do not register the PRs with this thread. Linking an already-linked PR is safe. Before finishing PR work, call list_thread_pull_requests and link any PR from your work that is missing. Do not link unrelated PRs mentioned only as background. If a linking call fails, report that failure instead of claiming the PR is linked. When asked to monitor, watch, or babysit a PR and watch_pull_request is available, call it and end your turn: T3 Code wakes you when checks finish, someone else comments, or the branch conflicts, so do not poll or run your own watcher. When you hand the work back to the user, call unwatch_pull_request first so the thread returns to their inbox.
 </pull_request_linking>`;
 
-export function totChatApplicationInstructions(
+const PROVIDER_TOOLS = "Provider tools. Prefer the selected provider's available connected apps, plugins and native web/search tools for the task. Discover the relevant service through native tool search or the current tool catalog before choosing a browser or reporting missing access. A website login is separate from a provider app connection: a signed-out site does not establish that its connector is unavailable. Use Tot's browser when website interaction is requested or a suitable native tool is actually unavailable. Check observed runtime capability, respect disabled tools, account permissions, task scope and user stops; an installed package alone is not proof of authenticated service access.";
+
+export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
+  const role = totRoleInstructions(workspace, threadId);
+  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${role}` : role;
+}
+
+function totRoleInstructions(
   workspace?: string | null,
   threadId?: string,
 ): string {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Have Tot, personas and workers discover and prefer available provider apps/plugins and native web tools before falling back to the browser. Keep website sign-in separate from connector availability instead of treating a signed-out page as proof that an existing provider connection cannot be used.
+
 - Show persona requests and native worker approvals in the main chat, with responses sent to their original threads. Open persona conversations through the native viewer instead of the repository resolver. Permit authenticated responses to existing worker/persona requests without enabling their general composers. Saved personas keep their read-only sandbox while normal sandboxed reads of their skill/context no longer need repeated command approval.
 
 - Keep the main working indicator visible while background work continues, and bridge brief handoff gaps without resizing the activity row. Persona cards distinguish approval waits and open their own thread and native child threads; persona results follow update continuations.
