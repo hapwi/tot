@@ -173,9 +173,7 @@ export class NativeMcp {
         JSON.stringify([current.id, current.epoch, current.environmentId, current.threadId]) !==
           JSON.stringify(generation) ||
         (!child && (current.activeRunId !== run ||
-          (current.activeInputId !== input && !sameTurnSteer) ||
-          (originalInput && this.chat.store.get(`stop:${originalInput.workId}`)) ||
-          (run && this.chat.store.get(`stopped-run:${run}`)))) ||
+          (current.activeInputId !== input && !sameTurnSteer))) ||
         (liveRun &&
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
             liveRun.status,
