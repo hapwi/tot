@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.15.1
+
 - Fix desktop startup after updating so the hosting app can restart its existing backend and connected devices can reconnect.
 
 ## 0.15.0 - 2026-11-11
