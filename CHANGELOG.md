@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add six simpler Image Gen companion designs—Seed, Cushion, Sprout, Comet, Fold and Bean—with all twelve color choices, animated eyes, blinking, mouth expressions and movement. Keep classic saved choices, support reduced motion and preview expressions in Appearance settings.
+- Bind routines explicitly to a local Tot-owned project, retaining the project, environment and access ceiling for every occurrence. Dispatch through the normal prepared worker contract, show its owner and follow the exact worker result through chat delivery.
+- Prepare private Mac snapshots from explicitly requested main commits, preserving exact artifact identity checks, and verify desktop geometry across two real Mac Electron launches before packaging.
+
 - Show actual image generation in chat with a restrained animated placeholder and honest queued, generating and terminal states. Keep motion preferences and reduced motion intact.
 - Let personas discover saved peers and request bounded advice through Tot-owned native helpers, with retained task receipts, stop checks and no sharing of private histories or account grants.
 - Remember desktop window size, position, maximized and fullscreen state, and keep restored windows reachable after display changes.

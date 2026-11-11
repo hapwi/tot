@@ -89,6 +89,7 @@ import { isT3RoutineTool } from "../routines.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
 import { dispatchNativeProject } from "./native-project-dispatch.ts";
+import { projectRoutineScope, assertProjectRoutineTarget } from "./project-routines.ts";
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const modes = ["approval-required", "auto-accept-edits", "auto", "full-access"];
@@ -390,6 +391,7 @@ export class WorkerMcp {
       throw new Error("Connect the regular T3 project environment first.");
     const launch = name === "t3_thread_launch";
     const send = name === "t3_thread_send";
+    const projectRoutine = projectRoutineScope(store, sourceWorkId);
     const threadId = typeof args.threadId === "string" ? args.threadId : undefined;
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
     if (send && !threadId) throw new Error("Choose an exact worker thread.");
@@ -433,6 +435,11 @@ export class WorkerMcp {
         )
       : [];
     const assertPrepared = () => {
+      if (projectRoutine && (launch || send))
+        assertProjectRoutineTarget(store, sourceWorkId, { projectId: projectId ?? projectRoutine.target.projectId,
+          environmentId, runtimeMode: typeof args.runtimeMode === "string" ? args.runtimeMode : undefined,
+          interactionMode: typeof args.interactionMode === "string" ? args.interactionMode : undefined,
+          owned: worker.connection()?.owner === "tot" });
       if (!selectedBrief) return;
       const preparedSource = store.get(`work-source:${selectedBrief.sourceWorkId}`);
       const preparedSession = chat.session(preparedSource?.sessionId);
@@ -471,6 +478,15 @@ export class WorkerMcp {
         ? legacyKey
         : (`native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, requestWorkId])}` as const);
     const accepted = store.get(requestKey);
+    if (projectRoutine && (launch || send)) {
+      assertProjectRoutineTarget(store, sourceWorkId, { projectId: projectId ?? projectRoutine.target.projectId,
+        environmentId, owned: worker.connection()?.owner === "tot" });
+      if (requestWorkId !== projectRoutine.occurrenceId ||
+          store.get("tot-native-project-dispatch")?.environmentId !== projectRoutine.target.environmentId)
+        throw new Error("A project routine must retain its own canonical native project-worker contract.");
+      if (launch && accepted?.phase !== "accepted" && store.get(`workers:${projectRoutine.occurrenceId}`, []).length)
+        throw new Error("This occurrence already has its project worker. Continue its exact accepted thread instead of launching another.");
+    }
     if (
       (launch || send) &&
       accepted?.phase === "accepted" &&
@@ -695,10 +711,15 @@ export class WorkerMcp {
           "Prepare a task contract with tot_prepare_brief and pass briefId for new work. A short user follow-up can continue its accepted worker directly.",
         );
       const boundProject = launch ? projectId! : target!.projectId;
+      if (projectRoutine && send && !store.get(`workers:${projectRoutine.occurrenceId}`, []).some(item => item.threadId === threadId && item.environmentId === environmentId))
+        throw new Error("A project occurrence can continue only its own accepted worker.");
       if (launch && worker.connection()?.owner === "tot") assertExternalProjectIdle(store, boundProject, environmentId);
       const project = await worker.call("t3_project_read", { projectId: boundProject });
       if (project.id !== boundProject || project.deletedAt)
         throw new Error("The registered project is no longer available.");
+      if (projectRoutine)
+        assertProjectRoutineTarget(store, sourceWorkId, { projectId: boundProject, environmentId,
+          workspaceRoot: project.workspaceRoot, owned: worker.connection()?.owner === "tot" });
       contract = checkedTaskContract(requirements, {
         workId: requestWorkId,
         projectId: boundProject,
@@ -748,7 +769,11 @@ export class WorkerMcp {
               }
             : chat.modelSelection(session.selection));
       }
-      args.runtimeMode ??= session.selection.runtimeMode;
+      args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;
+      if (projectRoutine?.target.interactionMode === "plan") args.interactionMode ??= "plan";
+      if (projectRoutine)
+        assertProjectRoutineTarget(store, sourceWorkId, { projectId: projectId!, environmentId,
+          runtimeMode: String(args.runtimeMode), interactionMode: String(args.interactionMode ?? verified.thread.interactionMode), owned: worker.connection()?.owner === "tot" });
       const ceiling = catalog.runtimeMode ?? "approval-required";
       if (
         typeof args.runtimeMode !== "string" ||

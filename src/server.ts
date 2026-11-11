@@ -81,7 +81,7 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
-import { RoutineScheduler } from "./routines.ts";
+import { RoutineScheduler, type RoutineProjectTarget } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
 import { Processes } from "./processes.ts";
@@ -268,7 +268,26 @@ setTimeout(() => {
     if (provider.enabled && provider.installed)
       void providerPlugins.list(provider.instanceId).catch(() => {});
 }, 15_000).unref();
-const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider));
+const routineProjectTarget = (id: string): RoutineProjectTarget | null => {
+  const runtime = store.get("chat-t3-runtime");
+  const connection = t3.connection();
+  if (!runtime || connection?.owner !== "tot" || connection.environmentId !== runtime.environmentId ||
+      store.get("tot-native-project-dispatch")?.environmentId !== runtime.environmentId) return null;
+  const project = settingsProjects(t3.catalog()?.projects ?? [], runtime).find(item => item.id === id);
+  return project?.workspaceRoot ? { projectId: project.id, title: project.title, workspaceRoot: project.workspaceRoot,
+    environmentId: runtime.environmentId, runtimeMode: chatProvider.session()?.selection.runtimeMode ?? "approval-required", interactionMode: "default" } : null;
+};
+const liveRoutineProjectTarget = async (id: string): Promise<RoutineProjectTarget> => {
+  const target = routineProjectTarget(id);
+  if (!target) throw new Error("Choose a registered local Tot-owned project; external T3 projects and Tot's internal workspace are unavailable for project routines.");
+  const project = (await chatProvider.rpc.projectSnapshot()).find(item => item.id === id);
+  if (!project?.workspaceRoot || routineProjectTarget(id)?.environmentId !== target.environmentId)
+    throw new Error("The routine's local Tot-owned project is no longer registered or its environment changed.");
+  return { ...target, title: project.title, workspaceRoot: project.workspaceRoot };
+};
+const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider, liveRoutineProjectTarget));
+routines.projectTarget = routineProjectTarget;
+routines.liveProjectTarget = liveRoutineProjectTarget;
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
 chatProvider.processes = new Processes(store, dataDir);
@@ -822,6 +841,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/routines") {
         if (!["pause", "resume", "delete"].includes(String(input.action)) || typeof input.id !== "string")
           return json(res, 400, { error: "Choose a routine and pause, resume or delete it. Ask Tot to create or edit routines." });
+        await routines.validateTarget(input);
         return json(res, 200, routines.command(input, `device:${access.device?.deviceId ?? "local"}`));
       }
       if (url.pathname === "/api/host-app-update") {

@@ -138,9 +138,11 @@ function RefreshButton({
 
 function RoutineGroups({
   data,
+  projects,
   onChange,
 }: {
   data: RoutinesResponse;
+  projects: Project[];
   onChange: () => Promise<void>;
 }) {
   if (!data.routines.length)
@@ -167,7 +169,7 @@ function RoutineGroups({
   return (
     <ul className="flex flex-col gap-2.5">
       {data.routines.map((task) => (
-        <RoutineRow key={task.id} task={task} history={data.histories?.[task.id]} onChange={onChange} />
+        <RoutineRow key={task.id} task={task} projects={projects} history={data.histories?.[task.id]} onChange={onChange} />
       ))}
     </ul>
   );
@@ -193,6 +195,7 @@ const ROUTINE_IDEAS = [
 ];
 
 export function Routines({
+  projects,
   onClose,
   embedded = false,
 }: {
@@ -299,15 +302,16 @@ export function Routines({
             </div>
           )}
 
-          {data && <RoutineGroups data={data} onChange={() => load(true)} />}
+          {data && <RoutineGroups data={data} projects={projects} onChange={() => load(true)} />}
         </div>
       </div>
     </div>
   );
 }
 
-function RoutineRow({ task, history, onChange }: {
+function RoutineRow({ task, projects, history, onChange }: {
   task: Routine;
+  projects: Project[];
   history?: import("../../../src/routines").RoutineRun[];
   onChange: () => Promise<void>;
 }) {
@@ -358,6 +362,8 @@ function RoutineRow({ task, history, onChange }: {
             {task.title}
           </p>
           {task.actAs && <RunsAs id={task.actAs} />}
+          {task.projectId && <span className="text-xs text-muted-foreground">Project · <span className="font-medium text-foreground/80">{projects.find(project => project.id === task.projectId)?.title ?? task.projectTarget?.title ?? task.projectId}</span></span>}
+          {!task.actAs && !task.projectId && <span className="text-xs text-muted-foreground">Runs with Tot</span>}
           <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
             <span className="text-foreground/80">{cadence(task.schedule, task.timeZone)}</span>
             {next && task.schedule.type !== "once" && !Number.isNaN(next.getTime()) ? (
@@ -435,7 +441,7 @@ function RoutineRow({ task, history, onChange }: {
       )}
       {open && (
         <div className="border-t border-border/50 px-4 py-3 text-xs">
-          <p className="mb-2 text-muted-foreground">Run finished means the provider completed. Read its outcome for blocked or unfinished work.</p>
+          <p className="mb-2 text-muted-foreground">{task.projectId ? "Tot coordinates a separate project worker for each occurrence. Run finished means its result reached Tot chat; read the outcome for review or delivery work still needed." : "Run finished means the provider completed. Read its outcome for blocked or unfinished work."}</p>
           {!history ? (
             <Button size="xs" variant="outline" onClick={() => void onChange()}>Load history</Button>
           ) : history.length === 0 ? (

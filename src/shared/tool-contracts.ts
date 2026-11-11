@@ -8,6 +8,8 @@ type ChatRecord0 = {
   evidence?: string;
   title?: string;
   prompt?: string;
+  actAs?: string;
+  projectId?: string;
   apps?: AppReference[];
   timeZone?: string;
   schedule?:

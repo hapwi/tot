@@ -242,6 +242,44 @@ test("capable Tot-owned launch uses native intake and retains canonical reportin
   assert.equal(f.store.get("work-worker-environment:A"), "tot");
 });
 
+test("project routine intake prepares its own contract and dispatches one exact native worker with saved Plan mode", async t => {
+  const f = fixture(t, true);
+  f.projection.thread.interactionMode = "plan";
+  assert.equal((await f.chat.source({ workId: "A", sourceWorkId: "A", coordinatorRunId: "run" }).verify(f.projection)).thread.interactionMode, "plan");
+  f.store.set("tot-native-project-dispatch", { environmentId: "tot" });
+  f.store.set("work-kind:A", "routine-control");
+  f.store.set("provider-input:A", { ...f.store.get("provider-input:A")!, kind: "tool-result" });
+  f.store.set("project-routine:A", { occurrenceId: "A", routineId: "routine", target: {
+    projectId: "project", title: "Project", workspaceRoot: "/project", environmentId: "tot", runtimeMode: "approval-required", interactionMode: "plan",
+  } });
+  const input = { projectId: "project", environmentId: "tot", intendedBehavior: "Inspect the scheduled project and report.", context: "The user's saved authorized project routine.", acceptanceCriteria: ["Report the actual project findings."], readOnly: true };
+  const brief = prepareDeveloperBrief(f.store, f.chat.work("A"), input);
+  assert.equal(brief.assignmentWorkId, "A");
+  assert.deepEqual(brief.feedbackIds, ["A"]);
+  assert.throws(() => prepareDeveloperBrief(f.store, f.chat.work("A"), { ...input, projectId: "other" }), /exact unstopped/);
+  assert.throws(() => prepareDeveloperBrief(f.store, f.chat.work("A"), { ...input, feedbackIds: ["B"] }), /feedback must belong/);
+  const native: any[] = [];
+  t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: "tot" }));
+  t.mock.method(f.chat.rpc, "request", async (tag: string, request: any) => {
+    if (tag !== "orchestration.launchThread") return f.projection;
+    native.push(request);
+    return { threadId: request.threadId, resumed: false, projection: nativeProjection({
+      thread: { ...f.projection.thread, id: request.threadId, projectId: "project" },
+      runs: [nativeRun("scheduled-worker-run", request.threadId, "running", { userMessageId: request.initialMessage.messageId })],
+    }) };
+  });
+  const binding = { workId: "A", sourceWorkId: "A", coordinatorRunId: "run" };
+  const args = { projectId: "project", environmentId: "tot", briefId: preparedBriefId(brief), label: "Inspect scheduled project" };
+  await f.bridge.call(binding, "t3_thread_launch", args, f.projection);
+  await f.bridge.call(binding, "t3_thread_launch", args, f.projection);
+  assert.equal(native.length, 1);
+  assert.equal(f.calls.length, 0);
+  assert.equal(native[0].interactionMode, "plan");
+  assert.equal(native[0].runtimeMode, "approval-required");
+  assert.equal(f.store.get("workers:A")?.[0]?.runId, "scheduled-worker-run");
+  await assert.rejects(f.bridge.call(binding, "t3_thread_launch", { ...args, label: "Duplicate occurrence" }, f.projection), /already has its project worker/);
+});
+
 test("worker dispatch reuses its exact native invocation projection without a second conversation read", async (t) => {
   const f = fixture(t, true);
   t.mock.method(f.chat.rpc, "request", async () => { throw new Error("Redundant conversation read"); });

@@ -2,15 +2,21 @@
 // app renders from it, and test/companion-contract.test.ts keeps the classic first-paint script and
 // stylesheet from drifting. Saved IDs are stable; artwork filenames and labels may change.
 
-export const appearances = ["pebble", "bloom", "drop"] as const;
+export const appearances = ["seed", "cushion", "sprout", "comet", "fold", "bean", "pebble", "bloom", "drop"] as const;
 export type Appearance = (typeof appearances)[number];
 export const defaultAppearance: Appearance = "pebble";
 
 /** Face-free body renders in public/assets, keyed by saved appearance. Pebble is also the app logo. */
 export const companionBodies: Record<Appearance, string> = {
-  pebble: "tot-pebble-body-v2",
-  bloom: "tot-loop-body-v2",
-  drop: "tot-drop-body-v2",
+  pebble: "tot-pebble-body-v2.webp",
+  bloom: "tot-loop-body-v2.webp",
+  drop: "tot-drop-body-v2.webp",
+  seed: "tot-seed-body-v3.png",
+  cushion: "tot-cushion-body-v3.png",
+  sprout: "tot-sprout-body-v3.png",
+  comet: "tot-comet-body-v3.png",
+  fold: "tot-fold-body-v3.png",
+  bean: "tot-bean-body-v3.png",
 };
 
 /**

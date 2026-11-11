@@ -205,7 +205,7 @@ export type AgentThreadResponse = {
     completedAt?: string | null;
   }[];
 };
-export type { RoutineSchedule } from "../../../src/routines.ts";
+export type { RoutineSchedule, RoutineProjectTarget } from "../../../src/routines.ts";
 export type Routine = Omit<
   import("../../../src/routines.ts").Routine,
   "sourceWorkId" | "deletedAt"

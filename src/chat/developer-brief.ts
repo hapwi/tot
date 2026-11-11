@@ -20,6 +20,7 @@ import { workerEnvironment } from "../connections.ts";
 import { acceptedRun } from "../accepted-runs.ts";
 import { requestGate } from "./requests.ts";
 import { taskAcceptanceScope } from "../task-acceptance.ts";
+import { projectRoutineScope, assertProjectRoutineTarget } from "./project-routines.ts";
 
 const bounded = (value: string, max: number) =>
   typeof value === "string" && value.trim() && value.length <= max;
@@ -78,6 +79,15 @@ export function prepareDeveloperBrief(
   const retained = focus && store.get(`chat-retained-request:${focus.workId}`);
   const focusedWork = focus && store.all("work", "id=?", focus.workId)[0];
   const origin = store.get(`work-source:${source.id}`);
+  const routine = projectRoutineScope(store, source.id);
+  const routineIntake = routine?.occurrenceId === source.id;
+  if (routineIntake) {
+    if (routine.occurrenceId !== source.id || store.get(`work-kind:${source.id}`) !== "routine-control" ||
+        origin?.backend !== "tot-t3" || origin.runId !== source.run_id ||
+        !input.projectId || !input.environmentId)
+      throw new Error("A project routine brief needs its exact accepted occurrence, project and environment.");
+    assertProjectRoutineTarget(store, source.id, { projectId: input.projectId, environmentId: input.environmentId, owned: true });
+  }
   const background = store.get(`chat-background-control:${source.id}`);
   const session = origin && store.get(`chat-session:${background?.parentSessionId ?? origin.sessionId}`);
   const focusedInput = focus && store.get(`provider-input:${focus.workId}`);
@@ -88,7 +98,7 @@ export function prepareDeveloperBrief(
     retained.status !== "pending" || retained.revision !== focus.revision ||
     origin?.assignmentWorkId !== focus.workId || requestGate(store, session, retained)))
     throw new Error("The selected retained request changed, stopped or needs a decision before continuing.");
-  const feedback = focusedWork && !ordered && !continuation
+  const feedback = routineIntake ? [source] : focusedWork && !ordered && !continuation
     ? [focusedWork]
     : ordered || continuation
     ? [source]
