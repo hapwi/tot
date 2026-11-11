@@ -166,6 +166,7 @@ function reader(store: ReadStore): ProjectionRead {
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
 export class StateProjector {
+  private workCache = new Map<string, { value: ReturnType<StateProjector["work"]>; dependencies: Set<string> }>();
   store: Store;
   t3: T3;
   engine: Engine;
@@ -195,6 +196,13 @@ export class StateProjector {
     this.local = options.local;
     this.t3PublicEndpoint = options.t3PublicEndpoint;
     this.agents = options.agents;
+    options.store.subscribe((table, key) => {
+      const dependency = `${table}:${key}`;
+      const selectionChanged = table === "settings" && /^(native-mcp:|project-route:)/.test(key ?? "");
+      for (const [id, cached] of this.workCache)
+        if (!key || selectionChanged || cached.dependencies.has(dependency) || cached.dependencies.has(`${table}:*`))
+          this.workCache.delete(id);
+    });
   }
   nativeBootstrap(session: ChatProviderSession) {
     const connection = this.t3.connection(),
@@ -408,7 +416,7 @@ export class StateProjector {
             .all() as unknown as WorkRow[]
         )
           .filter((row) => store.get(`work-kind:${row.id}`) !== "provider-control")
-          .map((row) => this.work(row, store));
+          .map((row) => this.cachedWork(row, store));
       if (topic === "agents") {
         const inventory = this.agents();
         result.agents = { ...inventory, agents: currentAgents(this.store, inventory.agents) };
@@ -508,8 +516,30 @@ export class StateProjector {
     }
     return result;
   }
+  private cachedWork(row: WorkRow, store: ProjectionRead) {
+    const cached = this.workCache.get(row.id);
+    if (cached) return cached.value;
+    const dependencies = new Set([`work:${row.id}`]);
+    const tracked = {
+      ...store,
+      get: (key: string, fallback?: unknown) => {
+        dependencies.add(`settings:${key}`);
+        return store.get(key, fallback);
+      },
+      all: (table: string, where?: string, ...args: unknown[]) => {
+        dependencies.add(`${table}:${where === "id=?" && args.length === 1 ? args[0] : "*"}`);
+        return store.all(table as "work", where, ...args as never[]);
+      },
+    } as ProjectionRead;
+    const value = this.work(row, tracked);
+    store.selections = tracked.selections;
+    this.workCache.set(row.id, { value, dependencies });
+    return value;
+  }
 }
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) => a === b ||
+  (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((row, index) => row === b[index])) ||
+  JSON.stringify(a) === JSON.stringify(b);
 function entities(before: Entity[], after: Entity[], patches = false): EntityDelta {
   const old = new Map(before.map((row) => [row.id, row])),
     next = new Set(after.map((row) => row.id));

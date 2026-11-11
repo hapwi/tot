@@ -192,12 +192,6 @@ export function DirectComposer({
     records: unknown[];
   } | null>(null);
   const pasteAsTextUntil = useRef(0);
-  const personaRetries = useRef(new Map<string, string>());
-  const personaIntakes = useRef(new Map<string, () => void>());
-  useEffect(() => {
-    for (const [id, accept] of personaIntakes.current)
-      if (state.projection?.messages.some(message => message.id === id && message.role === "user")) accept();
-  }, [state.projection?.messages]);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const personaCatalog = usePersonaSettings();
   const personas = personaCatalog.items;
@@ -395,7 +389,8 @@ export function DirectComposer({
     ),
   );
   const canStash = !state.pending && hasReadyDraft;
-  const ready = !blocked && hasReadyDraft && (!state.pending || state.pending.phase === "sending");
+  const directPersona = personaInvocation(draft, personas, invoked).type === "invoke";
+  const ready = !blocked && hasReadyDraft && (directPersona || !state.pending || state.pending.phase === "sending");
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
@@ -495,6 +490,14 @@ export function DirectComposer({
       ...photo, url: photo.photo?.url ?? (photo.file ? URL.createObjectURL(photo.file) : photo.url),
     }), ...now.photos]);
   }
+  async function deliverPersona(item: import("@/lib/chat/persona-outbox").PersonaSend) {
+    return post("/api/act-as/message", {
+      id: item.recipient.id, text: item.recipient.text, messageId: item.command.messageId,
+      attachments: item.command.attachments,
+      ...(item.command.context ? { context: item.command.context } : {}),
+      clientToken: await totClientToken(),
+    }, AbortSignal.timeout(30000));
+  }
   async function send() {
     if (shell.getState().meta?.coordinator?.backend === "paused") return;
     if (!ready || !state.projection || sendStarted.current ||
@@ -520,60 +523,38 @@ export function DirectComposer({
     if (target) {
       const text = withReplyLink(withAppMentionLinks((invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim(), records), records);
       const photoIds = photos.map(photo => photo.id);
-      const signature = JSON.stringify([target.id, text, photoIds, records.map(replyContextForProvider)]);
-      const messageId = personaRetries.current.get(signature) ?? crypto.randomUUID();
+      const messageId = crypto.randomUUID();
       let staged = false;
-      const accept = () => {
-        if (staged) return;
-        staged = true;
-        personaIntakes.current.delete(messageId);
-        attachments.stage(photoIds);
-        // Retire only the submitted draft; keep anything edited while acceptance was pending.
-        const current = latest.current;
-        const remaining = {
-          draft: current.draft === sent.draft ? "" : current.draft.startsWith(sent.draft)
-            ? current.draft.slice(sent.draft.length).trimStart() : current.draft,
-          tasks: current.tasks.filter(task => !sent.tasks.some(item => item.taskId === task.taskId)),
-          records: current.records.filter(record => !sent.records.includes(record)),
-          photos: current.photos.filter(photo => !sentPhotoIds.includes(photo.id)),
-        };
-        latest.current = remaining;
-        flushDraft();
-        update(remaining.draft);
-        changeTasks(remaining.tasks);
-        changeRecords(remaining.records);
-        setAttachments(remaining.photos);
-        sendStarted.current = false;
-        setBusy(false);
-        setInvoked(retainedPersonaSelection(invocation, invoked));
-        nudgePersonas();
-        onSubmitted();
-      };
       try {
         setBusy(true);
         const prepared = await attachments.readyPhotos(photoIds);
-        sent.photos = sentPhotoIds.map(id => attachments.getPhoto(id)!).filter(Boolean);
         const uploaded = await Promise.all(prepared.map(nativeAttachment));
         assertIntake();
-        // A durable main-thread echo releases the composer while specialist delivery continues.
-        // Never wait for the persona's provider acknowledgement to accept another follow-up.
-        personaIntakes.current.set(messageId, accept);
-        await post("/api/act-as/message", {
-          id: target.id, text: text || draft.trim() || "Review these attachments.", messageId,
+        const personaText = text || draft.trim() || "Review these attachments.";
+        const note = JSON.stringify({ invoke: target.id, name: target.name }).replaceAll("<", "\\u003c");
+        const command = chatMessageCommand({
+          thread: state.projection.thread,
+          text: `${personaText}\n\n<tot-act-as>${note}</tot-act-as>`,
           attachments: uploaded,
-          ...(records.length ? { context: { version: 1, records: records.map(replyContextForProvider) } } : {}),
-          clientToken: await totClientToken(),
         });
-        accept();
+        command.messageId = messageId;
+        if (records.length) command.context = { version: 1, records: records.map(replyContextForProvider) };
+        session.personas.stage({ command, phase: "sending", recipient: { id: target.id, name: target.name, text: personaText } });
+        staged = true;
+        attachments.stage(photoIds);
+        clearComposer();
+        setAttachments([]);
+        setInvoked(retainedPersonaSelection(invocation, invoked));
+        onSubmitted();
+        // The saved optimistic row releases the composer before token lookup or server acknowledgement.
+        await session.personas.deliver(messageId, deliverPersona);
         attachments.release(photoIds);
-        if (personaRetries.current.get(signature) === messageId) personaRetries.current.delete(signature);
+        nudgePersonas();
         void shell.refresh();
       } catch (error) {
-        personaRetries.current.set(signature, messageId);
-        if (staged) restoreRejected(sent);
+        // A staged failure keeps the exact persona receipt for an explicit retry, never a Tot turn.
         report(error);
       } finally {
-        personaIntakes.current.delete(messageId);
         if (!staged) {
           sendStarted.current = false;
           setBusy(false);
@@ -816,8 +797,14 @@ export function DirectComposer({
           {session.draftImportWarning}
         </p>
       )}
+      {state.personaSends.filter(item => item.phase === "unconfirmed").map(item => (
+        <div key={item.command.messageId} role="status" className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground">
+          <span className="flex-1">Message to {item.recipient.name} saved. Delivery unconfirmed.</span>
+          <Button type="button" variant="ghost" size="xs" onClick={() => void session.personas.deliver(item.command.messageId, deliverPersona).catch(report)}>Retry send</Button>
+        </div>
+      ))}
       {state.pending?.phase === "unconfirmed" && (
-        <SendRecovery status={state.status} checking={retryingSend} onRetry={() => void retrySend()} />
+        <SendRecovery status={state.status} checking={retryingSend} canRetry={messageReady} onRetry={() => void retrySend()} />
       )}
       {photos.some((photo) => (photo.photo as NativeDraftPhoto | undefined)?.needsReattach) && (
         <p role="status" className="mb-2 text-xs text-muted-foreground">
