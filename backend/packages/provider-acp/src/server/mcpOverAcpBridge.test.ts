@@ -5,6 +5,22 @@ import * as Fiber from "effect/Fiber";
 import { makeAcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 
 describe("AcpMcpOverAcpBridge", () => {
+  it.effect("accepts only the exact Tot server identity supplied for this session", () =>
+    Effect.gen(function* () {
+      const bridge = yield* makeAcpMcpOverAcpBridge({
+        serverName: "tot",
+        endpoint: "http://127.0.0.1:1/chat/mcp",
+        authorization: "Bearer scoped-tot",
+        allocateConnectionId: Effect.succeed("tot-connection"),
+      });
+      expect(yield* bridge.connect({ serverId: "tot" })).toEqual({ connectionId: "tot-connection" });
+      expect(yield* bridge.connect({ serverId: "t3-code" }).pipe(Effect.flip)).toMatchObject({
+        message: 'Unknown ACP MCP server "t3-code".',
+      });
+      yield* bridge.dispose;
+    }),
+  );
+
   it.effect("forwards authenticated MCP requests and closes the negotiated session", () =>
     Effect.gen(function* () {
       const requests: Array<{

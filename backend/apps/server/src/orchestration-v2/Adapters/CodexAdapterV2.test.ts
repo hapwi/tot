@@ -639,6 +639,40 @@ describe("CodexAdapterV2 runtime policy", () => {
 });
 
 describe("CodexAdapterV2 process spawning", () => {
+  it("treats only the verified Tot gateway as native, including personas", () => {
+    for (const id of ["tot-chat:test", "tot-background:test", "tot-persona:test", "project-worker"]) {
+      const session = {
+        environmentId: EnvironmentId.make("tot-environment"),
+        threadId: ThreadId.make(id),
+        providerSessionId: "tot-mcp-session",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:4617/chat/mcp",
+        authorizationHeader: "Bearer scoped-tot-token",
+        browserToolsAvailable: true,
+        serverName: "tot" as const,
+      };
+      const native = CodexAdapterV2.codexThreadRuntimeParams({ mcpSession: session });
+      assert.deepEqual(native.config.mcp_servers, {
+        tot: {
+          url: session.endpoint,
+          tool_timeout_sec: 3900,
+          default_tools_approval_mode: "approve",
+          http_headers: { Authorization: session.authorizationHeader },
+        },
+      });
+      // A Tot-looking thread ID or endpoint alone never changes external approval behavior.
+      const { serverName: _, ...unverified } = session;
+      const external = CodexAdapterV2.codexThreadRuntimeParams({ mcpSession: unverified });
+      assert.deepEqual(external.config.mcp_servers, {
+        "t3-code": {
+          url: session.endpoint,
+          tool_timeout_sec: 3900,
+          http_headers: { Authorization: session.authorizationHeader },
+        },
+      });
+    }
+  });
+
   it("injects cwd, model, and MCP authorization into thread-scoped params", () => {
     const threadId = ThreadId.make("thread-codex-mcp");
     const mcpSession = {

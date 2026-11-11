@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { Button } from "@/components/ui/button";
+import { approvalOptions, approvalTitle, type ApprovalDecision } from "@/lib/chat/approval-options";
 
 export function ChatApprovals({ onError }: { onError: (message: string) => void }) {
   const session = useDirectChat()!;
@@ -16,7 +17,8 @@ export function ChatApprovals({ onError }: { onError: (message: string) => void 
       (item) => "requestId" in item && item.requestId === request.id,
     );
     const resumable = request.responseCapability.type !== "not_resumable";
-    const respond = async (decision: "accept" | "decline") => {
+    const approval = item?.type === "approval_request" ? item : undefined;
+    const respond = async (decision: ApprovalDecision) => {
       if (responding.has(request.id)) return;
       setResponding((previous) => new Set([...previous, request.id]));
       try {
@@ -47,7 +49,7 @@ export function ChatApprovals({ onError }: { onError: (message: string) => void 
         aria-label="Approval request"
         className="tot-card pointer-events-auto mb-2 space-y-2 p-3 text-sm shadow-(--tot-shadow-popover)"
       >
-        <p>{item?.title || `Tot needs approval for ${request.kind.replaceAll("_", " ")}.`}</p>
+        <p>{approvalTitle(approval, request.kind)}</p>
         {item?.type === "approval_request" && item.prompt && (
           <pre className="max-h-40 overflow-auto rounded-lg bg-muted p-2 text-xs whitespace-pre-wrap break-words">
             {item.prompt}
@@ -58,22 +60,22 @@ export function ChatApprovals({ onError }: { onError: (message: string) => void 
             This request is no longer active. Your draft is retained.
           </p>
         ) : (
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              disabled={responding.has(request.id) || state.status !== "live"}
-              onClick={() => void respond("accept")}
-            >
-              Allow once
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={responding.has(request.id) || state.status !== "live"}
-              onClick={() => void respond("decline")}
-            >
-              Decline
-            </Button>
+          <div className="flex flex-wrap gap-2">
+            {approvalOptions(approval).map((option) => (
+              <div key={option.decision} className="space-y-1">
+                <Button
+                  size="sm"
+                  variant={option.decision === "accept" ? "default" : "outline"}
+                  disabled={responding.has(request.id) || state.status !== "live"}
+                  onClick={() => void respond(option.decision)}
+                >
+                  {option.label}
+                </Button>
+                {option.warning && (
+                  <p className="max-w-64 text-xs text-muted-foreground">{option.warning}</p>
+                )}
+              </div>
+            ))}
           </div>
         )}
       </section>

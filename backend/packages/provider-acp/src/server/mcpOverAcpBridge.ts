@@ -56,6 +56,7 @@ function errorMessage(error: unknown): string {
 }
 
 export interface AcpMcpOverAcpBridgeOptions {
+  readonly serverName?: string;
   readonly endpoint: string;
   readonly authorization: string;
   readonly allocateConnectionId: Effect.Effect<string>;
@@ -179,7 +180,7 @@ export const makeAcpMcpOverAcpBridge = Effect.fn("AcpMcpOverAcpBridge.make")(fun
   return {
     connect: (request) =>
       Effect.gen(function* () {
-        if (request.serverId !== "t3-code") {
+        if (request.serverId !== (options.serverName ?? "t3-code")) {
           return yield* Effect.fail(
             new AcpMcpOverAcpError(`Unknown ACP MCP server "${request.serverId}".`),
           );

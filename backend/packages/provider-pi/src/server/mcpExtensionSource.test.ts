@@ -47,6 +47,15 @@ async function loadHooks(commands: ReadonlyArray<SkillCommand> = []) {
 }
 
 describe("Pi MCP tool results", () => {
+  it("uses Tot namespaces and result identities for its native gateway", async () => {
+    const bridge = await loadMcpBridge({ modern: true, serverName: "tot", result: { content: [] } });
+    assert.isTrue(bridge.tools.every((tool) => tool.name.startsWith("mcp__tot__")));
+    const tool = bridge.tools.find((tool) => tool.name === "mcp__tot__preview_snapshot")!;
+    assert.deepEqual((await tool.execute("snapshot", {})).details, {
+      server: "tot", tool: "preview_snapshot",
+    });
+  });
+
   it("returns mixed screenshot blocks and typed script output without repeating structured text", async () => {
     const content = [
       { type: "text", text: "Browser screenshot" },

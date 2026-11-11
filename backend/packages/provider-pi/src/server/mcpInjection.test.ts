@@ -7,6 +7,7 @@ import * as FileSystem from "effect/FileSystem";
 import {
   PI_T3_MCP_EXTENSION_FILENAME,
   T3_MCP_BEARER_ENV,
+  T3_MCP_SERVER_NAME_ENV,
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
@@ -30,6 +31,15 @@ const mcpSession = {
 };
 
 describe("pi T3 MCP injection", () => {
+  it("binds the server name to the current session, never inherited process state", () => {
+    const input = { launchArgs: [], environment: { [T3_MCP_SERVER_NAME_ENV]: "tot" },
+      extensionPath: "/tmp/cache/pi-t3-mcp-extension.ts" };
+    assert.equal(buildPiRpcLaunch({ ...input, mcpSession: { ...mcpSession, serverName: "tot" } })
+      .env[T3_MCP_SERVER_NAME_ENV], "tot");
+    assert.equal(buildPiRpcLaunch({ ...input, mcpSession }).env[T3_MCP_SERVER_NAME_ENV], "t3-code");
+    assert.isUndefined(buildPiRpcLaunch({ ...input, mcpSession: undefined }).env[T3_MCP_SERVER_NAME_ENV]);
+  });
+
   it("always adds the permission bridge and configures MCP when available", () => {
     const resolvedArgs = resolvePiLaunchArgs(
       "--extension=/home/user/.pi/agent/extensions/demo.ts --session-dir=/tmp/pi-sessions --provider=anthropic --model=claude-sonnet --tools='' --name=-review --extension-flag=kept",

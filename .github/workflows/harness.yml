@@ -109,6 +109,7 @@ jobs:
           test/worker-instruction-scope.test.ts
           test/chat-worker-activity.test.ts
           test/chat-request-state.test.ts
+          test/chat-approval-options.test.ts
           test/outcome-hosts.test.ts
           test/card-summary-performance.test.ts
           test/provider-maintenance.test.ts
