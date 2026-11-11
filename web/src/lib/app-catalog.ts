@@ -166,7 +166,8 @@ function providerCategory(value: string | undefined): Category | null {
 
 export function describeApp(entry: ProviderExtension, index: number): CatalogApp {
   const slug = appSlug(entry.id);
-  const match = entry.kind === "skill" ? undefined : knownApps[slug];
+  const match = entry.kind === "skill" ? undefined : knownApps[slug] ??
+    (entry.kind === "app" && entry.name ? knownApps[appSlug(entry.name.replace(/\s+/g, "-"))] : undefined);
   const marketplace = marketplaceOf(entry.id);
   const fallback =
     entry.kind === "skill"

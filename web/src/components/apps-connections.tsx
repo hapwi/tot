@@ -12,10 +12,10 @@ export function AppsConnections(props: ComponentProps<typeof ProviderPlugins>) {
     <div className="space-y-4">
       <div className="flex gap-2" role="group" aria-label="Connection type">
         <Button variant={shared ? "outline" : "secondary"} onClick={() => setShared(false)}>
-          Provider plugins
+          Provider apps
         </Button>
         <Button variant={shared ? "secondary" : "outline"} onClick={() => setShared(true)}>
-          Shared connections
+          Tot connections
         </Button>
       </div>
       {shared ? <SharedConnections active={props.active} /> : <ProviderPlugins {...props} />}
@@ -62,10 +62,10 @@ function SharedConnections({ active }: { active: boolean }) {
     }
   }
   return (
-    <section className="space-y-4" aria-label="Shared connections" aria-busy={busy}>
+    <section className="space-y-4" aria-label="Tot connections" aria-busy={busy}>
       <p className="text-sm text-muted-foreground">
-        Connect a service once, then choose the exact Tot, persona or project conversations that may
-        use its tools. Provider plugins and their accounts stay in their own provider.
+        Connect a service directly to Tot, then choose which conversations and agents can use it.
+        Apps connected through Codex, Claude or another provider are managed under Provider apps.
       </p>
       <Button variant="outline" disabled={busy} onClick={() => void action(async () => {})}>
         Refresh connections

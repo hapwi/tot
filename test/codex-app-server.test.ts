@@ -91,3 +91,22 @@ test("invalid installed-app responses are errors rather than empty connections",
   const launch = await fixture(t, `if (message.method === 'app/installed') reply({apps:[{id:'bad'}]});`);
   await assert.rejects(codexInstalledApps(launch), /unsupported installed-app entry/);
 });
+
+test("installed app artwork comes from metadata for exact observed ids without changing runtime access", async (t) => {
+  const launch = await fixture(t, `
+    if (message.method === 'app/installed') reply({apps:[{id:'drive',runtimeName:'Google Drive',enabled:true,callable:false}]});
+    if (message.method === 'app/read') {
+      if (JSON.stringify(message.params) !== JSON.stringify({appIds:['drive'],includeTools:false})) process.exit(1);
+      reply({apps:[{id:'drive',name:'Google Drive',description:'Find files',iconUrl:'https://example.com/drive.png',isEnabled:true,callable:true},{id:'uninstalled',name:'Never added',iconUrl:'https://example.com/other.png'}]});
+    }
+  `);
+  assert.deepEqual(await codexInstalledApps(launch), [{id:'drive',runtimeName:'Google Drive',enabled:true,callable:false,name:'Google Drive',description:'Find files',icon:'https://example.com/drive.png'}]);
+});
+
+test("unsupported app metadata retains installed state and unsafe artwork is omitted", async (t) => {
+  const launch = await fixture(t, `
+    if (message.method === 'app/installed') reply({apps:[{id:'drive',runtimeName:'Google Drive',enabled:false,callable:false}]});
+    if (message.method === 'app/read') reply({apps:[{id:'drive',iconUrl:'javascript:alert(1)',iconUrlDark:'https://user:secret@example.com/icon'}]});
+  `);
+  assert.deepEqual(await codexInstalledApps(launch), [{id:'drive',runtimeName:'Google Drive',enabled:false,callable:false}]);
+});

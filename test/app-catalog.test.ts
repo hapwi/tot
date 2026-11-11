@@ -11,6 +11,15 @@ const entry = (id: string, state: "available" | "installed" = "available") => ({
   actions: ["install" as const],
 });
 
+test("opaque connected-app ids keep their identity and use known artwork by exact display name", () => {
+  const app = describeApp({ ...entry("connector_opaque"), kind: "app", name: "Google Drive", icon: "https://example.com/drive.png" }, 0);
+  assert.equal(app.entry.id, "connector_opaque");
+  assert.equal(app.name, "Google Drive");
+  assert.equal(app.icon, "googledrive");
+  assert.equal(app.nativeIcon, "https://example.com/drive.png");
+  assert.equal(describeApp({ ...entry("opaque"), kind: "app", name: "Unknown service" }, 0).icon, null);
+});
+
 test("action results update browse state without losing available apps or retaining removed installs", () => {
   const catalog = [entry("mail@m"), entry("drive@m"), entry("old@m", "installed")];
   const installed = [{ ...entry("mail@m", "installed"), actions: ["remove" as const] }];
