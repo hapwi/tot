@@ -13,11 +13,14 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   const store = new Store(directory), actAs = new ActAs(directory, store);
   actAs.save({ id: "reviewer", name: "Code Reviewer", instructions: "Review the requested code." });
   let dispatches = 0;
-  const messages: { type: string; messageId?: string; context?: unknown }[] = [];
+  const messages: { type: string; messageId?: string; context?: unknown; deliveryIntent?: string; dispatchMode?: unknown }[] = [];
+  const projection: { runs: { id: string; userMessageId: string; status: string }[]; turnItems: object[]; messages: object[] } = { runs: [], turnItems: [], messages: [] };
+  const replies = new Map<string, string>();
   const main = {
     store, requireSession: () => ({ projectId: "scratch", selection: {} }),
     modelSelection: () => ({}), nativeMcp: { bindPersonaBrowser() {} },
-    rpc: { request: async () => ({ runs: [], turnItems: [] }) },
+    rpc: { request: async () => projection },
+    recordFact: async (fact: { messageId: string; text: string }) => { replies.set(fact.messageId, fact.text); return fact; },
     command: async (command: { type: string; messageId?: string; context?: unknown }) => {
       if (command.type !== "message.dispatch") return;
       messages.push(command);
@@ -30,8 +33,41 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   };
   const threads = new PersonaThreads(main as never, actAs);
   t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { threads, store, messages, dispatches: () => dispatches };
+  return { threads, store, messages, projection, replies, dispatches: () => dispatches };
 }
+
+test("persona follow-ups use native auto steering and settle every input sharing the active run", async t => {
+  const f = fixture(t);
+  const first = await f.threads.send("reviewer", "Review this", "original");
+  f.projection.runs.push({ id: "active", userMessageId: first.messageId!, status: "running" });
+  f.projection.messages.push({ id: first.messageId, role: "user", runId: "active" });
+  const followup = await f.threads.send("reviewer", "Focus on the login bug", "followup");
+  assert.equal(f.messages[1]?.deliveryIntent, "auto");
+  assert.equal(followup.threadId, first.threadId);
+  f.projection.messages.push({ id: followup.messageId, role: "user", runId: "active" });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.threads.working("reviewer"), true);
+  // A compacted message window may omit the steer after its accepted run was observed.
+  f.projection.messages = [];
+  f.projection.runs[0]!.status = "completed";
+  f.projection.turnItems.push({ id: "answer", type: "assistant_message", runId: "active", text: "The login bug is fixed." });
+  await check();
+  assert.equal(f.threads.working("reviewer"), false);
+  for (const message of [first, followup]) {
+    assert.equal(f.store.get(`act-as-outcome:${message.messageId}`), "completed");
+    assert.equal(f.store.get<{ delivered: boolean }>(`act-as-result:${message.messageId}`)?.delivered, true);
+  }
+  assert.equal(f.replies.size, 1, "one shared run posts one persona answer");
+});
+
+test("scheduled persona jobs retain independent queueing rather than steering the active occurrence", async t => {
+  const f = fixture(t);
+  f.projection.runs.push({ id: "previous", userMessageId: "previous-input", status: "running" });
+  await f.threads.send("reviewer", "Scheduled check", "routine-source", undefined, [], { jobKey: "daily-check" });
+  assert.equal(f.messages[0]?.deliveryIntent, undefined);
+  assert.deepEqual(f.messages[0]?.dispatchMode, { type: "queue_after_active" });
+});
 
 test("a completion that beats a send acknowledgement never reports a future response", async t => {
   const f = fixture(t, true);
