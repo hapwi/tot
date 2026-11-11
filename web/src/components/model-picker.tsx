@@ -439,6 +439,11 @@ function LegacyModelPicker({
   lockedNow.current = locked;
   const listOpen = open && !locked;
   useEffect(() => {
+    if (!listOpen || controlsOpen) return;
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [listOpen, controlsOpen]);
+  useEffect(() => {
     if (!listOpen) return;
     return () => {
       popup.current?.release();
@@ -451,6 +456,7 @@ function LegacyModelPicker({
   }, []);
 
   function onOpenChange(next: boolean) {
+    if (!next) setControlsOpen(false);
     if (!next) {
       opening.current += 1;
       popup.current?.release();
@@ -557,7 +563,7 @@ function LegacyModelPicker({
         align="start"
         side="top"
         collisionPadding={8}
-        className={cn("flex h-[min(22rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(31rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
+        className={cn("flex h-[min(24rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(34rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
         onKeyDown={(event) => {
           if (!composer) return;
           if (event.key === "ArrowRight" && inputRef.current === event.target && inputRef.current.selectionStart === query.length) {
@@ -571,6 +577,21 @@ function LegacyModelPicker({
           inputRef.current?.focus();
         }}
       >
+        {composer && controlsOpen ? (
+          <section className="flex min-h-0 w-full flex-col" aria-label="Conversation controls">
+            <header className="flex items-center gap-3 border-b px-3 py-2">
+              <Button autoFocus variant="ghost" size="sm" onClick={() => setControlsOpen(false)}>
+                <ArrowLeftIcon className="size-3.5" /> Models
+              </Button>
+              <span className="text-xs text-muted-foreground">Conversation controls</span>
+            </header>
+            <ComposerSettings
+              inline dockedEffort
+              locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
+              canReconcile={canReconcile} onError={onError} onChanged={onChanged}
+            />
+          </section>
+        ) : (<>
         <nav
           aria-label="Providers"
           className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-muted/40 py-2"
@@ -635,7 +656,7 @@ function LegacyModelPicker({
             ref={inputRef}
             value={query}
             onValueChange={setQuery}
-            placeholder="Search models…"
+            placeholder="Find a model"
           />
           <CommandList className="max-h-none flex-1">
             <CommandEmpty>No models found</CommandEmpty>
@@ -649,20 +670,19 @@ function LegacyModelPicker({
           </CommandList>
         </Command>
         {composer && (
-          <div ref={effortRef} className="flex min-h-0 flex-col">
-            <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)} />
-            <div className="mt-auto border-t border-l p-2">
-              <ComposerSettings
-                dockedEffort
-                triggerLabel="Settings"
-                locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
-                canReconcile={canReconcile}
-                onError={onError}
-                onChanged={onChanged}
-              />
-            </div>
-          </div>
+          <section ref={effortRef} className="flex min-h-0 w-36 shrink-0 flex-col border-l">
+            <header className="flex h-11 shrink-0 items-center justify-between gap-1 px-2.5">
+              <span className="text-xs font-medium text-muted-foreground">Reasoning</span>
+              <Button variant="ghost" size="icon-xs" aria-label="Conversation controls"
+                title="Conversation controls" onClick={() => setControlsOpen(true)}>
+                <SlidersHorizontalIcon className="size-3.5" />
+              </Button>
+            </header>
+            <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)}
+              heading={false} className="w-full border-0 pt-0" />
+          </section>
         )}
+        </>)}
       </PopoverContent>
     </Popover>
   );

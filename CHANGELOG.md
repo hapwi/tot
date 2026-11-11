@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep the main working indicator visible while background work continues, and bridge brief handoff gaps without resizing the activity row. Persona cards distinguish approval waits and open their own thread and native child threads; persona results follow update continuations.
+- Shorten composer model names to labels such as 6.1 Terra or Opus 5.5, with quieter reasoning text and personas placed to the left. Put conversation controls inside the model picker with a back action instead of a detached Settings popover.
+
 - Register Tot's signed native tool gateway as Tot across providers. Avoid redundant Codex tool-invocation prompts for native Tot and persona operations while retaining gateway permissions and other services' approvals. Show provider-supported persistent approval choices instead of limiting every request to Allow once or Decline.
 
 - Show provider-supplied artwork and descriptions for Codex apps and readable names for cached installed plugins. Remove inferred setup warnings, explain tool availability in plain language, expose every configured provider, and distinguish provider apps from services connected directly to Tot.

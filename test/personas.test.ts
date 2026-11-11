@@ -10,6 +10,17 @@ import { createPersonaCatalog } from "../web/src/lib/persona-catalog.ts";
 import { personaSetupMessages } from "../web/src/lib/persona-setup.ts";
 
 const persona = { id: "fantasy", name: "Fantasy Manager", instructions: "Review the team." };
+
+test("persona briefs name native Tot browser tools and retain account-action boundaries", t => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-brief-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const saved = actAs.save(persona);
+  const brief = actAs.brief(saved);
+  assert.match(brief, /Tot's native tot_browser_\*/);
+  assert.doesNotMatch(brief, /native t3-code/);
+  assert.match(brief, /Preserve all user permissions, stops and approval gates/);
+});
 const create = {
   id: "create",
   type: "user_message",
@@ -371,6 +382,60 @@ test("persona progress arrives during work and final delivery excludes the openi
   assert.equal(facts.length, 2);
   assert.doesNotMatch(facts[1]!.text, /I’ll inspect/);
   assert.match(facts[1]!.text, /Sign in/);
+});
+
+test("persona activity distinguishes a provider approval from active work", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-approval-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store);
+  actAs.save(persona); actAs.bindThread("fantasy", "persona-thread");
+  store.set("act-as-pending:fantasy", [{ threadId: "persona-thread", messageId: "input", at: "2026-11-06" }]);
+  let pending = true;
+  const threads = new PersonaThreads({ store,
+    rpc: { request: async () => ({ runs: [{ id: "run", userMessageId: "input", status: "running" }], turnItems: [],
+      nodes: [{ id: "approval", runId: "run" }],
+      runtimeRequests: pending ? [{ nodeId: "approval", status: "pending", kind: "command", responseCapability: { type: "live" } }] : [] }) },
+  } as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const check = () => (threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(threads.activity("fantasy").attention, "approval");
+  assert.equal(threads.working("fantasy"), true);
+  pending = false;
+  await check();
+  assert.equal(threads.activity("fantasy").attention, undefined);
+});
+
+test("persona replies follow native update continuations without losing the original outcome owner", async t => {
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-restart-"));
+  const store = new Store(directory), actAs = new ActAs(directory, store);
+  actAs.save(persona); actAs.bindThread("fantasy", "persona-thread");
+  store.set("act-as-pending:fantasy", [{ threadId: "persona-thread", messageId: "input", at: "2026-11-06" }]);
+  store.set("chat-update-pause", { environmentId: "env", runs: [{ threadId: "persona-thread", runId: "source" }] } as never);
+  const runs = [{ id: "source", userMessageId: "input", status: "cancelled" }] as {
+    id: string; userMessageId: string; status: string; restartContinuationOfRunId?: string;
+  }[];
+  const items: { id: string; type: string; runId: string; text: string; streaming: boolean }[] = [];
+  const facts: unknown[] = [];
+  const threads = new PersonaThreads({ store,
+    rpc: { request: async () => ({ runs, turnItems: items }) },
+    recordFact: async (fact: unknown) => { facts.push(fact); return fact; },
+  } as never, actAs);
+  t.after(() => { threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const check = () => (threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(facts.length, 0);
+  assert.equal(threads.working("fantasy"), true);
+  runs.push({ id: "continued", userMessageId: "message:restart-continuation:source", status: "running", restartContinuationOfRunId: "source" });
+  await check();
+  assert.equal(facts.length, 0);
+  runs[1]!.status = "completed";
+  items.push({ id: "answer", type: "assistant_message", runId: "continued", text: "The requested review is complete.", streaming: false });
+  await check(); await check();
+  assert.equal(facts.length, 1);
+  assert.equal(store.get("act-as-outcome:input"), "completed");
+  assert.equal(threads.working("fantasy"), false);
 });
 
 test("persona dispatch retries keep the same identity and image attachments after an uncertain acknowledgement", async t => {

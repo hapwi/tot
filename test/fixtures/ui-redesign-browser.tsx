@@ -57,9 +57,12 @@ Object.assign(window, {
 });
 const shell = new TotStore();
 const activity = new URLSearchParams(location.search).has("activity");
+const personaView = new URLSearchParams(location.search).has("persona");
 if (activity) {
   Object.assign(shell.getState(), { agents: { agents: Array.from({ length: 4 }, (_, i) => ({
-    environmentId: "worker-env", threadId: `worker-${i}`, title: `Project task ${i}`,
+    environmentId: personaView && i < 2 ? "fixture" : "worker-env",
+    parentThreadId: personaView && i < 2 ? "persona-thread" : null,
+    threadId: `worker-${i}`, title: `Project task ${i}`,
     projectId: `project-${i}`, projectTitle: `Project ${i}`, providerInstanceId: "codex",
     driverKind: "codex", model: "fixture-model", status: "running", ownedByTot: true,
     runId: `run-${i}`, startedAt: new Date().toISOString(),

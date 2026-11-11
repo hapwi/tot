@@ -18,6 +18,24 @@ export type BackgroundActivityItem = {
   agent?: Agent;
 };
 
+/** Follow native parent links within one environment; never group by persona names. */
+export function personaThreadAgents(agents: readonly Agent[], rootId: string, environmentId: string) {
+  const descendants = new Set([rootId]);
+  const matches = new Map<string, Agent>();
+  for (let pass = 0; pass < agents.length; pass++) {
+    let added = false;
+    for (const agent of agents) {
+      if (agent.threadId === rootId || agent.environmentId !== environmentId || matches.has(agent.threadId) ||
+          !agent.parentThreadId || !descendants.has(agent.parentThreadId)) continue;
+      matches.set(agent.threadId, agent);
+      descendants.add(agent.threadId);
+      added = true;
+    }
+    if (!added) break;
+  }
+  return [...matches.values()];
+}
+
 /** Remove only a leading project label, keeping the saved thread title intact. */
 export function activityTitle(title: string, project?: Project) {
   if (!project) return title;
