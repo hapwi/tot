@@ -679,6 +679,7 @@ function Shell() {
 
 function ShellContent({ directChat }: { directChat: boolean }) {
   const store = useTotStore();
+  const { onboarding } = useShellFrame();
   useVisualViewport();
   const { prefs, animate } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
@@ -890,17 +891,19 @@ function ShellContent({ directChat }: { directChat: boolean }) {
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <ShellHeader
-              onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
-              name={name}
-              working={working}
-              bench={bench}
-              onOpenSettings={() => setSettingsOpen(true)}
-              onOpenProviderSettings={openProviderSettings}
-              onShowWorkArea={() =>
-                bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
-              }
-            />
+            {!onboarding && (
+              <ShellHeader
+                onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
+                name={name}
+                working={working}
+                bench={bench}
+                onOpenSettings={() => setSettingsOpen(true)}
+                onOpenProviderSettings={openProviderSettings}
+                onShowWorkArea={() =>
+                  bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
+                }
+              />
+            )}
             <ShellStage
               directChat={directChat}
               covered={overlay}
@@ -930,7 +933,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               onClearReply={clearReply}
             />
           </div>
-          {current && (
+          {current && !onboarding && (
             <WorkbenchPanel
               state={bench}
               dispatch={dispatch}
@@ -947,7 +950,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
             />
           )}
         </main>
-        <ProviderUpdateNotice onOpenSettings={openProviderSettings} />
+        {!onboarding && <ProviderUpdateNotice onOpenSettings={openProviderSettings} />}
         <SettingsDialog
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
@@ -1210,13 +1213,13 @@ function ShellComposerDock({
   onClearReply: () => void;
 }) {
   const store = useTotStore();
-  const { stage } = useShellFrame();
+  const { stage, onboarding } = useShellFrame();
   const environmentId = useStoreSelector(
     (state) => state.meta?.connection?.environmentId ?? "disconnected",
   );
   const pendingInputs = usePendingInputs();
   const onSent = useCallback(() => void store.refresh(), [store]);
-  if (standby)
+  if (standby || onboarding)
     return (
       <div ref={composerOverlay} id="tot-composer-dock" data-chat-composer-overlay hidden inert />
     );

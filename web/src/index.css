@@ -162,23 +162,21 @@
   width: 100%;
   min-height: 48px;
   max-height: min(12rem, calc(var(--tot-viewport-height, 100dvh) * 0.32));
-  padding: 13px 112px 11px 12px;
+  padding: 13px 12px 11px;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
 }
 [data-tot-composer-toolbar] {
   min-height: 32px;
-  padding: 2px 6px;
-  gap: 8px;
+  padding: 4px 8px 8px;
+  gap: 4px;
 }
 .tot-composer-models {
   justify-content: flex-end;
 }
 [data-tot-composer-actions] {
-  position: absolute;
-  right: 10px;
-  bottom: 40px;
+  position: static;
 }
 .tot-composer-context {
   white-space: nowrap;

@@ -3,7 +3,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, resolve } from "node:path";
-import { T3 } from "./t3.ts";
+import { T3, validateEndpoint } from "./t3.ts";
 import type { Store } from "./store.ts";
 import type { ConnectionRecord, RuntimeRecord } from "./shared/settings.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
@@ -51,10 +51,45 @@ export class TotProjects {
   readonly store: Store;
   readonly client: T3;
   readonly rpc: T3ChatClient;
+  readonly importClient: T3;
   constructor(store: Store, client: T3, rpc: T3ChatClient) {
     this.store = store;
     this.client = client;
     this.rpc = rpc;
+    const keys: Record<string, string> = {
+      connection: "tot-project-import-connection",
+      pendingAuth: "tot-project-import-pending-auth",
+    };
+    this.importClient = new T3(
+      {
+        get: ((key: string, fallback?: unknown) =>
+          store.get(keys[key] ?? `project-import:${key}`, fallback)) as Store["get"],
+        set: ((key: string, value: unknown) =>
+          store.set(keys[key] ?? `project-import:${key}`, value)) as Store["set"],
+      },
+      { clientName: "Tot project import", authorizationScopes: ["orchestration:read"] },
+    );
+  }
+
+  importSource() {
+    const saved = this.importClient.connection();
+    return {
+      connected: Boolean(saved && saved.expiresAt > Date.now()),
+      endpoint: saved?.endpoint ?? null,
+      projectCount: this.store.get("tot-project-import-source")?.projects.length ?? 0,
+    };
+  }
+  async beginImport(endpoint: string, redirect: string) {
+    const url = new URL(endpoint);
+    const approved = url.protocol === "https:" && url.hostname.endsWith(".ts.net") ? url.origin : process.env.TOT_T3_PUBLIC_ENDPOINT;
+    const source = await this.importClient.descriptor(validateEndpoint(endpoint, approved));
+    if (source.environmentId === this.client.connection()?.environmentId)
+      throw new Error("Choose your separate T3 Code instance, not this Tot host.");
+    return this.importClient.beginAuth(endpoint, redirect, approved);
+  }
+  async finishImport(query: URLSearchParams) {
+    await this.importClient.finishAuth(query);
+    return this.importProjects();
   }
 
   initialize() {
@@ -264,6 +299,38 @@ export class TotProjects {
   async importProjects(projects = this.store.get("tot-project-import-source")?.projects ?? []) {
     if (this.client.connection()?.owner !== "tot")
       throw new Error("Tot project execution is not ready yet.");
+    if (this.importClient.connection()) {
+      if (!this.importSource().connected)
+        throw new Error(
+          "Reconnect T3 Code to refresh its project folders. Existing Tot projects are unchanged.",
+        );
+      const source = this.importClient.connection()!;
+      if (!localWorkerConnection(source)) {
+        const local = await this.importClient.descriptor("http://127.0.0.1:3773").catch(() => null);
+        if (local?.environmentId !== source.environmentId)
+          throw new Error("These T3 Code folders belong to another computer. Import from T3 Code on your Tot host, or add folders on this host instead.");
+      }
+      const discovered: typeof projects = [];
+      const seen = new Set<number>();
+      let cursor: number | null = 0;
+      do {
+        if (seen.has(cursor) || discovered.length >= 10000)
+          throw new Error(
+            "T3 Code returned an incomplete project list. No new folders were imported.",
+          );
+        seen.add(cursor);
+        const page = await this.importClient.call("t3_project_list", { limit: 100, cursor });
+        discovered.push(...page.projects);
+        cursor = page.nextCursor;
+      } while (cursor !== null && cursor !== undefined);
+      if (this.importClient.connection()?.environmentId !== source.environmentId)
+        throw new Error("The project source changed. Retry the import.");
+      projects = discovered;
+      this.store.set("tot-project-import-source", {
+        environmentId: source.environmentId,
+        projects,
+      });
+    }
     const registered = await this.rpc.projectSnapshot();
     const imported: string[] = [],
       unavailable: { title: string; reason: string }[] = [];
@@ -276,7 +343,7 @@ export class TotProjects {
           { projectId: project.id, title: project.title, workspaceRoot: project.workspaceRoot },
           registered,
         );
-        imported.push(saved.id);
+        if (!imported.includes(saved.id)) imported.push(saved.id);
       } catch (error) {
         unavailable.push({
           title: project.title,

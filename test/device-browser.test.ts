@@ -68,6 +68,20 @@ function fixture(t: test.TestContext) {
   return { browsers, requests, runtime, connect, store };
 }
 
+test("Tot and personas open host browser tabs in the background unless visibility is explicit", async (t) => {
+  const { browsers } = fixture(t);
+  for (const threadId of ["tot-chat:main", "tot-persona:fantasy"]) {
+    for (const args of [{}, { show: true }, { open: true }, { open: false, show: true }]) {
+      let received: Record<string, unknown> | undefined;
+      await browsers.callHost(threadId, "preview_open", args, async (_name, input) => {
+        received = input;
+        return { content: [] };
+      });
+      assert.equal(received?.open, "open" in args ? args.open : "show" in args ? args.show : false);
+    }
+  }
+});
+
 test("desktop browser routes automation to its exact owner, reuses a local tab, and fails closed on disconnect", async (t) => {
   const { browsers, requests, runtime, connect } = fixture(t);
   const mac = connect("mac"),

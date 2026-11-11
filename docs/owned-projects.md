@@ -27,6 +27,10 @@ Settings → Projects shows the import result and can retry it. If the previous 
 
 ## Adding a project
 
+First-run onboarding also offers **Import from T3 Code**. Connect to the supported T3 endpoint on the Tot host and approve a separate `orchestration:read` grant. Tot reads its paginated public project list, validates local folders and registers them in its own backend. The grant is stored separately from execution connections; no private database, provider credentials or existing thread history is imported. Duplicate folders reuse their Tot registration, and unavailable folders appear individually. An expired source connection needs renewed approval.
+
+The default local endpoint is `http://127.0.0.1:3773/mcp`; its approval page opens on that computer. From another device, use T3's configured private HTTPS endpoint instead. Tot verifies that a remote-address source identifies the local T3 instance before accepting its folder paths. Folders on another computer must be added explicitly on the Tot host.
+
 Open Settings → Projects, select an existing repository folder and optionally name it. The desktop folder picker works only when that desktop runs on the selected Tot host. Other clients enter an absolute folder path on that host. Tot validates the folder and registers it through its own public project API. Code stays in the existing folder; Tot's private coordinator workspace cannot become a project.
 
 New project discovery and execution do not require regular T3. Legacy external environments remain available for existing references, but are excluded from new-work routing. Project tools retain their current `worker_` names for compatibility; their target is Tot's own backend.

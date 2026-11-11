@@ -1,19 +1,35 @@
-import { isConnected, post } from "@/lib/api";
-import { useMeta } from "@/state/selectors";
+import { useCallback, useEffect, useState } from "react";
+import { post, providerName } from "@/lib/api";
+import { useChatModelMeta } from "@/state/selectors";
 import { setupStage } from "@/lib/setup-stage";
+import { changeProviders, refreshProviders, useProviders } from "@/lib/provider-store";
+import {
+  onboardingReasoning,
+  providerSetupStatus,
+  providerSignIn,
+  readyForOnboarding,
+  recommendedOnboardingChoice,
+  type OnboardingChoice,
+} from "@/lib/onboarding";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { Field, FieldLabel } from "@/components/ui/field";
-import { ChevronDownIcon } from "@/components/icons";
-import { Companion } from "@/components/companion";
+import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import {
-  ConnectForm,
-  IntegrationList,
-  RefreshDiscoveryButton,
-  WelcomeConnect,
-} from "@/components/integrations";
-import { ModelPicker } from "@/components/model-picker";
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Spinner } from "@/components/ui/spinner";
+import { CheckIcon, ChevronDownIcon, CopyIcon, RefreshCwIcon } from "@/components/icons";
+import { Companion } from "@/components/companion";
+import { ProviderIcon } from "@/components/provider-icon";
+import { ProjectSettings } from "@/components/project-settings";
+import { HostConnections } from "@/components/host-connections";
 
 type WelcomeProps = {
   name: string;
@@ -22,148 +38,488 @@ type WelcomeProps = {
   onSuggest: (text: string) => void;
 };
 
-// The one welcome moment: connect, pick a lead model, then start talking.
-// Tot works across every project T3 authorizes, so nothing here asks for a project.
-// The onboarding moment is the one centered screen: the companion above its words, then one card.
 export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
-  const state = useMeta();
+  const state = useChatModelMeta();
   const stage = setupStage(state);
-  const expired = Boolean(state.connection && !isConnected(state));
-
-  const copy = {
-    connect: {
-      title: expired ? "Reconnect to T3 Code" : "Connect your T3 Code instance",
-      description: expired
-        ? "T3 authorization has expired. Reconnect to pick up where we left off; your conversation is still here."
-        : "Set up Tot on this host, then add your project folders in Settings → Projects.",
-    },
-    discover: {
-      title: "Authorization saved",
-      description: "T3 discovery did not finish. Retry it without signing in again.",
-    },
-    model: {
-      title: "Choose a model",
-      description: null,
-    },
-    ready: {
-      title: "What are we working on?",
-      description: null,
-    },
-  }[stage];
-
+  const { snapshot } = useProviders();
+  const [draft, setDraft] = useState<OnboardingChoice | null>(null);
+  const [step, setStep] = useState(0);
+  const [furthest, setFurthest] = useState(0);
+  const steps = ["Model", "Projects", "Devices"];
+  function advance(next: number) {
+    setStep(next);
+    setFurthest((current) => Math.max(current, next));
+    setError(null);
+  }
+  const [effort, setEffort] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [help, setHelp] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const host = snapshot.phase === "ready" ? snapshot.view.host.name : "your Tot host";
+  const rows = snapshot.phase === "ready" ? snapshot.view.providers : [];
+  const ready = (state.discovery?.providers ?? []).filter((p) =>
+    readyForOnboarding(
+      p,
+      rows.find((row) => row.instanceId === p.providerInstanceId),
+    ),
+  );
+  const recommendation = recommendedOnboardingChoice(ready);
+  const choice =
+    draft ??
+    recommendation ??
+    (ready[0]?.models[0]
+      ? { providerId: ready[0].providerInstanceId, modelId: ready[0].models[0].id }
+      : null);
+  const provider = ready.find((p) => p.providerInstanceId === choice?.providerId);
+  const model = provider?.models.find((m) => m.id === choice?.modelId);
+  const recommended =
+    choice?.providerId === recommendation?.providerId &&
+    choice?.modelId === recommendation?.modelId;
+  const reasoning = onboardingReasoning(model, recommended);
+  const reasoningValue = reasoning.choices.some((o) => o.id === effort) ? effort : reasoning.value;
+  const needsSetup = state.coordinator?.backend !== "tot-t3";
+  const other = rows.filter((row) => !ready.some((p) => p.providerInstanceId === row.instanceId));
+  useEffect(() => {
+    void refreshProviders();
+  }, []);
+  const report = useCallback((cause: unknown) => {
+    const message =
+      cause instanceof Error ? cause.message : "Tot could not complete setup. Try again.";
+    setError(message);
+    onError(message);
+  }, [onError]);
+  const refresh = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await post(needsSetup ? "/api/chat/setup" : "/api/chat/catalog", {});
+      await refreshProviders();
+      onChanged();
+    } catch (cause) {
+      report(cause);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, needsSetup, onChanged, report]);
+  useEffect(() => {
+    const check = () => { if (!needsSetup && !busy) void refresh(); };
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [refresh, needsSetup, busy]);
+  async function start() {
+    if (busy) return;
+    if (!provider || !model) {
+      report(
+        new Error("Your provider is no longer ready. Go back to Model and check its sign-in."),
+      );
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await post("/api/chat/selection", {
+        providerId: provider.providerInstanceId,
+        modelId: model.id,
+        ...(reasoning.option && reasoningValue
+          ? { options: { [reasoning.option.id]: reasoningValue } }
+          : {}),
+      });
+      onChanged();
+    } catch (cause) {
+      report(cause);
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (stage === "ready")
+    return (
+      <section
+        className="m-auto flex w-full max-w-lg flex-col gap-6 px-6 py-12"
+        aria-labelledby="welcome-title"
+      >
+        <Companion className="size-16 self-center" shadow label={name} />
+        <h2 id="welcome-title" className="text-center text-2xl font-semibold tracking-tight">
+          What are we working on?
+        </h2>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <Button
+            variant="outline"
+            onClick={() =>
+              onSuggest("Look across my projects and tell me what needs attention first.")
+            }
+          >
+            Review my projects
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() =>
+              onSuggest("Summarize what changed recently in my projects, with evidence.")
+            }
+          >
+            Recent changes
+          </Button>
+        </div>
+      </section>
+    );
   return (
     <section
       aria-labelledby="welcome-title"
-      className="m-auto flex w-full max-w-md flex-col gap-7 px-5 pt-16 pb-8 sm:max-w-lg sm:pb-[10vh]"
+      className="m-auto flex w-full max-w-lg flex-col gap-6 px-5 py-8 sm:px-6 sm:py-10"
     >
-      <header className="flex flex-col items-center gap-5 text-center">
-        <Companion className="size-20 sm:size-24" shadow label={`${name}, your Tot Bot`} />
-        <div className="flex min-w-0 flex-col gap-2">
-          <h2
-            id="welcome-title"
-            className="text-2xl font-semibold tracking-tight text-balance sm:text-[1.75rem]"
+      <header className="flex flex-col items-center gap-4 text-center">
+        <Companion className="size-16" shadow label={`${name}, your Tot assistant`} />
+        <div className="flex flex-col gap-2">
+          <h1 id="welcome-title" className="text-3xl font-semibold tracking-tight">
+            {["Welcome to Tot", "Bring your projects", "Take Tot with you"][step]}
+          </h1>
+          <p className="max-w-sm text-sm leading-relaxed text-balance text-muted-foreground">
+            {
+              [
+                "Your AI project lead, on your computer. Let’s make it yours.",
+                "Add a project folder or bring your existing projects over. Tot will keep the work organized.",
+                "Your host does the work. Connect privately from your phone or another computer.",
+              ][step]
+            }
+          </p>
+        </div>
+      </header>
+      <nav aria-label="Setup progress" className="grid grid-cols-3 gap-2">
+        {steps.map((title, index) => (
+          <button
+            key={title}
+            type="button"
+            disabled={busy || index > furthest}
+            aria-current={index === step ? "step" : undefined}
+            className="flex items-center justify-center gap-2 rounded-lg py-2 text-xs font-medium text-muted-foreground aria-current:text-primary disabled:opacity-50"
+            onClick={() => setStep(index)}
           >
-            {copy.title}
-          </h2>
-          {copy.description && (
-            <p className="mx-auto max-w-md text-[0.95rem] leading-relaxed text-balance text-muted-foreground">
-              {copy.description}
+            <span className="flex size-5 items-center justify-center rounded-full border border-current">
+              {index < step ? <CheckIcon className="size-3" /> : index + 1}
+            </span>
+            {title}
+          </button>
+        ))}
+      </nav>
+      {error && (
+        <Alert variant="destructive">
+          <AlertTitle>Setup needs attention</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      )}
+      {step === 1 ? (
+        <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
+          <ProjectSettings onError={report} />
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Optional. You can add more projects from Tot later. Importing registers the same
+            folders; existing T3 Code threads stay in place.
+          </p>
+          <div className="flex items-center gap-3">
+            <Button variant="ghost" onClick={() => setStep(0)}>
+              Back
+            </Button>
+            <Button className="ml-auto" onClick={() => advance(2)}>
+              Continue to devices
+            </Button>
+          </div>
+          <Button variant="link" size="sm" onClick={() => advance(2)}>
+            Skip for now
+          </Button>
+        </div>
+      ) : step === 2 ? (
+        <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            Tailscale gives Tot a private address on your network. Keep this host running, install
+            Tailscale on your other devices, then pair them below.
+          </p>
+          <HostConnections onError={report} onboarding />
+          <div className="flex items-center gap-3">
+            <Button variant="ghost" disabled={busy} onClick={() => setStep(1)}>
+              Back
+            </Button>
+            <Button className="ml-auto" disabled={busy} onClick={() => void start()}>
+              {busy && <Spinner data-icon="inline-start" />}
+              {busy ? "Preparing Tot…" : "Start using Tot"}
+            </Button>
+          </div>
+          <Button variant="link" size="sm" disabled={busy} onClick={() => void start()}>
+            Keep it local for now
+          </Button>
+        </div>
+      ) : needsSetup ? (
+        <div className="flex flex-col items-start gap-4 rounded-2xl border border-border bg-card p-5">
+          <div className="flex flex-col gap-1">
+            <h2 className="font-medium">Start your Tot host</h2>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              Tot will check the providers installed on this computer and reuse their existing
+              sign-ins.
+            </p>
+          </div>
+          <Button disabled={busy} onClick={() => void refresh()}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {busy ? "Preparing Tot…" : "Set up Tot"}
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
+          <FieldSet disabled={busy}>
+            <FieldLegend className="mb-0 flex w-full items-center justify-between gap-2">
+              <span>Choose your provider</span>
+              <Button variant="ghost" size="sm" disabled={busy} onClick={() => void refresh()}>
+                {busy ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <RefreshCwIcon data-icon="inline-start" />
+                )}
+                Check again
+              </Button>
+            </FieldLegend>
+            {ready.length ? (
+              <ToggleGroup
+                type="single"
+                variant="choice"
+                value={choice?.providerId ?? ""}
+                className="grid w-full grid-cols-1 gap-2 sm:grid-cols-2"
+                onValueChange={(id) => {
+                  const selected = ready.find((p) => p.providerInstanceId === id);
+                  if (!selected) return;
+                  setDraft(
+                    recommendedOnboardingChoice([selected]) ?? {
+                      providerId: id,
+                      modelId: selected.models[0]!.id,
+                    },
+                  );
+                  setEffort(undefined);
+                }}
+              >
+                {ready.map((p) => (
+                  <ToggleGroupItem
+                    key={p.providerInstanceId}
+                    value={p.providerInstanceId}
+                    aria-label={`Use ${providerName(p)}`}
+                    className="h-auto min-w-0 justify-start gap-3 px-3 py-3 text-left whitespace-normal"
+                  >
+                    <ProviderIcon driverKind={p.driverKind} className="size-6" />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className="truncate">{providerName(p)}</span>
+                      <span className="text-xs font-normal text-muted-foreground">
+                        {rows.find((row) => row.instanceId === p.providerInstanceId)?.auth ===
+                        "authenticated"
+                          ? "Already signed in"
+                          : "Sign-in not verified"}
+                      </span>
+                    </span>
+                    {choice?.providerId === p.providerInstanceId && (
+                      <CheckIcon aria-hidden className="size-4 shrink-0" />
+                    )}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            ) : (
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                {snapshot.phase === "loading"
+                  ? "Checking your provider sign-ins…"
+                  : "Connect a provider below. If you have already signed in, check again to detect it."}
+              </p>
+            )}
+          </FieldSet>
+          {provider && model && (
+            <FieldGroup className="gap-4 sm:grid sm:grid-cols-[minmax(0,1fr)_8rem] sm:items-start">
+              <Field>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel htmlFor="onboarding-model">Model</FieldLabel>
+                  {recommended && <span className="text-xs font-medium text-primary">Recommended</span>}
+                </div>
+                <Select
+                  value={model.id}
+                  onValueChange={(modelId) => {
+                    setDraft({ providerId: provider.providerInstanceId, modelId });
+                    setEffort(undefined);
+                  }}
+                >
+                  <SelectTrigger id="onboarding-model" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {provider.models.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          {m.label || m.id}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+              {reasoning.option && reasoningValue && (
+                <Field>
+                  <FieldLabel htmlFor="onboarding-reasoning">Reasoning</FieldLabel>
+                  <Select value={reasoningValue} onValueChange={setEffort}>
+                    <SelectTrigger id="onboarding-reasoning" className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {reasoning.choices.map((o) => (
+                          <SelectItem key={o.id} value={o.id}>
+                            {o.label || o.id}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+              <Button
+                disabled={busy}
+                onClick={() => {
+                  if (choice) setDraft(choice);
+                  if (reasoningValue) setEffort(reasoningValue);
+                  advance(1);
+                }}
+                className="w-full sm:col-span-2"
+              >
+                Continue to projects
+              </Button>
+            </FieldGroup>
+          )}
+          {other.length > 0 && (
+            <Collapsible defaultOpen={ready.length === 0}>
+              <CollapsibleTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="group mx-auto flex text-muted-foreground"
+                >
+                  {ready.length ? "Use another provider" : "Connect a provider"}
+                  <ChevronDownIcon
+                    data-icon="inline-end"
+                    className="transition-transform group-data-[state=open]:rotate-180"
+                  />
+                </Button>
+              </CollapsibleTrigger>
+              <CollapsibleContent className="pt-2">
+                <ul className="flex flex-col divide-y divide-border">
+                  {other.map((row) => {
+                    const guide = providerSignIn[row.driver];
+                    const customProfile = Boolean(row.config && (row.config.binaryPath || row.config.homePath || row.config.launchArgs || row.config.environment.length));
+                    const expanded = help === row.instanceId;
+                    return (
+                      <li key={row.instanceId} className="flex flex-col gap-3 py-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <ProviderIcon driverKind={row.driver} className="size-5" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">{row.name}</p>
+                            <p className="text-xs text-muted-foreground">
+                              {providerSetupStatus(row)}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-expanded={expanded}
+                            onClick={() => {
+                              setHelp(expanded ? null : row.instanceId);
+                              setCopied(false);
+                            }}
+                          >
+                            {!row.installed ? "Set up" : !row.enabled ? "Enable" : "Sign in"}
+                          </Button>
+                        </div>
+                        {expanded && (
+                          <div className="flex flex-col items-start gap-3 rounded-xl bg-muted/50 p-4 text-sm">
+                            <p className="leading-relaxed">
+                              {!row.installed
+                                ? `Install ${row.name} on ${host}, then sign in there. Tot will detect its models when you check again.`
+                                : !row.enabled
+                                  ? `${row.name} is installed on ${host}. Enable it in Tot, then check its sign-in.`
+                                  : `On ${host}, open Terminal and sign in to ${row.name}. Finish the browser login, then check again here.`}
+                            </p>
+                            {row.installed && !row.enabled && (
+                              <Button
+                                size="sm"
+                                disabled={busy}
+                                onClick={async () => {
+                                  setBusy(true);
+                                  try {
+                                    await changeProviders("settings", {
+                                      instanceId: row.instanceId,
+                                      enabled: true,
+                                    });
+                                    await post("/api/chat/catalog", {});
+                                    onChanged();
+                                  } catch (cause) {
+                                    report(cause);
+                                  } finally {
+                                    setBusy(false);
+                                  }
+                                }}
+                              >
+                                Enable {row.name}
+                              </Button>
+                            )}
+                            {customProfile && (
+                              <p className="text-xs text-muted-foreground">
+                                This provider uses a custom CLI configuration. Sign in using the same executable, profile and environment configured for it in Tot.
+                              </p>
+                            )}
+                            {guide?.command && !customProfile && row.installed && row.enabled && (
+                              <div className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2">
+                                <code className="min-w-0 break-all text-xs">{guide.command}</code>
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  aria-label="Copy sign-in command"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(guide.command!);
+                                      setCopied(true);
+                                    } catch (cause) {
+                                      report(cause);
+                                    }
+                                  }}
+                                >
+                                  {copied ? <CheckIcon /> : <CopyIcon />}
+                                </Button>
+                              </div>
+                            )}
+                            <div className="flex flex-wrap gap-2">
+                              {guide && (
+                                <Button variant="link" size="sm" asChild>
+                                  <a href={guide.docs} target="_blank" rel="noreferrer">
+                                    {row.installed ? "Sign-in help" : "Installation guide"}
+                                  </a>
+                                </Button>
+                              )}
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void refresh()}
+                              >
+                                {busy && <Spinner data-icon="inline-start" />}I’ve signed in
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </CollapsibleContent>
+            </Collapsible>
+          )}
+          {snapshot.phase === "error" && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Provider sign-ins could not be checked. Check again to retry.
             </p>
           )}
         </div>
-      </header>
-      {state.connectionError && stage !== "ready" && (
-        <Alert variant="destructive">
-          <AlertTitle>T3 connection problem</AlertTitle>
-          <AlertDescription>{state.connectionError}</AlertDescription>
-        </Alert>
       )}
-      {stage === "connect" && (
-        <div className="tot-card w-full rounded-2xl p-5">
-          <WelcomeConnect state={state} onError={onError} />
-        </div>
-      )}
-      {stage === "discover" && (
-        <div className="flex w-full flex-col gap-4 tot-card rounded-2xl p-5">
-          <RefreshDiscoveryButton
-            onError={onError}
-            onDone={onChanged}
-            label="Retry T3 discovery"
-            variant="default"
-          />
-          <ConnectForm state={state} onError={onError} />
-        </div>
-      )}
-      {stage === "model" && (
-        <div className="flex w-full flex-col gap-4 tot-card rounded-2xl p-5">
-          {!state.connection && state.projectExecution === "tot" && (
-            <Button
-              onClick={() => {
-                void post("/api/chat/setup", {})
-                  .then(onChanged)
-                  .catch((error) => onError(error.message));
-              }}
-            >
-              Set up Tot
-            </Button>
-          )}
-          <Field>
-            <FieldLabel htmlFor="welcome-model">Lead model</FieldLabel>
-            <ModelPicker
-              id="welcome-model"
-              onError={onError}
-              onChanged={onChanged}
-              size="default"
-              className="w-full"
-            />
-          </Field>
-          <RefreshDiscoveryButton onError={onError} onDone={onChanged} variant="ghost" />
-        </div>
-      )}
-      {stage === "ready" && (
-        <div className="grid gap-2 sm:grid-cols-2">
-          {[
-            {
-              label: "Review my projects",
-              prompt: "Look across my projects and tell me what needs attention first.",
-            },
-            {
-              label: "Recent changes",
-              prompt: "Summarize what changed recently in my projects, with evidence.",
-            },
-          ].map(({ label, prompt }) => (
-            <button
-              key={label}
-              type="button"
-              className="tot-card tot-card-interactive focus-ring px-3.5 py-3 text-left text-[0.8125rem] leading-snug text-foreground/85 shadow-xs transition-colors hover:bg-accent hover:text-foreground"
-              onClick={() => onSuggest(prompt)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      )}
-      {/* Before T3 answers there is nothing verified to list, so integrations wait until after connecting. */}
-      {(stage === "discover" || stage === "model") && (
-        <Collapsible className="-mt-2 w-full">
-          <CollapsibleTrigger asChild>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="group/integrations -ml-2.5 text-muted-foreground"
-            >
-              Available integrations
-              <ChevronDownIcon
-                data-icon="inline-end"
-                className="transition-transform group-data-[state=open]/integrations:rotate-180"
-              />
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent className="pt-2">
-            <IntegrationList state={state} />
-          </CollapsibleContent>
-        </Collapsible>
-      )}
+      <footer className="mx-auto max-w-sm text-center text-xs leading-relaxed text-balance text-muted-foreground">
+        Sign-ins stay on your Tot host. Your other devices connect to the same Tot.
+      </footer>
     </section>
   );
 }

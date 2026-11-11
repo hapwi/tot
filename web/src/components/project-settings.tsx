@@ -3,6 +3,8 @@ import { PlusIcon, TriangleAlertIcon } from "@/components/icons";
 import { post, type Project } from "@/lib/api";
 import { loadSetting, settingsSources, useSetting } from "@/lib/settings-data";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { AddProjectDialog, shortPath } from "@/components/add-project-dialog";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -14,6 +16,7 @@ type Projects = {
   error: string | null;
   projects: Project[];
   importResult: ImportResult | null;
+  importSource?: { connected: boolean; endpoint: string | null; projectCount?: number };
 };
 
 export function ProjectSettings({ onError }: { onError: (message: string) => void }) {
@@ -22,6 +25,16 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [home, setHome] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [endpoint, setEndpoint] = useState("http://127.0.0.1:3773/mcp");
+  const [authUrl, setAuthUrl] = useState<string | null>(null);
+  useEffect(() => {
+    const refresh = () => {
+      void loadSetting<Projects>(settingsSources.projects).catch(() => {});
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
   async function action(run: () => Promise<void>) {
     if (busy) return;
     setBusy(true);
@@ -113,14 +126,70 @@ export function ProjectSettings({ onError }: { onError: (message: string) => voi
             disabled={busy || !view?.ready}
             onClick={() =>
               void action(async () => {
-                await post("/api/projects/import", {});
+                if (
+                  view?.importSource?.connected ||
+                  (!view?.importSource?.endpoint && (view?.importSource?.projectCount || view?.importResult?.imported.length))
+                )
+                  await post("/api/projects/import", {});
+                else { setEndpoint(view?.importSource?.endpoint ?? endpoint); setConnecting(true); }
               })
             }
           >
-            Import
+            {view?.importSource?.connected ? "Import projects" : view?.importSource?.endpoint ? "Reconnect T3 Code" : "Import from T3 Code"}
           </Button>
         }
       >
+        {connecting && (
+          <div className="flex flex-col gap-3">
+            <Field>
+              <FieldLabel htmlFor="project-import-address">T3 Code address on this host</FieldLabel>
+              <Input
+                id="project-import-address"
+                type="url"
+                value={endpoint}
+                onChange={(event) => setEndpoint(event.target.value)}
+              />
+              <FieldDescription>
+                Keep T3 Code open on the Tot host. Approve read-only access to its registered
+                projects. Tot will use the same folders; existing T3 threads stay in T3 Code.
+                For approval from another device, use T3 Code’s private HTTPS address.
+              </FieldDescription>
+            </Field>
+            <Button
+              disabled={busy}
+              className="self-start"
+              onClick={() => {
+                const popup = window.open("about:blank", "_blank");
+                if (popup) popup.opener = null;
+                void action(async () => {
+                  try {
+                    const result = await post<{ url: string }>("/api/projects/import/connect", {
+                      endpoint,
+                    });
+                    setAuthUrl(result.url);
+                    if (popup) popup.location.href = result.url;
+                  } catch (error) {
+                    popup?.close();
+                    throw error;
+                  }
+                });
+              }}
+            >
+              Connect and import
+            </Button>
+            {authUrl && (
+              <p className="text-sm text-muted-foreground">
+                <a href={authUrl} target="_blank" rel="noreferrer" className="underline">
+                  Open project approval
+                </a>
+                , then return here.{" "}
+                <Button variant="link" size="sm" onClick={() => void action(async () => {})}>
+                  Refresh projects
+                </Button>
+              </p>
+            )}
+          </div>
+        )}
         {view?.importResult && (
           <div className="space-y-1 text-xs text-muted-foreground" role="status">
             <p>{view.importResult.imported.length} projects imported.</p>

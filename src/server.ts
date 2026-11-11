@@ -990,6 +990,10 @@ const server = createServer(async (req, res) => {
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
+      if (url.pathname === "/api/projects/import/connect") {
+        if (!deviceControls) return json(res, 403, { error: "Importing projects requires control access." });
+        return json(res, 200, await projects.beginImport(strings(input, ["endpoint"]).endpoint, `${publicOrigin}/auth/projects/callback`));
+      }
       if (url.pathname === "/api/discover") {
         // The primary T3 and the remote computers are discovered together.
         await Promise.all([t3.discover(), connections.discoverEnvironments()]);
@@ -1574,6 +1578,7 @@ const server = createServer(async (req, res) => {
       error: store.get("tot-project-error"),
       projects: t3.connection()?.owner === "tot" ? settingsProjects(t3.catalog()?.projects ?? [], store.get("chat-t3-runtime")) : [],
       importResult: store.get("tot-project-import-completed"),
+      importSource: projects.importSource(),
     });
     if (url.pathname === "/api/runtime/workers") {
       const catalog = await t3.discover();
@@ -1892,6 +1897,14 @@ const server = createServer(async (req, res) => {
         return;
       if (chatProvider.active() && !nativeView)
         writeEvent(res, threadFrame(chatProvider.live.snapshot()));
+      return;
+    }
+    if (url.pathname === "/auth/projects/callback") {
+      const result = await projects.finishImport(url.searchParams);
+      store.set("tot-project-import-completed", result);
+      notify(["discovery", "agents"]);
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(`<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}a{color:inherit}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Review folder details in Tot. Your existing T3 Code threads stay in place.</p><a href="/">Return to Tot</a>`);
       return;
     }
     if (["/auth/callback", "/auth/managed/callback"].includes(url.pathname)) {

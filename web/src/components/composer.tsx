@@ -351,6 +351,23 @@ export function ComposerToolbar({
           editorRef.current?.focus();
       }}
     >
+      <div data-tot-composer-leading-actions="" className="flex shrink-0 items-center gap-1">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <InputGroupButton
+              size="icon-sm"
+              className={controlButton}
+              aria-label={uploading ? "Uploading attachments" : "Attach photos or files"}
+              disabled={Boolean(blocked) || sending}
+              onClick={onAttach}
+            >
+              {uploading ? <Spinner /> : <PaperclipIcon />}
+            </InputGroupButton>
+          </TooltipTrigger>
+          <TooltipContent>Attach photos or files</TooltipContent>
+        </Tooltip>
+        {extra}
+      </div>
       <div
         data-slot="composer-model-strip"
         className="tot-composer-models flex min-w-0 flex-1 items-center gap-1"
@@ -369,35 +386,24 @@ export function ComposerToolbar({
               onError={onError}
               onChanged={onSent}
               locked={modelLocked}
+              settingsLocked={locked}
+              canReconcile={canReconcile}
               className="h-7 max-w-[11rem] rounded-md border-transparent bg-transparent px-1.5 text-xs font-normal text-muted-foreground shadow-none hover:bg-muted hover:text-foreground sm:max-w-56 [&>svg:last-child]:size-3"
             />
           )
         )}
-        <ComposerSettings
-          dockedEffort
-          locked={locked}
-          canReconcile={canReconcile}
-          onError={onError}
-          onChanged={onSent}
-        />
+        {coordinator && (
+          <ComposerSettings
+            dockedEffort
+            locked={locked}
+            canReconcile={canReconcile}
+            onError={onError}
+            onChanged={onSent}
+          />
+        )}
         {leading}
       </div>
       <div data-tot-composer-actions="" className="ml-auto flex shrink-0 items-center gap-1">
-        {extra}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <InputGroupButton
-              size="icon-sm"
-              className={controlButton}
-              aria-label={uploading ? "Uploading attachments" : "Attach photos or files"}
-              disabled={Boolean(blocked) || sending}
-              onClick={onAttach}
-            >
-              {uploading ? <Spinner /> : <PaperclipIcon />}
-            </InputGroupButton>
-          </TooltipTrigger>
-          <TooltipContent>Attach photos or files</TooltipContent>
-        </Tooltip>
         <ComposerSendButton
           stopAction={stopAction}
           stopping={stopping}
