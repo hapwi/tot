@@ -186,6 +186,19 @@ const revisionOf = (value: { rev?: number; revision?: number }) =>
       ? value.revision
       : null;
 
+/** An earlier page may land only while the startup generation and cursor that requested it are still current. */
+export function acceptEarlierPage(input: {
+  requestedGeneration: number;
+  requestedCursor: string;
+  currentGeneration: number;
+  currentCursor: string | null;
+}): boolean {
+  return (
+    input.requestedGeneration === input.currentGeneration &&
+    input.requestedCursor === input.currentCursor
+  );
+}
+
 /**
  * One normalized client store. Every fetch result is reconciled against the previous state so
  * unchanged entities keep their identity; selectors then skip components whose slice did not move.
@@ -772,21 +785,41 @@ export class TotStore {
 
   // ---- history ---------------------------------------------------------------------------------
 
-  /** Reads the next older page and merges it ahead of what is loaded. Messages already held are not duplicated. */
+  /**
+   * Reads the next older page and merges it ahead of what is loaded. Messages already held are not duplicated.
+   * A reset or cursor change while the read is in flight drops that page and clears loading.
+   */
   loadEarlier = async () => {
     const { history } = this.state;
     if (history.loading || !history.hasOlder || !history.cursor) return;
+    const requestedGeneration = this.startupGeneration;
+    const requestedCursor = history.cursor;
+    const stillCurrent = () =>
+      acceptEarlierPage({
+        requestedGeneration,
+        requestedCursor,
+        currentGeneration: this.startupGeneration,
+        currentCursor: this.state.history.cursor,
+      });
+    const discardStalePage = () => {
+      if (stillCurrent()) return false;
+      this.set({ history: { ...this.state.history, loading: false } });
+      return true;
+    };
     this.set({ history: { ...history, loading: true, error: null } });
     try {
+      const signal = AbortSignal.any([AbortSignal.timeout(15000), ...(this.startupAbort ? [this.startupAbort.signal] : [])]);
       const page = await getJson<Page>(
-        `/api/messages?before=${encodeURIComponent(history.cursor)}&limit=${PAGE_SIZE}`,
+        `/api/messages?before=${encodeURIComponent(requestedCursor)}&limit=${PAGE_SIZE}`,
+        { signal },
       );
+      if (discardStalePage()) return;
       const held = new Set([...this.older, ...this.window].map((message) => message.id));
       const fresh = page.messages.filter((message) => !held.has(message.id));
       this.older = share(this.older, [...fresh, ...this.older]) as ChatMessage[];
       this.evictedBoundary = null;
       this.pages.unshift({
-        before: history.cursor,
+        before: requestedCursor,
         ids: fresh.map((message) => message.id),
         hasOlder: Boolean(page.hasOlder),
         cursor: page.cursor ?? null,
@@ -800,6 +833,7 @@ export class TotStore {
         lists: this.state,
       });
     } catch (e) {
+      if (discardStalePage()) return;
       this.set({
         history: {
           ...this.state.history,
