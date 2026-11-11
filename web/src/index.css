@@ -1267,6 +1267,14 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
   }
 }
 
+/* Settings switches to its desktop layout at 640px, including narrow desktop windows. */
+@media (min-width: 640px) and (pointer: fine) {
+  .tot-dialog[data-settings-dialog] {
+    top: 50%;
+    translate: -50% -50%;
+  }
+}
+
 /* Opaque activity prevents scrolled messages painting through the measured dock. */
 .tot-composer-main[data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
   border-color: color-mix(in srgb, var(--foreground) 8%, transparent);

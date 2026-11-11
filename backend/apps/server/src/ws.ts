@@ -2235,6 +2235,9 @@ const layerWsRpc = (
                 providers = yield* providerRegistry.refreshInstance(instance.instanceId);
               }
             }
+            // refreshModels is an explicit user check; do not change the saved automatic preference.
+            if (input.refreshModels && !(yield* serverSettings.getSettings).enableProviderUpdateChecks)
+              providers = yield* providerMaintenanceRunner.checkProviders(providers);
             return { providers };
           }),
         [WS_METHODS.mcpAppsCallTool]: (input) => mcpAppRequests.callTool(input),

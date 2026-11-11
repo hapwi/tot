@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep Settings centered in narrow desktop windows while preserving the phone layout.
+- Let manual provider update checks work when automatic checks are off. Check fresh versions before and after updates, and make pnpm-managed updates install the advertised version.
+
 ## 0.14.0 - 2026-11-10
 
 Published as [`v0.14.0`](https://github.com/hapwi/tot/releases/tag/v0.14.0) from `cbb3f473aa429786b7f22f5571213d20283f967a` by [release workflow run 42760323503](https://github.com/hapwi/tot/actions/runs/42760323503). GitHub release ID `439969348` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Publication does not install or restart Tot.

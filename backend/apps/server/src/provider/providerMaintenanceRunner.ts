@@ -31,6 +31,8 @@ import { makeProviderMaintenanceCommandCoordinator } from "./providerMaintenance
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeTargetedProviderUpdateAction,
+  invalidateLatestProviderVersion,
+  resolveLatestProviderUpdateAction,
   resolveLatestProviderVersion,
   type ProviderMaintenanceCommandAction,
 } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -58,6 +60,7 @@ export interface ProviderMaintenanceCommandResult {
 }
 
 export interface ProviderMaintenanceRunnerShape {
+  readonly checkProviders: (providers: ReadonlyArray<ServerProvider>) => Effect.Effect<ReadonlyArray<ServerProvider>>;
   readonly updateProvider: (
     target:
       | ProviderDriverKind
@@ -431,7 +434,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             const manifest = yield* manifestService.current;
             const candidateVersion =
               targetVersion ??
-              (yield* resolveLatestProviderVersion(fresh).pipe(
+              (yield* invalidateLatestProviderVersion(fresh).pipe(
+                Effect.andThen(resolveLatestProviderVersion(fresh)),
                 Effect.provideService(HttpClient.HttpClient, httpClient),
                 Effect.provideService(
                   ProviderLatestVersions.ProviderLatestVersions,
@@ -448,7 +452,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             const command =
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
-                : fresh.update;
+                : resolveLatestProviderUpdateAction(fresh, candidateVersion);
             const rejected =
               targetVersion !== undefined
                 ? !command ||
@@ -489,6 +493,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               instanceId,
               provider,
               { fresh: true },
+            );
+            yield* invalidateLatestProviderVersion(verified).pipe(
+              Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
             );
             const { verifiedProviders } = yield* verifyRefreshedProvider(
               provider,
@@ -564,6 +571,17 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   });
 
   return ProviderMaintenanceRunner.of({
+    // A deliberate check is independent of the background-check preference and never installs.
+    checkProviders: providers => Effect.forEach(providers, provider => Effect.gen(function* () {
+      if (!provider.enabled || !provider.installed) return provider;
+      const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
+        provider.instanceId, provider.driver, { fresh: true },
+      );
+      return yield* enrichProviderSnapshotWithVersionAdvisory(provider, capabilities).pipe(
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+      );
+    }), { concurrency: "unbounded" }),
     updateProvider,
   });
 });

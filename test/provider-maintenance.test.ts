@@ -56,6 +56,7 @@ function fixture(
     legacyMirrored?: string[];
     instances?: Record<string, unknown>;
     checks?: boolean;
+    checkedProviders?: ReturnType<typeof native>[];
   } = {},
 ) {
   const calls: Calls = [];
@@ -87,7 +88,7 @@ function fixture(
       request: async (tag: string, payload: unknown, opts: unknown) => {
         calls.push({ tag, payload, options: opts });
         if (failure && tag === "server.updateProvider") throw failure;
-        return { providers };
+        return { providers: tag === "server.refreshProviders" ? options.checkedProviders ?? providers : providers };
       },
     },
     hostName: "linux-host",
@@ -148,8 +149,31 @@ test("a check never installs and honors the host's own spacing and toggle", asyn
     ["server.refreshProviders", "server.refreshProviders"],
   );
   const off = fixture([native("claudeAgent")], { checks: false });
-  assert.equal(ready(await off.maintenance.check(false)).updateChecks, false);
+  assert.equal(ready(await off.maintenance.check(true)).updateChecks, false);
   assert.deepEqual(off.calls, []);
+  assert.equal(ready(await off.maintenance.check(false)).updateChecks, false);
+  assert.deepEqual(off.calls.map(call => call.tag), ["server.refreshProviders"]);
+  assert.equal(off.calls.some(call => call.tag === "server.updateSettings" || call.tag === "server.updateProvider"), false);
+});
+
+test("manual checks remain visible with automatic checks off and expire when the installed version changes", async () => {
+  const providers = [native("claudeAgent", {}, null)];
+  const f = fixture(providers, { checks: false, checkedProviders: [native("claudeAgent")] });
+  const checked = ready(await f.maintenance.check(false));
+  assert.equal(checked.providers[0]!.latestVersion, "2.1.308");
+  assert.equal(checked.updateChecks, false);
+  assert.equal(ready(await f.maintenance.view()).providers[0]!.latestVersion, "2.1.308");
+  providers[0]!.version = "2.1.308";
+  assert.equal(ready(await f.maintenance.view()).providers[0]!.latestVersion, null);
+});
+
+test("a recent automatic check cannot suppress the first manual check after automatic checks are disabled", async () => {
+  const options = { checks: true };
+  const f = fixture([native("claudeAgent")], options);
+  await f.maintenance.check(true);
+  options.checks = false;
+  assert.equal(ready(await f.maintenance.check(false)).updateChecks, false);
+  assert.deepEqual(f.calls.map(call => call.tag), ["server.refreshProviders", "server.refreshProviders"]);
 });
 
 test("Update runs the native update for exactly the clicked instance and version", async () => {

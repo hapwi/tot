@@ -294,7 +294,7 @@ export function SettingsDialog({
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20">
+      <DialogContent data-settings-dialog className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20">
         <DialogDescription className="sr-only">
           Preferences, appearance, models, connections and updates.
         </DialogDescription>
