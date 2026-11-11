@@ -53,7 +53,7 @@ function CalendarRow({ event, timeZone, showDate }: { event: EventEntry; timeZon
         {dayLabel(first)}{last > first ? ` – ${dayLabel(last)}` : ""}
       </p>}
       {(event.calendar || event.location) && <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-        {[event.calendar?.name, event.location].filter(Boolean).join(" · ")}
+        {[...new Set([event.calendar?.name, event.location].filter(Boolean))].join(" · ")}
       </p>}
       {!cancelled && event.status === "confirmed" && <p className="mt-1 text-xs text-(--tot-settled)">Confirmed</p>}
     </div>
