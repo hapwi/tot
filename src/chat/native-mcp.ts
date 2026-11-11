@@ -41,6 +41,7 @@ const nativeTimeout = (args: Record<string, unknown>) =>
 
 type BrowserRoute =
   | { binding: "unresolved" }
+  | { binding: "background"; sourceWorkId: string }
   | { binding: "host"; clientId: null }
   | { binding: "device"; clientId: string };
 
@@ -270,7 +271,7 @@ export class NativeMcp {
     }
     return projection;
   }
-  /** A request retains its exact device; only an explicit web binding can use the host. */
+  /** Desktops retain their exact device; web/phone requests select a background browser on use. */
   private browserRoute(sourceWorkId: string): BrowserRoute {
     const saved = this.chat.store.get<{ browserClientId?: string; nativePreview?: boolean }>(`work-client:${sourceWorkId}`);
     const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
@@ -285,11 +286,13 @@ export class NativeMcp {
     if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
     if (typeof id === "string" && id) return { binding: "device", clientId: id };
     return (saved ? saved.nativePreview === false : live?.nativePreview === false)
-      ? { binding: "host", clientId: null }
+      ? { binding: "background", sourceWorkId }
       : { binding: "unresolved" };
   }
   private storedRoute(value: unknown): BrowserRoute | undefined {
     if (!isRecord(value)) return undefined;
+    if (value.binding === "background" && typeof value.sourceWorkId === "string" && value.sourceWorkId)
+      return { binding: "background", sourceWorkId: value.sourceWorkId };
     if (value.binding === "unresolved") return { binding: "unresolved" };
     if (value.binding === "host") return { binding: "host", clientId: null };
     if (value.binding === "device" && typeof value.clientId === "string" && value.clientId)
@@ -383,6 +386,15 @@ export class NativeMcp {
       throw new Error(
         "The requesting computer's Tot browser is unresolved: this request has no usable device binding. Ask the user to open Tot on the computer they want to use, then send this persona or task a message from that window to bind its browser. Keep the original task pending and continue it there. This does not establish a site login problem; no other device was used.",
       );
+    if (route.binding === "background") {
+      const key = `background-browser-route:${route.sourceWorkId}`;
+      const saved = this.storedRoute(this.chat.store.get(key));
+      if (saved?.binding === "device") return saved.clientId;
+      if (saved?.binding === "host") return null;
+      const clientId = this.browsers?.backgroundClientId?.() ?? null;
+      this.chat.store.set(key, clientId ? { binding: "device", clientId } : { binding: "host", clientId: null });
+      return clientId;
+    }
     return route.binding === "device" ? route.clientId : null;
   }
   async childCall(

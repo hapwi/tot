@@ -30,6 +30,7 @@ export class DeviceBrowser {
   fetchHost: typeof fetch;
   identityFile: string;
   label: string;
+  hosting: boolean;
   create: (url: string, key: DesktopBrowserKey) => Promise<Page>;
   pages: () => Page[];
   closePage: (id: string) => Promise<unknown>;
@@ -52,6 +53,7 @@ export class DeviceBrowser {
     fetchHost: typeof fetch;
     identityFile: string;
     label: string;
+    hosting?: boolean;
     create: DeviceBrowser["create"];
     pages: DeviceBrowser["pages"];
     closePage: DeviceBrowser["closePage"];
@@ -63,6 +65,7 @@ export class DeviceBrowser {
     this.fetchHost = options.fetchHost;
     this.identityFile = options.identityFile;
     this.label = options.label;
+    this.hosting = options.hosting === true;
     this.create = options.create;
     this.pages = options.pages;
     this.closePage = options.closePage;
@@ -158,7 +161,7 @@ export class DeviceBrowser {
     while (!this.closed) {
       try {
         this.connection = new AbortController();
-        const registration = await this.post({ action: "register", instanceId, label: this.label });
+        const registration = await this.post({ action: "register", instanceId, label: this.label, hosting: this.hosting });
         this.clientId = registration.clientId;
         this.error = undefined;
         this.changed();

@@ -1290,6 +1290,7 @@ async function start() {
     fetchHost: hostFetch,
     identityFile: join(userData, "browser-device-id"),
     label: process.platform === "darwin" ? "Mac" : "Linux",
+    hosting: hostingHere,
     pages: () =>
       [...tabs.values()]
         .filter((tab) => !tab.view.webContents.isDestroyed())

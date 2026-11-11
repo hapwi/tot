@@ -650,7 +650,7 @@ const server = createServer(async (req, res) => {
         return json(res, 405, { error: "Use the desktop browser transport." });
       const input = await body(req, 32 * 1024 * 1024);
       if (input.action === "register") {
-        const registration = desktopBrowsers.register(input, access);
+        const registration = desktopBrowsers.register(input, access, hostControls);
         const ticket = desktopBrowsers.deviceTicket(registration.clientId, access, (socket) => {
           if (!access.device) return;
           // Grants can expire or be revoked between the HTTP request and the upgrade.

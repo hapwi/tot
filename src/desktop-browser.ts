@@ -90,7 +90,9 @@ export class DesktopBrowsers {
       [...this.tabs.values()].map(({ attached: _attached, failure: _failure, claimPending: _claimPending, ...tab }) => tab),
     );
   }
-  register(input: Record<string, unknown>, access: WorkClientAccess) {
+  register(input: Record<string, unknown>, access: WorkClientAccess, hostControls = false) {
+    if (input.hosting === true && (!hostControls || access.device))
+      throw new Error("Only the local hosting app can register its browser as the Tot host browser.");
     if (typeof input.instanceId !== "string" || !/^[a-f0-9-]{36}$/.test(input.instanceId))
       throw new Error("Invalid desktop browser identity.");
     const id = createHash("sha256")
@@ -106,7 +108,20 @@ export class DesktopBrowsers {
       };
       this.clients.set(id, client);
     }
+    if (input.hosting === true) this.store.set("desktop-browser-host-client", id);
     return { clientId: id };
+  }
+  /** Select once for a web/PWA request; explicit desktop requests never use this fallback. */
+  backgroundClientId() {
+    const host = this.store.get<string>("desktop-browser-host-client");
+    const connected = [...this.clients.values()].filter(client => client.response && !client.response.destroyed);
+    if (host && connected.some(client => client.id === host)) return host;
+    const other = connected.sort((a, b) => a.id.localeCompare(b.id))[0];
+    if (other) return other.id;
+    if (host || this.clients.size)
+      throw new Error("No connected Tot desktop browser is available. Keep Tot open on the main workstation or another connected desktop, then retry from this device.");
+    // Standalone hosts without a registered desktop retain their native host-browser profile.
+    return null;
   }
   client(id: unknown, access?: WorkClientAccess) {
     const client = typeof id === "string" ? this.clients.get(id) : undefined;

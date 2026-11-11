@@ -667,6 +667,16 @@ test("registered personas have native browser tools with exact per-request devic
   await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
   assert.equal(routed.at(-1)?.[0], "device-two");
   projection.messages.pop();
+  // A phone/PWA has no local native browser; its persona can use a connected workstation.
+  f.store.set("work-client:input", { nativePreview: false });
+  let availableBrowser = "linux-host";
+  Object.assign(f.chat.nativeMcp.browsers!, { backgroundClientId: () => availableBrowser });
+  f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "input");
+  assert.notEqual((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
+  assert.equal(routed.at(-1)?.[0], "linux-host");
+  availableBrowser = "other-desktop";
+  await f.invoke("tot_browser_status", {}, claims);
+  assert.equal(routed.at(-1)?.[0], "linux-host", "the same persona request retains its chosen background browser");
   // Missing provenance fails closed; a late input link repairs this same request without a restart.
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "late-input");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);

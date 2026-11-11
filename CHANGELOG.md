@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Let phone and PWA requests use connected desktop browsers in the background, preferring the hosting workstation and selecting another available desktop when needed. Keep each request on its selected browser, while native desktop requests continue using their own local browser and sign-ins.
 - Keep loaded conversations sendable during history replay and reconnects. Accept valid large history frames without repeatedly closing the connection, and allow saved-message recovery while replay catches up.
 - Show direct persona messages immediately from durable local receipts, accept follow-ups without waiting for earlier acknowledgements, and retain exact recipients and attachments for retry.
 - Keep autonomous browser tabs and their page popups in the background without opening the work area; retain normal foreground popup behavior.
