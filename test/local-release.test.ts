@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { assertReleaseSource } from "../scripts/release-source.ts";
-import { validateLocalProof } from "../scripts/release-local.ts";
+import { validateLocalProof, assertSourceBundleHead } from "../scripts/release-local.ts";
 import { releaseAssetNames } from "../scripts/release-draft.ts";
 
 test("local source authorization is exact and cannot replace a GitHub Actions gate", () => {
@@ -9,6 +9,13 @@ test("local source authorization is exact and cannot replace a GitHub Actions ga
   assert.doesNotThrow(() => assertReleaseSource("v1.2.3", sha, env));
   for (const changed of [{ ...env, GITHUB_ACTIONS: "true" }, { ...env, TOT_LOCAL_RELEASE_TAG: "v1.2.4" }, { ...env, TOT_LOCAL_RELEASE_COMMIT: "b".repeat(40) }])
     assert.throws(() => assertReleaseSource("v1.2.3", sha, changed), /exact/);
+});
+
+test("offline native builds accept only the exact main ref from a verified source bundle", () => {
+  const sha = "a".repeat(40);
+  assert.doesNotThrow(() => assertSourceBundleHead(`${sha} refs/heads/main\n`, sha));
+  assert.throws(() => assertSourceBundleHead(`${"b".repeat(40)} refs/heads/main`, sha), /exact release commit/);
+  assert.throws(() => assertSourceBundleHead(`${sha} refs/heads/other`, sha), /exact release commit/);
 });
 
 test("local publication evidence must match native platform, commit, checks and every uploaded digest", () => {

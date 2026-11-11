@@ -20,6 +20,8 @@ On each native machine:
 npm run release:local -- build 0.15.3 FULL_SOURCE_SHA
 ```
 
+For a build machine without repository credentials, the publishing machine can export its verified main checkout with `git bundle create /tmp/tot-source.bundle main`. Transfer that bundle, clone it with `git clone --origin source /tmp/tot-source.bundle BUILD_DIRECTORY`, and add the official identity with `git remote add origin https://github.com/hapwi/tot.git` in that new build checkout. Set `TOT_LOCAL_SOURCE_BUNDLE=/tmp/tot-source.bundle` for the build command. The bundle is verified and must advertise main at the exact supplied commit. Upload and publication still fetch the actual GitHub main branch on the publishing machine. No credentials need to be copied to the build machine.
+
 Linux runs the shared milestone/focused harness. Both platforms build the frontend, native backend, desktop and updater files, verify assets, and start the packaged host/backend and real desktop entry with isolated state. Local Mac verification deliberately skips the CI-only LaunchAgent installation test: LaunchAgent labels share the user's live domain, even with a temporary HOME. Local verification never replaces the running host's services. It produces a `Tot-VERSION-TARGET.local-build.json` receipt only after these checks pass.
 
 Copy the complete `out/install/darwin-arm64` directory from the Mac to the publishing checkout if publishing from Linux. Upload both verified platforms, then publish:
