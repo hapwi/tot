@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reduce sent reply references to one quiet line. Remove the generic label and quote border, and cap the preview width so a long source message does not stretch a short reply.
+
 - Recognize natural requests to named personas while keeping questions to Tot about apps, extensions and settings in the main conversation. Keep handoffs quiet and preserve quoted reply context when messaging a persona. Sent replies retain a compact source preview with a jump back to the original message.
 
 - Share identical in-flight tool catalog reads and reuse unchanged project-tool schemas while preserving live permission checks for every call. A controlled ten-request cold burst now uses one catalog backend call instead of ten; record reproducible measurements without claiming overall provider parity.

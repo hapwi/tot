@@ -9,14 +9,11 @@ export function ReplyPreview({ reply }: { reply: ReplyRecord }) {
       data-slot="message-reply"
       aria-label="View replied message"
       title={replyExcerpt(reply)}
-      className="mb-2 flex w-full min-w-0 items-start gap-2 rounded-sm border-l-2 border-foreground/20 py-0.5 pl-2.5 text-left outline-none hover:border-foreground/40 focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="mb-2 flex w-80 min-w-0 max-w-full items-center gap-2 text-left text-xs text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       onClick={() => window.dispatchEvent(new CustomEvent(REPLY_JUMP_EVENT, { detail: reply }))}
     >
-      <ReplyIcon aria-hidden className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-[11px] text-muted-foreground">Replying to a message</span>
-        <span className="line-clamp-2 text-xs leading-relaxed text-foreground/70">{replyExcerpt(reply)}</span>
-      </span>
+      <ReplyIcon aria-hidden className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{replyExcerpt(reply)}</span>
     </button>
   );
 }
