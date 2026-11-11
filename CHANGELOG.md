@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Load native Codex, Claude and Grok extensions in Tot's conversation instead of only listing them in Settings. Preserve native enablement and tool approvals, keep personal instructions separate, and refresh supported Codex/Claude tools without starting another conversation. Provider listings no longer imply verified service access.
 - Keep Settings centered in narrow desktop windows while preserving the phone layout.
 - Let manual provider update checks work when automatic checks are off. Check fresh versions before and after updates, and make pnpm-managed updates install the advertised version.
 

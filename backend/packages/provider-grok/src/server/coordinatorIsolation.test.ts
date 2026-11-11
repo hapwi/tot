@@ -21,12 +21,13 @@ afterEach(() => {
 });
 
 describe("Tot coordinator Grok isolation", () => {
-  it("runs Tot's own agents on a Grok home with only login, sessions, binary and policy", () => {
+  it("shares native extensions but isolates Tot from unrelated Grok configuration", () => {
     const userHome = path.join(root, "user-grok");
     fs.mkdirSync(path.join(userHome, "bin"), { recursive: true });
     fs.mkdirSync(path.join(userHome, "skills"));
-    for (const name of ["auth.json", "config.toml", "AGENTS.md", "requirements.toml"])
+    for (const name of ["auth.json", "AGENTS.md", "requirements.toml"])
       fs.writeFileSync(path.join(userHome, name), name);
+    fs.writeFileSync(path.join(userHome, "config.toml"), 'model = "personal-model"\n[plugins]\npaths = ["/fixture/plugin"]\n');
 
     const spawn = buildGrokAcpSpawnInput(null, path.join(root, "workspace"), {
       GROK_HOME: userHome,
@@ -36,9 +37,13 @@ describe("Tot coordinator Grok isolation", () => {
     assert.deepEqual(fs.readdirSync(isolated!).sort(), [
       "auth.json",
       "bin",
+      "config.toml",
+      "plugins",
       "requirements.toml",
       "sessions",
     ]);
+    assert.include(fs.readFileSync(path.join(isolated!, "config.toml"), "utf8"), '"/fixture/plugin"');
+    assert.notInclude(fs.readFileSync(path.join(isolated!, "config.toml"), "utf8"), "personal-model");
   });
 
   it("keeps the user's Grok home for project threads", () => {

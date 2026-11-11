@@ -1725,16 +1725,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
         const sessionSettings = resolvedRuntime?.config ?? adapterOptions.settings;
         const sessionEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
-        // Personas must not inherit connected T3 plugins whose browser tools act outside their
-        // thread. The isolated home retains logins and native history; project workers keep theirs.
+        // Reuse native extensions without importing personal instructions or external T3 routing.
         const coordinator = isTotCoordinatorRuntime(input.runtimePolicy.cwd, input.threadId);
+        const prepareConversationHome = () => prepareCodexCoordinatorHome({
+          coordinatorHome: coordinator ? totCoordinatorCodexHome() : totPersonaCodexHome(input.threadId!),
+          sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME ||
+            (sessionEnvironment?.HOME ? `${sessionEnvironment.HOME}/.codex` : undefined),
+        });
         const coordinatorHome = (coordinator || isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId))
           ? yield* Effect.try({
-              try: () =>
-                prepareCodexCoordinatorHome({
-                  coordinatorHome: coordinator ? totCoordinatorCodexHome() : totPersonaCodexHome(input.threadId!),
-                  sharedHome: sessionSettings.homePath || sessionEnvironment?.CODEX_HOME,
-                }),
+              try: prepareConversationHome,
               catch: (cause) =>
                 new ProviderAdapter.ProviderAdapterOpenSessionError({
                   driver: CODEX_PROVIDER,
@@ -1746,7 +1746,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const launchArgs = totCodexLaunchArgs({
           // Keep existing persona provider routes resumable; HTTP migration is coordinator-only.
           isolated: coordinator,
-          customConfig: coordinatorHome !== undefined && (yield* fileSystem.exists(`${coordinatorHome}/config.toml`)),
+          customConfig: coordinatorHome?.customConfig ?? false,
           launchArgs: sessionSettings.launchArgs,
           environment: sessionEnvironment,
         });
@@ -1758,11 +1758,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings:
             coordinatorHome === undefined
               ? sessionSettings
-              : { ...sessionSettings, homePath: coordinatorHome, launchArgs },
+              : { ...sessionSettings, homePath: coordinatorHome.home, launchArgs },
           environment:
             coordinatorHome === undefined
               ? sessionEnvironment
-              : { ...sessionEnvironment, CODEX_HOME: coordinatorHome },
+              : { ...sessionEnvironment, CODEX_HOME: coordinatorHome.home },
         });
         const additionalContextByThread = yield* Ref.make(
           new Map<
@@ -7267,6 +7267,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           mcpApps,
           refreshPlugins: () =>
             ensureInitialized.pipe(
+              Effect.andThen(Effect.try(() => {
+                if (coordinatorHome !== undefined) prepareConversationHome();
+              })),
               Effect.andThen(client.request("config/mcpServer/reload", undefined)),
               Effect.asVoid,
               Effect.mapError(
