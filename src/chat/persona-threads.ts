@@ -4,16 +4,35 @@ import type { ChatCommand, ChatMessage } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
+import { personaConsultationResults } from "./persona-collaboration.ts";
+import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
+import type { FactAttachment } from "../worker-facts.ts";
 
 type PersonaSendResult = { delivered: boolean; status?: "queued" | "reply_pending" | "already_replied"; replyMessageId?: string; runId?: string; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
 type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string; context?: NonNullable<ChatMessage["context"]> };
-type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[]; title?: string };
-type Item = { id?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown };
+type Pending = { threadId: string; messageId: string; sourceMessageId?: string; at: string; startedAt?: string | null; progressIds?: string[]; attachmentIds?: string[]; title?: string };
+type Item = { id?: string; messageId?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown; toolName?: unknown; status?: unknown };
 type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 const FINISHED = ["completed", "failed", "interrupted", "cancelled"];
+
+function publicReplies(projection: { messages?: readonly ChatMessage[] }, items: Item[], runId: string) {
+  const messages = (projection.messages ?? []).filter(message => message.role === "assistant" && message.runId === runId && !message.streaming);
+  const byId = new Map(messages.map(message => [String(message.id), message]));
+  const attachments = (message?: ChatMessage): FactAttachment[] => (message?.attachments ?? [])
+    .filter(attachment => attachment.type === "image")
+    .map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes }));
+  const replies = items.filter(item => item.type === "assistant_message" && !item.streaming).map(item => {
+    const message = item.messageId ? byId.get(item.messageId) : undefined;
+    return { ...item, text: typeof item.text === "string" ? item.text : message?.text ?? "", attachments: attachments(message) };
+  });
+  // A public attachment-only message may reach the projection before its turn-item echo.
+  for (const message of messages) if (!items.some(item => item.messageId === message.id))
+    replies.push({ id: String(message.id), messageId: String(message.id), type: "assistant_message", runId, text: message.text, attachments: attachments(message) });
+  return replies.filter(reply => reply.text.trim() || reply.attachments.length);
+}
 
 /**
  * Each Act As persona is its own bot: a private thread the host owns, opened with the persona's
@@ -29,6 +48,7 @@ export class PersonaThreads {
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
   private attention = new Map<string, "approval" | "question">();
+  private imageGenerations = new Map<string, ActiveImageGeneration[]>();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
     this.main = main;
@@ -39,6 +59,7 @@ export class PersonaThreads {
   close() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.imageGenerations.clear();
   }
 
   // Several messages can wait on one persona (a reply to it and a routine, say); each is relayed.
@@ -66,6 +87,7 @@ export class PersonaThreads {
     const attention = threads.some(thread => thread.attention === "approval") ? "approval" as const
       : threads.some(thread => thread.attention === "question") ? "question" as const : undefined;
     return { working: this.working(id), startedAt: pending.find(item => item.startedAt)?.startedAt ?? null,
+      imageGenerations: pending.flatMap(item => this.imageGenerations.get(`${id}:${item.messageId}`) ?? []),
       threads, threadIds: threads.map(thread => thread.threadId), ...(attention ? { attention } : {}) };
   }
 
@@ -211,7 +233,7 @@ export class PersonaThreads {
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
       this.main.store.set(`act-as-pending:${id}`, [
         ...this.pending(id).filter(item => item.messageId !== messageId),
-        ...(!result?.delivered ? [{ threadId, messageId, at: new Date().toISOString(), title: text.replace(/\s+/g, " ").slice(0, 120) } satisfies Pending] : []),
+        ...(!result?.delivered ? [{ threadId, messageId, ...(sourceMessageId ? { sourceMessageId } : {}), at: new Date().toISOString(), title: text.replace(/\s+/g, " ").slice(0, 120) } satisfies Pending] : []),
       ]);
       if (sourceMessageId) this.main.store.set(`act-as-delivered:${sourceMessageId}`, { messageId, threadId, persona: persona.name });
       this.actAs.changed();
@@ -242,7 +264,8 @@ export class PersonaThreads {
           text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text,
         };
       });
-    return { persona: persona.name, threadId, ...this.activity(id), messages };
+    return { persona: persona.name, threadId, ...this.activity(id), messages,
+      consultations: personaConsultationResults(this.main, threadId, projection) };
   }
 
   private watch() {
@@ -287,6 +310,14 @@ export class PersonaThreads {
             else this.attention.delete(attentionKey);
             this.actAs.changed();
           }
+          const items = itemsOf(projection).filter(item => item.runId === run.id);
+          const imageKey = `${id}:${pending.messageId}`;
+          const images = ACTIVE.includes(run.status) ? activeImageGenerations(items, pending.threadId, pending.sourceMessageId) : [];
+          if (JSON.stringify(images) !== JSON.stringify(this.imageGenerations.get(imageKey) ?? [])) {
+            if (images.length) this.imageGenerations.set(imageKey, images);
+            else this.imageGenerations.delete(imageKey);
+            this.actAs.changed();
+          }
           const pause = this.main.store.get("chat-update-pause");
           if (run.status === "cancelled" && pause &&
               pendingUpdateRun(this.main.store, pause.environmentId, pending.threadId, run.id)) continue;
@@ -295,40 +326,46 @@ export class PersonaThreads {
               item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item));
             this.actAs.changed();
           }
-          const items = itemsOf(projection).filter(item => item.runId === run.id);
-          const replies = items.filter(item => item.type === "assistant_message" &&
-            !item.streaming && typeof item.text === "string" && item.text.trim());
+          const replies = publicReplies(projection, items, run.id);
           if (!FINISHED.includes(run.status)) {
             // Relay settled progress once another item follows it. The last message may be
-            // the final answer whose run-completed event has not arrived yet.
+            // the final answer whose run-completed event has not arrived yet. Already-public
+            // images can be relayed immediately, without parsing private tool output.
             for (const item of replies) {
-              if (!item.id || items.at(-1) === item || pending.progressIds?.includes(item.id)) continue;
+              const attachments = item.attachments.filter(attachment => !pending.attachmentIds?.includes(attachment.id));
+              const alreadyRelayed = item.id && pending.progressIds?.includes(item.id);
+              if (!item.id || (!attachments.length && (items.at(-1)?.id === item.id || alreadyRelayed))) continue;
+              const attachmentSuffix = alreadyRelayed ? `:images:${createHash("sha256").update(attachments.map(attachment => attachment.id).sort().join("\n")).digest("hex").slice(0, 16)}` : "";
               const relayed = await this.main.recordFact({
-                messageId: `act-as-progress:${run.id}:${item.id}`,
-                text: `[[act-as:${id}]]\n\n${String(item.text).trim()}`, attempt: 1,
+                messageId: `act-as-progress:${run.id}:${item.id}${attachmentSuffix}`,
+                text: `[[act-as:${id}]]\n\n${alreadyRelayed ? "" : item.text.trim()}`, attempt: 1,
+                ...(attachments.length ? { attachments } : {}),
               }).catch(() => null);
               if (!relayed) break;
               pending.progressIds = [...(pending.progressIds ?? []), item.id];
+              pending.attachmentIds = [...new Set([...(pending.attachmentIds ?? []), ...attachments.map(attachment => attachment.id)])];
               this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(saved =>
-                saved.messageId === pending.messageId ? { ...saved, progressIds: pending.progressIds } : saved));
+                saved.messageId === pending.messageId ? { ...saved, progressIds: pending.progressIds, attachmentIds: pending.attachmentIds } : saved));
             }
             continue;
           }
           // Earlier commentary is progress, not part of the completed outcome.
           const reply = String(replies.at(-1)?.text ?? "").trim();
+          const publicImages = new Map(replies.flatMap(item => item.attachments.map(attachment => [attachment.id, attachment] as const)));
+          const attachments = [...publicImages.values()].filter(attachment => !pending.attachmentIds?.includes(attachment.id));
           const text =
             run.status === "completed"
-              ? reply || `${name} finished without a reply.`
+              ? reply || (publicImages.size ? "" : `${name} finished without a reply.`)
               : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
           const result = { text, runId: run.id, messageId: `act-as-reply:${run.id}`, delivered: false };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
           const relayed = await this.main
-            .recordFact({ messageId: `act-as-reply:${run.id}`, text: `[[act-as:${id}]]\n\n${text}`, attempt: 1 })
+            .recordFact({ messageId: `act-as-reply:${run.id}`, text: `[[act-as:${id}]]\n\n${text}`, attempt: 1, ...(attachments.length ? { attachments } : {}) })
             .catch(() => null);
           if (!relayed) continue;
           this.main.store.transaction(() => {
             this.main.store.set(`act-as-result:${pending.messageId}`, { ...result, delivered: true });
-            this.main.store.set(`act-as-outcome:${pending.messageId}`, run.status === "completed" && !reply ? "empty-reply" : run.status);
+            this.main.store.set(`act-as-outcome:${pending.messageId}`, run.status === "completed" && !reply && !publicImages.size ? "empty-reply" : run.status);
             this.main.store.set(
               `act-as-pending:${id}`,
               this.pending(id).filter((item) => item.messageId !== pending.messageId),

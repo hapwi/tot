@@ -53,6 +53,7 @@ import { AppsConnections } from "@/components/apps-connections";
 import { ProviderSettings } from "@/components/provider-settings";
 import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
@@ -281,8 +282,9 @@ export function SettingsDialog({
           }
         >
           <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
-            <h2 id={`settings-page-${value}`} className="text-xl font-medium">
+            <h2 id={`settings-page-${value}`} className="flex items-center gap-2.5 text-xl font-medium">
               {info.label}
+              {value === "apps" && <Badge variant="warning" title="Experimental: apps and connections may be unstable.">Alpha</Badge>}
             </h2>
           </div>
         </header>
@@ -370,6 +372,7 @@ export function SettingsDialog({
                     className="w-full min-w-0 data-[size=default]:h-11"
                   >
                     <SelectValue />
+                    {tab === "apps" && <Badge variant="warning" title="Experimental: apps and connections may be unstable.">Alpha</Badge>}
                   </SelectTrigger>
                   <SelectContent
                     position="popper"

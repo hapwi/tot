@@ -1,5 +1,10 @@
 type NamedPersona = { id: string; name: string };
 type Invocation = { type: "create" } | { type: "invoke"; id: string; command?: string } | { type: "ordinary" };
+/** Slash selection is a conversation mode; named calls remain one-off requests. */
+export function retainedPersonaSelection(invocation: Invocation, selected: string | null) {
+  if (invocation.type === "invoke" && invocation.command) return invocation.id;
+  return selected === "actas" || selected === "act-as" ? null : selected;
+}
 const words = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

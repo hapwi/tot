@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
-import { personaInvocation } from "../web/src/lib/persona-routing.ts";
+import { personaInvocation, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false) {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-receipt-"));
@@ -101,4 +101,18 @@ test("questions to Tot and questions about specialists never inherit another rec
   }
   assert.deepEqual(personaInvocation("X extension is connected?", [{ id: "x", name: "X" }], "x"), { type: "ordinary" });
   assert.deepEqual(personaInvocation("Ask Code Reviewers to check", list), { type: "ordinary" });
+});
+
+test("slash-selected personas remain attached across follow-ups and one-off Tot questions", () => {
+  let selected = retainedPersonaSelection(personaInvocation("/code-reviewer review this", list), null);
+  assert.equal(selected, "code-reviewer");
+  assert.deepEqual(personaInvocation("Make it shorter", list, selected), { type: "invoke", id: selected });
+  selected = retainedPersonaSelection(personaInvocation("Make it shorter", list, selected), selected);
+  assert.equal(selected, "code-reviewer");
+  const question = personaInvocation("Tot, what does that mean?", list, selected);
+  assert.deepEqual(question, { type: "ordinary" });
+  assert.equal(retainedPersonaSelection(question, selected), "code-reviewer");
+  assert.equal(retainedPersonaSelection(personaInvocation("/build-in-public try this", list, selected), selected), "build-in-public");
+  assert.equal(retainedPersonaSelection(personaInvocation("Code Reviewer, check this", list), null), null, "named one-off calls do not select a conversation mode");
+  assert.equal(retainedPersonaSelection({ type: "create" }, "actas"), null);
 });

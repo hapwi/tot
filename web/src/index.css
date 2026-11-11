@@ -5,6 +5,27 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* A tool-backed image operation, not an estimated completion meter. */
+.tot-image-generation-sweep {
+  display: none;
+  background: linear-gradient(105deg, transparent 30%, color-mix(in srgb, var(--foreground) 6%, transparent) 48%, transparent 66%);
+}
+.tot-image-generation-preview[data-motion="on"] > .tot-image-generation-sweep {
+  display: block;
+  animation: tot-image-generation-sweep 2.8s ease-in-out infinite;
+}
+@keyframes tot-image-generation-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .tot-image-generation-preview[data-motion="on"] > .tot-image-generation-sweep {
+    display: none;
+    animation: none;
+  }
+}
+
 /* Type tokens. Work-area and chrome text uses text-ui; chat prose uses text-body. */
 @theme {
   --text-ui-2xs: 0.6875rem;

@@ -558,6 +558,54 @@ test("shared connections reach only registered personas with exact grants and a 
   assert.equal(calls, 1);
 });
 
+test("signed persona consultation stays on its exact native source and cannot chain peer helpers", async (t) => {
+  const f = fixture(t);
+  const actAs = f.chat.actAs = new ActAs(f.directory, f.store);
+  actAs.save({ id: "lead", name: "Lead", description: "Own the current job", instructions: "Lead the requested work." });
+  actAs.save({ id: "calendar", name: "Calendar", description: "Advise on schedules", instructions: "Compare supplied times." });
+  const threadId = "tot-persona:lead";
+  actAs.bindThread("lead", threadId);
+  const projection = nativeProjection({
+    thread: nativeThread(threadId, { projectId: "scratch", creationSource: "server", activeProviderThreadId: "persona-provider" }),
+    runs: [nativeRun("persona-run", threadId, "running", { userMessageId: "persona-message", providerThreadId: "persona-provider" })],
+    providerThreads: [{ id: "persona-provider", providerInstanceId: "fixture-provider", providerSessionId: "persona-session" } as ChatProjection["providerThreads"][number]],
+  });
+  f.projections.set(threadId, projection);
+  const claims = { threadId, runtimeProviderSessionId: "persona-session" };
+  assert.equal((await f.invoke()).result.tools.some((tool: { name: string }) => tool.name === "tot_personas"), false);
+  assert.equal((await f.invoke(undefined, {}, claims)).result.tools.some((tool: { name: string }) => tool.name === "tot_personas"), true);
+  assert.equal((await f.invoke("tot_personas", { action: "list" })).result.isError, true, "Tot retains its existing persona orchestration interface");
+  const args = { action: "consult", id: "calendar", task: "Compare Monday and Tuesday." };
+  const accepted = await f.invoke("tot_personas", args, claims);
+  assert.equal(accepted.result.structuredContent.taskId, "task");
+  assert.equal(f.nativeCalls.filter(call => call.name === "delegate_task").length, 1);
+  const forwarded = f.nativeCalls.find(call => call.name === "delegate_task")!.arguments as Record<string, unknown>;
+  assert.match(String(forwarded.task), /Compare supplied times/);
+  assert.equal(forwarded.mode, "wait");
+  await f.invoke("tot_personas", args, claims);
+  assert.equal(f.nativeCalls.filter(call => call.name === "delegate_task").length, 1);
+
+  projection.subagents.push({ id: "task", childThreadId: "child", prompt: String(forwarded.task) } as ChatSubagent);
+  f.projections.set("child", nativeProjection({
+    thread: nativeThread("child", { projectId: "scratch", lineage: { parentThreadId: threadId, relationshipToParent: "subagent", rootThreadId: threadId } }),
+    runs: [nativeRun("helper-run", "child", "running", { providerThreadId: "helper-provider" })],
+    providerThreads: [{ id: "helper-provider", providerInstanceId: "fixture-provider", providerSessionId: "helper-session" } as ChatProjection["providerThreads"][number]],
+  }));
+  const helperClaims = { threadId: "child", runtimeProviderSessionId: "helper-session" };
+  const helperList = (await f.invoke(undefined, {}, helperClaims)).result.tools;
+  assert.equal(helperList.some((tool: { name: string }) => ["tot_personas", "tot_act_as", "delegate_task", "request_secret", "t3_thread_send", "tot_browser_open"].includes(tool.name)), false);
+  assert.equal((await f.invoke("tot_personas", { action: "list" }, helperClaims)).result.isError, true);
+  assert.equal((await f.invoke("delegate_task", { task: "Chain more helpers" }, helperClaims)).result.isError, true);
+  assert.equal((await f.invoke("tot_act_as", { action: "save", id: "forged" }, claims)).result.isError, true);
+  assert.equal((await f.invoke("tot_personas", args, { ...claims, runtimeProviderSessionId: "stale" })).result.isError, true);
+  f.store.set("stopped-run:persona-run", { requestedAt: "now" });
+  assert.equal((await f.invoke("task_status", { taskId: "task" }, helperClaims)).result.isError, true);
+  assert.equal((await f.invoke("tot_personas", args, claims)).result.isError, true);
+  f.store.set("stopped-run:persona-run", null);
+  actAs.delete("calendar");
+  assert.equal((await f.invoke("task_status", { taskId: "task" }, helperClaims)).result.isError, true);
+});
+
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
   const f = fixture(t);
   const actAs = f.chat.actAs = new ActAs(f.directory, f.store);

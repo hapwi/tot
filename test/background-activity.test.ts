@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity, personaThreadAgents } from "../web/src/lib/chat/background-activity.ts";
+import { activityCaption, activityWorking, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity, personaThreadAgents } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
@@ -52,6 +52,32 @@ const input = {
   chatStatus: "live" as const,
   agentsLive: true,
 };
+
+test("persona work does not display Tot as working unless Tot has independent activity", () => {
+  const personas = [{ working: true, threads: [{ threadId: "persona", working: true }] }];
+  const idle = { foregroundWorking: false, rows: [], personas };
+  assert.deepEqual(activityWorking(idle), { tot: false, personas: true });
+  assert.deepEqual(activityWorking({ ...idle, foregroundWorking: true }), { tot: true, personas: true });
+  const rows = backgroundActivity({ ...input, children: [], agents: [agent()] });
+  assert.deepEqual(activityWorking({ ...idle, rows }), { tot: true, personas: true });
+  assert.deepEqual(activityWorking({ ...idle, rows, personas: [] }), { tot: true, personas: false });
+});
+
+test("persona attention does not animate work or hide independent Tot activity", () => {
+  for (const persona of [
+    { working: true, attention: "question" as const },
+    { working: true, threads: [{ threadId: "persona", working: true, attention: "approval" as const }] },
+  ]) {
+    const waiting = { foregroundWorking: false, rows: [], personas: [persona] };
+    assert.deepEqual(activityWorking(waiting), { tot: false, personas: false });
+    assert.deepEqual(activityWorking({ ...waiting, foregroundWorking: true }), { tot: true, personas: false });
+  }
+  assert.deepEqual(activityWorking({
+    foregroundWorking: false,
+    rows: [],
+    personas: [{ working: true }],
+  }), { tot: false, personas: true }, "legacy persona summaries keep their own working status");
+});
 
 test("persona thread links follow exact native descendants without crossing environments", () => {
   const root = agent({ threadId: "persona", parentThreadId: "child" });
