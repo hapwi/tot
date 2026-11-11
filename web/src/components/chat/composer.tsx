@@ -192,7 +192,12 @@ export function DirectComposer({
     records: unknown[];
   } | null>(null);
   const pasteAsTextUntil = useRef(0);
-  const personaSend = useRef<{ signature: string; messageId: string } | null>(null);
+  const personaRetries = useRef(new Map<string, string>());
+  const personaIntakes = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    for (const [id, accept] of personaIntakes.current)
+      if (state.projection?.messages.some(message => message.id === id && message.role === "user")) accept();
+  }, [state.projection?.messages]);
   const uploads = useRef(new Map<string, MessageCommand["attachments"][number]>());
   const personaCatalog = usePersonaSettings();
   const personas = personaCatalog.items;
@@ -514,36 +519,65 @@ export function DirectComposer({
     const target = invocation.type === "invoke" ? personas.find(persona => persona.id === invocation.id) : undefined;
     if (target) {
       const text = withReplyLink(withAppMentionLinks((invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim(), records), records);
+      const photoIds = photos.map(photo => photo.id);
+      const signature = JSON.stringify([target.id, text, photoIds, records.map(replyContextForProvider)]);
+      const messageId = personaRetries.current.get(signature) ?? crypto.randomUUID();
+      let staged = false;
+      const accept = () => {
+        if (staged) return;
+        staged = true;
+        personaIntakes.current.delete(messageId);
+        attachments.stage(photoIds);
+        // Retire only the submitted draft; keep anything edited while acceptance was pending.
+        const current = latest.current;
+        const remaining = {
+          draft: current.draft === sent.draft ? "" : current.draft.startsWith(sent.draft)
+            ? current.draft.slice(sent.draft.length).trimStart() : current.draft,
+          tasks: current.tasks.filter(task => !sent.tasks.some(item => item.taskId === task.taskId)),
+          records: current.records.filter(record => !sent.records.includes(record)),
+          photos: current.photos.filter(photo => !sentPhotoIds.includes(photo.id)),
+        };
+        latest.current = remaining;
+        flushDraft();
+        update(remaining.draft);
+        changeTasks(remaining.tasks);
+        changeRecords(remaining.records);
+        setAttachments(remaining.photos);
+        sendStarted.current = false;
+        setBusy(false);
+        setInvoked(retainedPersonaSelection(invocation, invoked));
+        nudgePersonas();
+        onSubmitted();
+      };
       try {
         setBusy(true);
-        const photoIds = photos.map(photo => photo.id);
-        const signature = JSON.stringify([target.id, text, photoIds, records.map(replyContextForProvider)]);
-        if (personaSend.current?.signature !== signature)
-          personaSend.current = { signature, messageId: crypto.randomUUID() };
         const prepared = await attachments.readyPhotos(photoIds);
+        sent.photos = sentPhotoIds.map(id => attachments.getPhoto(id)!).filter(Boolean);
         const uploaded = await Promise.all(prepared.map(nativeAttachment));
         assertIntake();
+        // A durable main-thread echo releases the composer while specialist delivery continues.
+        // Never wait for the persona's provider acknowledgement to accept another follow-up.
+        personaIntakes.current.set(messageId, accept);
         await post("/api/act-as/message", {
-          id: target.id, text: text || draft.trim() || "Review these attachments.", messageId: personaSend.current.messageId,
+          id: target.id, text: text || draft.trim() || "Review these attachments.", messageId,
           attachments: uploaded,
           ...(records.length ? { context: { version: 1, records: records.map(replyContextForProvider) } } : {}),
           clientToken: await totClientToken(),
         });
-        flushDraft();
-        update("");
-        changeTasks([]);
-        changeRecords([]);
+        accept();
         attachments.release(photoIds);
-        personaSend.current = null;
-        setInvoked(retainedPersonaSelection(invocation, invoked));
-        nudgePersonas();
-        onSubmitted();
+        if (personaRetries.current.get(signature) === messageId) personaRetries.current.delete(signature);
         void shell.refresh();
       } catch (error) {
+        personaRetries.current.set(signature, messageId);
+        if (staged) restoreRejected(sent);
         report(error);
       } finally {
-        sendStarted.current = false;
-        setBusy(false);
+        personaIntakes.current.delete(messageId);
+        if (!staged) {
+          sendStarted.current = false;
+          setBusy(false);
+        }
       }
       return;
     }

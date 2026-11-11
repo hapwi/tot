@@ -3289,13 +3289,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           providerInstanceId: String(claims.providerInstanceId),
         }) ?? [];
         if (appTools.length) {
-          const [config, projection] = await Promise.all([
-            this.rpc.config(), childProjection ?? this.rpc.request("orchestration.getThreadProjection", { threadId: claims.threadId }),
-          ]);
+          const config = await this.rpc.config();
           const instance = config.providers.find((provider) => provider.instanceId === claims.providerInstanceId);
-          const source = projection.providerThreads.find((provider) => provider.providerInstanceId === claims.providerInstanceId && provider.providerSessionId === claims.runtimeProviderSessionId);
-          if (!appProviderAvailable(instance) || !source || source.driver !== instance?.driver ||
-            (projection.thread.activeProviderThreadId && projection.thread.activeProviderThreadId !== source.id)) appTools = [];
+          if (!appProviderAvailable(instance)) appTools = [];
+          else if (!registeredPersona()) {
+            const projection = childProjection ?? await this.rpc.request("orchestration.getThreadProjection", { threadId: claims.threadId });
+            const source = projection.providerThreads.find((provider) => provider.providerInstanceId === claims.providerInstanceId && provider.providerSessionId === claims.runtimeProviderSessionId);
+            if (!source || source.driver !== instance?.driver ||
+              (projection.thread.activeProviderThreadId && projection.thread.activeProviderThreadId !== source.id)) appTools = [];
+          }
+          // Persona catalog metadata cannot wait on the provider which is initializing MCP.
+          // Actual app calls below still verify the live run, provider, grant and device.
         }
         result = {
           tools: [

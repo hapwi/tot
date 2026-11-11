@@ -163,13 +163,17 @@ export class NativeMcp {
       const receipt =
         state && this.chat.store.get<ChildReceipt>(`chat-child-receipt:${state.taskId}`);
       const liveRun = !child && run && this.chat.store.get(`chat-run:${session.id}:${run}`);
+      const originalInput = !child && input && this.chat.store.get(`provider-input:${input}`);
+      const sameTurnSteer = originalInput && originalInput.sessionId === session.id &&
+        originalInput.runId === run && originalInput.phase === "accepted";
       if (
         !this.chat.active() ||
         JSON.stringify(claims) !== identity ||
         JSON.stringify(this.chat.rpc.runtime()) !== runtime ||
         JSON.stringify([current.id, current.epoch, current.environmentId, current.threadId]) !==
           JSON.stringify(generation) ||
-        (!child && (current.activeInputId !== input || current.activeRunId !== run)) ||
+        (!child && (current.activeRunId !== run ||
+          (current.activeInputId !== input && !sameTurnSteer))) ||
         (liveRun &&
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
             liveRun.status,
@@ -323,9 +327,12 @@ export class NativeMcp {
         isRecord(claims) && provider?.providerInstanceId === claims.providerInstanceId &&
         provider?.providerSessionId === claims.runtimeProviderSessionId;
     });
-    const personaInput = run?.userMessageId
+    const messageId = run && projection.messages.findLast(message => message.role === "user" &&
+      message.runId === run.id && this.chat.store.get(`persona-browser-input:${projection.thread.id}:${message.id}`))?.id;
+    const inputId = messageId ?? run?.userMessageId;
+    const personaInput = inputId
       ? this.chat.store.get<{ sourceWorkId?: string; route?: BrowserRoute }>(
-          `persona-browser-input:${projection.thread.id}:${run.userMessageId}`,
+          `persona-browser-input:${projection.thread.id}:${inputId}`,
         )
       : undefined;
     if (personaInput?.sourceWorkId) {
@@ -334,7 +341,7 @@ export class NativeMcp {
       const route = hasClient ? this.browserRoute(source) : (this.storedRoute(personaInput.route) ?? this.browserRoute(source));
       // Preserve exact provenance for future routine turns, even after request records expire.
       if (route.binding !== "unresolved") {
-        this.chat.store.set(`persona-browser-input:${projection.thread.id}:${run!.userMessageId}`, { sourceWorkId: source, route });
+        this.chat.store.set(`persona-browser-input:${projection.thread.id}:${inputId}`, { sourceWorkId: source, route });
         this.chat.store.set(`persona-browser-route-source:${projection.thread.id}:${source}`, route);
       }
       return route;

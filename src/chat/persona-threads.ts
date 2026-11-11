@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
-import type { ChatCommand, ChatMessage } from "./contracts.ts";
+import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
@@ -10,7 +10,7 @@ import type { FactAttachment } from "../worker-facts.ts";
 
 type PersonaSendResult = { delivered: boolean; status?: "queued" | "reply_pending" | "already_replied"; replyMessageId?: string; runId?: string; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
 type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string; context?: NonNullable<ChatMessage["context"]> };
-type Pending = { threadId: string; messageId: string; sourceMessageId?: string; at: string; startedAt?: string | null; progressIds?: string[]; attachmentIds?: string[]; title?: string };
+type Pending = { threadId: string; messageId: string; runId?: string; sourceMessageId?: string; at: string; startedAt?: string | null; progressIds?: string[]; attachmentIds?: string[]; title?: string };
 type Item = { id?: string; messageId?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown; toolName?: unknown; status?: unknown };
 type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
@@ -227,6 +227,9 @@ export class PersonaThreads {
         createdBy: "user",
         creationSource: "server",
         modelSelection: this.main.modelSelection(session.selection),
+        // Resolve the current run under the native thread lock, just as Tot's composer does.
+        // Scheduled occurrences retain their independent queued execution.
+        ...(!options.jobKey ? { deliveryIntent: "auto" } : {}),
         dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
       } as unknown as ChatCommand);
       this.main.store.set(skillKey, skillVersion);
@@ -279,6 +282,7 @@ export class PersonaThreads {
     this.checking = true;
     try {
       const ids = this.pendingIds();
+      const projections = new Map<string, Promise<ChatProjection | null>>();
       if (!ids.length && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
@@ -286,13 +290,23 @@ export class PersonaThreads {
       for (const id of ids) {
         const name = this.actAs.list().find((persona) => persona.id === id)?.name ?? id;
         for (const pending of this.pending(id)) {
-          const projection = await this.main.rpc
-            .request("orchestration.getThreadProjection", { threadId: pending.threadId })
-            .catch(() => null);
+          let reading = projections.get(pending.threadId);
+          if (!reading) {
+            reading = this.main.rpc.request("orchestration.getThreadProjection", { threadId: pending.threadId }).catch(() => null);
+            projections.set(pending.threadId, reading);
+          }
+          const projection = await reading;
           if (!projection) continue;
           const runs = runsOf(projection);
-          let run = runs.find((item) => item.userMessageId === pending.messageId);
+          const messageRunId = projection.messages?.find(message => message.id === pending.messageId && message.role === "user")?.runId;
+          let run = runs.find((item) => item.userMessageId === pending.messageId) ??
+            runs.find(item => item.id === (messageRunId ?? pending.runId));
           if (!run) continue;
+          if (pending.runId !== run.id) {
+            pending.runId = run.id;
+            this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(saved =>
+              saved.messageId === pending.messageId ? { ...saved, runId: run!.id } : saved));
+          }
           const visited = new Set<string>();
           while (!visited.has(run.id)) {
             visited.add(run.id);

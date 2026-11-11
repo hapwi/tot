@@ -662,6 +662,11 @@ test("registered personas have native browser tools with exact per-request devic
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "queued-message", "other-input");
   await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
   assert.equal(routed[1]?.[0], "device-one");
+  // Only an accepted steer in this same run may select the follow-up's device.
+  projection.messages.push(nativeMessage("queued-message", { threadId, runId: "persona-run" }));
+  await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
+  assert.equal(routed.at(-1)?.[0], "device-two");
+  projection.messages.pop();
   // Missing provenance fails closed; a late input link repairs this same request without a restart.
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "persona-message", "late-input");
   assert.equal((await f.invoke("tot_browser_open", {}, claims)).result.isError, true);
@@ -1302,6 +1307,29 @@ test("a session change during gateway projection still rejects before native dis
   assert.equal(f.nativeCalls.length, 0);
 });
 
+test("same-run steering during a source read preserves an already arriving tool's original owner", async t => {
+  const f = fixture(t);
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.adoptNativeMessage(nativeMessage("steer", { runId: "run", text: "Also check yesterday's work" }));
+    return f.parent;
+  });
+  const result = await f.invoke("delegate_task", { task: "Review the original project activity" });
+  assert.notEqual(result.result?.isError, true, JSON.stringify(result));
+  assert.equal(f.chat.requireSession().activeInputId, "steer");
+  assert.equal(result.result.structuredContent.sourceWorkId, "input");
+});
+
+test("same-run steering does not override an explicit stop on the original tool request", async t => {
+  const f = fixture(t);
+  t.mock.method(f.chat.rpc, "request", async () => {
+    f.chat.adoptNativeMessage(nativeMessage("steer", { runId: "run", text: "A follow-up" }));
+    f.store.set("stop:input", { requestedAt: "now" });
+    return f.parent;
+  });
+  assert.equal((await f.invoke("delegate_task", { task: "Do not dispatch" })).result.isError, true);
+  assert.equal(f.nativeCalls.length, 0);
+});
+
 test("a launch keeps its entry owner when its projection imports a later steering message", async (t) => {
   const f = fixture(t);
   f.parent.messages.push(nativeMessage("steer", { runId: "run", text: "Quick follow-up" }));
@@ -1476,6 +1504,11 @@ test("persona browser discovery does not wait for its provider projection during
   actAs.save({ id: "fantasy", name: "Fantasy", instructions: "Review the team." });
   const threadId = "tot-persona:startup";
   actAs.bindThread("fantasy", threadId);
+  let appsEnabled = true;
+  t.mock.method(f.chat.rpc, "config", async () => ({ providers: [{ instanceId: "fixture-provider", driver: "codex", enabled: appsEnabled, installed: true }] }) as never);
+  f.chat.appConnections = {
+    tools: () => [{ name: "app_fixture_lookup", inputSchema: { type: "object" } }],
+  } as unknown as AppConnections;
   let projectionReads = 0;
   t.mock.method(f.chat.rpc, "request", async () => {
     projectionReads++;
@@ -1485,7 +1518,13 @@ test("persona browser discovery does not wait for its provider projection during
   assert.equal((await f.invoke(undefined, {}, claims, "initialize")).result.serverInfo.name, "tot-chat");
   const listed = await f.invoke(undefined, {}, claims);
   assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"));
   assert.equal(projectionReads, 0, "startup cannot reenter the provider-backed conversation reader");
+  appsEnabled = false;
+  const disabled = await f.invoke(undefined, {}, claims);
+  assert.equal(disabled.result.tools.some((tool: { name: string }) => tool.name === "app_fixture_lookup"), false);
+  assert.ok(disabled.result.tools.some((tool: { name: string }) => tool.name === "tot_browser_open"));
+  assert.equal(projectionReads, 0);
   assert.equal((await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims)).result.isError, true);
   assert.equal(projectionReads, 1, "an actual action still requires live scope verification");
   actAs.delete("fantasy");
