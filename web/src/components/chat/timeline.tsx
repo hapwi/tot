@@ -9,6 +9,7 @@ import {
   useMemo,
   useState,
   type RefObject,
+  type ReactNode,
 } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ArrowDownIcon, RefreshCwIcon, ReplyIcon, TriangleAlertIcon } from "@/components/icons";
@@ -447,11 +448,13 @@ const TimelineRow = memo(
 
 export function DirectTimeline({
   surface = "chat",
+  emptyState,
   composerInset,
   scrollToEndRef,
   onError,
 }: {
   surface?: "chat" | "work-area";
+  emptyState?: ReactNode;
   composerInset: number;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
   onError: (message: string) => void;
@@ -570,6 +573,11 @@ export function DirectTimeline({
     }
   }
   const outcomeTasks = useInlineOutcomeTasks();
+  const showStart = Boolean(
+    emptyState && state.projection && rows.length === 0 &&
+    state.projection.messages.length === 0 && state.projection.runs.length === 0 &&
+    !state.history.hasMore && !state.error,
+  );
   const hosts = useMemo(() => outcomeHosts(rows, outcomeTasks), [rows, outcomeTasks]);
   const renderItem = useCallback(
     ({ item }: { item: Row }) => (
@@ -587,7 +595,7 @@ export function DirectTimeline({
       className="relative flex min-h-0 flex-1 flex-col"
       data-timeline-surface={surface}
       aria-label="Conversation"
-      aria-busy={initializing}
+      aria-busy={initializing && !showStart}
       onClickCapture={(event) => {
         // Opening a result is a reading action. Stop following the bottom before its height
         // changes, so virtualization does not chase the expansion and flash the conversation.
@@ -617,7 +625,11 @@ export function DirectTimeline({
           </span>
         </p>
       )}
-      {state.projection ? (
+      {showStart ? (
+        <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
+          {emptyState}
+        </div>
+      ) : state.projection ? (
         <LegendList<Row>
           ref={listRef}
           data={rows}
