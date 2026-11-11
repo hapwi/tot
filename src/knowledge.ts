@@ -107,7 +107,12 @@ function applyKnowledge(store: Store, input: KnowledgeUpdate) {
     if (replace) {
       if (typeof replace !== "string" || replace.length > 6000)
         throw new Error("Use the exact superseded fact.");
-      row.text = row.text.replaceAll(replace, "");
+      const superseded = replace.trim();
+      if (superseded)
+        row.text = row.text
+          .split("\n")
+          .filter((line) => line.trim() !== superseded)
+          .join("\n");
     }
     corrections[input.key] = {
       fact: input.fact.trim(),

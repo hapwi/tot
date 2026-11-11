@@ -206,6 +206,44 @@ test("keyed updates keep history and explicit corrections win over model memory 
   assert.match(exportPersonalMemory(f.store), /Prior fact values/);
   assert.match(exportPersonalMemory(f.store), /Use npm run build/);
 });
+test("a short knowledge correction removes only an exact trimmed line", (t) => {
+  const f = fixture(t);
+  const note = [
+    "The project uses npm for scripts and npm workspaces",
+    "prefix npm suffix",
+    "npm",
+    "  npm  ",
+    "",
+    "Other notes stay",
+  ].join("\n");
+  f.store.put("knowledge", {
+    project_id: "p",
+    text: note,
+    details: "{}",
+    updated_at: "2026-10-20T00:00:00.000Z",
+  });
+  updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "package.manager",
+    fact: "npm",
+  });
+  assert.equal(f.store.all("knowledge")[0].text, note);
+  const corrected = updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "package.manager",
+    fact: "Use the repo package manager",
+  });
+  const expected = [
+    "The project uses npm for scripts and npm workspaces",
+    "prefix npm suffix",
+    "",
+    "Other notes stay",
+  ].join("\n");
+  assert.equal(corrected.text, expected);
+  assert.equal(f.store.all("knowledge")[0].text, expected);
+});
 test("grounded same-call candidates deduplicate; examples, secrets, moods, unsupported scopes and fabricated facts are rejected", (t) => {
   const f = fixture(t);
   const work = {
