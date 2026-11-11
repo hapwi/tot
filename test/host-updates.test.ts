@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { watchLocalHostUpdate } from "../desktop/host-updates.ts";
+import { BUSY_HOST_RETRY_MS, watchLocalHostUpdate } from "../desktop/host-updates.ts";
 import type { HostInstallResult, HostUpdateStatus } from "../src/shared/host-update.ts";
 
 const initial: HostInstallResult = {
@@ -34,6 +34,34 @@ function fixture(install: () => Promise<HostInstallResult>) {
     },
   };
 }
+
+test("the default busy-host schedule retries after five seconds and not sooner", async (t) => {
+  assert.equal(BUSY_HOST_RETRY_MS, 5000);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  const statuses: (HostUpdateStatus | undefined)[] = [];
+  const close = watchLocalHostUpdate({
+    initial,
+    install: async () => {
+      attempts += 1;
+      return initial;
+    },
+    emit: (status) => statuses.push(status),
+  });
+  try {
+    assert.equal(statuses[0]?.phase, "waiting");
+    assert.equal(attempts, 0, "a busy host is not interrupted");
+    t.mock.timers.tick(BUSY_HOST_RETRY_MS - 1);
+    assert.equal(attempts, 0);
+    t.mock.timers.tick(1);
+    assert.equal(attempts, 1);
+    close();
+    t.mock.timers.tick(BUSY_HOST_RETRY_MS);
+    assert.equal(attempts, 1, "closing cancels the next busy-host retry");
+  } finally {
+    close();
+  }
+});
 
 test("deferred host retries stay serial, retain waiting status, and clear on success", async () => {
   let finish!: (result: HostInstallResult) => void;
