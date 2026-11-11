@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.15.0
+## 0.15.0 - 2026-11-11
+
+Published as [`v0.15.0`](https://github.com/hapwi/tot/releases/tag/v0.15.0) from `e64e74c89e4e0f34b010764c106801aca5884f5d` by [release workflow run 43056670966](https://github.com/hapwi/tot/actions/runs/43056670966). GitHub release ID `441924036` is Latest stable with ten verified assets for Linux x64 and Apple Silicon Mac, the installer and update feed. Both platforms passed packaging, asset verification and isolated startup. Publication does not install or restart Tot.
 
 - Choose six simpler companion designs—Seed, Cushion, Sprout, Comet, Fold and Bean—in twelve colors, with animated eyes, blinking, mouth expressions and movement. Preview expressions in Appearance settings and keep existing classic choices and reduced-motion support.
 - Create and review personas in one updating card. Address specialists by name, keep a selected persona attached for follow-ups, inspect their independent threads and answer their questions directly in the main conversation. Show each persona's own activity without incorrectly marking Tot as working.
