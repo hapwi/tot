@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity } from "../web/src/lib/chat/background-activity.ts";
+import { activityCaption, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity, personaThreadAgents } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
@@ -52,6 +52,16 @@ const input = {
   chatStatus: "live" as const,
   agentsLive: true,
 };
+
+test("persona thread links follow exact native descendants without crossing environments", () => {
+  const root = agent({ threadId: "persona", parentThreadId: "child" });
+  const child = agent({ threadId: "child", parentThreadId: "persona" });
+  const grandchild = agent({ threadId: "grandchild", parentThreadId: "child" });
+  const foreign = agent({ threadId: "foreign", parentThreadId: "persona", environmentId: "elsewhere" });
+  const unrelated = agent({ threadId: "unrelated", parentThreadId: "other" });
+  assert.deepEqual(personaThreadAgents([grandchild, foreign, unrelated, child, root], "persona", "worker-env")
+    .map(value => value.threadId).sort(), ["child", "grandchild"]);
+});
 
 test("project activity distinguishes pausing from stopping while retaining resume identity", () => {
   const project = { id: "nicolette", title: "nicolette-0002", environmentId: "worker-env" };

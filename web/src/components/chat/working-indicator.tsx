@@ -4,7 +4,8 @@ import { Companion } from "@/components/companion";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
 
-const EXIT_MS = 280;
+const HANDOFF_MS = 650;
+const EXIT_MS = 180;
 
 /** A status card above the composer: Tot's own leads, then any working Act As persona. Slides in and out. */
 export function WorkingCard({
@@ -36,13 +37,13 @@ export function WorkingCard({
       const frame = requestAnimationFrame(() => setOpen(true));
       return () => cancelAnimationFrame(frame);
     }
-    setOpen(false);
-    if (!animate) {
-      setMounted(false);
-      return;
-    }
-    const timer = setTimeout(() => setMounted(false), EXIT_MS);
-    return () => clearTimeout(timer);
+    let exit: ReturnType<typeof setTimeout> | undefined;
+    const handoff = setTimeout(() => {
+      setOpen(false);
+      if (animate) exit = setTimeout(() => setMounted(false), EXIT_MS);
+      else setMounted(false);
+    }, HANDOFF_MS);
+    return () => { clearTimeout(handoff); clearTimeout(exit); };
   }, [visible, animate]);
   if (!mounted) return null;
   return (
@@ -51,12 +52,12 @@ export function WorkingCard({
       data-state={open ? "open" : "closed"}
       data-motion={animate ? "on" : "off"}
       className="tot-working-card grid shrink-0"
-      aria-hidden={!visible || undefined}
+      aria-hidden={!open || undefined}
     >
       <div className="flex min-w-0 overflow-hidden">
         <div
-          role={visible ? "status" : undefined}
-          aria-label={visible ? `${name}: ${label}` : undefined}
+          role={open ? "status" : undefined}
+          aria-label={open ? `${name}: ${label}` : undefined}
           className="inline-flex h-7 items-center gap-1.5 tot-card rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
         >
           {avatar ?? <Companion className="size-6 shrink-0" mood={mood} label={name} />}

@@ -3,10 +3,11 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatCommand, ChatMessage } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
+import { pendingUpdateRun } from "./restart-ownership.ts";
 
 type Pending = { threadId: string; messageId: string; at: string; startedAt?: string | null; progressIds?: string[] };
 type Item = { id?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown };
-type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null };
+type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
@@ -24,6 +25,7 @@ export class PersonaThreads {
   private checking = false;
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
+  private attention = new Map<string, "approval" | "question">();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
     this.main = main;
@@ -52,7 +54,9 @@ export class PersonaThreads {
   }
 
   activity(id: string) {
-    return { working: this.working(id), startedAt: this.pending(id)[0]?.startedAt ?? null };
+    const attention = this.attention.get(id);
+    return { working: this.working(id), startedAt: this.pending(id)[0]?.startedAt ?? null,
+      ...(attention ? { attention } : {}) };
   }
 
   /** Persona-bound routines run in the persona's thread; their status follows its reply. */
@@ -223,8 +227,28 @@ export class PersonaThreads {
             .request("orchestration.getThreadProjection", { threadId: pending.threadId })
             .catch(() => null);
           if (!projection) continue;
-          const run = runsOf(projection).find((item) => item.userMessageId === pending.messageId);
+          const runs = runsOf(projection);
+          let run = runs.find((item) => item.userMessageId === pending.messageId);
           if (!run) continue;
+          const visited = new Set<string>();
+          while (!visited.has(run.id)) {
+            visited.add(run.id);
+            const continued = runs.find(candidate => candidate.restartContinuationOfRunId === run!.id);
+            if (!continued) break;
+            run = continued;
+          }
+          const waiting = (projection.runtimeRequests ?? []).find(request =>
+            request.status === "pending" && request.responseCapability.type !== "message" &&
+            projection.nodes?.some(node => node.id === request.nodeId && node.runId === run!.id));
+          const attention = waiting ? (waiting.kind === "user_input" ? "question" : "approval") : undefined;
+          if (attention !== this.attention.get(id)) {
+            if (attention) this.attention.set(id, attention);
+            else this.attention.delete(id);
+            this.actAs.changed();
+          }
+          const pause = this.main.store.get("chat-update-pause");
+          if (run.status === "cancelled" && pause &&
+              pendingUpdateRun(this.main.store, pause.environmentId, pending.threadId, run.id)) continue;
           if (run.startedAt && run.startedAt !== pending.startedAt) {
             this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(item =>
               item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item));

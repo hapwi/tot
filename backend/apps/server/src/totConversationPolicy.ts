@@ -41,6 +41,11 @@ export function persistentConversationError(method: string, payload: unknown): s
   if (typeof payload !== "object" || payload === null) return reason;
   const command = payload as Record<string, unknown>;
   if (typeof command.type !== "string" || !preservedThreadCommands.has(command.type)) return reason;
+  // An authenticated user may answer an existing request in a persona or worker
+  // thread. Native dispatch still verifies its exact request/thread and scope;
+  // this neither creates threads nor makes their composers generally editable.
+  if ((command.type === "runtime-request.respond" || command.type === "thread.user-input.dismiss") &&
+      typeof command.threadId === "string" && command.threadId.length > 0) return null;
   if (typeof command.threadId !== "string" || !command.threadId.startsWith("tot-chat:"))
     return reason;
   return null;

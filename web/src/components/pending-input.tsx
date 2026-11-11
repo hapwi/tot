@@ -188,16 +188,18 @@ export function PendingInputPanel({
   );
 }
 
-function QuestionCard({
+export function QuestionCard({
   request,
   nav,
   onChanged,
   onAnswered,
+  sendAnswer,
 }: {
   request: PendingInput;
   nav: ReactNode;
   onChanged: () => Promise<void>;
   onAnswered: (status: string) => void;
+  sendAnswer?: (answers: Record<string, string | string[]>) => Promise<{ status: string }>;
 }) {
   const [drafts, setDrafts] = useState<QuestionDrafts>(() => loadDraft(request));
   const [index, setIndex] = useState(0);
@@ -227,7 +229,7 @@ function QuestionCard({
     setChecking(true);
     setError(null);
     try {
-      await getJson("/api/pending-input");
+      if (!sendAnswer) await getJson("/api/pending-input");
       await onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not check this question.");
@@ -242,7 +244,7 @@ function QuestionCard({
     setSubmitting(true);
     setError(null);
     try {
-      const result = await post<{ status: string }>("/api/pending-input/answer", {
+      const result = sendAnswer ? await sendAnswer(answers) : await post<{ status: string }>("/api/pending-input/answer", {
         key: request.key,
         schemaHash: request.schemaHash,
         answers,

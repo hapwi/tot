@@ -742,14 +742,20 @@ export function buildCodexTurnStartParams(input: {
 }) {
   return Effect.gen(function* () {
     const runtimeModeDefaults = codexRuntimeModeTurnDefaults(input.runtimePolicy.runtimeMode);
-    const approvalPolicy =
-      input.runtimePolicy.approvalPolicy === undefined
-        ? runtimeModeDefaults.approvalPolicy
-        : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
     const sandboxPolicy =
       input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
         : yield* decodeTurnSandboxPolicy(input.runtimePolicy.sandboxPolicy);
+    // A saved Tot persona is already authorized to read its own skill and context.
+    // Keep its read-only sandbox, but let normal sandboxed reads run without the
+    // legacy untrusted policy's per-command prompts. Explicit policies still win.
+    const personaReads = input.runtimePolicy.runtimeMode === "approval-required" &&
+      sandboxPolicy?.type === "readOnly" &&
+      isTotPersonaRuntime(input.runtimePolicy.cwd, input.threadId);
+    const approvalPolicy =
+      input.runtimePolicy.approvalPolicy === undefined
+        ? personaReads ? "on-request" : runtimeModeDefaults.approvalPolicy
+        : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
     const selectedEffort = getModelSelectionStringOptionValue(
       input.modelSelection,
       "reasoningEffort",
@@ -5182,6 +5188,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeItemId: payload.itemId,
               nativeRequestId,
               requestKind: "command",
+              options: ([
+                { decision: "accept", label: "Allow once" },
+                { decision: "acceptForSession", label: "Allow commands for this session",
+                  warning: "Allows command requests for this provider session. Sandbox restrictions still apply." },
+                { decision: "decline", label: "Decline" },
+              ] satisfies ProviderApprovalOption[]).filter(option => {
+                const offered = "availableDecisions" in payload ? payload.availableDecisions : undefined;
+                return !Array.isArray(offered) || offered.includes(option.decision);
+              }),
               ...((payload.reason ?? payload.command) === undefined
                 ? {}
                 : { prompt: payload.reason ?? payload.command }),

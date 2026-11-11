@@ -1,3 +1,4 @@
+import { compactModelLabel } from "@/lib/model-label";
 import { selectionValues } from "@/lib/model-options";
 import { useEffect, useRef, useState } from "react";
 import { holdComposerPopup } from "@/lib/composer-overlay";
@@ -28,6 +29,7 @@ import { allowedRuntimeModes, runtimeModeConfig, runtimeModeLabel } from "@/lib/
 type ComposerSettingsProps = {
   /** Why model options cannot change right now, or null when they can. */
   locked: string | null;
+  inline?: boolean;
   dockedEffort?: boolean;
   triggerLabel?: string;
   /** Offers Reconcile when there is live or failed work to compare against T3. */
@@ -39,6 +41,7 @@ type ComposerSettingsProps = {
 
 export function ComposerSettings({
   locked,
+  inline = false,
   dockedEffort = false,
   triggerLabel,
   canReconcile,
@@ -164,34 +167,7 @@ export function ComposerSettings({
   const reasoningLabel = !dockedEffort && reasoning?.type === "select"
     ? reasoning.options.find((choice) => choice.id === values[reasoning.id])?.label
     : undefined;
-  return (
-    <Popover open={open} onOpenChange={changeOpen}>
-      <PopoverTrigger asChild>
-        <InputGroupButton
-          size="icon-sm"
-          className="tot-composer-settings w-auto gap-1.5 rounded-md px-1.5 text-xs font-normal"
-          aria-label="Run settings"
-          title="Run settings"
-        >
-          <SlidersHorizontalIcon />
-          {(triggerLabel || !dockedEffort) && (
-            <span>
-              {triggerLabel ??
-                ([reasoningLabel, accessValue && runtimeModeLabel(accessValue)]
-                  .filter(Boolean)
-                  .join(" · ") ||
-                  "Settings")}
-            </span>
-          )}
-        </InputGroupButton>
-      </PopoverTrigger>
-      <PopoverContent
-        align="start"
-        side="top"
-        collisionPadding={8}
-        aria-label="Run settings"
-        className="w-[min(22rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
-      >
+  const content = (<>
         <header className="flex items-center gap-2.5 border-b px-3.5 py-3">
           <span className="tot-card-tile size-7 [&_svg]:size-4">
             {provider ? (
@@ -202,7 +178,7 @@ export function ComposerSettings({
           </span>
           <span className="flex min-w-0 flex-col">
             <span className="truncate text-ui font-semibold">
-              {model?.label ?? model?.id ?? "Run settings"}
+              {compactModelLabel(model?.label ?? model?.id ?? "Run settings")}
             </span>
             <span className="truncate text-ui-2xs text-muted-foreground">
               {provider ? (provider.displayName ?? provider.providerInstanceId) : "For new requests"}
@@ -374,11 +350,42 @@ export function ComposerSettings({
                 onClick={() => void reconcile()}
               >
                 <RefreshCwIcon />
-                Reconcile with T3
+                Reconcile activity
               </Button>
             )}
           </div>
         )}
+  </>);
+  if (inline) return <div className="min-h-0 flex-1 overflow-y-auto">{content}</div>;
+  return (
+    <Popover open={open} onOpenChange={changeOpen}>
+      <PopoverTrigger asChild>
+        <InputGroupButton
+          size="icon-sm"
+          className="tot-composer-settings w-auto gap-1.5 rounded-md px-1.5 text-xs font-normal"
+          aria-label="Run settings"
+          title="Run settings"
+        >
+          <SlidersHorizontalIcon />
+          {(triggerLabel || !dockedEffort) && (
+            <span>
+              {triggerLabel ??
+                ([reasoningLabel, accessValue && runtimeModeLabel(accessValue)]
+                  .filter(Boolean)
+                  .join(" · ") ||
+                  "Settings")}
+            </span>
+          )}
+        </InputGroupButton>
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        side="top"
+        collisionPadding={8}
+        aria-label="Run settings"
+        className="w-[min(22rem,calc(100vw-1rem))] max-h-[var(--radix-popover-content-available-height)] gap-0 overflow-x-hidden overflow-y-auto p-0"
+      >
+        {content}
       </PopoverContent>
     </Popover>
   );

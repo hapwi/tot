@@ -11,6 +11,7 @@ import {
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
 import { ChatApprovals } from "@/components/chat/requests";
+import { BackgroundRequests, NativeQuestions } from "@/components/chat/background-requests";
 import { TasksMenu, WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
@@ -1262,6 +1263,8 @@ function ShellComposerDock({
         >
           <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
           {directChat && <ChatApprovals onError={showNotice} />}
+          {directChat && <NativeQuestions title={name} />}
+          {directChat && <BackgroundRequests onError={showNotice} />}
           {notice && (
             <Alert
               variant="destructive"

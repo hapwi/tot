@@ -1,7 +1,8 @@
 import { ModelEffort, useModelEffort } from "@/components/model-effort";
 import { ComposerSettings } from "@/components/composer-settings";
 import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
+import { ArrowLeftIcon, CheckIcon, ChevronDownIcon, SlidersHorizontalIcon, StarIcon } from "@/components/icons";
+import { compactModelLabel } from "@/lib/model-label";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
 import { useMeta, useChatModelMeta } from "@/state/selectors";
@@ -158,6 +159,7 @@ function ModelPickerButton({
   known,
   driverKind,
   label,
+  effortLabel,
   ...triggerProps
 }: ComponentProps<typeof Button> & {
   size: "sm" | "default";
@@ -165,6 +167,7 @@ function ModelPickerButton({
   known: boolean;
   driverKind?: string | null;
   label: string;
+  effortLabel?: string;
 }) {
   return (
     <Button
@@ -174,7 +177,7 @@ function ModelPickerButton({
       variant="ghost"
       size={size}
       disabled={disabled}
-      aria-label={`Model that leads Tot: ${label}`}
+      aria-label={`Model that leads Tot: ${label}${effortLabel ? ` ${effortLabel}` : ""}`}
       // Saving keeps full opacity; the spinner already says the choice is on its way.
       className={cn("min-w-0 justify-start gap-1.5", saving && "disabled:opacity-100", className)}
     >
@@ -183,7 +186,10 @@ function ModelPickerButton({
       ) : (
         known && <ProviderIcon driverKind={driverKind} className="size-3.5" />
       )}
-      <span className="truncate">{label}</span>
+      <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="truncate text-foreground/80">{label}</span>
+        {effortLabel && <span className="shrink-0 text-muted-foreground/75">{effortLabel}</span>}
+      </span>
       <ChevronDownIcon className="ml-auto opacity-60" />
     </Button>
   );
@@ -248,7 +254,7 @@ export function ModelPicker(props: ModelPickerProps) {
       state.coordinator.backend === "paused"
         ? "Coordinator paused"
         : selection
-          ? `${selection.modelId} · ${selection.effort} · ${selection.serviceTier}`
+          ? `${compactModelLabel(selection.modelId)} ${selection.effort}`
           : "Coordinator choice required";
     return (
       <Button
@@ -294,6 +300,7 @@ function LegacyModelPicker({
   } | null>(null);
   const favoriting = useRef(false);
   const [query, setQuery] = useState("");
+  const [controlsOpen, setControlsOpen] = useState(false);
   const [railProvider, setRailProvider] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const storedKey = selectionKey(state.selection);
@@ -432,6 +439,11 @@ function LegacyModelPicker({
   lockedNow.current = locked;
   const listOpen = open && !locked;
   useEffect(() => {
+    if (!listOpen || controlsOpen) return;
+    const frame = requestAnimationFrame(() => inputRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [listOpen, controlsOpen]);
+  useEffect(() => {
     if (!listOpen) return;
     return () => {
       popup.current?.release();
@@ -444,6 +456,7 @@ function LegacyModelPicker({
   }, []);
 
   function onOpenChange(next: boolean) {
+    if (!next) setControlsOpen(false);
     if (!next) {
       opening.current += 1;
       popup.current?.release();
@@ -483,7 +496,8 @@ function LegacyModelPicker({
       saving={saving}
       known={known}
       driverKind={activeProvider?.driverKind}
-      label={composer && effort.label ? `${label} · ${effort.label}` : label}
+      label={compactModelLabel(label)}
+      effortLabel={composer ? effort.label : undefined}
     />
   );
 
@@ -503,14 +517,14 @@ function LegacyModelPicker({
         // Pointer and keyboard share cmdk's highlight; the current model keeps a check instead of a
         // fill, so the two never read alike. `--muted` is almost `--popover` in dark, hence foreground.
         className={cn(
-          "gap-2.5 py-2 data-selected:bg-foreground/[0.07] dark:data-selected:bg-foreground/10 [&>svg:last-child]:hidden",
+          "group/model-row gap-2.5 py-2 data-selected:bg-foreground/[0.07] dark:data-selected:bg-foreground/10 [&>svg:last-child]:hidden",
           selected && "font-medium",
         )}
       >
         {showProvider && (
           <ProviderIcon driverKind={entry.provider.driverKind} className="size-3.5" />
         )}
-        <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+        <span className="min-w-0 flex-1 truncate">{compactModelLabel(entry.name)}</span>
         {selected && (
           <span className="text-primary">
             <CheckIcon aria-hidden className="size-3.5" />
@@ -523,6 +537,7 @@ function LegacyModelPicker({
           type="button"
           aria-label={`${favorite ? "Unfavorite" : "Favorite"} ${entry.name}`}
           aria-pressed={favorite}
+          className={cn("transition-opacity group-hover/model-row:opacity-100 group-focus-within/model-row:opacity-100 pointer-coarse:opacity-100", !favorite && "opacity-0")}
           onPointerDown={(event) => event.stopPropagation()}
           // Keeps focus, and so arrow keys, in the search field.
           onMouseDown={(event) => event.preventDefault()}
@@ -548,7 +563,7 @@ function LegacyModelPicker({
         align="start"
         side="top"
         collisionPadding={8}
-        className={cn("flex h-[min(22rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(31rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
+        className={cn("flex h-[min(24rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(34rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
         onKeyDown={(event) => {
           if (!composer) return;
           if (event.key === "ArrowRight" && inputRef.current === event.target && inputRef.current.selectionStart === query.length) {
@@ -562,6 +577,21 @@ function LegacyModelPicker({
           inputRef.current?.focus();
         }}
       >
+        {composer && controlsOpen ? (
+          <section className="flex min-h-0 w-full flex-col" aria-label="Conversation controls">
+            <header className="flex items-center gap-3 border-b px-3 py-2">
+              <Button autoFocus variant="ghost" size="sm" onClick={() => setControlsOpen(false)}>
+                <ArrowLeftIcon className="size-3.5" /> Models
+              </Button>
+              <span className="text-xs text-muted-foreground">Conversation controls</span>
+            </header>
+            <ComposerSettings
+              inline dockedEffort
+              locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
+              canReconcile={canReconcile} onError={onError} onChanged={onChanged}
+            />
+          </section>
+        ) : (<>
         <nav
           aria-label="Providers"
           className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-x-hidden overflow-y-auto border-r bg-muted/40 py-2"
@@ -626,7 +656,7 @@ function LegacyModelPicker({
             ref={inputRef}
             value={query}
             onValueChange={setQuery}
-            placeholder="Search models…"
+            placeholder="Find a model"
           />
           <CommandList className="max-h-none flex-1">
             <CommandEmpty>No models found</CommandEmpty>
@@ -640,20 +670,19 @@ function LegacyModelPicker({
           </CommandList>
         </Command>
         {composer && (
-          <div ref={effortRef} className="flex min-h-0 flex-col">
-            <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)} />
-            <div className="mt-auto border-t border-l p-2">
-              <ComposerSettings
-                dockedEffort
-                triggerLabel="Settings"
-                locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
-                canReconcile={canReconcile}
-                onError={onError}
-                onChanged={onChanged}
-              />
-            </div>
-          </div>
+          <section ref={effortRef} className="flex min-h-0 w-36 shrink-0 flex-col border-l">
+            <header className="flex h-11 shrink-0 items-center justify-between gap-1 px-2.5">
+              <span className="text-xs font-medium text-muted-foreground">Reasoning</span>
+              <Button variant="ghost" size="icon-xs" aria-label="Conversation controls"
+                title="Conversation controls" onClick={() => setControlsOpen(true)}>
+                <SlidersHorizontalIcon className="size-3.5" />
+              </Button>
+            </header>
+            <ModelEffort control={effort} disabled={modelSaving || Boolean(locked)}
+              heading={false} className="w-full border-0 pt-0" />
+          </section>
         )}
+        </>)}
       </PopoverContent>
     </Popover>
   );

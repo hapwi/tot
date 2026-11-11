@@ -1,7 +1,7 @@
 // Compact status presentation follows T3's ProviderSubagentBar (MIT; vendor/t3/LICENSE).
 // Tot keeps each independent task visible without exposing private child transcripts.
 import { useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { usePersonas } from "@/lib/act-as";
+import { usePersonas, type PersonaSummary } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
 import { PauseIcon, PlayIcon } from "@/components/icons";
 import { useDirectChat } from "./chat-context";
@@ -20,6 +20,7 @@ import { providerLabel } from "@/lib/provider-label";
 import {
   backgroundActivity,
   groupBackgroundActivity,
+  personaThreadAgents,
   type BackgroundActivityItem,
 } from "@/lib/chat/background-activity";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -30,6 +31,7 @@ import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
 import { WorkingCard } from "./working-indicator";
+import { personaThreadAgent } from "@/lib/native-thread-agent";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -58,7 +60,6 @@ export function BackgroundActivity() {
     !["user_message", "checkpoint"].includes(item.type));
   const model = run?.modelSelection.model;
   const local = Boolean(chat && chatWorking(chat));
-  const mood = useCompanionMood(Boolean(run) || local);
   const name = prefs.nickname.trim() || "Tot";
   const rows = backgroundActivity({
     children: projection?.subagents ?? [],
@@ -91,8 +92,11 @@ export function BackgroundActivity() {
   const personas = usePersonas();
   const awaiting = chatNeedsInput(projection, incoming);
   const coordinator = rows.find((row) => row.id.startsWith("coordinator:"));
-  // A worker/persona result or a progress reply must not hide an active main turn.
-  const working = Boolean(coordinator && (run || local) && !awaiting);
+  const foregroundWorking = Boolean(coordinator && (run || local) && !awaiting);
+  const backgroundWorking = rows.some(row => !row.id.startsWith("coordinator:") && row.spinning) ||
+    personas.some(persona => persona.working && !persona.attention);
+  const working = foregroundWorking || backgroundWorking;
+  const mood = useCompanionMood(working);
   return (
     <>
       {/* Tot's own card always comes first, ahead of project work. */}
@@ -100,22 +104,17 @@ export function BackgroundActivity() {
         visible={working}
         name={name}
         startedAt={run?.startedAt ?? run?.requestedAt ?? chat?.pending?.submittedAt}
-        label={coordinator?.label ?? `${name} is working`}
-        attention={coordinator?.attention ?? false}
+        label={foregroundWorking ? (coordinator?.label ?? `${name} is working`) : `${name} is working`}
+        attention={foregroundWorking && (coordinator?.attention ?? false)}
         animate={animate}
         mood={mood}
       />
       {personas.map((persona) => (
-        <WorkingCard
+        <PersonaActivityCard
           key={`act-as:${persona.id}`}
-          visible={Boolean(persona.working)}
-          startedAt={persona.startedAt}
-          name={persona.name}
-          label={`${persona.name} is working`}
-          attention={false}
-          animate={animate}
-          mood={mood}
-          avatar={<PersonaIcon persona={persona} className="ml-0.5 size-5 rounded-md" />}
+          persona={persona}
+          agents={agents}
+          environmentId={session?.environmentId}
         />
       ))}
       <BackgroundActivityCards
@@ -143,6 +142,52 @@ export function BackgroundActivity() {
       }}
     />
     </>
+  );
+}
+
+function PersonaActivityCard({ persona, agents, environmentId }: {
+  persona: PersonaSummary; agents: Agent[]; environmentId?: string;
+}) {
+  const navigation = useContext(LocalNavigationContext);
+  const [open, setOpen] = useState(false);
+  if (!persona.working) return null;
+  const children = persona.threadId && environmentId
+    ? personaThreadAgents(agents, persona.threadId, environmentId) : [];
+  const needsInput = Boolean(persona.attention);
+  const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
+  const visit = (threadId: string) => {
+    setOpen(false);
+    const agent = children.find(agent => agent.threadId === threadId) ??
+      (environmentId ? personaThreadAgent(persona, environmentId) : undefined);
+    navigation?.thread(threadId, environmentId, agent);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button type="button" aria-label={`View ${persona.name} threads`}
+          disabled={!persona.threadId || !environmentId || !navigation}
+          className="tot-card inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          <PersonaIcon persona={persona} className="ml-0.5 size-5 rounded-md" />
+          <span role="status" className={needsInput ? "text-(--tot-waiting)" : "text-foreground/80"}>{label}</span>
+          {!needsInput && persona.startedAt && <AgentElapsed status="running" startedAt={persona.startedAt} />}
+          {children.length > 0 && <span className="text-muted-foreground tabular-nums">{children.length + 1}</span>}
+        </button>
+      </PopoverTrigger>
+      <PopoverContent align="start" side="top" className="max-h-72 gap-1 overflow-y-auto">
+        <button type="button" onClick={() => visit(persona.threadId!)}
+          className="rounded-lg px-2 py-2 text-left hover:bg-accent">
+          <span className="block text-sm font-medium">{persona.name}</span>
+          <span className="text-xs text-muted-foreground">{needsInput ? "Waiting for your response" : "Main thread"}</span>
+        </button>
+        {children.map(agent => (
+          <button key={agent.threadId} type="button" onClick={() => visit(agent.threadId)}
+            className="rounded-lg px-2 py-2 text-left hover:bg-accent">
+            <span className="block truncate text-sm">{agent.title}</span>
+            <span className="text-xs text-muted-foreground">{agent.status}</span>
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
   );
 }
 
