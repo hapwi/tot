@@ -59,6 +59,7 @@ import type { HostUpdateView } from "./host-update-client.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission } from "./browser-permissions.ts";
+import { downloadAllowed } from "./download-security.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
@@ -1020,6 +1021,7 @@ async function start() {
     browserSession.setPermissionCheckHandler((wc, permission) =>
       browserPermission(permission, wc?.isFocused() ?? false),
     );
+    // The preview partition has no allow path; every download here stays cancelled.
     browserSession.on("will-download", (event) => event.preventDefault());
   }
   const windowStateFile = join(userData, "window-state.json");
@@ -1051,6 +1053,10 @@ async function start() {
     window.webContents.on("dom-ready", () => {
       void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
     });
+  // Same object as session.defaultSession. Keep this app's file link; cancel other sites.
+  window.webContents.session.on("will-download", (event, item) => {
+    if (!downloadAllowed(item.getURL(), [origin])) event.preventDefault();
+  });
   window.webContents.setWindowOpenHandler(({ url }) => {
     try {
       void shell.openExternal(browserUrl(url));
