@@ -339,17 +339,22 @@ async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
       !/^[a-zA-Z0-9:-]{16,240}$/.test(input.creationKey)
     )
       throw new Error("Invalid user preview creation identity.");
-    let saved = userCreations.get(input.creationKey);
+    const creationKey = input.creationKey;
+    let saved = userCreations.get(creationKey);
     if (saved && (saved.url !== input.url || saved.projectId !== input.projectId))
       throw new Error("This browser opening already has a different project or address.");
     if (!saved) {
       if (userCreations.size >= 1024)
         throw new Error("Restart Tot normally before opening more browser tabs.");
-      saved = { url: input.url, projectId: input.projectId, promise: createTab(input) };
-      userCreations.set(input.creationKey, saved);
+      const promise = createTab(input);
+      saved = { url: input.url, projectId: input.projectId, promise };
+      userCreations.set(creationKey, saved);
+      void promise.catch(() => {
+        if (userCreations.get(creationKey)?.promise === promise) userCreations.delete(creationKey);
+      });
     }
     await saved.promise;
-    if (![...tabs.values()].some((tab) => tab.state.creationKey === input.creationKey))
+    if (![...tabs.values()].some((tab) => tab.state.creationKey === creationKey))
       throw new Error("This browser opening was already closed. Open a new Browser tab.");
     return snapshot();
   }
@@ -427,6 +432,7 @@ async function createTab(
   // Retain the guest's native surface while hidden; reparenting it on each pane
   // switch can leave a blank Wayland surface when the same guest returns.
   if (!window || window.isDestroyed()) {
+    tabs.delete(id);
     view.webContents.close();
     throw new Error("The Tot window has closed.");
   }
