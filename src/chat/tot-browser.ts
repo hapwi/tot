@@ -62,7 +62,7 @@ export const totBrowserText = (text: string) =>
     .replace(/\bbrowser preview\b/g, "Tot browser");
 
 const routing =
-  "Runs in Tot's own browser, never the user's regular T3 app. Desktop requests use the requesting desktop instance's native browser and local logins, even when Linux hosts Tot's backend. Localhost means that browser's computer. Personas and private children retain their request's exact browser device. A disconnected or unresolved desktop fails closed; never fall back to the host or another device. Web requests use the separate host browser and cannot borrow a desktop's tabs.";
+  "Runs in Tot's own browser, never the user's regular T3 app. Desktop requests use that desktop's native browser and local logins, even when another computer hosts Tot's backend. Phone/PWA/web requests use a connected desktop browser in the background, preferring the main workstation's hosting app, then another connected desktop. Standalone hosts without desktop registration use their host browser profile. Localhost means the selected browser's computer. Personas and private children keep the selected machine for the request. An explicit desktop binding or an already-selected background browser never changes machines after disconnection. Use the tools to observe the selected browser and sign-in state; do not tell phone/PWA users to resend from a desktop just because they sent from a phone.";
 
 const descriptions: Record<string, string> = {
   preview_status:
