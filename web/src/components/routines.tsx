@@ -77,7 +77,10 @@ function clock(timeOfDay: string) {
   return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function cadence(schedule: RoutineSchedule) {
+function cadence(schedule: RoutineSchedule, timeZone: string) {
+  if (schedule.type === "once") return `Once · ${new Date(schedule.runAt).toLocaleString([], {
+    month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZone,
+  })}`;
   if (schedule.type === "interval") return every(schedule.everyMs);
   return `${days(schedule.weekdays)} · ${clock(schedule.timeOfDay)}`;
 }
@@ -144,7 +147,7 @@ function RoutineGroups({
       <SettingsEmpty
         icon={<CalendarClockIcon />}
         title="No routines yet"
-        description="Ask Tot to schedule work, or choose a prompt."
+        description="Schedule work once or on a recurring basis."
       >
         <div className="flex w-full max-w-md flex-col gap-1.5">
           {ROUTINE_IDEAS.map((idea) => (
@@ -170,6 +173,10 @@ function RoutineGroups({
 }
 
 const ROUTINE_IDEAS = [
+  {
+    title: "One-time reminder",
+    prompt: "Tomorrow at 9 AM, remind me once to review my priorities for the day.",
+  },
   {
     title: "Morning briefing",
     prompt: "Every weekday at 9 AM, send me my calendar for the day and anything in my email that needs a reply.",
@@ -264,8 +271,7 @@ export function Routines({
               <div className="flex flex-col gap-1">
                 <h1 className="text-2xl font-semibold tracking-tight">Routines</h1>
                 <p className="text-sm text-muted-foreground">
-                  Ask Tot to create, change or pause a routine. Schedules and run history stay in
-                  Tot.
+                  Schedule work once or on a recurring basis. Schedules and run history stay in Tot.
                   {data && ` Read ${relativeTime(data.checkedAt)}.`}
                 </p>
               </div>
@@ -333,6 +339,8 @@ function RoutineRow({ task, history, onChange }: {
   }
   const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
   const ran = task.lastRunStatus !== "never";
+  const finishedOnce = task.schedule.type === "once" && !task.nextRunAt &&
+    ["succeeded", "failed", "cancelled", "skipped"].includes(task.lastRunStatus);
   return (
     <li className="tot-card min-w-0">
       <div className="flex min-w-0 items-start gap-3.5 p-4">
@@ -350,24 +358,24 @@ function RoutineRow({ task, history, onChange }: {
           </p>
           {task.actAs && <RunsAs id={task.actAs} />}
           <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-            <span className="text-foreground/80">{cadence(task.schedule)}</span>
-            {next && !Number.isNaN(next.getTime()) ? (
+            <span className="text-foreground/80">{cadence(task.schedule, task.timeZone)}</span>
+            {next && task.schedule.type !== "once" && !Number.isNaN(next.getTime()) ? (
               <time dateTime={task.nextRunAt!} title={next.toLocaleString([], { timeZone: task.timeZone })}>
                 Next: {upcoming(next, task.timeZone)}
               </time>
             ) : (
-              !task.enabled && <span>Paused</span>
+              !task.enabled && !finishedOnce && <span>Paused</span>
             )}
           </p>
           <p className="line-clamp-2 pt-0.5 text-xs leading-relaxed text-muted-foreground">{task.prompt}</p>
           {task.lastError && <p className="text-xs text-destructive">{task.lastError}</p>}
         </div>
-        <Switch
+        {!finishedOnce && <Switch
           checked={task.enabled}
           disabled={busy}
           onCheckedChange={() => void toggle()}
           aria-label={`${task.enabled ? "Pause" : "Resume"} ${task.title}`}
-        />
+        />}
       </div>
       <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
         <span

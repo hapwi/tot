@@ -240,6 +240,85 @@ test("invalid schedules and zones never create a routine", (t) => {
   assert.equal(f.scheduler.view().routines.length, 0);
 });
 
+test("one-time schedules normalize offsets and dispatch only once across restart", async (t) => {
+  const f = fixture(t);
+  const input = { ...f.input, schedule: { type: "once", runAt: "2026-10-21T09:00:00-07:00" } };
+  const routine = f.scheduler.command(input, "user-source") as Routine;
+  assert.deepEqual(routine.schedule, { type: "once", runAt: "2026-10-21T16:00:00.000Z" });
+  assert.equal(routine.nextRunAt, "2026-10-21T16:00:00.000Z");
+  f.now("2026-10-21T16:00:00Z");
+  await Promise.all([f.scheduler.tick(), f.scheduler.tick()]);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, null);
+  f.reopen();
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  f.states.set(f.calls[0]!.id, "succeeded");
+  await f.scheduler.tick();
+  f.now("2026-10-28T16:00:00Z");
+  f.reopen();
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.history(routine.id).length, 1);
+  assert.equal(f.scheduler.view().routines[0]?.lastRunStatus, "succeeded");
+  assert.equal((f.scheduler.command(input, "user-source") as Routine).nextRunAt, null);
+  f.scheduler.command({ action: "update", id: routine.id, title: "Renamed", timeZone: "America/New_York" }, "user-source");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1, "editing labels does not rearm a consumed schedule");
+});
+
+test("a one-time occurrence waits through downtime and busy chat without repeating failures", async (t) => {
+  const f = fixture(t);
+  f.scheduler.command({ ...f.input, schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } }, "user-source");
+  f.ready(false);
+  f.now("2026-10-22T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history()[0]?.status, "pending");
+  assert.equal(f.calls.length, 0);
+  f.reopen();
+  f.ready(true);
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  f.states.set(f.calls[0]!.id, "failed");
+  await f.scheduler.tick();
+  f.reopen();
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.history()[0]?.status, "failed");
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, null);
+});
+
+test("one-time pause and rescheduling retain history and reject expired resume", async (t) => {
+  const f = fixture(t);
+  const routine = f.scheduler.command({ ...f.input, schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } }, "user-source") as Routine;
+  f.scheduler.command({ action: "pause", id: routine.id }, "user-source");
+  f.scheduler.command({ action: "resume", id: routine.id }, "user-source");
+  f.ready(false);
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.scheduler.history()[0]?.status, "pending");
+  assert.throws(() => f.scheduler.command({ action: "update", id: routine.id, schedule: { type: "once", runAt: "2026-10-21T15:00:00Z" } }, "user-source"), /future/);
+  assert.equal(f.scheduler.history()[0]?.status, "pending", "invalid edits preserve the waiting occurrence");
+  f.scheduler.command({ action: "pause", id: routine.id }, "user-source");
+  assert.equal(f.scheduler.history()[0]?.status, "cancelled");
+  assert.throws(() => f.scheduler.command({ action: "resume", id: routine.id }, "user-source"), /future/);
+  assert.equal(f.scheduler.view().routines[0]?.enabled, false);
+  f.scheduler.command({ action: "update", id: routine.id, schedule: { type: "once", runAt: "2026-10-22T16:00:00Z" } }, "user-source");
+  f.scheduler.command({ action: "resume", id: routine.id }, "user-source");
+  f.ready(true);
+  f.now("2026-10-22T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.history(routine.id).length, 2);
+});
+
+test("one-time schedules require an unambiguous future timestamp", (t) => {
+  const f = fixture(t);
+  for (const runAt of ["tomorrow", "2026-10-22", "2026-10-22T09:00:00", "2026-13-22T09:00:00Z", "2026-11-31T09:00:00Z", "2026-10-21T15:59:00Z", "2026-10-20T09:00:00Z"])
+    assert.throws(() => f.scheduler.command({ ...f.input, schedule: { type: "once", runAt } }, "user-source"));
+  assert.equal(f.scheduler.list().length, 0);
+});
+
 test("Tot's worker gateway hides and rejects regular-T3 scheduling tools", async () => {
   const worker = {
     connection: () => ({ environmentId: "regular", credentialId: "credential" }),
@@ -443,6 +522,26 @@ test("a persona-bound routine runs in the persona's thread, not Tot's", async (t
   assert.equal(persona[0]!.sourceWorkId, "user-source", "scheduled browser work retains its requesting device source");
   const unbound = f.scheduler.command({ action: "update", id: routine.id, actAs: "", evidence: "x" }, "user-source") as Routine;
   assert.equal(unbound.actAs, undefined);
+});
+
+test("one-time persona jobs retain their owner and never fall back to Tot", async (t) => {
+  const f = fixture(t);
+  const calls: RoutineRun[] = [];
+  f.scheduler.personaExists = (id) => id === "day-planner";
+  f.scheduler.personaRunner = {
+    ready: () => true,
+    start: async (run) => { calls.push(run); },
+    inspect: () => ({ status: calls.length ? "succeeded" : "pending", error: null }),
+  };
+  f.scheduler.command({ ...f.input, actAs: "day-planner", schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } }, "user-source");
+  f.now("2026-10-21T16:00:00Z");
+  await f.scheduler.tick();
+  f.now("2026-11-21T16:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.actAs, "day-planner");
+  assert.equal(calls[0]?.sourceWorkId, "user-source");
+  assert.equal(f.calls.length, 0);
 });
 
 test("history snapshots include fresh outcomes without dispatching or changing saved runs", async (t) => {
