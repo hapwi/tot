@@ -542,6 +542,33 @@ test("existing Codex account apps are listed read-only without install or login"
   assert.ok(!f.calls.some(call => call.args.includes("marketplace")), "installed view skips optional catalog decoration");
 });
 
+test("installed Codex packages use cached display metadata and exact-name app artwork without claiming setup failed", async (t) => {
+  const f = await pluginFixture("codex");
+  t.after(f.cleanup);
+  f.setInstalled(true);
+  const root = join(f.home, "profile/plugins/cache/fixture/sample/1.0.0/.codex-plugin");
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, "plugin.json"), JSON.stringify({ name: "sample", interface: { displayName: "Sample Product", shortDescription: "Provider maintained" } }));
+  const run = f.manager.host.run!;
+  f.manager.host.run = async command => {
+    const raw = await run(command);
+    if (command.args[1] !== "list" || command.args.includes("--help")) return raw;
+    const value = JSON.parse(raw);
+    value.installed = value.installed.map(row => ({ ...row, authPolicy: "ON_INSTALL" }));
+    return JSON.stringify(value);
+  };
+  f.manager.host.codexApps = async () => [{ id: "connected-app", runtimeName: "Sample Product", name: "Sample Product", icon: "https://example.com/logo.png", enabled: false, callable: false }];
+  const view = await f.manager.list("fixture");
+  const plugin = view.entries.find(entry => entry.kind === "plugin")!;
+  assert.equal(plugin.id, "sample@fixture");
+  assert.equal(plugin.name, "Sample Product");
+  assert.equal(plugin.icon, "https://example.com/logo.png");
+  assert.equal(plugin.state, "installed");
+  assert.ok(!plugin.setupRequired);
+  assert.equal(view.entries.find(entry => entry.kind === "app")?.state, "disabled");
+  assert.ok(f.calls.every(call => call.args[1] === "list"));
+});
+
 test("unavailable Codex account discovery preserves plugins and reports the failure", async (t) => {
   const f = await pluginFixture("codex");
   t.after(f.cleanup);

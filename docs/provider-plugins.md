@@ -34,6 +34,10 @@ Native support works without a Tot plugin runtime or new dependency when the ins
 
 ## Shared MCP capability bridge
 
+In Settings, **Provider apps** lists the selected provider's own apps, plugins, MCP servers and skills. All configured providers are selectable; unavailable providers show setup guidance, and extension actions remain limited to supported native interfaces. Codex app artwork uses `app/read` metadata for exact IDs already observed in `app/installed`. Installed packages use bounded cached manifests for readable names. Artwork never changes enablement or callable state, and authentication-at-install policy alone is not a current sign-in failure. “Enabled in Codex” describes provider-reported tool availability; a service checks account access when used.
+
+**Tot connections** are services connected directly to Tot, with explicit grants to conversations. They do not move provider accounts between models. See the [Codex app-server reference](https://learn.chatgpt.com/docs/app-server) for the separate runtime-state and metadata contracts.
+
 Reviewed on 2026-11-02 against this Tot checkout and the official documentation linked above. The bridge shares explicitly connected MCP tools across eligible runtime sessions. It does not translate plugin packages, hooks, native app accounts or provider subscriptions.
 
 | Runtime | Pinned Tot transport | Shared tool eligibility and limits |

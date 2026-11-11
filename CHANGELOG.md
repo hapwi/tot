@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show provider-supplied artwork and descriptions for Codex apps and readable names for cached installed plugins. Remove inferred setup warnings, explain tool availability in plain language, expose every configured provider, and distinguish provider apps from services connected directly to Tot.
 - Show the ready-to-chat screen after first-run setup creates an empty native conversation, with working prompt suggestions and the composer available.
 - Simplify the onboarding project step into one folder action and one import action, without duplicate buttons, nested settings cards or repeated setup copy. Import replaces the choices in the main view, with a back action instead of expanding the page.
 - Replace the old provider landing screen with centered Tot onboarding: detect host CLI sign-ins, recommend available GPT-6.1 Terra with High reasoning, and guide optional project import and private device setup without chat controls. Import T3 Code repository registrations through a separate read-only connection while preserving existing threads.

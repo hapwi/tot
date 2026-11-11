@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { getJson, post } from "@/lib/api";
 import {
   describeApp,
@@ -51,8 +52,8 @@ import type {
 /** What the provider has installed, then its full catalog; each shows as soon as it arrives. */
 type Listing = { installed?: PluginManagerView; catalog?: PluginManagerView; error?: string };
 const kindSections: { kind: ExtensionKind; title: string }[] = [
-  { kind: "app", title: "Connected Codex apps" },
-  { kind: "plugin", title: "Apps & plugins" },
+  { kind: "app", title: "Codex apps" },
+  { kind: "plugin", title: "Plugins" },
   { kind: "mcp", title: "MCP servers" },
   { kind: "skill", title: "Skills" },
 ];
@@ -78,7 +79,7 @@ type ActionMessage = { text: string; error: boolean };
 function RowStatus({ app }: { app: CatalogApp }) {
   const { entry } = app;
   if (entry.kind === "app")
-    return <span className="text-xs text-muted-foreground">{entry.state === "disabled" ? "Disabled in Codex" : entry.runtimeCallable ? "Tools listed in profile" : "Not available to tools"}</span>;
+    return <span className="text-xs text-muted-foreground" title={entry.runtimeCallable ? "Codex reports this app’s tools as enabled. Account access is checked when a tool is used." : undefined}>{entry.state === "disabled" ? "Disabled in Codex" : entry.runtimeCallable ? "Enabled in Codex" : "Tools unavailable"}</span>;
   if (entry.kind === "skill")
     return <span className="text-xs text-muted-foreground">Available</span>;
   if (entry.state === "disabled")
@@ -207,7 +208,7 @@ export function AppsConnections({
   const local = currentMachine() === null;
   const providers =
     snapshot.phase === "ready"
-      ? snapshot.view.providers.filter((row) => row.enabled && row.installed)
+      ? snapshot.view.providers
       : [];
   const selected = providers.find((row) => row.instanceId === instanceId) ?? providers[0] ?? null;
   const selectedId = selected?.instanceId ?? null;
@@ -416,33 +417,40 @@ export function AppsConnections({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
           <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
-            Use apps already connected to {providerName}, or browse plugins to add capabilities.
-            Connections belong to this host’s provider profile and account. Other profiles may need their own setup.
+            Manage {providerName} apps, plugins and tools on this Tot host. Available features depend on the provider.
           </p>
         </div>
         {providers.length > 1 && (
-          <RadioGroupPrimitive.Root
-            aria-label="Provider"
+          <Select
             value={selectedId ?? ""}
             disabled={Boolean(pending)}
             onValueChange={onInstanceChange}
-            className="flex shrink-0 rounded-lg bg-muted p-0.5"
           >
+            <SelectTrigger aria-label="Provider" className="w-full sm:w-64"><SelectValue /></SelectTrigger>
+            <SelectContent><SelectGroup>
             {providers.map((row) => (
-              <RadioGroupPrimitive.Item
+              <SelectItem
                 key={row.instanceId}
                 value={row.instanceId}
-                className="flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60 data-[state=checked]:bg-background data-[state=checked]:text-foreground data-[state=checked]:shadow-xs"
               >
                 <ProviderIcon driverKind={row.driver} className="size-3.5" />
                 {row.name}
-              </RadioGroupPrimitive.Item>
+                {(!row.installed || !row.enabled) && <span className="text-xs text-muted-foreground">{!row.installed ? "Not installed" : "Disabled"}</span>}
+              </SelectItem>
             ))}
-          </RadioGroupPrimitive.Root>
+            </SelectGroup></SelectContent>
+          </Select>
         )}
       </div>
 
       {snapshot.phase === "loading" && <p role="status" className="text-sm text-muted-foreground">Loading providers…</p>}
+      {selected && (!selected.installed || !selected.enabled) && (
+        <Alert>
+          <AlertTitle>{selected.name} is {!selected.installed ? "not installed" : "disabled"}</AlertTitle>
+          <AlertDescription>Set up this provider to manage its supported apps and plugins.</AlertDescription>
+          <AlertAction><Button size="sm" variant="outline" onClick={onOpenProviders}>Open Providers</Button></AlertAction>
+        </Alert>
+      )}
       {snapshot.phase === "ready" && snapshot.view.refreshError && <p role="alert" className="text-sm text-destructive">{snapshot.view.refreshError}</p>}
       {snapshot.phase === "ready" && snapshot.view.refreshing && <p role="status" className="text-xs text-muted-foreground">Checking provider status…</p>}
       {snapshot.phase === "ready" && providers.length === 0 && (
@@ -506,8 +514,7 @@ export function AppsConnections({
               <div role="tablist" aria-label="Apps view" className="flex shrink-0 rounded-lg bg-muted p-0.5">
                 {(
                   [
-                    // Like the provider's own app, the count is apps and plugins; skills and MCP servers count in their sections.
-                    ["installed", "Installed", installedApps.filter((app) => app.entry.kind === "plugin").length],
+                    ["installed", "Added", installedApps.length],
                     ["browse", "Browse", listing?.catalog ? catalogApps.length : null],
                   ] as const
                 ).map(([value, label, count]) => (

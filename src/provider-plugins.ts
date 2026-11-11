@@ -3,7 +3,6 @@ import {
   packagePresentation,
   pluginPresentation,
   cachedPluginPresentation,
-  inlineSiteIcon,
 } from "./provider-plugin-metadata.ts";
 import { codexCatalog, codexPluginDetail, codexInstalledApps, type CodexInstalledApp, type CodexCatalog } from "./codex-app-server.ts";
 import { pluginSetup, SESSION_PLUGIN_NOTICE } from "./plugin-setup.ts";
@@ -457,6 +456,7 @@ export class ProviderPlugins {
   }
   async view(p: Profile, discover = false, presentation = true): Promise<PluginManagerView> {
     const entries: ProviderExtension[] = [];
+    const accountApps: CodexInstalledApp[] = [];
     const capabilities = this.capabilities(p);
     let notice = NOTICE;
     const warnings: string[] = [];
@@ -478,11 +478,13 @@ export class ProviderPlugins {
       if (driver === "codex" && !discover) {
         try {
           const apps = await (this.host.codexApps ?? codexInstalledApps)({ ...p, args: [] });
+          accountApps.push(...apps);
           entries.push(...apps.map(app => ({
-            id: app.id, name: app.runtimeName ?? app.id,
-            description: app.callable
-              ? "Tools are listed in this Codex profile. Refresh conversation tools after changes; access is checked when used."
-              : "Reported by Codex. Its current configuration does not expose callable tools.",
+            id: app.id, name: app.name ?? app.runtimeName ?? app.id,
+            description: app.description ?? (app.callable
+              ? "App tools provided by Codex"
+              : "Codex is not exposing this app’s tools"),
+            ...(app.icon ? { icon: app.icon } : {}),
             kind: "app" as const, scope: "user" as const,
             state: app.enabled ? "configured" as const : "disabled" as const,
             runtimeCallable: app.callable, version: null, actions: [],
@@ -495,7 +497,7 @@ export class ProviderPlugins {
       if (["codex", "claudeAgent", "grok", "muse", "antigravity"].includes(driver)) {
         try {
           try {
-            entries.push(...(await this.plugins(p, discover, presentation && (driver !== "codex" || discover))));
+            entries.push(...(await this.plugins(p, discover, presentation)));
           } catch (error) {
             if (!discover) throw error;
             // Catalog failure must not hide installed packages or disable their supported controls.
@@ -511,6 +513,10 @@ export class ProviderPlugins {
             detail: error instanceof Error ? error.message : "Native listing failed. Use the CLI.",
           };
         }
+      }
+      for (const entry of entries.filter(entry => entry.kind === "plugin" && entry.name)) {
+        const app = accountApps.find(app => (app.name ?? app.runtimeName)?.trim().toLowerCase() === entry.name!.trim().toLowerCase());
+        if (app?.icon) entry.icon = app.icon;
       }
       if (driver === "pi") {
         const data = await this.readConfig(join(p.home, "settings.json"));
@@ -760,7 +766,6 @@ export class ProviderPlugins {
         scope: nativeScope,
         state: error ? "error" : enabled === false ? "disabled" : "installed",
         version: str(row.version) || null,
-        ...(row.authPolicy === "ON_INSTALL" ? { setupRequired: true } : {}),
         actions: availableActions,
         ...pluginPresentation(row),
         ...(driver === "muse" ? pluginPresentation(wrapper.plugin) : {}),
@@ -786,7 +791,7 @@ export class ProviderPlugins {
         ...pluginPresentation(row),
       });
     }
-    if (presentation && ["codex", "claudeAgent"].includes(driver)) {
+    if (presentation && (driver === "claudeAgent" || (driver === "codex" && discover))) {
       try {
         const listing = parse(
           await this.readChecked(
@@ -825,9 +830,15 @@ export class ProviderPlugins {
         /* Presentation is optional; native listing/action contracts remain authoritative. */
       }
     }
+    if (presentation && driver === "codex")
+      await Promise.all(result.filter(entry => entry.id.includes("@")).map(async entry => {
+        const [name, marketplace] = entry.id.split("@") as [string, string];
+        const metadata = await cachedPluginPresentation(p.home, marketplace, name);
+        Object.assign(entry, metadata);
+      }));
     // Codex's own app server knows each plugin's real name, logo and category, including remote
     // plugins the CLI lists only by id; use it the way the Codex app does.
-    if (presentation && driver === "codex") {
+    if (presentation && driver === "codex" && discover) {
       try {
         const catalog = await codexCatalog(p);
         this.codexCatalogs.set(this.profileKey(p), catalog);
@@ -839,7 +850,7 @@ export class ProviderPlugins {
             (value): value is string => typeof value === "string" && value.startsWith("https:"),
           );
           const presentation = {
-            ...(plugin.authPolicy === "ON_INSTALL" ? { setupRequired: true } : {}),
+            setupRequired: plugin.authPolicy === "ON_INSTALL" && !plugin.installed,
             ...(ui.displayName ? { name: ui.displayName } : {}),
             ...(ui.shortDescription ? { description: ui.shortDescription } : {}),
             ...(ui.category ? { category: ui.category } : {}),
@@ -864,20 +875,6 @@ export class ProviderPlugins {
         /* The CLI listing stands on its own when the app server is unavailable. */
       }
     }
-    if (presentation && driver === "codex")
-      await Promise.all(
-        result
-          // The native listing often repeats the id as the name; only a cached manifest names it.
-          .filter((entry) => entry.id.includes("@") && (!entry.name || entry.name === entry.id.split("@")[0]))
-          .map(async (entry) => {
-            const [name, marketplace] = entry.id.split("@") as [string, string];
-            const presentation = await cachedPluginPresentation(p.home, marketplace, name);
-            if (presentation.icon?.startsWith("https:"))
-              presentation.icon = await inlineSiteIcon(presentation.icon);
-            if (!presentation.icon) delete presentation.icon;
-            Object.assign(entry, presentation);
-          }),
-      );
     return result;
   }
   async configFile(p: Profile) {
