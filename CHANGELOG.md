@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Simplify the onboarding project step into one folder action and one import action, without duplicate buttons, nested settings cards or repeated setup copy. Import replaces the choices in the main view, with a back action instead of expanding the page.
 - Replace the old provider landing screen with centered Tot onboarding: detect host CLI sign-ins, recommend available GPT-6.1 Terra with High reasoning, and guide optional project import and private device setup without chat controls. Import T3 Code repository registrations through a separate read-only connection while preserving existing threads.
 - Move attachments, saved prompts and send into the composer footer. Keep model and reasoning visible, with access and tool controls inside the model picker. Tot and personas open browser pages in the background unless explicitly asked to show them.
 - Load native Codex, Claude and Grok extensions in Tot's conversation instead of only listing them in Settings. Preserve native enablement and tool approvals, keep personal instructions separate, and refresh supported Codex/Claude tools without starting another conversation. Provider listings no longer imply verified service access.

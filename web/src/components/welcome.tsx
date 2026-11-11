@@ -45,6 +45,7 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
   const [draft, setDraft] = useState<OnboardingChoice | null>(null);
   const [step, setStep] = useState(0);
   const [furthest, setFurthest] = useState(0);
+  const [projectImport, setProjectImport] = useState(false);
   const steps = ["Model", "Projects", "Devices"];
   function advance(next: number) {
     setStep(next);
@@ -172,13 +173,13 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
         <Companion className="size-16" shadow label={`${name}, your Tot assistant`} />
         <div className="flex flex-col gap-2">
           <h1 id="welcome-title" className="text-3xl font-semibold tracking-tight">
-            {["Welcome to Tot", "Bring your projects", "Take Tot with you"][step]}
+            {step === 1 && projectImport ? "Import from T3 Code" : ["Welcome to Tot", "Bring your projects", "Take Tot with you"][step]}
           </h1>
           <p className="max-w-sm text-sm leading-relaxed text-balance text-muted-foreground">
             {
               [
                 "Your AI project lead, on your computer. Let’s make it yours.",
-                "Add a project folder or bring your existing projects over. Tot will keep the work organized.",
+                projectImport ? "Bring your repository folders into Tot. Existing threads stay in T3 Code." : "Choose where Tot will work. Your code stays in its existing folders.",
                 "Your host does the work. Connect privately from your phone or another computer.",
               ][step]
             }
@@ -210,22 +211,18 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
       )}
       {step === 1 ? (
         <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
-          <ProjectSettings onError={report} />
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Optional. You can add more projects from Tot later. Importing registers the same
-            folders; existing T3 Code threads stay in place.
-          </p>
+          <ProjectSettings onError={report} onboarding importOpen={projectImport} onImportChange={setProjectImport} />
+          {!projectImport && <p className="text-xs leading-relaxed text-muted-foreground">
+            Projects are optional. You can add them anytime in Tot.
+          </p>}
           <div className="flex items-center gap-3">
-            <Button variant="ghost" onClick={() => setStep(0)}>
-              Back
+            <Button variant="ghost" onClick={() => projectImport ? setProjectImport(false) : setStep(0)}>
+              {projectImport ? "Back to project options" : "Back"}
             </Button>
-            <Button className="ml-auto" onClick={() => advance(2)}>
+            {!projectImport && <Button className="ml-auto" onClick={() => advance(2)}>
               Continue to devices
-            </Button>
+            </Button>}
           </div>
-          <Button variant="link" size="sm" onClick={() => advance(2)}>
-            Skip for now
-          </Button>
         </div>
       ) : step === 2 ? (
         <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
@@ -517,9 +514,9 @@ export function Welcome({ name, onError, onChanged, onSuggest }: WelcomeProps) {
           )}
         </div>
       )}
-      <footer className="mx-auto max-w-sm text-center text-xs leading-relaxed text-balance text-muted-foreground">
+      {step !== 1 && <footer className="mx-auto max-w-sm text-center text-xs leading-relaxed text-balance text-muted-foreground">
         Sign-ins stay on your Tot host. Your other devices connect to the same Tot.
-      </footer>
+      </footer>}
     </section>
   );
 }
