@@ -8,6 +8,48 @@ import { steadyStart } from "@/lib/chat/work-started";
 const HANDOFF_MS = 650;
 const EXIT_MS = 180;
 
+/**
+ * Keeps a status card up through the brief gaps between runs, then slides it out. `open` drives the
+ * enter and exit transition; `mounted` keeps it in the layout while it leaves.
+ */
+export function useLingeringCard(visible: boolean, animate: boolean) {
+  const [mounted, setMounted] = useState(visible);
+  const [open, setOpen] = useState(visible && !animate);
+  useLayoutEffect(() => {
+    if (visible) {
+      setMounted(true);
+      // Mount closed, then open on the next frame so the width and lift transition run.
+      const frame = requestAnimationFrame(() => setOpen(true));
+      return () => cancelAnimationFrame(frame);
+    }
+    let exit: ReturnType<typeof setTimeout> | undefined;
+    const handoff = setTimeout(() => {
+      setOpen(false);
+      if (animate) exit = setTimeout(() => setMounted(false), EXIT_MS);
+      else setMounted(false);
+    }, HANDOFF_MS);
+    return () => { clearTimeout(handoff); clearTimeout(exit); };
+  }, [visible, animate]);
+  return { mounted, open };
+}
+
+/**
+ * One continuous stretch of work keeps one start: it only moves earlier while shown. A card that is
+ * leaving keeps its last time while it fades; work that begins again starts from its own start.
+ */
+export function useSteadyStart(visible: boolean, startedAt: string | null | undefined) {
+  const [since, setSince] = useState<number | null>(() => steadyStart(null, startedAt));
+  const [shownFor, setShownFor] = useState(visible);
+  if (visible !== shownFor) {
+    setShownFor(visible);
+    if (visible) setSince(steadyStart(null, startedAt));
+  }
+  useLayoutEffect(() => {
+    if (visible) setSince((shown) => steadyStart(shown, startedAt));
+  }, [visible, startedAt]);
+  return since;
+}
+
 /** A status card above the composer: Tot's own leads, then any working Act As persona. Slides in and out. */
 export function WorkingCard({
   visible,
@@ -29,34 +71,8 @@ export function WorkingCard({
   /** Replaces Tot's companion, as for an Act As persona's card. */
   avatar?: ReactNode;
 }) {
-  const [mounted, setMounted] = useState(visible);
-  const [open, setOpen] = useState(visible && !animate);
-  // One continuous stretch of work keeps one start. A card leaving keeps its last time while it
-  // fades; work that begins again starts from its own reported start.
-  const [since, setSince] = useState<number | null>(() => steadyStart(null, startedAt));
-  const [shownFor, setShownFor] = useState(visible);
-  if (visible !== shownFor) {
-    setShownFor(visible);
-    if (visible) setSince(steadyStart(null, startedAt));
-  }
-  useLayoutEffect(() => {
-    if (visible) setSince((shown) => steadyStart(shown, startedAt));
-  }, [visible, startedAt]);
-  useLayoutEffect(() => {
-    if (visible) {
-      setMounted(true);
-      // Mount closed, then open on the next frame so the width and lift transition run.
-      const frame = requestAnimationFrame(() => setOpen(true));
-      return () => cancelAnimationFrame(frame);
-    }
-    let exit: ReturnType<typeof setTimeout> | undefined;
-    const handoff = setTimeout(() => {
-      setOpen(false);
-      if (animate) exit = setTimeout(() => setMounted(false), EXIT_MS);
-      else setMounted(false);
-    }, HANDOFF_MS);
-    return () => { clearTimeout(handoff); clearTimeout(exit); };
-  }, [visible, animate]);
+  const { mounted, open } = useLingeringCard(visible, animate);
+  const since = useSteadyStart(visible, startedAt);
   if (!mounted) return null;
   return (
     <div
