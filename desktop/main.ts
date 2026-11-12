@@ -59,7 +59,7 @@ import { hostUpdateFeedback } from "./host-update-progress.ts";
 import type { HostUpdateView } from "./host-update-client.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
-import { browserPermission } from "./browser-permissions.ts";
+import { browserPermission, mainWindowPermission } from "./browser-permissions.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
@@ -1019,6 +1019,12 @@ async function start() {
     { role: "windowMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu));
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) =>
+    callback(mainWindowPermission(permission)),
+  );
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) =>
+    mainWindowPermission(permission),
+  );
   if (browserStorage.status === "protected") {
     const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
     browserSession.setPermissionRequestHandler((wc, permission, callback) =>

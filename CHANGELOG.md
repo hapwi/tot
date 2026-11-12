@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Deny screen capture, clipboard reads, and device access from the desktop window. Notifications, sanitized clipboard copy, fullscreen, and media still work.
+
 - A browser tab that failed to open can be opened again without restarting Tot.
 - The fallback page no longer misses an update that arrives while it is already refreshing.
 - Closing the QR scanner while the camera is starting turns the camera off.
