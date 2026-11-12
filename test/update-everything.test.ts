@@ -29,13 +29,8 @@ const host = (
 const app = (phase: string, currentVersion = "0.5.2", mode = "automatic") =>
   ({ phase, currentVersion, version: "0.5.3", mode }) as never;
 
-test("update everything finishes the host before this app downloads or installs", () => {
+test("update everything waits without a host view, then downloads and installs after the receipt", () => {
   assert.deepEqual(planStep(plan, null, app("available")), { kind: "wait-host" });
-  assert.deepEqual(
-    planStep(plan, host("0.5.2", "0.5.2", { id: "req", phase: "installing" }), app("available")),
-    { kind: "wait-host" },
-    "this app waits while the host is still installing",
-  );
   assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), app("available")), {
     kind: "app",
     action: "download",
@@ -48,6 +43,40 @@ test("update everything finishes the host before this app downloads or installs"
     kind: "wait-app",
   });
   assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), app("idle", "0.5.3")), { kind: "done" });
+});
+
+test("this app may download while the host updates, but not install until the receipt matches", () => {
+  const updating = (phase: string) =>
+    host("0.5.2", "0.5.2", { id: "req", version: "0.5.3", phase });
+  for (const phase of ["queued", "downloading", "installing"]) {
+    const step = planStep(plan, updating(phase), app("available"));
+    assert.deepEqual(step, { kind: "download-app" });
+    assert.notEqual(step.kind, "app");
+  }
+  assert.deepEqual(planStep(plan, updating("installing"), app("downloading")), {
+    kind: "download-app",
+  });
+  assert.deepEqual(planStep(plan, updating("installing"), app("ready")), { kind: "wait-host" });
+  assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), app("ready")), {
+    kind: "app",
+    action: "install",
+  });
+  for (const phase of ["available", "ready"]) {
+    const failed = planStep(
+      plan,
+      host("0.5.2", "0.5.2", {
+        id: "req",
+        version: "0.5.3",
+        phase: "error",
+        error: "The backend did not confirm its update pause.",
+      }),
+      app(phase),
+    );
+    assert.deepEqual(failed, {
+      kind: "host-failed",
+      error: "The backend did not confirm its update pause.",
+    });
+  }
 });
 
 test("update everything checks this app once after the host reload, then waits", () => {
@@ -102,4 +131,13 @@ test("a moving client release cannot replace the exact authorized version", () =
     kind: "host-failed",
     error: "The desktop update offer changed. Check for updates before continuing.",
   });
+  const offered = { ...(app("available") as object), version: "0.5.4" } as never;
+  assert.equal(
+    planStep(
+      plan,
+      host("0.5.2", "0.5.2", { id: "req", version: "0.5.3", phase: "installing" }),
+      offered,
+    ).kind,
+    "host-failed",
+  );
 });

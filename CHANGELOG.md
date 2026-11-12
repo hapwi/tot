@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Download this app's update while the hosting computer is still installing. Install and relaunch wait until that host update finishes, and a failed host update does not install this app.
+
 - Keep the newest 50 knowledge history snapshots in each project. Older snapshots are deleted.
 
 - Keep saved photos readable after the data directory moves. New records store a file name resolved under the current photos directory, and older absolute paths fall back to the same file name when the data directory has moved.

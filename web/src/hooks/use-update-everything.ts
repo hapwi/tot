@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getJson, post } from "@/lib/api";
-import { useDesktopUpdates } from "@/hooks/use-desktop-updates";
+import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
 import {
   planStep,
   readPlan,
@@ -53,8 +53,8 @@ export async function startUpdateEverything(version: string, instanceId: string)
 
 /**
  * Carries a saved plan forward. Mount once, somewhere always present: it polls the host while the
- * host updates, then runs this app's own download and install, which the user's single
- * "Update everything" click authorized.
+ * host updates and may download this app during that update. Install and relaunch wait until the
+ * host receipt matches. The user's single "Update everything" click authorized both.
  */
 export function useUpdateEverythingRunner() {
   const plan = useUpdatePlan();
@@ -87,14 +87,22 @@ export function useUpdateEverythingRunner() {
     const next = planStep(plan, host, state);
     publishStep(next);
     if (next.kind === "done") savePlan(null);
-    if (next.kind !== "app") return;
+    // download-app overlaps the host update. A download already running is not started again,
+    // and install remains a kind "app" action that waits for the host receipt.
+    const action =
+      next.kind === "app"
+        ? next.action
+        : next.kind === "download-app" && updateStep(state) === "download"
+          ? "download"
+          : null;
+    if (!action) return;
     // Each action runs once per plan and app state; a retry waits for a new state.
-    const key = `${plan.requestId}:${next.action}:${state?.phase}:${state?.version}`;
+    const key = `${plan.requestId}:${action}:${state?.phase}:${state?.version}`;
     if (acted.current === key) return;
     acted.current = key;
-    if (next.action === "check") savePlan({ ...plan, checked: true });
-    if (next.action === "release") savePlan(null);
-    void run(next.action);
+    if (action === "check") savePlan({ ...plan, checked: true });
+    if (action === "release") savePlan(null);
+    void run(action);
   }, [plan, host, state, run]);
 }
 
@@ -102,6 +110,8 @@ export function useUpdateEverythingRunner() {
 export function planStatus(plan: UpdatePlan | null, step: PlanStep | null) {
   if (!plan || !step) return null;
   if (step.kind === "wait-host") return `Updating the hosting computer to v${plan.version}…`;
+  if (step.kind === "download-app")
+    return `Downloading this app while the hosting computer updates to v${plan.version}…`;
   if (step.kind === "host-failed") return step.error;
   if (step.kind === "done") return `Everything is on v${plan.version}.`;
   return `The hosting computer is on v${plan.version}. Updating this app…`;
