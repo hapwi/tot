@@ -66,6 +66,47 @@ function fixture(t: test.TestContext) {
   };
 }
 
+test("pausing during dispatch keeps the occurrence cancelled", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-routine-pause-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  let at = Date.parse("2026-10-21T15:59:00Z");
+  let paused = false;
+  const starts: string[] = [];
+  const runner: RoutineRunner = {
+    ready: () => true,
+    start: async (run) => {
+      starts.push(run.id);
+      scheduler.command({ action: "pause", id: run.routineId }, "user-source");
+      paused = true;
+    },
+    inspect: () => ({ status: paused ? "running" : "pending", error: null }),
+  };
+  const scheduler = new RoutineScheduler(store, runner, () => at);
+  const routine = scheduler.command(
+    {
+      action: "create",
+      clientRequestId: "pause-during-dispatch",
+      title: "Morning overview",
+      prompt: "Review Tot's recent work.",
+      timeZone: "America/Phoenix",
+      schedule: { type: "fixed_time", timeOfDay: "09:00" },
+    },
+    "user-source",
+  ) as Routine;
+  at = Date.parse("2026-10-21T16:00:00Z");
+  await scheduler.tick();
+  const row = store
+    .statement("SELECT value FROM tot_routine_runs WHERE routine_id=?")
+    .get(routine.id) as { value: string };
+  assert.equal(JSON.parse(String(row.value)).status, "cancelled");
+  assert.equal(starts.length, 1);
+  assert.equal(scheduler.list()[0]?.enabled, false);
+});
+
 test("routine app references persist with immutable prompts and exact create identities", async t => {
   const f = fixture(t);
   const app = { instanceId: "codex", profileKey: "profile-a", kind: "app" as const, id: "calendar", name: "Google Calendar" };

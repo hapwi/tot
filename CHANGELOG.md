@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Pausing a routine while it is starting keeps that run cancelled.
+
 - Keep other threads' browser tabs listed when the host restarts its browser service. They refresh instead of disappearing.
 
 - Keep an agent thread available while another work-area view covers it, so switching back reopens the same conversation.
