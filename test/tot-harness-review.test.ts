@@ -61,7 +61,7 @@ test("Tot Chat instructions retain identity and authority while native context o
   assert.match(before.text, /your Tot Bot/);
   assert.match(
     before.text,
-    /Native T3 context names your provider, model and effort/,
+    /Native runtime context names your provider, model and effort/,
   );
   assert.match(before.text, /Ordinary chat: one final reply, no tools or commentary, even after compaction; not an assignment/);
   assert.ok(Buffer.byteLength(before.text) <= 12000);
