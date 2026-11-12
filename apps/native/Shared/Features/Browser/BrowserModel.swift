@@ -13,7 +13,7 @@ final class BrowserModel {
     var diagnosticContentMode = ""
     #endif
     private var navigation: Task<Void, Never>?
-    private var allowedHTTPHosts: Set<String> = []
+    private var allowedHTTP = HTTPExceptionAllowlist()
     @ObservationIgnored lazy var page: WebPage = {
         var configuration = WebPage.Configuration()
         configuration.applicationNameForUserAgent = WKWebViewConfiguration().applicationNameForUserAgent
@@ -24,7 +24,7 @@ final class BrowserModel {
     func open(_ text: String) {
         do {
             let url = try BrowserAddress.parse(text)
-            if url.scheme == "http", let host = url.host { allowedHTTPHosts.insert(host.lowercased()) }
+            allowedHTTP.allow(url)
             address = url.absoluteString; error = nil; started = true
             navigation?.cancel()
             navigation = Task {
@@ -35,7 +35,7 @@ final class BrowserModel {
         } catch { self.error = error.localizedDescription }
     }
 
-    func permitsHTTP(_ url: URL) -> Bool { allowedHTTPHosts.contains(url.host?.lowercased() ?? "") }
+    func permitsHTTP(_ url: URL) -> Bool { allowedHTTP.allows(url) }
 
     func go(_ item: WebPage.BackForwardList.Item) {
         navigation?.cancel(); error = nil
