@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveBrowserAddress } from "../desktop/browser-address.ts";
+import { automationPageUrl, resolveBrowserAddress } from "../desktop/browser-address.ts";
 import { browserUrl } from "../desktop/guards.ts";
 import { browserPermission, mainWindowPermission } from "../desktop/browser-permissions.ts";
 import { isDirectAdd, runDirect } from "../web/src/lib/workbench.ts";
@@ -36,6 +36,13 @@ test("address bar distinguishes searches, public sites and local servers while r
     "user:pass@example.com",
   ])
     assert.throws(() => resolveBrowserAddress(input), input);
+});
+
+test("debugger page navigation keeps http addresses and rejects local-file schemes", () => {
+  assert.equal(automationPageUrl("https://example.com/path"), "https://example.com/path");
+  assert.equal(automationPageUrl("about:blank"), "about:blank");
+  for (const input of ["/local/path", "file:///etc/passwd", "FILE:///etc/passwd", "javascript:alert(1)", "chrome://settings", "devtools://devtools"])
+    assert.throws(() => automationPageUrl(input), /HTTP or HTTPS/);
 });
 
 test("a remote-connected browser can open this computer's explicit local page without embedding Tot", () => {

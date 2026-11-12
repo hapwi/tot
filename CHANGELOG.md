@@ -4,6 +4,14 @@
 
 - Deny screen capture, clipboard reads, and device access from the desktop window. Notifications, sanitized clipboard copy, fullscreen, and media still work.
 
+- A browser tab that failed to open can be opened again without restarting Tot.
+- The fallback page no longer misses an update that arrives while it is already refreshing.
+- Closing the QR scanner while the camera is starting turns the camera off.
+- App connections refuse site-local IPv6 addresses (fec0::/10), like other private addresses.
+- Host install stops when another program already answers on the chosen port, instead of treating any connection error as a free port.
+- Host install refuses settings that contain control characters, so a value cannot add lines to the Linux service file.
+- Browser automation can open only web addresses in the preview, not local files or browser-internal pages.
+- A command that fails to start no longer stops the Tot host.
 ## 0.15.4 - 2026-11-11
 
 Published as [`v0.15.4`](https://github.com/hapwi/tot/releases/tag/v0.15.4) from `0d3e7d756d68492dc2ced24ed425259577d29c8a` using native local builds. GitHub release ID `442137976` is Latest stable with twelve verified assets, including both native build receipts. Linux passed 22 milestone checks and 1,117 focused checks (one skipped). Both platforms passed packaging, asset verification, isolated packaged host/backend startup and the real desktop-entry check. Mac verification resumed successfully after freeing duplicate temporary build staging; the CI-only LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.
