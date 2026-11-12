@@ -244,6 +244,30 @@ test("a short knowledge correction removes only an exact trimmed line", (t) => {
   assert.equal(corrected.text, expected);
   assert.equal(f.store.all("knowledge")[0].text, expected);
 });
+test("a correction removes a bulleted line or an exact multi-line passage", (t) => {
+  const f = fixture(t);
+  f.store.put("knowledge", {
+    project_id: "p",
+    text: ["- Use npm run build", "Deploy steps:", "1. Build", "2. Upload", "Keep this"].join("\n"),
+    details: "{}",
+    updated_at: "2026-10-20T00:00:00.000Z",
+  });
+  updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "build.command",
+    fact: "Use vp build",
+    replaces: "Use npm run build",
+  });
+  const corrected = updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "deploy.steps",
+    fact: "Deploy runs from CI",
+    replaces: "Deploy steps:\n1. Build\n2. Upload",
+  });
+  assert.equal(corrected.text.trim(), "Keep this");
+});
 test("grounded same-call candidates deduplicate; examples, secrets, moods, unsupported scopes and fabricated facts are rejected", (t) => {
   const f = fixture(t);
   const work = {
