@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,6 +41,16 @@ test("a server returns once ready and keeps running until stopped", async (t) =>
   processes.command({ action: "stop", id: result.id });
   await new Promise((resolve) => setTimeout(resolve, 300));
   assert.equal((processes.command({ action: "read", id: result.id }) as any).status, "exited");
+});
+
+test("reading a process returns only the tail of a large log", async (t) => {
+  const { root, processes } = await fixture(t);
+  const result = await processes.run({ projectId: "p", cwd: root, command: "echo ready" });
+  writeFileSync(join(root, "processes", `${result.id}.log`), `${"€".repeat(10000)}TAIL-MARKER`);
+  const read = processes.command({ action: "read", id: result.id }) as { output: string };
+  assert.match(read.output, /TAIL-MARKER$/);
+  assert.ok(read.output.length < 4000);
+  assert.ok(Buffer.byteLength(read.output) <= 4000);
 });
 
 test("a slow command returns at the wait limit without blocking on it", async (t) => {
