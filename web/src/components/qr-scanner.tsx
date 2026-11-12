@@ -141,12 +141,9 @@ function Scanner({ onValue }: { onValue: (value: string) => string | void }) {
           navigator.mediaDevices
             .getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false })
             .then((media) => {
-              if (stopped) {
-                media.getTracks().forEach((track) => track.stop());
-                return media;
-              }
-              stream = media;
-              return media;
+              // Cleanup already ran, so nothing else will stop this stream.
+              if (stopped) media.getTracks().forEach((track) => track.stop());
+              else stream = media;
             }),
         ]);
         if (stopped || !video.current) {
@@ -155,10 +152,7 @@ function Scanner({ onValue }: { onValue: (value: string) => string | void }) {
         }
         video.current.srcObject = stream;
         await video.current.play();
-        if (stopped) {
-          stopStream();
-          return;
-        }
+        if (stopped) return;
         setState("scanning");
         const tick = async () => {
           if (stopped || !video.current || !canvas.current) return;
