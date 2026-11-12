@@ -323,7 +323,7 @@ export class RoutineScheduler {
     if (prior?.projectTarget && args.projectId === undefined &&
         (target.environmentId !== prior.projectTarget.environmentId || target.workspaceRoot !== prior.projectTarget.workspaceRoot))
       throw new Error("The routine's saved project environment or folder changed. Explicitly choose its project again before resuming.");
-    this.validatedProjects.set(projectId, { ...target, ...(ceiling ?? {}) });
+    this.validatedProjects.set(projectId, { ...target, ...ceiling });
   }
   private cancelPending(routine: Routine) {
     const run = this.history(routine.id)[0];

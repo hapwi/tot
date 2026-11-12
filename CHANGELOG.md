@@ -4,6 +4,30 @@
 
 - Ask Tot to forget something it remembers and it removes that fact, so it no longer comes back in later conversations. Only your own request removes a memory.
 
+- Retry a busy-host update after five seconds instead of thirty, without interrupting the current native turn.
+
+- Download this app's update while the hosting computer is still installing. Install and relaunch wait until that host update finishes, and a failed host update does not install this app.
+
+- Keep the newest 50 knowledge history snapshots in each project. Older snapshots are deleted.
+
+- Keep saved photos readable after the data directory moves. New records store a file name resolved under the current photos directory, and older absolute paths fall back to the same file name when the data directory has moved.
+
+- Keep Tot's own keys, such as the push signing key, out of commands it runs for you. tot_run now matches wait text literally, with | between alternatives, instead of as a regular expression.
+
+- Keep a desktop overlay's click barrier in place while another overlay is still open, and release it only when the last overlay watcher leaves.
+
+- On iPhone, allowing an HTTP site now covers only that address and port, not every port on the same host.
+
+- Cancel downloads from other sites in the desktop main window. The workbench's own file link still downloads, and the in-app browser still blocks every download.
+
+- The Open Settings button in the iPhone pairing scanner opens Settings again.
+
+- Open public names such as `127.example.com`, `localhost.example.com`, and `0.0.0.0.example.com` as remote HTTPS sites in the iPhone browser. Only localhost, its subdomains, `::1`, and `127.0.0.0/8` refer to the phone.
+
+- Replies no longer show part of Tot's hidden memory block when it arrives split across streamed pieces.
+
+- Importing older memory keeps a line even when it appears inside a longer existing line.
+
 - Correcting one saved fact removes only a line that exactly matches it, and leaves other notes that merely contain those words.
 
 - A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.

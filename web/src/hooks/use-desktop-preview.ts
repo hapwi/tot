@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
 import { nativeOverlayBarrier } from "@/lib/native-overlay-barrier";
+import { createOverlayWatcherCount } from "@/lib/overlay-watchers";
 
 import { useDesktop } from "@/state/desktop-store";
 
@@ -27,6 +28,9 @@ const overlayPresent = () =>
       element.getAnimations().some((animation) => animation.playState === "running"),
   );
 
+// One count for every mounted watcher. Cleanup clears the barrier only at zero.
+const overlayWatchers = createOverlayWatcherCount(() => nativeOverlayBarrier.setOpen(false));
+
 /**
  * Whether a menu or dialog covers the page. Disabled, it watches nothing and reports false, so a
  * caller that only needs the answer sometimes does not re-render each time a dialog opens.
@@ -36,6 +40,7 @@ export function useOverlayOpen(enabled = true) {
 
   useEffect(() => {
     if (!enabled) return;
+    const release = overlayWatchers.start();
     let frame = 0;
     const check = () => {
       frame = 0;
@@ -66,6 +71,9 @@ export function useOverlayOpen(enabled = true) {
       document.removeEventListener("animationend", schedule, true);
       document.removeEventListener("animationcancel", schedule, true);
       if (frame) cancelAnimationFrame(frame);
+      // This watcher may be the one that opened the barrier, or it may not. Either way the
+      // barrier stays up until the last mounted watcher leaves.
+      release();
     };
   }, [enabled]);
 

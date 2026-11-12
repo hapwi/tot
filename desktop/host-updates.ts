@@ -1,5 +1,8 @@
 import type { HostInstallResult, HostUpdateStatus } from "../src/shared/host-update.ts";
 
+/** Delay before another attempt while the current native turn is still running. */
+export const BUSY_HOST_RETRY_MS = 5000;
+
 /** Retry only a deferred, owned local-host update. Never interrupt a native run to make it idle. */
 export function watchLocalHostUpdate({
   initial,
@@ -7,7 +10,7 @@ export function watchLocalHostUpdate({
   emit,
   finish = async () => {},
   schedule = (retry) => {
-    const timer = setTimeout(retry, 30000);
+    const timer = setTimeout(retry, BUSY_HOST_RETRY_MS);
     return () => clearTimeout(timer);
   },
 }: {

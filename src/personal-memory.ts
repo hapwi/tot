@@ -22,6 +22,22 @@ const categories = new Set(["profile", "preference", "decision", "commitment", "
 const coordinatorCategories = new Set(["decision", "commitment"]);
 const hash = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
+const knowledgeHistoryLimit = 50;
+// Length before each field, so "ab"+"c" and "a"+"bc" do not hash to the same history id.
+const knowledgeHistoryId = (projectId: string, text: string, details: string) =>
+  hash([projectId, text, details].map((field) => `${field.length}:${field}`).join(""));
+/** Keeps the newest snapshots in each scope, so one busy project cannot erase another's history. */
+const capKnowledgeHistory = (db: DatabaseSync, scope?: string) => {
+  db.prepare(
+    `DELETE FROM knowledge_history WHERE rowid IN (
+      SELECT rowid FROM (
+        SELECT rowid, ROW_NUMBER() OVER (
+          PARTITION BY scope ORDER BY recorded_at DESC, rowid DESC
+        ) AS position FROM knowledge_history${scope === undefined ? "" : " WHERE scope = ?"}
+      ) WHERE position > ?
+    )`,
+  ).run(...(scope === undefined ? [] : [scope]), knowledgeHistoryLimit);
+};
 export function safeMemoryText(text: unknown): text is string {
   return (
     typeof text === "string" &&
@@ -71,11 +87,12 @@ export function migratePersonalMemory(db: DatabaseSync) {
     if (!db.prepare("SELECT 1 FROM settings WHERE key='personal-memory-v1'").get()) {
       const rows = db.prepare("SELECT * FROM knowledge").all() as unknown as KnowledgeRow[];
       for (const row of rows) {
+        const snapshot = row.details ?? "{}";
         db.prepare("INSERT OR IGNORE INTO knowledge_history VALUES (?,?,?,?,?)").run(
-          "legacy:" + hash(row.project_id + row.text + row.details),
+          "legacy:" + knowledgeHistoryId(row.project_id, row.text, snapshot),
           row.project_id,
           row.text,
-          row.details ?? "{}",
+          snapshot,
           row.updated_at,
         );
         if (row.text.trim() && safeMemoryText(row.text))
@@ -120,6 +137,7 @@ export function migratePersonalMemory(db: DatabaseSync) {
           }
         }
       }
+      capKnowledgeHistory(db);
       db.exec("INSERT INTO memory_message_search(memory_message_search) VALUES('rebuild')");
       db.prepare("INSERT INTO settings VALUES (?,?)").run(
         "personal-memory-v1",
@@ -304,16 +322,18 @@ export function journalEntry(
   );
 }
 export function preserveKnowledge(store: Store, row: KnowledgeRow | null | undefined) {
-  if (row)
-    store.db
-      .prepare("INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)")
-      .run(
-        hash(row.project_id + row.text + row.details),
-        row.project_id,
-        row.text,
-        row.details ?? "{}",
-        new Date().toISOString(),
-      );
+  if (!row) return;
+  const details = row.details ?? "{}";
+  store.db
+    .prepare("INSERT OR IGNORE INTO knowledge_history VALUES(?,?,?,?,?)")
+    .run(
+      knowledgeHistoryId(row.project_id, row.text, details),
+      row.project_id,
+      row.text,
+      details,
+      new Date().toISOString(),
+    );
+  capKnowledgeHistory(store.db, row.project_id);
 }
 export function mergeLegacyKnowledge(
   store: Store,
@@ -324,10 +344,20 @@ export function mergeLegacyKnowledge(
   if (!safeMemoryText(text)) return;
   const previous = store.all("knowledge", "project_id=?", projectId)[0];
   preserveKnowledge(store, previous);
-  const additions = text
-    .trim()
-    .split("\n")
-    .filter((line: string) => line.trim() && !previous?.text.includes(line));
+  // Exact trimmed lines only. A new line inside an older line is still new.
+  const seen = new Set(
+    (previous?.text ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
+  const additions: string[] = [];
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    additions.push(trimmed);
+  }
   if (!additions.length) return;
   store.put("knowledge", {
     project_id: projectId,
@@ -440,12 +470,19 @@ export function exportPersonalMemory(store: Store, { projectId = workspace } = {
           "# " +
           title +
           "\n" +
-          store.db
-            .prepare(`SELECT * FROM ${table} WHERE scope IN (${marks})`)
-            .all(...scopes)
-            .filter((row) => safeMemoryText(JSON.stringify(row)))
-            .map((row) => JSON.stringify(row))
-            .join("\n"),
+          (() => {
+            // Rows are oldest-first unless ordered. Slice the newest head, not that prefix.
+            const history = table === "knowledge_history";
+            const rows = store.db
+              .prepare(
+                `SELECT * FROM ${table} WHERE scope IN (${marks})${history ? " ORDER BY recorded_at DESC, rowid DESC" : ""}`,
+              )
+              .all(...scopes);
+            return (history ? rows.slice(0, knowledgeHistoryLimit) : rows)
+              .filter((row) => safeMemoryText(JSON.stringify(row)))
+              .map((row) => JSON.stringify(row))
+              .join("\n");
+          })(),
       )
       .join("\n\n")
   );

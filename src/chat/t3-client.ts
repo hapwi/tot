@@ -39,6 +39,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { resolvePhotoPath } from "../photos.ts";
 import type { Store } from "../store.ts";
 
 const run = promisify(execFile);
@@ -478,7 +479,7 @@ export class T3ChatClient {
         redirect: "error",
         signal: AbortSignal.timeout(300000),
         headers: { Authorization: `Bearer ${auth.accessToken}`, "content-type": photo.mimeType },
-        body: await readFile(photo.path),
+        body: await readFile(resolvePhotoPath(this.store, photo.path)),
       });
       if (!response.ok)
         throw new Error(

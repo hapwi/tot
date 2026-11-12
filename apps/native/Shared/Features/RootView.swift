@@ -78,9 +78,13 @@ struct RootView: View {
         }
         .background { TotPalette.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
-            guard BrowserAddress.permits(url) else { return .discarded }
-            browser.open(url.absoluteString); showBrowser = true
-            return .handled
+            if BrowserAddress.permits(url) {
+                browser.open(url.absoluteString); showBrowser = true
+                return .handled
+            }
+            // System handler for the scanner's Settings URL only. Chat and web links cannot open other schemes.
+            if BrowserAddress.isPairingSettingsURL(url) { return .systemAction }
+            return .discarded
         })
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .onChange(of: scenePhase, initial: true) { _, phase in

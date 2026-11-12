@@ -51,6 +51,7 @@ export class Store {
   readRevision = 0;
   taskReadRevision = 0;
   readonly db: DatabaseSync;
+  readonly directory: string;
   private statements: Map<string, StatementSync>;
   private listeners: Set<ChangeListener>;
   private pendingChanges: Change[] | null;
@@ -59,6 +60,7 @@ export class Store {
     this.statements = new Map();
     this.listeners = new Set();
     this.pendingChanges = null;
+    this.directory = directory;
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(join(directory, "tot.sqlite"));
     chmodSync(join(directory, "tot.sqlite"), 0o600);

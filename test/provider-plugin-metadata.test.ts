@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  inlineSiteIcon,
   marketplacePresentation,
   packagePresentation,
   pluginPresentation,
@@ -120,4 +121,99 @@ test("catalog failure keeps the installed native list and management actions", a
   assert.equal(view.entries[0]?.state, "installed");
   assert.ok(view.entries[0]?.actions.includes("remove"));
   assert.match(view.notice, /discovery is unavailable/);
+});
+
+test("inline site icons reject unsafe redirects, follow a short safe chain, and bound the cache", async (t) => {
+  const nativeFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = nativeFetch;
+  });
+  const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const inline = `data:image/png;base64,${png.toString("base64")}`;
+  const seen: string[] = [];
+  const track = async (input: string | URL | Request, init?: RequestInit) => {
+    assert.equal(init?.redirect, "manual");
+    const url = input instanceof Request ? input.url : String(input);
+    seen.push(url);
+    return url;
+  };
+
+  seen.length = 0;
+  globalThis.fetch = async (input, init) => {
+    await track(input, init);
+    return new Response(png);
+  };
+  assert.equal(await inlineSiteIcon("https://127.0.0.1/favicon.ico"), undefined);
+  assert.equal(await inlineSiteIcon("http://icons.example/favicon.ico"), undefined);
+  assert.deepEqual(seen, []);
+
+  seen.length = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = await track(input, init);
+    if (url === "https://icons.example/favicon.ico") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://127.0.0.1/secret.ico" },
+      });
+    }
+    return new Response(png);
+  };
+  assert.equal(await inlineSiteIcon("https://icons.example/favicon.ico"), undefined);
+  assert.deepEqual(seen, ["https://icons.example/favicon.ico"]);
+
+  seen.length = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = await track(input, init);
+    if (url === "https://one.example/favicon.ico") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://two.example/icon.png" },
+      });
+    }
+    if (url === "https://two.example/icon.png") {
+      return new Response(null, {
+        status: 301,
+        headers: { location: "https://three.example/icon.png" },
+      });
+    }
+    assert.equal(url, "https://three.example/icon.png");
+    return new Response(png);
+  };
+  assert.equal(await inlineSiteIcon("https://one.example/favicon.ico"), inline);
+  assert.deepEqual(seen, [
+    "https://one.example/favicon.ico",
+    "https://two.example/icon.png",
+    "https://three.example/icon.png",
+  ]);
+
+  seen.length = 0;
+  const hops = [0, 1, 2, 3, 4].map((hop) => `https://hop${hop}.example/favicon.ico`);
+  globalThis.fetch = async (input, init) => {
+    const url = await track(input, init);
+    const next = hops[hops.indexOf(url) + 1];
+    if (next) return new Response(null, { status: 302, headers: { location: next } });
+    return new Response(png);
+  };
+  assert.equal(await inlineSiteIcon(hops[0] ?? ""), undefined);
+  assert.deepEqual(seen, hops.slice(0, 4));
+
+  seen.length = 0;
+  const urls = Array.from(
+    { length: 65 },
+    (_, index) => `https://icon-cache-${index}.example/favicon.ico`,
+  );
+  globalThis.fetch = async (input, init) => {
+    await track(input, init);
+    return new Response(png);
+  };
+  for (const url of urls) assert.equal(await inlineSiteIcon(url), inline);
+  const filled = seen.length;
+  const kept = urls[1];
+  const dropped = urls[0];
+  assert.ok(kept && dropped);
+  await inlineSiteIcon(kept);
+  assert.equal(seen.length, filled);
+  await inlineSiteIcon(dropped);
+  assert.equal(seen.at(-1), dropped);
+  assert.equal(seen.length, filled + 1);
 });

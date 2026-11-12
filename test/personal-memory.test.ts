@@ -15,6 +15,7 @@ import {
   applyMemoryCandidates,
   memoryProfile,
   exportPersonalMemory,
+  preserveKnowledge,
   safeMemoryText,
 } from "../src/personal-memory.ts";
 import { readMemory } from "../src/memory.ts";
@@ -152,6 +153,50 @@ test("additive migration preserves legacy text/details/messages, indexes history
   assert.deepEqual(store.all("knowledge")[0], prior);
   assert.equal(store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
 });
+test("knowledge history ids differ when concatenated fields match", (t) => {
+  const f = fixture(t);
+  const snapshot = (project_id: string, text: string, details: string) =>
+    preserveKnowledge(f.store, { project_id, text, details, updated_at: "2026-10-01" });
+  assert.equal("ab" + "c", "a" + "bc");
+  snapshot("ab", "c", "{}");
+  snapshot("a", "bc", "{}");
+  assert.equal("p" + "ab" + "c", "p" + "a" + "bc");
+  snapshot("p", "ab", "c");
+  snapshot("p", "a", "bc");
+  const ids = f.store.db.prepare("SELECT id FROM knowledge_history").all().map((row) => row.id);
+  assert.equal(ids.length, 4);
+  assert.equal(new Set(ids).size, 4);
+});
+test("knowledge history drops the oldest snapshot past 50 and export keeps the newest", (t) => {
+  const f = fixture(t);
+  for (let i = 0; i <= 50; i++)
+    preserveKnowledge(f.store, {
+      project_id: "p",
+      text: `snapshot ${i}`,
+      details: "{}",
+      updated_at: "2026-10-01",
+    });
+  const kept = f.store.db
+    .prepare("SELECT text FROM knowledge_history ORDER BY recorded_at ASC, rowid ASC")
+    .all()
+    .map((row) => row.text);
+  assert.deepEqual(kept, Array.from({ length: 50 }, (_, i) => `snapshot ${i + 1}`));
+  const exported = exportPersonalMemory(f.store, { projectId: "p" });
+  const lines = (exported.split("# Legacy knowledge snapshots\n")[1] ?? "").split("\n").filter(Boolean);
+  assert.equal(lines.length, 50);
+  assert.equal(lines.some((line) => line.includes("snapshot 0")), false);
+  assert.equal(lines.some((line) => line.includes("snapshot 50")), true);
+});
+test("the knowledge history cap applies to each project separately", (t) => {
+  const f = fixture(t);
+  preserveKnowledge(f.store, { project_id: "quiet", text: "kept", details: "{}", updated_at: "2026-10-01" });
+  for (let i = 0; i <= 50; i++)
+    preserveKnowledge(f.store, { project_id: "busy", text: `busy ${i}`, details: "{}", updated_at: "2026-10-01" });
+  const count = (scope: string) =>
+    f.store.db.prepare("SELECT count(*) n FROM knowledge_history WHERE scope=?").get(scope)?.n;
+  assert.equal(count("quiet"), 1);
+  assert.equal(count("busy"), 50);
+});
 test("keyed updates keep history and explicit corrections win over model memory and legacy merges", (t) => {
   const f = fixture(t);
   rememberFact(f.store, fact("reply.length", "Short replies"));
@@ -206,6 +251,20 @@ test("keyed updates keep history and explicit corrections win over model memory 
   assert.match(exportPersonalMemory(f.store), /Prior fact values/);
   assert.match(exportPersonalMemory(f.store), /Use npm run build/);
 });
+test("legacy merge keeps a more specific line contained in an older line", (t) => {
+  const f = fixture(t);
+  const older = "User likes red apples from the market";
+  const specific = "User likes red apples";
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, older, { kind: "legacy", reference: "older" });
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, specific, { kind: "legacy", reference: "specific" });
+  assert.equal(f.store.all("knowledge")[0].text, `${older}\n${specific}`);
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, `  ${specific}  \n${older}`, {
+    kind: "legacy",
+    reference: "repeat",
+  });
+  assert.equal(f.store.all("knowledge")[0].text, `${older}\n${specific}`);
+});
+
 test("a short knowledge correction removes only an exact trimmed line", (t) => {
   const f = fixture(t);
   const note = [

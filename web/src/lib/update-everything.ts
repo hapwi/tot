@@ -5,8 +5,9 @@ import { updateStep } from "@/hooks/use-desktop-updates";
 
 /**
  * "Update everything" from a client computer: the hosting computer updates first, then this app.
- * The host must be current before this app relaunches onto it, as upstream T3 Code orders servers
- * before the local app. The plan survives the reload a completed host update triggers.
+ * This app may download while that host update is still running. It must not install or relaunch
+ * until the host receipt matches, and a failed host update does not install this app. The plan
+ * survives the reload a completed host update triggers.
  */
 export type UpdatePlan = {
   version: string;
@@ -21,6 +22,8 @@ export type PlanStep =
   | { kind: "wait-host" }
   | { kind: "host-failed"; error: string }
   | { kind: "app"; action: "check" | "download" | "install" | "release" }
+  /** The host update is still running. Download this app; do not install or relaunch. */
+  | { kind: "download-app" }
   | { kind: "wait-app" }
   | { kind: "done" };
 
@@ -35,19 +38,30 @@ export function planStep(
     return { kind: "host-failed", error: "This app is now connected to a different host." };
   if (host.request?.id === plan.requestId && host.request.phase === "error")
     return { kind: "host-failed", error: host.request.error ?? "The host update failed." };
-  if (
-    !completedHostUpdate(host, plan.requestId, plan.instanceId) ||
-    host.request?.version !== plan.version
-  )
-    return { kind: "wait-host" };
-  if (!app) return { kind: "wait-app" };
-  if (app.currentVersion === plan.version) return { kind: "done" };
-  const step = updateStep(app);
-  if (step && ["download", "install", "release"].includes(step) && app.version !== plan.version)
+  const step = app ? updateStep(app) : null;
+  if (step && ["download", "install", "release"].includes(step) && app?.version !== plan.version)
     return {
       kind: "host-failed",
       error: "The desktop update offer changed. Check for updates before continuing.",
     };
+  const request = host.request;
+  const hostReady =
+    completedHostUpdate(host, plan.requestId, plan.instanceId) &&
+    request?.version === plan.version;
+  if (!hostReady) {
+    // Same update, still running: download may overlap. Install waits for the receipt.
+    const updating =
+      request?.id === plan.requestId &&
+      request.version === plan.version &&
+      (request.phase === "queued" ||
+        request.phase === "downloading" ||
+        request.phase === "installing");
+    if (updating && (step === "download" || step === "downloading"))
+      return { kind: "download-app" };
+    return { kind: "wait-host" };
+  }
+  if (!app) return { kind: "wait-app" };
+  if (app.currentVersion === plan.version) return { kind: "done" };
   if (step === "download" || step === "install" || step === "release")
     return { kind: "app", action: step };
   if (step === "downloading") return { kind: "wait-app" };

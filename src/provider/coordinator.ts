@@ -40,7 +40,7 @@ import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
 
 import { stopOrderedWork } from "../ordered-work.ts";
-import { pendingPhotos } from "../photos.ts";
+import { pendingPhotos, resolvePhotoPath } from "../photos.ts";
 import { finishQueuedWork } from "../queue.ts";
 import { rememberMedia } from "../artifacts.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
@@ -1445,9 +1445,10 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
                   const photo = this.store.get(`photo:${id}`);
                   if (photo?.claimed !== work.id || !photo.path)
                     throw new Error("The saved attachment binding changed.");
+                  const path = resolvePhotoPath(this.store, photo.path);
                   return photo.type === "file"
-                    ? { type: "mention", name: photo.name, path: photo.path }
-                    : { type: "localImage", path: photo.path };
+                    ? { type: "mention", name: photo.name, path }
+                    : { type: "localImage", path };
                 }),
             ],
         ...(eventBatch
@@ -1583,6 +1584,8 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       const phase = this.store.get(`provider-phase:${sessionId}:${p.itemId}`);
       if (phase != null && !["commentary", "partial_answer", "final_answer"].includes(phase))
         return;
+      // Accumulate raw text. The saved message has a partial fact envelope stripped,
+      // so rebuilding from it would leak the envelope's closing half into the reply.
       const key = `provider-text:${sessionId}:${p.itemId}` as const,
         previous = this.store.get(key, "");
       if (previous.length + p.delta.length > 500000)
@@ -1697,13 +1700,19 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       clean = factEnvelope(text).text;
     const id = `provider-message:${session.id}:${itemId}`,
       previous = this.store.all("messages", "id=?", id)[0];
+    const streamingKey = hash([session.id, input.nativeTurnId, itemId, "", false]),
+      eventKey = complete
+        ? hash([session.id, input.nativeTurnId, itemId, clean, true])
+        : streamingKey;
     this.store.transaction(() => {
+      // One in-progress row, replaced as the reply grows. Do not keep every prefix.
+      this.store.statement("DELETE FROM coordinator_events WHERE event_key=?").run(streamingKey);
       this.event(
         session,
         input,
         "assistant",
         { messageId: id, itemId, phase, textLength: clean.length, complete },
-        hash([session.id, input.nativeTurnId, itemId, clean, complete]),
+        eventKey,
       );
       this.store.put("messages", {
         id,
@@ -1713,6 +1722,12 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         work_id: work.id,
         created_at: previous?.created_at ?? now(),
       });
+      if (complete) {
+        // The completed item carries the full text, so the streaming buffer is no longer needed.
+        const textKey = `provider-text:${session.id}:${itemId}`;
+        if (this.store.statement("DELETE FROM settings WHERE key=?").run(textKey).changes)
+          this.store.changed("settings", textKey);
+      }
       this.store.set(`message-source:${id}`, {
         backend: "tot-provider",
         sessionId: session.id,
