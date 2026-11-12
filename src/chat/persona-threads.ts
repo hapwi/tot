@@ -4,6 +4,14 @@ import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
 import type { ActAs } from "../act-as.ts";
 import type { RoutineRun, RoutineRunner } from "../routines.ts";
 import { pendingUpdateRun } from "./restart-ownership.ts";
+import { T3ChatClient } from "./t3-client.ts";
+
+/**
+ * A persona's reply is noticed from the backend's live thread stream the moment its thread
+ * changes. This slower check only covers a stream that dropped or has not reconnected yet.
+ */
+const FALLBACK_CHECK_MS = 5_000;
+const RELISTEN_MS = 3_000;
 import { personaConsultationResults } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
@@ -43,6 +51,8 @@ export class PersonaThreads {
   private readonly main: T3ChatCoordinator;
   private readonly actAs: ActAs;
   private timer: ReturnType<typeof setInterval> | null = null;
+  private live: { client: T3ChatClient; closed: boolean } | null = null;
+  private soon: ReturnType<typeof setTimeout> | null = null;
   private checking = false;
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
@@ -59,6 +69,9 @@ export class PersonaThreads {
   close() {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.stopListening();
+    if (this.soon) clearTimeout(this.soon);
+    this.soon = null;
     this.imageGenerations.clear();
   }
 
@@ -273,8 +286,55 @@ export class PersonaThreads {
   }
 
   private watch() {
-    this.timer ??= setInterval(() => void this.check(), 2000);
+    this.timer ??= setInterval(() => void this.check(), FALLBACK_CHECK_MS);
     this.timer.unref?.();
+    this.listen();
+  }
+
+  private pendingThreads() {
+    return new Set(this.pendingIds().flatMap((id) => this.pending(id).map((item) => item.threadId)));
+  }
+
+  /** Follows the backend's live thread list while any persona reply is pending. */
+  private listen() {
+    if (this.live) return;
+    let client: T3ChatClient;
+    try {
+      client = new T3ChatClient(this.main.store);
+    } catch {
+      return; // No backend to follow yet; the fallback check keeps replies moving.
+    }
+    const live = { client, closed: false };
+    this.live = live;
+    void live.client
+      .request("orchestration.subscribeShell", {}, {
+        onItem: (item) => {
+          if (item.kind === "thread.updated" && this.pendingThreads().has(item.thread.id)) this.checkSoon();
+        },
+      })
+      .catch(() => {})
+      .finally(() => {
+        live.client.close();
+        if (this.live === live) this.live = null;
+        if (!live.closed && this.pendingIds().length)
+          setTimeout(() => this.listen(), RELISTEN_MS).unref?.();
+      });
+  }
+
+  private stopListening() {
+    if (!this.live) return;
+    this.live.closed = true;
+    this.live.client.close();
+    this.live = null;
+  }
+
+  /** Several updates for one finished run collapse into a single check. */
+  private checkSoon() {
+    this.soon ??= setTimeout(() => {
+      this.soon = null;
+      void this.check();
+    }, 100);
+    this.soon.unref?.();
   }
 
   /** Relays each finished run's reply into the user's conversation, once. */
@@ -287,6 +347,7 @@ export class PersonaThreads {
       if (!ids.length && this.timer) {
         clearInterval(this.timer);
         this.timer = null;
+        this.stopListening();
       }
       for (const id of ids) {
         const name = this.actAs.list().find((persona) => persona.id === id)?.name ?? id;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A persona's reply appears as soon as the persona finishes. Tot follows the backend's live thread updates instead of rereading each persona thread every two seconds.
+
 - Tot's tool calls no longer fail at random after a short pause with "the connection failed". The host closed idle connections after a few seconds while Tot's model client still reused them; the host now keeps them open longer than the client does.
 
 - A turn cut off by a restart, an update or a provider failure no longer counts as a stop. Tot no longer goes quiet until your next message; it picks the unfinished work up again. Only a stop you ask for pauses Tot.
