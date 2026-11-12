@@ -152,20 +152,22 @@ export function backgroundActivity(input: {
   };
 }): BackgroundActivityItem[] {
   const rows: BackgroundActivityItem[] = [];
+  // A resync replays the conversation the client already shows. The composer announces it, so
+  // conversation rows keep their last known state instead of leaving and returning.
+  const chatStatus = input.chatStatus === "synchronizing" ? "live" : input.chatStatus;
   const childThreads = new Set(
     input.children.flatMap((child) =>
       child.childThreadId ? [`${input.chatEnvironmentId}:${child.childThreadId}`] : [],
     ),
   );
   for (const child of input.children) {
-    if (input.chatStatus === "synchronizing") continue;
     if (
       !active.has(child.status) &&
       !(terminalAttention.has(child.status) && child.runId && child.runId === input.latestRunId)
     )
       continue;
     const title = child.title?.trim() || "Background task";
-    const state = presentation(child.status, title, input.chatStatus);
+    const state = presentation(child.status, title, chatStatus);
     rows.push({
       id: `child:${child.id}`,
       title,
@@ -176,7 +178,7 @@ export function backgroundActivity(input: {
       startedAt: child.startedAt,
       completedAt: child.completedAt,
       ...state,
-      ...(input.chatStatus === "live" && !state.attention ? { label: activityCaption({ title, progress: child.progress }) } : {}),
+      ...(chatStatus === "live" && !state.attention ? { label: activityCaption({ title, progress: child.progress }) } : {}),
     });
   }
   for (const agent of input.agents) {
@@ -231,17 +233,18 @@ export function backgroundActivity(input: {
           : {}),
     });
   }
-  // The main conversation and its independent workers can execute at the same time.
+  // The main conversation and its independent workers can execute at the same time. Tot's own row
+  // lasts for the whole run: an interim reply between tool calls does not end the work.
   const coordinator = input.coordinator;
-  if (input.chatStatus !== "synchronizing" && coordinator && active.has(coordinator.status) && coordinator.latest?.type !== "assistant_message") {
+  if (coordinator && active.has(coordinator.status)) {
     rows.unshift({
       id: `coordinator:${coordinator.id}`,
       title: coordinator.title,
       driver: coordinator.driver,
       model: coordinator.model,
       detail: null,
-      ...presentation(coordinator.status, coordinator.title, input.chatStatus),
-      ...(input.chatStatus === "live"
+      ...presentation(coordinator.status, coordinator.title, chatStatus),
+      ...(chatStatus === "live"
         ? {
             label: coordinatorActivityCaption(coordinator.latest, coordinator.title),
           }
