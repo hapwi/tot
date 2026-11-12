@@ -104,3 +104,36 @@ test("RPC timeout cancels retained server work without retrying an uncertain mut
   assert.equal(socket.sent[1].requestId, socket.sent[0].id);
   assert.equal(client.requests.size, 0);
 });
+
+
+test("a worker observer failure does not disconnect an unrelated pending V2 command", async t => {
+  const client = fixture(t);
+  const stream = client.request("orchestration.subscribeThread", { threadId: "worker" }, {
+    onItem: () => { throw new Error("Observer failed"); },
+  });
+  const rejected = assert.rejects(stream, /Observer failed/);
+  const command = client.request("orchestration.dispatchCommand", {
+    type: "run.interrupt", commandId: "stop", threadId: "other", runId: "run",
+  }, { mutation: true });
+  await tick();
+  const socket = Socket.instances[0];
+  const [subscription, dispatch] = socket.sent;
+  socket.receive({ _tag: "Chunk", requestId: subscription.id, values: [{ kind: "synchronized" }] });
+  await rejected;
+  assert.equal(socket.readyState, 1);
+  assert.equal(client.requests.size, 1);
+  assert.ok(socket.sent.some(frame => frame._tag === "Interrupt" && frame.requestId === subscription.id));
+  socket.receive({ _tag: "Exit", requestId: dispatch.id, exit: { _tag: "Success", value: { sequence: 9 } } });
+  assert.deepEqual(await command, { sequence: 9 });
+});
+
+test("valid large native projections do not retire the shared orchestration connection", async t => {
+  const client = fixture(t);
+  const read = client.request("orchestration.getThreadProjection", { threadId: "worker" });
+  await tick();
+  const socket = Socket.instances[0];
+  socket.receive({ _tag: "Exit", requestId: socket.sent[0].id,
+    exit: { _tag: "Success", value: { history: "x".repeat(4 * 1024 * 1024 + 1) } } });
+  assert.equal((await read as unknown as { history: string }).history.length, 4 * 1024 * 1024 + 1);
+  assert.equal(socket.readyState, 1);
+});
