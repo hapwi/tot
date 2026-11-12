@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask Tot to forget something it remembers and it removes that fact, so it no longer comes back in later conversations. Only your own request removes a memory.
+
 - Retry a busy-host update after five seconds instead of thirty, without interrupting the current native turn.
 
 - Download this app's update while the hosting computer is still installing. Install and relaunch wait until that host update finishes, and a failed host update does not install this app.

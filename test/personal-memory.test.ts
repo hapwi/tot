@@ -377,6 +377,7 @@ test("grounded same-call candidates deduplicate; examples, secrets, moods, unsup
   const response = "Understood. <tot-facts>" + JSON.stringify(candidates) + "</tot-facts>";
   assert.deepEqual(applyMemoryCandidates(f.store, work, response, "final"), {
     saved: 1,
+    forgotten: 0,
     rejected: 5,
   });
   assert.equal(applyMemoryCandidates(f.store, work, response, "final").saved, 0);
@@ -384,6 +385,23 @@ test("grounded same-call candidates deduplicate; examples, secrets, moods, unsup
   assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_journal").get()?.n, 1);
   for (const text of ['api_key="private"', '{"password":"private"}', "Bearer abcdefghijklmnop"])
     assert.equal(safeMemoryText(text), false);
+});
+test("the user's own words forget a fact, its journal line and its correction; Tot's reply cannot", (t) => {
+  const f = fixture(t);
+  const work = { id: "request", project_id: "p", request: "We deploy from the release branch.", run_id: "run" };
+  const save = [{ key: "deploy.branch", category: "project", value: "Deploys come from the release branch", evidence: "We deploy from the release branch." }];
+  applyMemoryCandidates(f.store, work, `Noted. <tot-facts>${JSON.stringify(save)}</tot-facts>`, "a");
+  updateKnowledge(f.store, { projectId: "p", action: "correct", key: "deploy.branch", fact: "Deploys come from main" });
+  const forget = [{ key: "deploy.branch", forget: true, evidence: "forget where we deploy from" }];
+  const envelope = `I'll forget where we deploy from. <tot-facts>${JSON.stringify(forget)}</tot-facts>`;
+  assert.deepEqual(applyMemoryCandidates(f.store, work, envelope, "b"), { saved: 0, forgotten: 0, rejected: 1 });
+  const asked = { ...work, id: "request-2", request: "Please forget where we deploy from." };
+  assert.deepEqual(applyMemoryCandidates(f.store, asked, envelope, "c"), { saved: 0, forgotten: 1, rejected: 0 });
+  assert.equal(applyMemoryCandidates(f.store, asked, envelope, "c").rejected, 1);
+  const profile = memoryProfile(f.store, { projectId: "p", query: "deploy branch release" });
+  assert.deepEqual([profile.facts, profile.journal, profile.retrieved], [[], [], []]);
+  assert.equal(readMemory(f.store, { projectId: "p" }).storedNotes[0]?.corrections?.["deploy.branch"], undefined);
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_revisions WHERE key='deploy.branch'").get()?.n, 2);
 });
 test("automatic retrieval finds workspace discussion and project facts without crossing unauthorized scopes", (t) => {
   const f = fixture(t);

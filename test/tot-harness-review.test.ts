@@ -122,6 +122,7 @@ test("a durable preference stated in a steering message is remembered from that 
   const envelope = `<tot-facts>${JSON.stringify([{ key: "reply.length", category: "preference", value: "Keep replies to two sentences.", evidence: "from now on keep your replies to two sentences" }])}</tot-facts>`;
   assert.deepEqual(await c.tool("session", "tot_remember", { envelope }), {
     saved: 1,
+    forgotten: 0,
     rejected: 0,
   });
   const fact = store.db.prepare("SELECT * FROM memory_facts WHERE key=?").get("reply.length");

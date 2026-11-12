@@ -1013,13 +1013,18 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         (item, index, all) =>
           item && this.owns(item) && all.findIndex((other) => other?.id === item.id) === index,
       );
-      const saved = sources.reduce(
-        (total, source) =>
-          total +
-          applyMemoryCandidates(this.store, source, args.envelope, `tool:${hash(args.envelope)}`)
-            .saved,
-        0,
-      );
+      let saved = 0,
+        forgotten = 0;
+      for (const source of sources) {
+        const applied = applyMemoryCandidates(
+          this.store,
+          source,
+          args.envelope,
+          `tool:${hash(args.envelope)}`,
+        );
+        saved += applied.saved;
+        forgotten += applied.forgotten;
+      }
       let proposed = 0;
       try {
         proposed = Math.min(
@@ -1029,7 +1034,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       } catch {
         proposed = 1;
       }
-      return { saved, rejected: Math.max(proposed - saved, 0) };
+      return { saved, forgotten, rejected: Math.max(proposed - saved - forgotten, 0) };
     }
     if (name !== "tot_context") throw new Error("Unknown Tot tool.");
     if (args.kind === "apps") {

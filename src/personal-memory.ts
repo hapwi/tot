@@ -232,6 +232,70 @@ export function rememberFact(store: Store, input: unknown) {
     );
   return { saved: true, key: input.key };
 }
+/**
+ * Removes a fact the user asked Tot to forget, with the journal lines and saved correction that
+ * would otherwise bring it back. Its last value stays in memory_revisions, which no turn reads.
+ */
+export function forgetFact(store: Store, { projectId = workspace, key }: { projectId?: string; key: string }) {
+  memoryScopes(store, projectId);
+  const previous = store.db
+    .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
+    .get(projectId, key) as MemoryFactRow | undefined;
+  if (!previous) return false;
+  const now = new Date().toISOString();
+  store.transaction(() => {
+    const values = [
+      previous.value,
+      ...store.db
+        .prepare("SELECT value FROM memory_revisions WHERE scope=? AND key=?")
+        .all(projectId, key)
+        .map((row) => String(row.value)),
+    ];
+    store.db
+      .prepare(
+        "INSERT INTO memory_revisions(scope,key,category,value,status,source,corrected,recorded_at) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .run(
+        projectId,
+        key,
+        previous.category,
+        previous.value,
+        previous.status,
+        previous.source,
+        previous.corrected,
+        now,
+      );
+    for (const value of new Set(values))
+      for (const entry of store.db
+        .prepare("SELECT id FROM memory_journal WHERE scope=? AND text=?")
+        .all(projectId, value)) {
+        store.db
+          .prepare("DELETE FROM memory_search WHERE scope=? AND kind='journal' AND entity=?")
+          .run(projectId, entry.id);
+        store.db.prepare("DELETE FROM memory_journal WHERE id=?").run(entry.id);
+      }
+    store.db
+      .prepare("DELETE FROM memory_search WHERE scope=? AND kind='fact' AND entity=?")
+      .run(projectId, key);
+    store.db.prepare("DELETE FROM memory_facts WHERE scope=? AND key=?").run(projectId, key);
+    const note = store.all("knowledge", "project_id=?", projectId)[0];
+    let details: KnowledgeDetails = {};
+    try {
+      const parsed: unknown = JSON.parse(note?.details ?? "{}");
+      if (isRecord(parsed)) details = parsed as KnowledgeDetails;
+    } catch {}
+    if (note && details.corrections?.[key]) {
+      preserveKnowledge(store, note);
+      const { [key]: _forgotten, ...corrections } = details.corrections;
+      store.put("knowledge", {
+        ...note,
+        details: JSON.stringify({ ...details, corrections }),
+        updated_at: now,
+      });
+    }
+  });
+  return true;
+}
 export function journalEntry(
   store: Store,
   {
@@ -440,7 +504,7 @@ export function applyMemoryCandidates(
   response: string,
   itemId?: string,
 ) {
-  const result = { saved: 0, rejected: 0 };
+  const result = { saved: 0, forgotten: 0, rejected: 0 };
   const { text: visible, blocks } = factEnvelope(response);
   for (const block of blocks) {
     let candidates: unknown;
@@ -460,8 +524,8 @@ export function applyMemoryCandidates(
         if (
           !isRecord(candidate) ||
           typeof candidate.key !== "string" ||
-          typeof candidate.category !== "string" ||
-          typeof candidate.value !== "string"
+          (candidate.forget !== true &&
+            (typeof candidate.category !== "string" || typeof candidate.value !== "string"))
         )
           throw Error("Invalid memory candidate.");
         const quote = candidate.evidence;
@@ -494,6 +558,13 @@ export function applyMemoryCandidates(
         if (typeof projectId !== "string") throw Error("Invalid memory scope.");
         if (work.project_id !== workspace && projectId !== work.project_id)
           throw Error("Memory scope changed.");
+        if (candidate.forget === true) {
+          // Only the user's own words remove a memory; Tot's reply is never enough.
+          if (!userSource || !forgetFact(store, { projectId, key: candidate.key }))
+            throw Error("Nothing to forget.");
+          result.forgotten++;
+          continue;
+        }
         const source = { kind, reference: `${work.id}:${itemId ?? work.run_id}`, quote };
         const saved = rememberFact(store, {
           ...candidate,
