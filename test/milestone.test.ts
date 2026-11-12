@@ -352,7 +352,7 @@ test("photo upload uses T3 signed transport and rejects unsupported image data",
   );
   const photo = await uploadPhoto(t3, f.store, tmpdir(), "image/png", "photo.png", png);
   const photoPath = f.store.get(`photo:${photo.id}`)!.path;
-  t.after(() => rmSync(photoPath, { force: true }));
+  t.after(() => rmSync(join(tmpdir(), "photos", photoPath), { force: true }));
   assert.equal(sent[0].name, "t3_attachment_prepare_upload");
   assert.match(String(sent[1].url), /^http:\/\/127\.0\.0\.1:3773\/signed-upload/);
   assert.equal(sent[1].bytes, png.length);
@@ -365,7 +365,7 @@ test("photo upload uses T3 signed transport and rejects unsupported image data",
   png.copy(large);
   const largePhoto = await uploadPhoto(t3, f.store, tmpdir(), "image/png", "large.png", large);
   const largePath = f.store.get(`photo:${largePhoto.id}`)!.path;
-  t.after(() => rmSync(largePath, { force: true }));
+  t.after(() => rmSync(join(tmpdir(), "photos", largePath), { force: true }));
   assert.equal(
     sent.at(-1)!.bytes,
     large.length,
