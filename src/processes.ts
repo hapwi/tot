@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync, closeSync, readFileSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Store } from "./store.ts";
@@ -67,12 +67,23 @@ const alive = (pid: number) => {
 };
 
 function tail(path: string, bytes = 4000) {
+  let fd: number | undefined;
   try {
     const size = statSync(path).size;
-    const text = readFileSync(path, "utf8");
-    return size > bytes ? text.slice(-bytes) : text;
+    fd = openSync(path, "r");
+    const length = Math.min(size, bytes);
+    const buffer = Buffer.alloc(length);
+    const read = readSync(fd, buffer, 0, length, Math.max(0, size - length));
+    let start = 0;
+    const chunk = buffer.subarray(0, read);
+    if (size > bytes) {
+      while (start < chunk.length && (chunk[start]! & 0b1100_0000) === 0b1000_0000) start++;
+    }
+    return chunk.subarray(start).toString("utf8");
   } catch {
     return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
