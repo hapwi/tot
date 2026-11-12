@@ -137,6 +137,9 @@ export class Processes {
       stdio: ["ignore", fd, fd],
       env: { ...process.env, FORCE_COLOR: "0", CI: "1" },
     });
+    // A failed spawn has no pid and emits "error" on a later tick. Without a listener
+    // that event is unhandled and stops the service; the missing pid reports the failure.
+    child.on("error", () => {});
     closeSync(fd);
     if (!child.pid) throw new Error("The command could not start.");
     child.unref();
