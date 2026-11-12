@@ -100,6 +100,14 @@ export class DevTot {
       { mutation: true },
     );
     const sentAt = Date.now();
+    // Like the app's heartbeat: a client lapses 30 seconds after it last checked in, so a later
+    // step in a scenario renews it before binding its message.
+    const renewed = await this.post("/api/workbench/client", {
+      clientToken: this.client!.clientToken,
+      visible: true,
+      nativePreview: false,
+    });
+    if (typeof renewed?.clientToken === "string") this.client!.clientToken = renewed.clientToken;
     await this.post("/api/chat/input-client", {
       id: messageId,
       environmentId: this.client!.environmentId,
