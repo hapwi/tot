@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Tot's own keys, such as the push signing key, out of commands it runs for you. tot_run now matches wait text literally, with | between alternatives, instead of as a regular expression.
+
 - Keep a desktop overlay's click barrier in place while another overlay is still open, and release it only when the last overlay watcher leaves.
 
 - On iPhone, allowing an HTTP site now covers only that address and port, not every port on the same host.
