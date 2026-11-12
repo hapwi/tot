@@ -187,6 +187,16 @@ test("knowledge history drops the oldest snapshot past 50 and export keeps the n
   assert.equal(lines.some((line) => line.includes("snapshot 0")), false);
   assert.equal(lines.some((line) => line.includes("snapshot 50")), true);
 });
+test("the knowledge history cap applies to each project separately", (t) => {
+  const f = fixture(t);
+  preserveKnowledge(f.store, { project_id: "quiet", text: "kept", details: "{}", updated_at: "2026-10-01" });
+  for (let i = 0; i <= 50; i++)
+    preserveKnowledge(f.store, { project_id: "busy", text: `busy ${i}`, details: "{}", updated_at: "2026-10-01" });
+  const count = (scope: string) =>
+    f.store.db.prepare("SELECT count(*) n FROM knowledge_history WHERE scope=?").get(scope)?.n;
+  assert.equal(count("quiet"), 1);
+  assert.equal(count("busy"), 50);
+});
 test("keyed updates keep history and explicit corrections win over model memory and legacy merges", (t) => {
   const f = fixture(t);
   rememberFact(f.store, fact("reply.length", "Short replies"));

@@ -26,12 +26,17 @@ const knowledgeHistoryLimit = 50;
 // Length before each field, so "ab"+"c" and "a"+"bc" do not hash to the same history id.
 const knowledgeHistoryId = (projectId: string, text: string, details: string) =>
   hash([projectId, text, details].map((field) => `${field.length}:${field}`).join(""));
-const capKnowledgeHistory = (db: DatabaseSync) => {
+/** Keeps the newest snapshots in each scope, so one busy project cannot erase another's history. */
+const capKnowledgeHistory = (db: DatabaseSync, scope?: string) => {
   db.prepare(
-    `DELETE FROM knowledge_history WHERE rowid NOT IN (
-      SELECT rowid FROM knowledge_history ORDER BY recorded_at DESC, rowid DESC LIMIT ?
+    `DELETE FROM knowledge_history WHERE rowid IN (
+      SELECT rowid FROM (
+        SELECT rowid, ROW_NUMBER() OVER (
+          PARTITION BY scope ORDER BY recorded_at DESC, rowid DESC
+        ) AS position FROM knowledge_history${scope === undefined ? "" : " WHERE scope = ?"}
+      ) WHERE position > ?
     )`,
-  ).run(knowledgeHistoryLimit);
+  ).run(...(scope === undefined ? [] : [scope]), knowledgeHistoryLimit);
 };
 export function safeMemoryText(text: unknown): text is string {
   return (
@@ -264,7 +269,7 @@ export function preserveKnowledge(store: Store, row: KnowledgeRow | null | undef
       details,
       new Date().toISOString(),
     );
-  capKnowledgeHistory(store.db);
+  capKnowledgeHistory(store.db, row.project_id);
 }
 export function mergeLegacyKnowledge(
   store: Store,
