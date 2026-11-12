@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Browser automation can open only web addresses in the preview, not local files or browser-internal pages.
 - A command that fails to start no longer stops the Tot host.
 ## 0.15.4 - 2026-11-11
 
