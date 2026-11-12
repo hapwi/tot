@@ -51,6 +51,7 @@ import {
   matchesUpdateIntent,
 } from "./update-intent.ts";
 import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
+import { hostControllerPollMs } from "../src/update-timing.ts";
 import { randomUUID } from "node:crypto";
 import { DeviceBrowser } from "./device-browser.ts";
 import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
@@ -1364,10 +1365,12 @@ async function start() {
     controlledRequest = view.request;
     return view;
   };
+  let hostReportPending = false;
   const controlHostUpdate = async () => {
-    if (desktopWindow.isDestroyed()) return;
+    if (desktopWindow.isDestroyed() || hostReportPending) return;
     // Keep reporting progress during a long download/install and after app replacement.
-    const host = await reportHostUpdate().catch(() => null);
+    hostReportPending = true;
+    const host = await reportHostUpdate().catch(() => null).finally(() => { hostReportPending = false; });
     if (!host || hostControllerBusy || host.request?.phase !== "queued") return;
     hostControllerBusy = true;
     const request = host.request;
@@ -1409,7 +1412,7 @@ async function start() {
   };
   if (app.isPackaged && hostingHere) {
     void controlHostUpdate();
-    const timer = setInterval(() => void controlHostUpdate(), 10000);
+    const timer = setInterval(() => void controlHostUpdate(), hostControllerPollMs);
     desktopWindow.once("closed", () => clearInterval(timer));
   } else if (app.isPackaged) {
     const host = await hostUpdateTransportForConnection().catch(() => null);

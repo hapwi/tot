@@ -285,8 +285,9 @@ export class T3ChatClient {
   receive(event: MessageEvent<unknown>, socket = this.socket) {
     if (!socket || this.socket !== socket) return;
     try {
-      if (typeof event.data !== "string" || Buffer.byteLength(event.data) > 4 * 1024 * 1024)
-        throw new Error("The Tot T3 frame exceeds its bound.");
+      // Native projections have their own bounds. Do not disconnect every worker and
+      // command receipt when a valid conversation history grows beyond a client-only cap.
+      if (typeof event.data !== "string") throw new Error("Invalid Tot T3 frame.");
       const frame = JSON.parse(event.data) as RpcFrame;
       if (frame._tag === "Ping") {
         socket.send(JSON.stringify({ _tag: "Pong" }));
@@ -295,7 +296,15 @@ export class T3ChatClient {
       const request = this.requests.get(String(frame.requestId));
       if (!request || request.socket !== socket) return;
       if (frame._tag === "Chunk" && Array.isArray(frame.values)) {
-        for (const item of frame.values) request.onItem?.(item);
+        try {
+          for (const item of frame.values) request.onItem?.(item);
+        } catch (error) {
+          // A failed observer belongs to its subscription, not the shared V2 connection.
+          this.requests.delete(String(frame.requestId));
+          if (request.timer) clearTimeout(request.timer);
+          request.reject(error);
+          socket.send(JSON.stringify({ _tag: "Interrupt", requestId: frame.requestId }));
+        }
         socket.send(JSON.stringify({ _tag: "Ack", requestId: frame.requestId }));
       } else if (frame._tag === "Exit") {
         this.requests.delete(String(frame.requestId));
