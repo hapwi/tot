@@ -51,6 +51,7 @@ import {
   matchesUpdateIntent,
 } from "./update-intent.ts";
 import { hostUpdateTransport, updateRemoteHost } from "./host-update-client.ts";
+import { hostControllerPollMs } from "../src/update-timing.ts";
 import { randomUUID } from "node:crypto";
 import { DeviceBrowser } from "./device-browser.ts";
 import type { DesktopBrowserKey } from "../src/shared/browser-transport.ts";
@@ -58,7 +59,7 @@ import { hostUpdateFeedback } from "./host-update-progress.ts";
 import type { HostUpdateView } from "./host-update-client.ts";
 import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
-import { browserPermission } from "./browser-permissions.ts";
+import { browserPermission, mainWindowPermission } from "./browser-permissions.ts";
 import { downloadAllowed } from "./download-security.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
@@ -340,17 +341,22 @@ async function create(input: CreatePreview = {}): Promise<DesktopSnapshot> {
       !/^[a-zA-Z0-9:-]{16,240}$/.test(input.creationKey)
     )
       throw new Error("Invalid user preview creation identity.");
-    let saved = userCreations.get(input.creationKey);
+    const creationKey = input.creationKey;
+    let saved = userCreations.get(creationKey);
     if (saved && (saved.url !== input.url || saved.projectId !== input.projectId))
       throw new Error("This browser opening already has a different project or address.");
     if (!saved) {
       if (userCreations.size >= 1024)
         throw new Error("Restart Tot normally before opening more browser tabs.");
-      saved = { url: input.url, projectId: input.projectId, promise: createTab(input) };
-      userCreations.set(input.creationKey, saved);
+      const promise = createTab(input);
+      saved = { url: input.url, projectId: input.projectId, promise };
+      userCreations.set(creationKey, saved);
+      void promise.catch(() => {
+        if (userCreations.get(creationKey)?.promise === promise) userCreations.delete(creationKey);
+      });
     }
     await saved.promise;
-    if (![...tabs.values()].some((tab) => tab.state.creationKey === input.creationKey))
+    if (![...tabs.values()].some((tab) => tab.state.creationKey === creationKey))
       throw new Error("This browser opening was already closed. Open a new Browser tab.");
     return snapshot();
   }
@@ -428,6 +434,7 @@ async function createTab(
   // Retain the guest's native surface while hidden; reparenting it on each pane
   // switch can leave a blank Wayland surface when the same guest returns.
   if (!window || window.isDestroyed()) {
+    tabs.delete(id);
     view.webContents.close();
     throw new Error("The Tot window has closed.");
   }
@@ -1013,6 +1020,12 @@ async function start() {
     { role: "windowMenu" },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu));
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) =>
+    callback(mainWindowPermission(permission)),
+  );
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) =>
+    mainWindowPermission(permission),
+  );
   if (browserStorage.status === "protected") {
     const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
     browserSession.setPermissionRequestHandler((wc, permission, callback) =>
@@ -1364,10 +1377,12 @@ async function start() {
     controlledRequest = view.request;
     return view;
   };
+  let hostReportPending = false;
   const controlHostUpdate = async () => {
-    if (desktopWindow.isDestroyed()) return;
+    if (desktopWindow.isDestroyed() || hostReportPending) return;
     // Keep reporting progress during a long download/install and after app replacement.
-    const host = await reportHostUpdate().catch(() => null);
+    hostReportPending = true;
+    const host = await reportHostUpdate().catch(() => null).finally(() => { hostReportPending = false; });
     if (!host || hostControllerBusy || host.request?.phase !== "queued") return;
     hostControllerBusy = true;
     const request = host.request;
@@ -1409,7 +1424,7 @@ async function start() {
   };
   if (app.isPackaged && hostingHere) {
     void controlHostUpdate();
-    const timer = setInterval(() => void controlHostUpdate(), 10000);
+    const timer = setInterval(() => void controlHostUpdate(), hostControllerPollMs);
     desktopWindow.once("closed", () => clearInterval(timer));
   } else if (app.isPackaged) {
     const host = await hostUpdateTransportForConnection().catch(() => null);
