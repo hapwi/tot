@@ -955,7 +955,8 @@ ${request}`;
       });
       this.store.set(`prompt-context:${clientId}`, prepared.snapshot);
       this.store.set(`work-environment:${clientId}`, sourceEnvironment);
-      this.store.set(`work-worker-environment:${clientId}`, workerEnv);
+      if (workerEnv != null)
+        this.store.set(`work-worker-environment:${clientId}`, workerEnv);
       const migration = this.store.get("runtime-migration");
       const handoff = this.store.get("provider-handoff");
       if (handoff?.phase === "awaiting-ack")
