@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Correcting one saved fact removes only a line that exactly matches it, and leaves other notes that merely contain those words.
+
 - A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.
 
 - Pausing a routine while it is starting keeps that run cancelled.
