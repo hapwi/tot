@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replies no longer show part of Tot's hidden memory block when it arrives split across streamed pieces.
+
 - Importing older memory keeps a line even when it appears inside a longer existing line.
 
 - Correcting one saved fact removes only a line that exactly matches it, and leaves other notes that merely contain those words.
