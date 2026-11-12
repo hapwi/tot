@@ -66,6 +66,19 @@ extension ProtocolChecks {
             do { _ = try BrowserAddress.parse(invalid); check(false, "Unsafe browser address accepted") }
             catch { }
         }
+        var httpExceptions = HTTPExceptionAllowlist()
+        httpExceptions.allow(try BrowserAddress.parse("http://example.com:8080"))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:8080")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://EXAMPLE.com:8080/still-allowed")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com:80")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("https://example.com:8080")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("https://example.com")))
+        httpExceptions.allow(try BrowserAddress.parse("http://example.com"))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:80")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com/path")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:8080")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com:81")))
         let settings = URL(string: "app-settings:")!
         check(BrowserAddress.isPairingSettingsURL(settings) && !BrowserAddress.permits(settings), "Open Settings must be a system action, not an in-app page.")
         for other in ["https://tot.example", "http://127.0.0.1", "tel:15555550123", "mailto:tot@example.com", "app-settings:root=WIFI", "app-settings://prefs", "javascript:alert(1)", "file:///etc/passwd"] {
