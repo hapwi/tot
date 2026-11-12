@@ -117,6 +117,15 @@ type WorkerEventReference = {
 type WorkerReportIdentity = { phase: string; event: WorkerEventReference };
 type RouteReceiptIdentity = { phase: string; source: WorkSource & { workId: string } };
 
+/** Several results told in one message: one reply that covers each task. */
+function resultBatchNote(events: unknown[]) {
+  const results = events.filter((event) =>
+    isRecord(event) && isRecord(event.update) && ["completed", "failed"].includes(String(event.update.kind)));
+  return results.length > 1
+    ? `${results.length} worker results finished together. Give one reply that covers each task in turn; for each task's update use tot_task_update with its workId. `
+    : "";
+}
+
 export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   discovery: Promise<ChatCatalog> | null = null;
   instructionRefresh: Promise<void> | null = null;
@@ -1184,7 +1193,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
               : "Use Tot's own records and normal project tools when needed."}\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority.`
             : eventBatch
-              ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
+              ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
               : work.request,
         attachments,
         dispatchMode: { type: "start_immediately" },

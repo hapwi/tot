@@ -1,4 +1,4 @@
-import { controlScope } from "./chat/control-scope.ts";
+import { controlMembers, controlScope } from "./chat/control-scope.ts";
 import { acceptedRun, type RunReference } from "./accepted-runs.ts";
 import { workerEnvironment } from "./connections.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
@@ -40,7 +40,7 @@ export function workerResultRead(
       const control = store.get(`worker-control:${sourceId}`);
       const completion = store.get(`chat-native-completion:${sourceId}`);
       if (control) {
-        if (!scopedTo([control.workId]))
+        if (!scopedTo(controlMembers(control).map((member) => member.workId)))
           throw new Error("This worker notification can read only its accepted task results.");
       } else if (completion) {
         const ids = completion.taskIds.flatMap(taskId => {

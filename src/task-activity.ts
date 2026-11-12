@@ -1,3 +1,4 @@
+import { controlMembers } from "./chat/control-scope.ts";
 import {
   taskAcceptanceScope,
   taskHasLiveWorker,
@@ -501,9 +502,9 @@ export function taskControlActivity(store: ReadStore, taskId: string): boolean {
       store.get(`work-kind:${work.id}`) === "provider-control" &&
       ["running", "waiting", "sending"].includes(work.status) &&
       !store.get(`stop:${work.id}`) &&
-      !!proof &&
-      (store.get(`work-goal:${proof.workId}`) ?? proof.workId) === taskId &&
-      !store.get(`stop:${proof.workId}`)
+      controlMembers(proof).some((member) =>
+        (store.get(`work-goal:${member.workId}`) ?? member.workId) === taskId &&
+        !store.get(`stop:${member.workId}`))
     );
   });
 }

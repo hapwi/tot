@@ -1,3 +1,4 @@
+import { controlMember } from "./chat/control-scope.ts";
 import { createHash } from "node:crypto";
 import { assertTaskEvidence } from "./task-evidence.ts";
 import { taskTitle } from "./goal-progress.ts";
@@ -146,7 +147,8 @@ export function taskReportNarrative(report: WorkerReport) {
 }
 
 export function prepareTaskReport(store: Store, control: WorkRow, input: ReportInput) {
-  const proof = store.get(`worker-control:${control.id}`);
+  // A turn told about several results reports on each by naming its task.
+  const proof = controlMember(store.get(`worker-control:${control.id}`), input.workId);
   const reportKey = proof?.reportKey;
   const report = reportKey?.startsWith("worker-report:")
     ? store.get(reportKey as `worker-report:${string}`)
