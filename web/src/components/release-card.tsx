@@ -51,7 +51,7 @@ function ReleaseList({ title, items, icon }: { title: string; items: string[]; i
   return (
     <section className="min-w-0">
       <h4 className="text-xs font-medium text-muted-foreground">{title}</h4>
-      <ul className="mt-1.5 flex flex-col gap-1 text-[0.8125rem] leading-5">
+      <ul className="mt-1.5 flex flex-col gap-1 text-ui leading-5">
         {keyedItems(items, String).map(({ key, item }) => (
           <li key={key} className="flex min-w-0 gap-2">
             {icon ? (

@@ -93,7 +93,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-semibold">{updateTitle(state, step)}</span>
-            <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
+            <span className="shrink-0 text-xs text-muted-foreground">
               {state.track === "alpha" ? "Alpha" : "Stable"}
             </span>
           </div>
@@ -140,7 +140,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
       <div className="flex flex-col gap-3 rounded-lg bg-muted/50 p-3">
         {releases.map((release) => (
           <div key={release.version} className="flex flex-col gap-1.5">
-            <div className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            <div className="text-xs font-medium text-muted-foreground">
               {release.version ? `What’s new in v${release.version}` : "What’s new"}
             </div>
             {!release.notes && (
@@ -405,7 +405,7 @@ export function DesktopUpdateButton({
                 </Button>
               )}
               {updateNote(state, step) && (
-                <p className="-mt-1 text-center text-[11px] text-muted-foreground">
+                <p className="-mt-1 text-center text-ui-2xs text-muted-foreground">
                   {updateNote(state, step)}
                 </p>
               )}

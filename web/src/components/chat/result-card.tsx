@@ -9,7 +9,7 @@ const SCORE_STATUS = { scheduled: "Upcoming", live: "Live when checked", final: 
 type ScoreCard = Extract<TotResultCard, { type: "score" }>;
 function ScoreResult({ card }: { card: ScoreCard }) {
   const high = Math.max(...card.teams.map(team => team.score ?? -1));
-  return <Frame title={`${card.league} score`} wide source={card.source} details={card.details} checkedAt={card.checkedAt} date={card.date}
+  return <Frame title={`${card.league} score`} source={card.source} details={card.details} checkedAt={card.checkedAt} date={card.date}
     action={<Badge variant={card.status === "cancelled" ? "destructive" : "secondary"}>{SCORE_STATUS[card.status]}</Badge>}>
     <div className="flex flex-col gap-4">
       {card.teams.map((team, index) => <div key={index} className="flex min-w-0 items-center gap-3">

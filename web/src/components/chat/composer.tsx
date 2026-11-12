@@ -914,7 +914,7 @@ export function DirectComposer({
                 >
                   <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-[11px] text-muted-foreground">
+                    <span className="truncate text-ui-2xs text-muted-foreground">
                       Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"}{" "}
                       {prefs.nickname || "Tot"}
                     </span>

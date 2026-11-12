@@ -361,7 +361,7 @@ function DockRow({ agent, projects, busy, onOpen, onAct }: RowProps) {
           {dockScopeIcon(general, research, project)}
         </span>
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="truncate text-[0.8125rem] text-foreground/90">{agent.title}</span>
+          <span className="truncate text-ui text-foreground/90">{agent.title}</span>
           <span className="max-w-[9rem] shrink-0 truncate text-muted-foreground max-sm:hidden">
             {scope}
           </span>

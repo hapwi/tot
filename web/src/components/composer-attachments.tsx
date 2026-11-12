@@ -156,12 +156,12 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }
             type="button"
             onClick={onOpen}
             aria-label={`View ${item.name}`}
-            className="truncate rounded-sm text-left text-[0.8125rem] font-medium text-foreground underline-offset-2 outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+            className="truncate rounded-sm text-left text-ui font-medium text-foreground underline-offset-2 outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             {item.name}
           </button>
         ) : (
-          <span className="truncate text-[0.8125rem] font-medium text-foreground">{item.name}</span>
+          <span className="truncate text-ui font-medium text-foreground">{item.name}</span>
         )}
         <span
           role={item.error ? "alert" : item.uploading ? "status" : undefined}

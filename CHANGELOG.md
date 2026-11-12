@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Restyle the conversation and its cards. A status is now one quiet signal, a small dot or mark with a plain label, instead of a tinted pill beside an icon. Worker results line up in one column under their title and span the message width. Result cards share one width and surface, with a chevron on expandable sections. Cards sit one surface step above the conversation in dark. Small labels use sentence case.
+
+- Apply Tot's own text sizes everywhere they were set. Class merging read them as text colors and dropped them beside a real color, so replies rendered at 16px instead of 15px and many labels inherited the wrong size.
+
 - Ask Tot to forget something it remembers and it removes that fact, so it no longer comes back in later conversations. Only your own request removes a memory.
 
 - Retry a busy-host update after five seconds instead of thirty, without interrupting the current native turn.

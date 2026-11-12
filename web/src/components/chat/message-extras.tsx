@@ -27,11 +27,11 @@ export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
       type="button"
       title={label}
       aria-label={label}
-      className="mb-1.5 inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-muted/40 py-0.5 pr-2.5 pl-1.5 text-[0.7rem] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      className="focus-ring mb-2 inline-flex w-fit max-w-full items-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground"
       onClick={() => navigation?.work(task.reference.taskId)}
     >
       {live ? <StateMark state={live.status} className="size-3" /> : <ListChecksIcon aria-hidden className="size-3 shrink-0" />}
-      <span className="truncate font-medium text-foreground/80">{conciseTaskTitle(task.reference.title)}</span>
+      <span className="truncate">{conciseTaskTitle(task.reference.title)}</span>
     </button>
   );
 }

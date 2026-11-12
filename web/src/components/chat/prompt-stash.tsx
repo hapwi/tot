@@ -234,7 +234,7 @@ export function PromptStash({
           {entries.length > 0 && (
             <span
               aria-hidden
-              className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
+              className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-ui-2xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
             >
               {entries.length}
             </span>
@@ -332,7 +332,7 @@ export function PromptStash({
                     <span
                       className={cn(
                         "truncate text-sm leading-snug",
-                        !text && "text-muted-foreground italic",
+                        !text && "text-muted-foreground",
                       )}
                     >
                       {preview}

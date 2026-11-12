@@ -246,7 +246,7 @@ function ProviderItem({
               {state.output && (
                 <details>
                   <summary className="cursor-pointer">Installer output</summary>
-                  <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-[0.7rem] whitespace-pre-wrap">
+                  <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-ui-2xs whitespace-pre-wrap">
                     {state.output}
                   </pre>
                 </details>

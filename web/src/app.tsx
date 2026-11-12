@@ -1068,7 +1068,7 @@ function ShellHeader({
       >
         <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)] max-sm:hidden" />
         <HeaderCompanion working={working} />
-        <span className="text-sm font-medium tracking-tight">{name}</span>
+        <span className="text-sm font-medium">{name}</span>
       </div>
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">

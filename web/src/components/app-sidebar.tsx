@@ -73,7 +73,7 @@ export const AppSidebar = memo(function AppSidebar({
         <div className="flex items-center gap-2.5 pl-1.5 max-md:min-h-14 max-md:pl-14">
           <Companion className="size-8 shrink-0" motion={false} />
           <div className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-sm leading-tight font-semibold tracking-tight">
+            <span className="truncate text-sm leading-tight font-semibold">
               {name}
             </span>
             <span className="truncate text-xs leading-tight text-sidebar-foreground/60">
