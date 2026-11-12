@@ -66,6 +66,11 @@ extension ProtocolChecks {
             do { _ = try BrowserAddress.parse(invalid); check(false, "Unsafe browser address accepted") }
             catch { }
         }
+        let settings = URL(string: "app-settings:")!
+        check(BrowserAddress.isPairingSettingsURL(settings) && !BrowserAddress.permits(settings), "Open Settings must be a system action, not an in-app page.")
+        for other in ["https://tot.example", "http://127.0.0.1", "tel:15555550123", "mailto:tot@example.com", "app-settings:root=WIFI", "app-settings://prefs", "javascript:alert(1)", "file:///etc/passwd"] {
+            check(URL(string: other).map(BrowserAddress.isPairingSettingsURL) != true, "Only the pairing scanner settings URL can leave the app.")
+        }
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
         let image: DroppedAttachment
         do { image = try await DroppedAttachment(importing: png, contentType: .png) }

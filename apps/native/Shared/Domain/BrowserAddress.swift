@@ -40,6 +40,13 @@ enum BrowserAddress {
         !(url.host ?? "").isEmpty && url.user == nil && url.password == nil
     }
 
+    /// Exact pairing-scanner Settings URL (`UIApplication.openSettingsURLString`, `app-settings:`).
+    /// Other schemes and other `app-settings` resources stay closed.
+    static func isPairingSettingsURL(_ url: URL) -> Bool {
+        guard let settings = URL(string: "app-settings:") else { return false }
+        return url == settings
+    }
+
     static func isLoopback(_ url: URL) -> Bool {
         isLoopbackHost(url.host ?? "")
     }
