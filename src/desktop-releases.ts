@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { releaseDownloadUrl, type DownloadTicket } from "../desktop/download-security.ts";
+import { downloadStallMs, writeHashedBody } from "./update-download.ts";
 
 const exec = promisify(execFile);
 const repository = "hapwi/tot";
@@ -255,6 +256,7 @@ export class DesktopReleases {
     const temporary = await mkdtemp(join(this.directory, ".download-"));
     try {
       const path = join(temporary, asset.name);
+      let directHash: string | null = null;
       try {
         // gh works for the existing private repo. Public downloads also work without gh/login.
         await exec(
@@ -273,29 +275,34 @@ export class DesktopReleases {
           { timeout: 600000, maxBuffer: 64000 },
         );
       } catch {
-        const response = await fetch(
-          `https://github.com/${repository}/releases/download/${release.tag_name}/${asset.name}`,
-          { signal: AbortSignal.timeout(600000) },
-        );
-        if (!response.ok || !response.body)
-          throw new Error(
-            "The Tot release download failed. Check the host's repository access and try again.",
-          );
-        const { open } = await import("node:fs/promises");
-        const file = await open(path, "w", 0o600);
+        const controller = new AbortController();
+        let stall = setTimeout(() => controller.abort(), downloadStallMs);
+        const touch = () => {
+          clearTimeout(stall);
+          stall = setTimeout(() => controller.abort(), downloadStallMs);
+        };
         try {
-          let size = 0;
-          for await (const chunk of response.body) {
-            size += chunk.length;
-            if (size > asset.size)
-              throw new Error("The release download exceeds its recorded size.");
-            await file.writeFile(chunk);
-          }
+          const response = await fetch(
+            `https://github.com/${repository}/releases/download/${release.tag_name}/${asset.name}`,
+            { signal: controller.signal },
+          );
+          if (!response.ok || !response.body)
+            throw new Error(
+              "The Tot release download failed. Check the host's repository access and try again.",
+            );
+          directHash = await writeHashedBody(response.body, path, {
+            limit: asset.size,
+            expectedSize: asset.size,
+            onChunk: touch,
+          });
         } finally {
-          await file.close();
+          clearTimeout(stall);
         }
       }
-      if (!(await valid(path)))
+      if (directHash !== null) {
+        if (asset.digest?.startsWith("sha256:") && `sha256:${directHash}` !== asset.digest)
+          throw new Error("The Tot release download failed its integrity check.");
+      } else if (!(await valid(path)))
         throw new Error("The Tot release download failed its integrity check.");
       // Updater metadata may only point back to the exact release through this host.
       if (asset.name === releaseFeedName(release.tag_name.slice(1))) {
