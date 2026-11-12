@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop app can stop its local host after the helper process restarts. It still refuses to stop a host it did not start.
+
 - Reject a direct desktop update whose downloaded file does not match its sha256 digest, instead of installing it.
 
 - Keep watching a run after a stop command fails to send. Recovery reads that run without sending the interrupt again, and an explicit stop can still retry it.
