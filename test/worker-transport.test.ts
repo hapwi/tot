@@ -192,6 +192,37 @@ test("it recovers after the listener stops, keeps its port when free, and replac
   assert.equal(f.transport.address()?.phase, "listening");
 });
 
+test("a failed publish closes the listener so recovery can publish again", async (t) => {
+  const f = fixture(t);
+  const directory = f.transport.directory;
+  const blocked = join(directory, "not-a-directory");
+  writeFileSync(blocked, "x");
+  f.transport.directory = blocked;
+  let port = 0;
+  try {
+    await f.transport.start();
+    assert.equal(f.transport.server, null, "the listening socket is not kept");
+    assert.equal(f.transport.address(), null);
+    assert.equal(existsSync(join(directory, "worker-transport.json")), false);
+    const failed = f.store.get<{ phase: string; error?: string }>("worker-transport");
+    assert.equal(failed?.phase, "failed");
+    assert.match(failed?.error ?? "", /not a directory/);
+    port = f.transport.preferredPort;
+    const probe = createServer();
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen({ host: "127.0.0.1", port }, () => probe.close(() => resolve()));
+    });
+  } finally {
+    f.transport.directory = directory;
+  }
+  f.transport.recover();
+  await f.transport.starting;
+  assert.equal(f.transport.address()?.phase, "listening");
+  assert.equal(f.transport.address()?.port, port, "the released port can be published again");
+  assert.equal(JSON.parse(readFileSync(join(directory, "worker-transport.json"), "utf8")).port, port);
+});
+
 test("the browser-facing service has no worker control route, and browsers are never given the credentials", () => {
   const server = readFileSync(new URL("../src/server.ts", import.meta.url), "utf8");
   assert.equal(/["'`]\/worker\//.test(server), false, "no /worker route on the shared listener");

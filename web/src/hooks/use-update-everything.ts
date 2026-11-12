@@ -10,6 +10,7 @@ import {
   type UpdatePlan,
 } from "@/lib/update-everything";
 import type { HostUpdateView } from "../../../desktop/host-update-client.ts";
+import { updatePlanPollMs } from "../../../src/update-timing.ts";
 
 // The runner's latest step, shared with the Settings section without a second runner.
 let currentStep: PlanStep | null = null;
@@ -72,7 +73,7 @@ export function useUpdateEverythingRunner() {
         () => alive && setHost(null),
       );
     void load();
-    const timer = setInterval(() => void load(), 5000);
+    const timer = setInterval(() => void load(), updatePlanPollMs);
     return () => {
       alive = false;
       clearInterval(timer);

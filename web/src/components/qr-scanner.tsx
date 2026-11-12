@@ -132,13 +132,24 @@ function Scanner({ onValue }: { onValue: (value: string) => string | void }) {
       try {
         // The decoder loads while the camera starts; neither depends on the other.
         // The stream is kept as soon as it opens, so cleanup stops it even if the decoder fails.
+        const stopStream = () => {
+          stream?.getTracks().forEach((track) => track.stop());
+          stream = null;
+        };
         const [detect] = await Promise.all([
           qrDetector(),
           navigator.mediaDevices
             .getUserMedia({ video: { facingMode: { ideal: "environment" } }, audio: false })
-            .then((media) => (stream = media)),
+            .then((media) => {
+              // Cleanup already ran, so nothing else will stop this stream.
+              if (stopped) media.getTracks().forEach((track) => track.stop());
+              else stream = media;
+            }),
         ]);
-        if (stopped || !video.current) return;
+        if (stopped || !video.current) {
+          stopStream();
+          return;
+        }
         video.current.srcObject = stream;
         await video.current.play();
         if (stopped) return;
@@ -167,6 +178,7 @@ function Scanner({ onValue }: { onValue: (value: string) => string | void }) {
       stopped = true;
       clearTimeout(timer);
       stream?.getTracks().forEach((track) => track.stop());
+      stream = null;
     };
   }, []);
   return (
