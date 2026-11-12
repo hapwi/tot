@@ -43,12 +43,17 @@ const optional = async (path: string) => {
     throw error;
   }
 };
-const quote = (value: string, argument = false) =>
-  `"${value
+export const quoteHostValue = (value: string, argument = false) => {
+  if (
+    [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+  )
+    throw new Error("Service configuration contains an unsupported control character.");
+  return `"${value
     .replaceAll("\\", "\\\\")
     .replaceAll('"', '\\"')
     .replaceAll("%", "%%")
     .replaceAll("$", () => (argument ? "$$" : "$"))}"`;
+};
 
 export function sameHostIdentity(
   previous: {
@@ -343,10 +348,10 @@ export async function installHost(
       : `# Tot released host service v1\n[Unit]\nDescription=Tot released host\n\n[Service]\nType=simple\nWorkingDirectory=${destination.replaceAll("%", "%%")}\n${Object.entries(
           environment,
         )
-          .map(([key, value]) => `Environment=${quote(`${key}=${value}`)}`)
+          .map(([key, value]) => `Environment=${quoteHostValue(`${key}=${value}`)}`)
           .join(
             "\n",
-          )}\nExecStart=${args.map((arg) => quote(arg, true)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
+          )}\nExecStart=${args.map((arg) => quoteHostValue(arg, true)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
   let store: Store | null = null;
   let switched = false;
   let runtimeAttempted = false;
