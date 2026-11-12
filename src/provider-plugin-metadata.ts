@@ -186,15 +186,16 @@ function redirectedIconUrl(current: string, location: string | null) {
 
 async function loadSiteIcon(url: string) {
   try {
-    let current = nativeIconUrl(url);
-    if (!current) return;
+    const initial = nativeIconUrl(url);
+    if (!initial) return;
+    let current: string = initial;
     for (let followed = 0; followed <= iconRedirectLimit; followed++) {
       const response = await fetch(current, {
         redirect: "manual",
         signal: AbortSignal.timeout(4000),
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const next =
+        const next: string | undefined =
           followed < iconRedirectLimit
             ? redirectedIconUrl(current, response.headers.get("location"))
             : undefined;
