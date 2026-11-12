@@ -115,4 +115,34 @@ describe("prepareCodexCoordinatorHome", () => {
     ).toThrow();
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  it("shares Codex's session index so a cold start does not index the whole history again", () => {
+    const { root, shared, coordinator } = homes();
+    for (const name of ["state_5.sqlite", "state_5.sqlite-wal", "thread_history_1.sqlite", "memories_1.sqlite", "logs_2.sqlite"])
+      fs.writeFileSync(path.join(shared, name), `shared ${name}`);
+    fs.mkdirSync(coordinator, { recursive: true });
+    // An older Tot built its own index; it is kept aside, never overwritten or deleted.
+    fs.writeFileSync(path.join(coordinator, "state_5.sqlite"), "tot index");
+    fs.writeFileSync(path.join(coordinator, "state_5.sqlite-wal"), "tot journal");
+
+    prepareCodexCoordinatorHome({ coordinatorHome: coordinator, sharedHome: shared });
+
+    for (const name of ["state_5.sqlite", "thread_history_1.sqlite"])
+      expect(fs.readlinkSync(path.join(coordinator, name))).toBe(path.join(shared, name));
+    // Journals follow the database's real path; memories and logs stay Tot's own.
+    for (const name of ["state_5.sqlite-wal", "memories_1.sqlite", "logs_2.sqlite"])
+      expect(fs.existsSync(path.join(coordinator, name))).toBe(false);
+    const aside = fs.readdirSync(coordinator).filter((name) => name.startsWith(".tot-local-state_5.sqlite-")).sort();
+    expect(aside).toHaveLength(2);
+    expect(fs.readFileSync(path.join(coordinator, aside[0]!), "utf8")).toBe("tot index");
+    expect(fs.readFileSync(path.join(coordinator, aside[1]!), "utf8")).toBe("tot journal");
+
+    // A later setup changes nothing, and a newer Codex version's index is linked when it appears.
+    prepareCodexCoordinatorHome({ coordinatorHome: coordinator, sharedHome: shared });
+    fs.writeFileSync(path.join(shared, "state_6.sqlite"), "shared state_6");
+    prepareCodexCoordinatorHome({ coordinatorHome: coordinator, sharedHome: shared });
+    expect(fs.readlinkSync(path.join(coordinator, "state_6.sqlite"))).toBe(path.join(shared, "state_6.sqlite"));
+    expect(fs.readdirSync(coordinator).filter((name) => name.startsWith(".tot-local-"))).toHaveLength(2);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 });

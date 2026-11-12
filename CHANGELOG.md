@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot's first reply after a restart or update no longer waits 20–30 seconds. Tot's own Codex home shared your Codex session history but not Codex's index of it, so each cold start re-indexed every session first (about 5 GB on one machine). Tot's main chat and personas now share that index, as T3 Code's own Codex homes do. Memories and logs stay Tot's own.
+
 - You can send Tot a second, separate change while it is still replying to the first, and each change gets its own task and worker. Tot used to file the first change under your newest message, then refuse the second with "This task already has a worker" and fold it into the first worker's run.
 
 - A working persona's card above the composer behaves like Tot's: it stays up through short pauses instead of flickering, slides in and out, and its timer keeps counting instead of resetting.

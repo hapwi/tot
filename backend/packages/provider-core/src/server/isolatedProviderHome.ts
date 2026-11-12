@@ -21,6 +21,11 @@ export function prepareIsolatedProviderHome(input: {
   readonly loginFiles?: ReadonlyArray<string>;
   /** Keep older Tot-local caches beside the new shared link without overwriting their files. */
   readonly migrateDirectories?: ReadonlyArray<string>;
+  /**
+   * Shared files linked by name pattern, for names that carry a version. A local copy Tot's
+   * provider made before is set aside with its journal files rather than overwritten.
+   */
+  readonly linkedPatterns?: ReadonlyArray<RegExp>;
 }): string {
   const shared = path.resolve(input.sharedHome);
   const home = path.resolve(input.isolatedHome);
@@ -54,6 +59,26 @@ export function prepareIsolatedProviderHome(input: {
       continue;
     }
     if (!fs.existsSync(target)) continue;
+    fs.symlinkSync(target, local);
+  }
+
+  const patterns = input.linkedPatterns ?? [];
+  const sharedEntries = patterns.length && fs.existsSync(shared) ? fs.readdirSync(shared) : [];
+  for (const name of sharedEntries) {
+    if (!patterns.some((pattern) => pattern.test(name))) continue;
+    const local = path.join(home, name);
+    const target = path.join(shared, name);
+    const stat = fs.lstatSync(local, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) {
+      if (fs.readlinkSync(local) === target) continue;
+      fs.rmSync(local, { force: true });
+    } else if (stat) {
+      const aside = `.tot-local-${name}-${randomUUID()}`;
+      for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+        const file = path.join(home, `${name}${suffix}`);
+        if (fs.existsSync(file)) fs.renameSync(file, path.join(home, `${aside}${suffix}`));
+      }
+    }
     fs.symlinkSync(target, local);
   }
   return home;
