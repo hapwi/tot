@@ -24,7 +24,7 @@ export const processTools = [
   {
     name: "tot_run",
     description:
-      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: starting a dev server, running a script, checking status. It waits at most waitSeconds (default 15, max 30), returning as soon as the output contains waitFor, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
+      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: starting a dev server, running a script, checking status. It waits at most waitSeconds (default 15, max 30), returning as soon as the output contains waitFor text, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -34,7 +34,7 @@ export const processTools = [
         waitFor: {
           type: "string",
           maxLength: 200,
-          description: "Literal text that means the command is ready, such as 'ready' or 'listening'. Not a regular expression. Defaults to the first local URL printed.",
+          description: "Literal text that means the command is ready, such as 'ready'. Separate alternatives with |, as in 'ready|listening'. Not a regular expression. Defaults to the first local URL printed.",
         },
         waitSeconds: { type: "integer", minimum: 0, maximum: MAX_WAIT_SECONDS },
       },
@@ -76,39 +76,11 @@ function tail(path: string, bytes = 4000) {
   }
 }
 
-const COMMAND_ENV_KEYS = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "LANG",
-  "LC_ALL",
-  "LC_CTYPE",
-  "TMPDIR",
-  "TMP",
-  "TEMP",
-  "SHELL",
-  "TERM",
-  "XDG_RUNTIME_DIR",
-  "XDG_DATA_HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_CACHE_HOME",
-] as const;
-const SECRET_ENV_NAME = /(KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIAL|PRIVATE)/i;
-
-/** Default child environment for tot_run. A caller-supplied env object is used as-is. */
-function commandEnvironment(source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of COMMAND_ENV_KEYS) {
-    const value = source[key];
-    if (typeof value === "string" && !SECRET_ENV_NAME.test(key)) env[key] = value;
-  }
-  for (const [key, value] of Object.entries(source)) {
-    if (typeof value !== "string" || !key.startsWith("TOT_") || SECRET_ENV_NAME.test(key)) continue;
-    env[key] = value;
-  }
-  return env;
-}
+// Tot's own credentials, like TOT_PUSH_PRIVATE_KEY, stay out of commands it runs. The user's
+// environment passes through, so git over SSH, display access and version managers keep working.
+const TOT_SECRET_ENV = /^TOT_\w*(KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIAL|PRIVATE)/i;
+const commandEnvironment = (source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(source).filter(([key]) => !TOT_SECRET_ENV.test(key)));
 
 export class Processes {
   private readonly store: Store;
@@ -149,14 +121,7 @@ export class Processes {
     };
   }
 
-  async run(input: {
-    projectId: string;
-    cwd: string;
-    command: string;
-    waitFor?: string;
-    waitSeconds?: number;
-    env?: NodeJS.ProcessEnv;
-  }) {
+  async run(input: { projectId: string; cwd: string; command: string; waitFor?: string; waitSeconds?: number }) {
     if (!input.command.trim()) throw new Error("Give the command to run.");
     const id = randomUUID();
     const log = join(this.directory, `${id}.log`);
@@ -165,7 +130,7 @@ export class Processes {
       cwd: input.cwd,
       detached: true,
       stdio: ["ignore", fd, fd],
-      env: input.env ?? { ...commandEnvironment(), FORCE_COLOR: "0", CI: "1" },
+      env: { ...commandEnvironment(), FORCE_COLOR: "0", CI: "1" },
     });
     closeSync(fd);
     if (!child.pid) throw new Error("The command could not start.");
@@ -189,15 +154,16 @@ export class Processes {
         }),
       ),
     );
-    const needle = input.waitFor;
+    // Literal text, never a regular expression: a pattern from the model could stall the host.
+    const needles = input.waitFor?.toLowerCase().split("|").filter(Boolean);
     const deadline = Date.now() + Math.min(input.waitSeconds ?? 15, MAX_WAIT_SECONDS) * 1000;
     const exit = this.exits.get(id)!;
     let exited = false;
     void exit.then(() => (exited = true));
     while (!exited && Date.now() < deadline) {
       const output = tail(log);
-      if (needle !== undefined) {
-        if (output.includes(needle)) break;
+      if (needles?.length) {
+        if (needles.some((needle) => output.toLowerCase().includes(needle))) break;
       } else {
         URL_PATTERN.lastIndex = 0;
         if (URL_PATTERN.test(output)) break;

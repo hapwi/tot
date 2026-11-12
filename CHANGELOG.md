@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep service tokens out of commands Tot runs for you, and match tot_run wait text as literal output instead of a regular expression.
+- Keep Tot's own keys, such as the push signing key, out of commands it runs for you. tot_run now matches wait text literally, with | between alternatives, instead of as a regular expression.
 
 ## 0.15.4 - 2026-11-11
 
