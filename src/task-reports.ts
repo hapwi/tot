@@ -244,6 +244,18 @@ export function prepareTaskReport(store: Store, control: WorkRow, input: ReportI
   };
 }
 
+/**
+ * The conversation has been told about this result: its queued notification was accepted. Like a
+ * finished run in Upcomputer's task wakes, a result is told once; Tot is not woken again for it,
+ * whatever it says. This is independent of `phase`, which tracks Tot's own written report.
+ */
+export function markReportTold(store: Store, key: `worker-report:${string}`, inputId: string) {
+  const report = store.get(key);
+  if (!report || report.toldAt) return false;
+  store.set(key, { ...report, toldAt: new Date().toISOString(), toldInputId: inputId });
+  return true;
+}
+
 /** A native receipt can settle transport only after this exact visible result was assessed. */
 export function acknowledgeVisibleResult(store: Store, key: `worker-report:${string}`) {
   // Tot's compact worker card is evidence, not its conversational completion reply.

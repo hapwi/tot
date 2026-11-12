@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot is told about each worker result once. It is no longer woken again and again until it reports on a result, which used to end with "Tot could not process its handoff after 10 attempts." Results that older versions blocked this way are kept as history rather than replayed into the conversation.
+
 - Worker results and unfinished-request checks now arrive in your conversation. Tot answers them there after its current reply. The hidden background thread that used to handle them and then copy Tot's answer into the chat is gone, so a reply can no longer be dropped in that copy step or stranded by a restart.
 
 - Restarting the Tot host no longer strands Tot's in-flight background coordination. Recovery could run before the background coordinator was ready and hand that work to the project-worker route, which rejected it and left it stuck as recovering. One host had collected 2,432 such entries.

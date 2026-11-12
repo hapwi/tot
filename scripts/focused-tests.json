@@ -1,6 +1,5 @@
 [
   "test/coordinator-policy.test.ts",
-  "test/coordinator-dispatcher.test.ts",
   "test/project-routing.test.ts",
   "test/native-worker-continuation.test.ts",
   "test/native-project-dispatch.test.ts",
@@ -103,7 +102,7 @@
   "test/desktop-window-chrome.test.ts",
   "test/visual-viewport.test.ts",
   "test/visual-viewport-hook.test.ts",
-  "test/tot-background.test.ts",
+  "test/main-chat-delivery.test.ts",
   "test/work-summary.test.ts",
   "test/background-visibility.test.ts"
 ]

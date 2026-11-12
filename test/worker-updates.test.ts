@@ -257,7 +257,6 @@ function fixture(t: test.TestContext) {
   t.mock.method(chat, "session", () => session);
   t.mock.method(chat, "active", () => true);
   t.mock.method(chat, "pending", () => []);
-  t.mock.method(chat, "canRetryReport", async () => true);
   const facts: { messageId: string; text: string; attempt: number }[] = [];
   t.mock.method(chat, "recordFact", async (fact: (typeof facts)[number]) => {
     if (factOutage) throw new Error(factOutage);
@@ -637,36 +636,6 @@ test("a report is delivered only after its complete visible output is persisted,
   );
 });
 
-test("accepted notifications without visible reports survive restart and retry only after known terminal input", async (t) => {
-  const f = fixture(t);
-  await f.receive("completed", 1);
-  const event = f.deliveries[0].events[0],
-    inputId = `worker:${hash([event])}`;
-  for (const row of f.store.db
-    .prepare(
-      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND json_extract(value,'$.phase')='pending'",
-    )
-    .all()) {
-    const wake = JSON.parse(String(row.value));
-    f.store.set(String(row.key), { ...wake, nextAttemptAt: "2000-01-01T00:00:00Z" });
-  }
-  const restarted = workerStream(t, f.store, f.worker, f.chat, () => {});
-  await restarted.wake();
-  assert.equal(f.deliveries.length, 1);
-  f.store.set(`provider-input:${inputId}`, {
-    ...f.store.get(`provider-input:${inputId}`),
-    phase: "terminal",
-    status: "completed",
-  });
-  await restarted.wake();
-  f.forceRetryDue();
-  await restarted.wake();
-  assert.equal(f.deliveries.length, 2);
-  assert.equal(f.deliveries[1].events[0].reportKey, event.reportKey!);
-  assert.equal(f.deliveries[1].events[0].deliveryAttempt, 1);
-  assert.equal(f.store.get(event.reportKey!)!.phase, "pending");
-});
-
 test("restart reconciles persisted visible output before retrying a report with a lost delivery acknowledgement", async (t) => {
   const f = await completedControl(t);
   const prepared = await f.chat.tool("chat", "tot_task_update", {
@@ -700,61 +669,12 @@ test("restart reconciles persisted visible output before retrying a report with 
     () => {},
   );
   t.after(() => chat.close());
-  for (const method of ["session", "active", "pending", "canRetryReport", "dispatch"] as const)
+  for (const method of ["session", "active", "pending", "dispatch"] as const)
     t.mock.method(chat, method, f.chat[method]);
   await workerStream(t, reopened, f.worker, chat, () => {}).wake();
   assert.equal(reopened.get(reportKey)!.phase, "delivered");
   assert.equal(reopened.get(reportKey)!.messageId, "saved-output");
   assert.equal(f.deliveries.length, 1);
-});
-
-test("retrying a pending completed report grants delivery only and preserves stop and mutation guards", async (t) => {
-  const f = await completedControl(t);
-  const prepared = await f.chat.tool("chat", "tot_task_update", {
-    kind: "result",
-    status: "completed",
-    summary: "Ready for review. No activation.",
-  });
-  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
-  const event = f.deliveries[0].events[0],
-    inputId = `worker:${hash([event])}`;
-  f.store.set(`provider-input:${inputId}`, {
-    ...f.store.get(`provider-input:${inputId}`),
-    phase: "terminal",
-    status: "completed",
-  });
-  Object.assign(f.session, { activeRunId: null, activeInputId: null, state: "idle" });
-  const retryStream = workerStream(t, f.store, f.worker, f.chat, () => {});
-  await retryStream.wake();
-  f.forceRetryDue();
-  await retryStream.wake();
-  const retry = f.deliveries[1],
-    nextInputId = `worker:${hash(retry.events)}`;
-  assert.equal(retry.events[0].reportOnly, true);
-  f.chat.update(retry.control.id, { run_id: "retry-run" });
-  f.store.set(`work-source:${retry.control.id}`, {
-    ...f.store.get(`work-source:${retry.control.id}`),
-    runId: "retry-run",
-  });
-  Object.assign(f.session, {
-    activeRunId: "retry-run",
-    activeInputId: nextInputId,
-    state: "running",
-  });
-  const retried = await f.chat.tool("chat", "tot_task_update", {});
-  assert.ok(retried && typeof retried === "object" && "text" in retried);
-  assert.equal(retried.text, prepared.text);
-  for (const [name, args] of [
-    ["tot_outcome", { status: "failed", evidence: "Change history" }],
-    ["tot_route", {}],
-    ["tot_progress", {}],
-    ["tot_context", { kind: "work", workId: "owner" }],
-  ] as const) {
-    await assert.rejects(f.chat.tool("chat", name, args), /delivery only/);
-  }
-  f.store.set("stopped-run:run1", true);
-  await assert.rejects(f.chat.tool("chat", "tot_task_update", {}), /exact accepted worker/);
-  assert.equal(f.store.get(event.reportKey!)!.phase, "prepared");
 });
 
 test("a pending native question outlives an assessed completed owner and cannot be silently dismissed", async (t) => {
@@ -792,46 +712,6 @@ test("a pending native question outlives an assessed completed owner and cannot 
     prepared.text,
     "**Needs your input**\n> Request: Prepare the README locally\n\nUse the already authorized documentation-only scope?",
   );
-});
-
-test("canonical terminal projection recovers a delayed visible reply before dispatching another report", async (t) => {
-  const f = await completedControl(t);
-  const prepared = await f.chat.tool("chat", "tot_task_update", {
-    kind: "result",
-    status: "completed",
-    summary: "The exact result is ready.",
-  });
-  assert.ok(prepared && typeof prepared === "object" && "text" in prepared && typeof prepared.text === "string");
-  const event = f.deliveries[0].events[0],
-    inputId = `worker:${hash([event])}`;
-  f.store.set(`provider-input:${inputId}`, {
-    ...f.store.get(`provider-input:${inputId}`),
-    sessionId: "chat",
-    runId: "monitor-run",
-    messageId: "event-message",
-    phase: "terminal",
-    status: "completed",
-  });
-  Object.assign(f.session, { activeRunId: null, activeInputId: null, state: "idle" });
-  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
-  t.mock.method(f.chat.rpc, "request", async () => ({
-    thread: { id: "main" },
-    runs: [{ id: "monitor-run", userMessageId: "event-message", status: "completed" }],
-    messages: [
-      {
-        id: "delayed",
-        threadId: "main",
-        runId: "monitor-run",
-        role: "assistant",
-        text: prepared.text,
-        streaming: false,
-        createdAt: new Date().toISOString(),
-      },
-    ],
-  }));
-  await workerStream(t, f.store, f.worker, f.chat, () => {}).wake();
-  assert.equal(f.store.get(event.reportKey!)!.messageId, "tot-chat-message:tot:delayed");
-  assert.equal(f.deliveries.length, 1);
 });
 
 test("a new accepted input during preparation keeps its active identity and prevents a competing send", async (t) => {
@@ -934,7 +814,7 @@ test("interleaved projects wait for the conversation and retain distinct request
     () => {},
   );
   t.after(() => chat.close());
-  for (const method of ["session", "active", "pending", "canRetryReport", "dispatch"] as const)
+  for (const method of ["session", "active", "pending", "dispatch"] as const)
     t.mock.method(chat, method, f.chat[method]);
   const restarted = workerStream(t, reopened, f.worker, chat, () => {});
   await restarted.wake();
@@ -1406,6 +1286,49 @@ test("a wake that needs the user's connection resumes only after that grant chan
   assert.equal(f.deliveries.length, 1);
 });
 
+test("a result is told once: after its notification is accepted, no pass or restart sends it again", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Changed README.md.")]);
+  await f.receive("completed", 1);
+  assert.equal(f.deliveries.length, 1);
+  const reportKey = f.deliveries[0].events[0].reportKey!;
+  assert.ok(f.store.get(reportKey)!.toldAt, "accepting the notification tells the conversation");
+  assert.equal(f.store.get(reportKey)!.phase, "pending", "Tot's own report about it is still open");
+  const live = () => f.store.db
+    .prepare("SELECT count(*) AS n FROM worker_wakes WHERE phase IN ('pending','dispatching','uncertain','accepted')")
+    .get() as { n: number };
+  assert.equal(live().n, 0);
+  // Tot's turn may end without a word about it, or fail; neither sends the result again.
+  for (let pass = 0; pass < 3; pass++) {
+    f.forceRetryDue();
+    await f.stream.wake();
+  }
+  const restarted = workerStream(t, f.store, f.worker, f.chat, () => {});
+  await restarted.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(live().n, 0);
+});
+
+test("results an older host blocked after ten turns are kept as history, never replayed", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Changed README.md.")]);
+  await f.receive("completed", 1);
+  const [row] = f.store.db.prepare("SELECT key,value FROM worker_wakes WHERE key LIKE 'worker-wake:%'").all();
+  const key = String(row.key) as `worker-wake:${string}`;
+  const wake = JSON.parse(String(row.value));
+  const reportKey = wake.event.reportKey as `worker-report:${string}`;
+  // As an older host left it: blocked on the coordinator after repeated turns.
+  f.store.set(key, { ...wake, phase: "retry-blocked", failure: "needs-user", blockedOn: "coordinator", blockedBy: "older-session" });
+  f.store.set(reportKey, { ...f.store.get(reportKey)!, toldAt: undefined });
+  const delivered = f.deliveries.length;
+  await f.stream.wake();
+  assert.equal(f.store.get(key)!.phase, "historical");
+  assert.equal(f.store.get(reportKey)!.toldInputId, "retired:coordinator-blocked");
+  for (let pass = 0; pass < 2; pass++) await f.stream.wake();
+  assert.equal(f.store.get(key)!.phase, "historical");
+  assert.equal(f.deliveries.length, delivered);
+});
+
 test("the worker's exact final report is saved once, stays out of the prompt, and is posted as a fact", async (t) => {
   const text = ["Changed README.md.", "", "Checks: lint passed.", "Limit: no browser run."].join(
     "\n",
@@ -1592,41 +1515,6 @@ test("a final report far behind later messages is still found and bounded", asyn
   assert.equal(saved.terminal?.text, "Found it.");
   const reads = f.calls.filter((call) => call.input.view === "messages").length;
   assert.ok(reads >= 4 && reads <= 10, `read ${reads} pages`);
-});
-
-test("repeated coordinator failures stop at a bounded number of attempts and resume when the coordinator changes", async (t) => {
-  const f = fixture(t);
-  f.setMessages([workerMessage("Done.")]);
-  await f.receive("completed", 1);
-  const [wakeRow] = f.store.db
-    .prepare("SELECT key FROM worker_wakes WHERE key LIKE 'worker-wake:%'")
-    .all();
-  const key = String(wakeRow.key) as `worker-wake:${string}`;
-  for (let attempt = 1; attempt <= 12; attempt++) {
-    const wake = f.store.get(key)!;
-    if (wake.phase === "retry-blocked") break;
-    const inputId = String(wake.inputId);
-    f.store.set(`provider-input:${inputId}`, {
-      ...f.store.get(`provider-input:${inputId}`),
-      phase: "terminal",
-      status: "failed",
-    });
-    f.store.set(key, { ...wake, phase: "accepted" });
-    await f.stream.wake();
-    f.forceRetryDue();
-    await f.stream.wake();
-  }
-  const blocked = f.store.get(key)!;
-  assert.equal(blocked.phase, "retry-blocked");
-  assert.equal(blocked.blockedOn, "coordinator");
-  assert.ok(blocked.event!.deliveryAttempt! <= 11);
-  const controls = f.store
-    .all("work")
-    .filter((work) => f.store.get(`work-kind:${work.id}`) === "provider-control");
-  assert.ok(controls.length <= 11, `${controls.length} control rows`);
-  Object.assign(f.session, { selection: { ...f.session.selection, modelId: "another-model" } });
-  await f.stream.wake();
-  assert.equal(f.store.get(key)!.phase === "retry-blocked", false);
 });
 
 test("an oversized final report is paged within a bound and marked shortened", async (t) => {
@@ -2302,69 +2190,6 @@ test("progress folds into one waiting wake with the latest text, then wakes at m
   );
 });
 
-test("a silent coordinator turn settles routine progress once, while newer progress and questions still reach it", async (t) => {
-  const f = fixture(t);
-  const at = Date.now() - 300000;
-  const finish = (index: number) =>
-    f.store.set(`provider-input:worker:${hash(f.deliveries[index].events)}`, {
-      ...f.store.get(`provider-input:worker:${hash(f.deliveries[index].events)}`),
-      phase: "terminal",
-      status: "completed",
-    });
-  reportWorker(f.store, ref, { kind: "progress", summary: "Reading the code." }, at);
-  await f.stream.wake();
-  assert.equal(f.deliveries.length, 1);
-  finish(0);
-  for (let pass = 0; pass < 3; pass++) {
-    f.forceRetryDue();
-    await f.stream.wake();
-  }
-  assert.equal(f.deliveries.length, 1, "the silent turn is not repeated");
-  const [seen] = reports(f.store);
-  assert.deepEqual(
-    [seen.phase, seen.acknowledgement?.kind],
-    ["dismissed", "coordinator-turn-completed"],
-  );
-  f.store.set("progress-turn:owner", new Date(Date.now() - 360000).toISOString());
-  reportWorker(f.store, ref, { kind: "progress", summary: "Editing the button." }, at + 120000);
-  await f.stream.wake();
-  assert.equal(f.deliveries.length, 2, "a distinct newer progress event is delivered");
-  assert.equal(f.deliveries[1].events[0].update.text, "Editing the button.");
-  finish(1);
-  reportWorker(f.store, ref, { kind: "needs-input", question: "Drop the old table?" }, at);
-  await f.stream.wake();
-  assert.equal(f.deliveries.length, 3);
-  finish(2);
-  for (let pass = 0; pass < 2; pass++) {
-    f.forceRetryDue();
-    await f.stream.wake();
-  }
-  const question = reports(f.store).find(
-    (report) => report.event.update.kind === "worker-needs-input",
-  );
-  assert.equal(question.phase, "pending", "a question is never settled by a silent turn");
-  assert.ok(f.deliveries.length > 3, "an unanswered question is still redelivered");
-});
-
-test("a failed coordinator turn never settles routine progress; it is delivered again", async (t) => {
-  const f = fixture(t);
-  reportWorker(f.store, ref, { kind: "progress", summary: "Reading the code." }, Date.now());
-  await f.stream.wake();
-  const id = `worker:${hash(f.deliveries[0].events)}`;
-  f.store.set(`provider-input:${id}`, {
-    ...f.store.get(`provider-input:${id}`),
-    phase: "terminal",
-    status: "failed",
-  });
-  f.forceRetryDue();
-  await f.stream.wake();
-  f.forceRetryDue();
-  await f.stream.wake();
-  assert.equal(reports(f.store)[0].phase, "pending");
-  assert.equal(reports(f.store)[0].acknowledgement, undefined);
-  assert.equal(f.deliveries.length, 2);
-});
-
 test("handoff-ready wakes Tot for assessment but completes nothing; only native terminal status plus the saved result confirms it", async (t) => {
   const f = fixture(t);
   f.setMessages([workerMessage("Final words from the worker.")]);
@@ -2418,39 +2243,6 @@ test("handoff-ready wakes Tot for assessment but completes nothing; only native 
       ),
     ),
     "delivered",
-  );
-});
-
-test("a handoff the coordinator already took stops waking it once the run's own result is visible", async (t) => {
-  const f = fixture(t);
-  f.setMessages([workerMessage("Final words from the worker.")]);
-  Object.assign(f.session, { state: "running" });
-  reportWorker(f.store, ref, { kind: "handoff-ready", ...handoff });
-  Object.assign(f.session, { state: "idle" });
-  await f.stream.wake();
-  const handoffEvent = f.deliveries[0].events[0],
-    inputId = `worker:${hash([handoffEvent])}`;
-  assert.equal(handoffEvent.update.kind, "worker-handoff");
-  f.store.set(`provider-input:${inputId}`, {
-    ...f.store.get(`provider-input:${inputId}`),
-    phase: "terminal",
-    status: "completed",
-  });
-  await f.receive("completed", 1);
-  await f.stream.wake();
-  const before = f.deliveries.length;
-  f.forceRetryDue();
-  await f.stream.wake();
-  const report = reports(f.store).find((entry) => entry.event.update.kind === "worker-handoff");
-  assert.equal(report.phase, "dismissed");
-  assert.equal(report.acknowledgement.kind, "visible-terminal-result");
-  assert.equal((f.store.get(report.key) as any).phase, "delivered");
-  assert.equal(
-    f.deliveries
-      .slice(before)
-      .filter((delivery) => delivery.events[0].update.kind === "worker-handoff").length,
-    0,
-    "the coordinator is not re-woken for a handoff the user already has",
   );
 });
 
@@ -2735,92 +2527,6 @@ test("idle worker targets are cached and accepted-run and environment changes in
   assert.equal(stream.targets().size, 0);
 });
 
-test("report recovery shares one native read per pass and refreshes evidence on the next pass", async (t) => {
-  const f = fixture(t);
-  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
-  let streaming = false;
-  const read = t.mock.method(f.chat.rpc, "request", async () => ({
-    thread: { id: "main" },
-    runs: [
-      { id: "first", userMessageId: "m1", status: "completed" },
-      { id: "second", userMessageId: "m2", status: "running" },
-    ],
-    messages: [{ runId: "first", streaming }],
-  }));
-  t.mock.method(f.chat, "receiveMessage", () => {});
-  const input = {
-    id: "retry",
-    kind: "worker",
-    phase: "terminal",
-    createdAt: "2026-10-21",
-    workId: "owner",
-    sessionId: "chat",
-    runId: "first",
-    messageId: "m1",
-  };
-  const reads = new Map();
-  assert.equal(await f.chat.canRetryReport(input, reads), true);
-  assert.equal(
-    await f.chat.canRetryReport({ ...input, runId: "second", messageId: "m2" }, reads),
-    false,
-  );
-  assert.equal(await f.chat.canRetryReport({ ...input, messageId: "wrong" }, reads), false);
-  assert.equal(read.mock.callCount(), 1);
-  streaming = true;
-  assert.equal(await f.chat.canRetryReport(input, new Map()), false);
-  assert.equal(read.mock.callCount(), 2);
-});
-
-test("synchronized report checks reuse exact-run evidence until cursor, authorization, expiry or connection changes", async (t) => {
-  const f = fixture(t);
-  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
-  f.chat.synchronized = true;
-  let at = Date.now();
-  t.mock.method(Date, "now", () => at);
-  const read = t.mock.method(f.chat.rpc, "request", async () => ({
-    thread: { id: "main" }, runs: [{ id: "run", userMessageId: "message", status: "completed" }], messages: [],
-  }));
-  const input = { id: "retry", kind: "worker", phase: "terminal", createdAt: "2026-10-25", workId: "owner", sessionId: "chat", runId: "run", messageId: "message" };
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(read.mock.callCount(), 1);
-  f.store.set("chat-cursor:chat", 1);
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(read.mock.callCount(), 2);
-  at += 30001;
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(read.mock.callCount(), 3);
-  f.store.set("chat-t3-auth", { grantId: "renewed", expiresAt: at + 10000, endpoint: "http://127.0.0.1:4319" } as never);
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(read.mock.callCount(), 4);
-  f.chat.synchronized = false;
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(await f.chat.canRetryReport(input), true);
-  assert.equal(read.mock.callCount(), 6);
-  f.chat.synchronized = true;
-  f.store.set("chat-cursor:chat", 2);
-  read.mock.mockImplementation(async () => { throw Error("Offline"); });
-  await assert.rejects(f.chat.canRetryReport(input), /Offline/);
-  await assert.rejects(f.chat.canRetryReport(input), /Offline/);
-  assert.equal(read.mock.callCount(), 8, "failed reads never become cached evidence");
-});
-
-test("large retained report batches keep their exact-run checks across recovery passes", async (t) => {
-  const f = fixture(t);
-  f.chat.canRetryReport = T3ChatCoordinator.prototype.canRetryReport;
-  f.chat.synchronized = true;
-  const runs = Array.from({ length: 200 }, (_, i) => ({ id: `run-${i}`, userMessageId: `message-${i}`, status: "completed" }));
-  const read = t.mock.method(f.chat.rpc, "request", async () => ({ thread: { id: "main" }, runs, messages: [] }));
-  for (let pass = 0; pass < 2; pass++) {
-    const reads = new Map();
-    for (const run of runs) assert.equal(await f.chat.canRetryReport({
-      id: `input-${run.id}`, kind: "worker", phase: "terminal", createdAt: "2026-10-25",
-      workId: "owner", sessionId: "chat", runId: run.id, messageId: run.userMessageId,
-    }, reads), true);
-  }
-  assert.equal(read.mock.callCount(), 1, "a working set larger than 128 must not evict itself every tick");
-});
-
 test("a screenshot follow-up report describes the symptom while preserving the original user words", async (t) => {
   const f = await completedControl(t);
   f.chat.update("owner", { request: "also seeing this." });
@@ -2838,119 +2544,6 @@ test("a screenshot follow-up report describes the symptom while preserving the o
   const report = f.store.get(f.deliveries[0].events[0].reportKey!);
   assert.equal(report?.context?.request, "also seeing this.");
   assert.equal(report?.context?.requestDescription, requestDescription);
-});
-
-test("an older run's result is not delivered again once a later run of the same worker was assessed and shown", async (t) => {
-  for (const guard of [
-    "covered",
-    "restart",
-    "unassessed",
-    "other-result",
-    "assessed-before-capture",
-    "other-thread",
-    "question",
-    "failed",
-    "handoff",
-    "stopped",
-  ] as const) {
-    await t.test(guard, async (t) => {
-      const f = fixture(t);
-      const runOne = workerMessage("Run one result.", {
-        itemId: "one",
-        runId: "run1",
-        position: 0,
-      });
-      f.setMessages([runOne]);
-      await f.receive("completed", 1);
-      const first = f.deliveries[0].events[0];
-      f.store.set(`provider-input:worker:${hash([first])}`, {
-        ...f.store.get(`provider-input:worker:${hash([first])}`),
-        phase: "terminal",
-        status: "completed",
-      });
-      f.setRun("run2");
-      const advanced = {
-        environmentId: "regular",
-        threadId: "worker",
-        runId: "run2",
-        projectId: "project",
-        status: "running",
-        assignmentWorkId: "owner",
-      };
-      f.store.set("workers:owner", [advanced]);
-      f.setMessages([
-        runOne,
-        workerMessage("Run two result.", { itemId: "two", runId: "run2", position: 1 }),
-      ]);
-      await f.receive("completed", 2);
-      const second = f.deliveries.at(-1)!.events[0];
-      f.store.set(`provider-input:worker:${hash([second])}`, {
-        ...f.store.get(`provider-input:worker:${hash([second])}`),
-        phase: "terminal",
-        status: "completed",
-      });
-      const later = f.store.get(second.reportKey!)!;
-      f.store.set(second.reportKey!, {
-        ...later,
-        fact: {
-          phase: "visible",
-          messageId: "native-run2",
-          text: "Run two result.",
-          attempts: 1,
-          visibleAt: new Date().toISOString(),
-        },
-      });
-      f.store.set("provider-outcome:owner", {
-        status: "completed",
-        runtimeAssessment: 2,
-        assessedAt:
-          guard === "assessed-before-capture" ? "2000-01-01T00:00:00Z" : new Date().toISOString(),
-        results: [
-          {
-            threadId: "worker",
-            runId: "run2",
-            itemId: later.terminal!.itemId,
-            textHash: guard === "other-result" ? "different" : later.terminal!.textHash,
-            status: "completed",
-          },
-        ],
-      });
-      if (guard === "unassessed") f.store.set("provider-outcome:owner", null);
-      const earlier = f.store.get(first.reportKey!)!;
-      if (guard === "question") earlier.event.update.kind = "question";
-      if (guard === "failed") earlier.event.update.kind = "failed";
-      if (guard === "handoff") earlier.event.update.kind = "worker-handoff";
-      if (guard === "other-thread") {
-        later.event.threadId = "other-worker";
-        f.store.set(second.reportKey!, { ...f.store.get(second.reportKey!)!, event: later.event });
-      }
-      if (guard === "stopped") f.store.set("stop:owner", true);
-      f.store.set(first.reportKey!, earlier);
-      const before = f.deliveries.length;
-      const stream =
-        guard === "restart" ? workerStream(t, f.store, f.worker, f.chat, () => {}) : f.stream;
-      await stream.wake();
-      f.forceRetryDue();
-      await (
-        guard === "restart" ? workerStream(t, f.store, f.worker, f.chat, () => {}) : stream
-      ).wake();
-      const redelivered = f.deliveries
-        .slice(before)
-        .filter((delivery) => delivery.events[0].reportKey === first.reportKey);
-      const old = f.store.get(first.reportKey!)!;
-      if (guard === "covered" || guard === "restart") {
-        assert.deepEqual(redelivered, []);
-        assert.equal(old.phase, "dismissed");
-        assert.equal(old.acknowledgement?.kind, "superseded-visible-result");
-        assert.equal((f.store.get(old.key) as { phase: string }).phase, "delivered");
-      } else {
-        if (guard !== "stopped")
-          assert.equal(redelivered.length > 0, true, "unproven work is still delivered");
-        assert.equal(old.phase, "pending");
-        assert.equal(old.acknowledgement, undefined);
-      }
-    });
-  }
 });
 
 test("failed budget reads stop at a durable limit and explicit reconciliation preserves stops", async (t) => {

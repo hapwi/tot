@@ -49,7 +49,6 @@ export interface WorkerEvent {
   taskOwned?: boolean;
   sessionId?: string;
   epoch?: string;
-  deliveryAttempt?: number;
   reportOnly?: boolean;
   reportText?: string;
 }
@@ -68,6 +67,5 @@ export interface WorkerWake extends Partial<WorkerEvent> {
   failure?: "transient" | "historical" | "needs-user" | "exhausted";
   blockedBy?: string | null;
   blockedOn?: "grant" | "coordinator";
-  attemptBase?: number;
   coalescedInto?: string;
 }

@@ -46,10 +46,8 @@ import { localProviderDirectory } from "./host-source.ts";
 import { projectOwner } from "../project-routing.ts";
 import { retainUnassessedAssignment } from "../coordinator-source.ts";
 import {
-  acknowledgeCoveredHandoff,
-  acknowledgeSeenProgress,
+  markReportTold,
   acknowledgeSupersededResult,
-  acknowledgeVisibleResult,
   reconcileTaskReports,
 } from "../task-reports.ts";
 import { FACT_MAX_AGE_MS, factMessageId, workerFactText } from "../worker-facts.ts";
@@ -63,13 +61,12 @@ const STALE_WAKE_MS = 24 * 60 * 60_000;
 const PROGRESS_TURN_MS = 5 * 60_000;
 type WorkerCoordinator = Pick<
   Coordinators,
-  "active" | "pending" | "canRetryReport" | "work" | "retainedEventWork" | "session" | "dispatch"
+  "active" | "pending" | "work" | "retainedEventWork" | "session" | "dispatch"
 > &
   Partial<Pick<Coordinators, "recordFact">>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const now = () => new Date().toISOString();
 const COORDINATOR_RETRY_CEILING_MS = 30 * 60 * 1000;
-const MAX_COORDINATOR_ATTEMPTS = 10;
 const BUDGET_PROBE_MINUTES = [15, 30, 60, 120, 240];
 const RESUME_CHECK_MS = 30000;
 const TERMINAL_PAGE_CHARS = 20000;
@@ -1392,7 +1389,7 @@ export class WorkerStream {
     )) {
       const event = value.event!;
       const report = this.store.get(event.reportKey!);
-      if (!report || ["delivered", "dismissed"].includes(report.phase)) continue;
+      if (!report || report.toldAt || ["delivered", "dismissed"].includes(report.phase)) continue;
       // Revive only a result that can still be delivered: under a day old and from the current
       // conversation session (or handed to the current background session). Otherwise the stale
       // sweep retires it and this would bring it back on every flush.
@@ -1562,13 +1559,6 @@ export class WorkerStream {
     });
     return { reset };
   }
-  coordinatorFingerprint() {
-    const session = this.coordinator?.session() as
-      | { id?: string; epoch?: string; selection?: unknown }
-      | null
-      | undefined;
-    return hash([session?.id, session?.epoch, session?.selection]);
-  }
   // A wake blocked on the user's connection or pairing resumes once that grant actually changes.
   grantFingerprint() {
     const connection = this.worker.connection();
@@ -1595,31 +1585,26 @@ export class WorkerStream {
   }
   rearmBlockedWakes() {
     this.classifyLegacyBlockedWakes();
-    const grant = this.grantFingerprint(),
-      coordinator = this.coordinatorFingerprint();
+    const grant = this.grantFingerprint();
     for (const { key, value } of this.wakeRows(
       "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
-    ))
-      if (value.blockedBy !== (value.blockedOn === "coordinator" ? coordinator : grant)) {
-        const { nextAttemptAt: _due, blockedBy: _by, blockedOn: _on, ...wake } = value;
-        this.store.set(key, {
-          ...wake,
-          phase: "pending",
-          ...(value.blockedOn === "coordinator"
-            ? { attemptBase: value.event?.deliveryAttempt ?? 0 }
-            : {}),
+    )) {
+      // Older hosts re-woke Tot until it reported a result, then blocked the result after ten
+      // turns. Results are now told once, so those are history; resending them would replay
+      // stale results into the conversation.
+      if (value.blockedOn === "coordinator") {
+        this.store.transaction(() => {
+          if (value.event?.reportKey)
+            markReportTold(this.store, value.event.reportKey, "retired:coordinator-blocked");
+          this.store.set(key, { ...value, phase: "historical" });
         });
+        continue;
       }
-  }
-  blockOnCoordinator(key: `worker-wake:${string}`, wake: WorkerWake) {
-    this.store.set(key, {
-      ...wake,
-      phase: "retry-blocked",
-      failure: "needs-user",
-      blockedOn: "coordinator",
-      blockedBy: this.coordinatorFingerprint(),
-      error: `Worker result saved. Tot could not process its handoff after ${MAX_COORDINATOR_ATTEMPTS} attempts. Inspect the failed coordinator input or change the coordinator model; task holds remain in place.`,
-    });
+      if (value.blockedBy !== grant) {
+        const { nextAttemptAt: _due, blockedBy: _by, blockedOn: _on, ...wake } = value;
+        this.store.set(key, { ...wake, phase: "pending" });
+      }
+    }
   }
   private retiredAt = 0;
   /**
@@ -1727,96 +1712,17 @@ export class WorkerStream {
       else if (!input && wake.phase === "dispatching")
         this.store.set(row.key, { ...wake, phase: "pending" });
     }
-    const reportReads = new Map<string, Promise<ChatProjection>>();
+    // An accepted notification has told the conversation. It is never sent again, whatever Tot
+    // replied; a result is not retried until Tot says something specific about it.
     for (const row of this.wakeRows(
       "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*' AND phase='accepted'",
     )) {
-      const wake = row.value,
-        input = this.store.get(`provider-input:${wake.inputId}`),
-        report = wake.event?.reportKey && this.store.get(wake.event.reportKey);
-      if (
-        input?.phase === "terminal" &&
-        report &&
-        ["delivered", "dismissed"].includes(report.phase)
-      ) {
+      const wake = row.value;
+      if (!wake.inputId || !["accepted", "terminal"].includes(this.store.get(`provider-input:${wake.inputId}`)?.phase ?? ""))
+        continue;
+      this.store.transaction(() => {
+        if (wake.event?.reportKey) markReportTold(this.store, wake.event.reportKey, wake.inputId!);
         this.store.set(row.key, { ...wake, phase: "delivered" });
-        continue;
-      }
-      if (wake.event?.wakeKey && input?.phase === "terminal" && input.status === "failed") {
-        const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
-        if (attempt - (wake.attemptBase ?? 0) > MAX_COORDINATOR_ATTEMPTS) {
-          this.blockOnCoordinator(row.key, wake);
-          continue;
-        }
-        const event = {
-          ...wake.event,
-          key: `${row.key}:retry-${attempt}`,
-          deliveryAttempt: attempt,
-        };
-        this.store.set(row.key, {
-          ...wake,
-          event,
-          phase: "pending",
-          nextAttemptAt: new Date(
-            Date.now() +
-              wakeBackoffMs(attempt - (wake.attemptBase ?? 0), COORDINATOR_RETRY_CEILING_MS),
-          ).toISOString(),
-        });
-        continue;
-      }
-      if (
-        !wake.event?.reportKey ||
-        !report ||
-        ["delivered", "dismissed"].includes(report.phase) ||
-        input?.phase !== "terminal" ||
-        ["cancelled", "interrupted"].includes(input.status ?? "") ||
-        this.store.get(`stop:${input.workId}`) ||
-        (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now())
-      )
-        continue;
-      try {
-        // eslint-disable-next-line react-doctor/async-await-in-loop -- each report retry is decided and recorded before the next wake is examined
-        if (!(await coordinator.canRetryReport(input, reportReads))) continue;
-      } catch (error) {
-        this.store.set(row.key, { ...wake, error: errorMessage(error) });
-        continue;
-      }
-      const newest = latestProgress(this.store, wake.event);
-      if (
-        input.status === "completed" &&
-        (newest === null || newest === wake.event.update?.text) &&
-        acknowledgeSeenProgress(this.store, wake.event.reportKey)
-      )
-        continue;
-      if (
-        acknowledgeVisibleResult(this.store, wake.event.reportKey) ||
-        acknowledgeSupersededResult(this.store, wake.event.reportKey) ||
-        (input.status === "completed" &&
-          acknowledgeCoveredHandoff(this.store, wake.event.reportKey)) ||
-        ["delivered", "dismissed"].includes(this.store.get(wake.event.reportKey)?.phase ?? "")
-      )
-        continue;
-      const attempt = (wake.event.deliveryAttempt ?? 0) + 1;
-      if (wake.nextAttemptAt && Date.parse(wake.nextAttemptAt) > Date.now()) continue;
-      if (attempt - (wake.attemptBase ?? 0) > MAX_COORDINATOR_ATTEMPTS) {
-        this.blockOnCoordinator(row.key, wake);
-        continue;
-      }
-      const event = {
-        ...wake.event,
-        key: `${row.key}:report-${attempt}`,
-        deliveryAttempt: attempt,
-        reportOnly: coordinator.work(wake.workId)?.status === "completed",
-        reportText: report.text,
-      };
-      this.store.set(row.key, {
-        ...wake,
-        event,
-        phase: "pending",
-        nextAttemptAt: new Date(
-          Date.now() +
-            wakeBackoffMs(attempt - (wake.attemptBase ?? 0), COORDINATOR_RETRY_CEILING_MS),
-        ).toISOString(),
       });
     }
     const rows = this.wakeRows(
@@ -1923,9 +1829,11 @@ export class WorkerStream {
           }
           event = captured;
         }
+        const report = event.reportKey ? this.store.get(event.reportKey) : null;
         if (
           event.reportKey &&
-          (["delivered", "dismissed"].includes(this.store.get(event.reportKey)?.phase ?? "") ||
+          (report?.toldAt ||
+            ["delivered", "dismissed"].includes(report?.phase ?? "") ||
             acknowledgeSupersededResult(this.store, event.reportKey))
         ) {
           this.store.set(row.key, { ...saved, phase: "delivered" });
@@ -1998,14 +1906,9 @@ export class WorkerStream {
           threadId: event.threadId,
           runId: event.runId,
         });
-        this.store.set(row.key, {
-          ...event,
-          event,
-          inputId,
-          phase:
-            event.reportKey && this.store.get(event.reportKey)?.phase === "delivered"
-              ? "delivered"
-              : "accepted",
+        this.store.transaction(() => {
+          if (event.reportKey) markReportTold(this.store, event.reportKey, inputId);
+          this.store.set(row.key, { ...event, event, inputId, phase: "delivered" });
         });
       } catch (error) {
         if ((isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`))

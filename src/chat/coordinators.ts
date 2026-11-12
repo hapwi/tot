@@ -105,15 +105,6 @@ export class Coordinators {
     const request = this.store.get(`chat-request:${input.key}`);
     return (request ? this.chat : this.native).answer(input);
   }
-  canRetryReport(
-    input: Parameters<T3ChatCoordinator["canRetryReport"]>[0],
-    reads?: Parameters<T3ChatCoordinator["canRetryReport"]>[1],
-  ) {
-    const owner = this.owner(input.workId);
-    return owner === this.native
-      ? this.native.canRetryReport(input)
-      : (owner as T3ChatCoordinator).canRetryReport(input, reads);
-  }
   // Only Tot Chat's own backend records facts; the older direct-provider coordinator cannot.
   recordFact(fact: Parameters<T3ChatCoordinator["recordFact"]>[0]) {
     return this.current() === this.chat ? this.chat.recordFact(fact) : Promise.resolve(null);
