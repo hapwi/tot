@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { appHostSession, appHostOwner, type AppHostOwner } from "../src/app-host-session.ts";
+import { appHostSession, appHostOwner, ownerForStop, type AppHostOwner } from "../src/app-host-session.ts";
 import { serviceFile, serviceStart, serviceStop } from "../src/host-service.ts";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
@@ -58,7 +58,7 @@ appHostSession(
     start: async () => {
       await ownInstalledHost();
       await serviceStart("tot-local.service");
-      return null;
+      return owner;
     },
     prepareUpdate: async () => {
       await ownInstalledHost();
@@ -97,7 +97,7 @@ appHostSession(
       } finally {
         store?.close();
       }
-      return null;
+      return owner;
     },
     install: async (progress) => {
       const installed = await installedOwner();
@@ -125,11 +125,9 @@ appHostSession(
       await ownInstalledHost();
       return JSON.parse(stdout.trim().split("\n").at(-1)!);
     },
-    stop: async () => {
-      if (!owner) return;
+    stop: async (instanceId?: string) => {
       const installed = await installedOwner();
-      if (!installed || JSON.stringify(installed) !== JSON.stringify(owner))
-        throw new Error("The hosting app no longer owns this local Tot service. It was preserved.");
+      owner = ownerForStop(owner, instanceId, installed);
       let stopNative = false;
       const db = new DatabaseSync(join(owner.dataDir, "tot.sqlite"), { readOnly: true });
       try {

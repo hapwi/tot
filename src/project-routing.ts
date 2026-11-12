@@ -1,4 +1,4 @@
-import { verifyFreshTaskResume, taskResumeCurrent } from "./task-resumption.ts";
+import { verifyFreshTaskResume, taskResumeCurrent, withTaskLaunch } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
 import { firstBy } from "./shared/first-by.ts";
@@ -637,7 +637,12 @@ export class ProjectRouter {
       throw new Error(
         "A route for this assignment/project is in progress. Reconcile it before dispatching again.",
       );
-    const pending = this.route(input).finally(() => this.inflight.delete(key));
+    const correction = this.store.get(`work-goal-correction:${input.workId}`);
+    const pending = (
+      correction && input.intent === "new"
+        ? withTaskLaunch(this.store, correction, () => this.route(input))
+        : this.route(input)
+    ).finally(() => this.inflight.delete(key));
     this.inflight.set(key, pending);
     return pending;
   }
@@ -857,7 +862,8 @@ export class ProjectRouter {
         throw new Error("This saved route belongs to another environment.");
       if (previous.phase !== "rejected" && previous.fingerprint !== fingerprint)
         throw new Error("This routeId belongs to another routing decision.");
-      if (previous.accepted) return previous.accepted;
+      // A failed route can already name the thread T3 returned. Only a finished acceptance replays.
+      if (previous.phase === "accepted" && previous.accepted) return previous.accepted;
       if (previous.phase !== "rejected")
         throw new Error(
           "Routing acceptance is uncertain. Inspect T3 and this saved route before retrying; do not launch a duplicate.",
@@ -1166,7 +1172,8 @@ export class ProjectRouter {
     });
     store.set(slot, key);
     let accepted: RouteAcceptance,
-      dispatchAttempted = false;
+      dispatchAttempted = false,
+      returned: RouteAcceptance | undefined;
     try {
       if (candidate?.thread.settled && threadId)
         await t3.call("t3_thread_organize", { threadId, action: "unsettle" });
@@ -1184,138 +1191,144 @@ export class ProjectRouter {
       else if (launch) accepted = await t3.call("t3_thread_launch", launch);
       else if (send) accepted = await t3.call("t3_thread_send", send);
       else throw new Error("The routing command was not prepared.");
+      // Keep the id before later checks: a throw here must not leave phase "dispatching".
+      if (accepted.threadId) returned = accepted;
+      if (
+        (accepted.projectId && accepted.projectId !== projectId) ||
+        (intent !== "new" && accepted.threadId !== threadId) ||
+        !accepted.threadId
+      )
+        throw new Error("T3 returned a different routing identity; reconcile the saved route.");
+      // A preparing launch may not yet have a run. Retain its thread identity;
+      // normal reconciliation resolves the exact run without another launch.
+      store.transaction(() => {
+        if (input.manualContinuation && candidate) {
+          const original = workById(store, assignmentWorkId);
+          if (
+            !original ||
+            !["blocked", "failed"].includes(original.status) ||
+            store.get(`stop:${assignmentWorkId}`) ||
+            store.get(`stopped-run:${candidate.owner.previousRunId}`) ||
+            store.get(`stopped-run:${accepted.runId}`) ||
+            !store
+              .get(`workers:${assignmentWorkId}`, [])
+              .some(
+                (worker) =>
+                  worker.threadId === threadId && worker.runId === candidate.owner.previousRunId,
+              )
+          )
+            throw new Error(
+              "The original assignment changed or stopped during continuation verification.",
+            );
+        }
+        store.set(key, { ...store.get(key), phase: "accepted", accepted });
+        const workers = store.get(`workers:${workId}`, []);
+        store.set(`workers:${workId}`, [
+          ...workers.filter((worker) => worker.threadId !== accepted.threadId),
+          {
+            threadId: accepted.threadId,
+            runId: accepted.runId,
+            status: accepted.status ?? "preparing",
+            environmentId,
+            projectId,
+            projectTitle: project.title,
+            title: title ?? candidate?.thread.title,
+            targetVersion: taskTarget(store, workId, projectId)?.version,
+            originRunId: coordinatorRunId,
+            sourceEnvironmentId: verifiedSource.provenance.environmentId,
+            assignmentWorkId,
+            routingReceipt: key,
+          },
+        ]);
+        store.set(`waiting-workers:${workId}:${coordinatorRunId}`, true);
+        ensureGoal(
+          store,
+          workId,
+          projectId,
+          intent === "continue"
+            ? assignmentWorkId
+            : (store.get(`work-goal-correction:${workId}`) ?? workId),
+          true,
+        );
+        if (input.manualContinuation && candidate) {
+          const original = workById(store, assignmentWorkId);
+          if (!original) throw new Error("The original assignment is no longer available.");
+          const tracked = store.get(`workers:${assignmentWorkId}`, []);
+          store.set(`workers:${assignmentWorkId}`, [
+            ...tracked.filter((worker) => worker.threadId !== threadId),
+            { ...candidate.owner, routingReceipt: key },
+          ]);
+          store.set(`waiting-workers:${assignmentWorkId}:${original.run_id}`, true);
+          store.put("work", {
+            ...original,
+            status: "waiting_for_workers",
+            result: null,
+            error: null,
+            updated_at: new Date().toISOString(),
+          });
+          const queue = store.get("queue", []),
+            entry = queue.find((item) => item.workId === assignmentWorkId);
+          if (entry) {
+            entry.status = "running";
+            entry.completion = null;
+            entry.blockKind = null;
+            entry.updatedAt = new Date().toISOString();
+            store.set("queue", queue);
+          }
+        }
+        if (recovery && retainedSource(store, work, authority.source)) {
+          const currentWork = authority.source;
+          const worker = store
+            .get(`workers:${workId}`, [])
+            .find((worker) => worker.routingReceipt === key);
+          if (!worker) throw new Error("The routed worker is no longer available.");
+          const currentWorkers = store.get(`workers:${currentWork.id}`, []);
+          store.set(`workers:${currentWork.id}`, [
+            ...currentWorkers.filter((owner) => owner.threadId !== worker.threadId),
+            worker,
+          ]);
+          store.set(`waiting-workers:${currentWork.id}:${currentWork.run_id}`, true);
+        }
+        if (recovery) {
+          const original = workById(store, workId);
+          if (!original) throw new Error("The original assignment is no longer available.");
+          store.put("work", {
+            ...original,
+            status: "waiting_for_workers",
+            result: null,
+            error: null,
+            updated_at: new Date().toISOString(),
+          });
+          store.set(`waiting-workers:${workId}:${original.run_id}`, true);
+          const queue = store.get("queue", []),
+            entry = queue.find((item) => item.workId === workId);
+          if (entry) {
+            entry.status = "running";
+            entry.completion = null;
+            entry.blockKind = null;
+            entry.updatedAt = new Date().toISOString();
+            store.set("queue", queue);
+          }
+        }
+        if (input.purpose === "shipment") store.set(`release-required:${workId}`, true);
+      });
+      return accepted;
     } catch (error) {
+      const phase =
+        !dispatchAttempted || (isRecord(error) && error.nonAccepted === true)
+          ? "rejected"
+          : "uncertain";
       store.set(key, {
         ...store.get(key),
-        phase:
-          !dispatchAttempted || (isRecord(error) && error.nonAccepted === true)
-            ? "rejected"
-            : "uncertain",
+        phase,
+        ...(phase === "uncertain" && returned?.threadId
+          ? { threadId: returned.threadId, accepted: returned }
+          : {}),
         error: errorMessage(error).slice(0, 2000),
         rpcCode: isRecord(error) ? (error.rpcCode ?? null) : null,
         observedAt: new Date().toISOString(),
       });
       throw error;
     }
-    if (
-      (accepted.projectId && accepted.projectId !== projectId) ||
-      (intent !== "new" && accepted.threadId !== threadId) ||
-      !accepted.threadId
-    )
-      throw new Error("T3 returned a different routing identity; reconcile the saved route.");
-    // A preparing launch may not yet have a run. Retain its thread identity;
-    // normal reconciliation resolves the exact run without another launch.
-    store.transaction(() => {
-      if (input.manualContinuation && candidate) {
-        const original = workById(store, assignmentWorkId);
-        if (
-          !original ||
-          !["blocked", "failed"].includes(original.status) ||
-          store.get(`stop:${assignmentWorkId}`) ||
-          store.get(`stopped-run:${candidate.owner.previousRunId}`) ||
-          store.get(`stopped-run:${accepted.runId}`) ||
-          !store
-            .get(`workers:${assignmentWorkId}`, [])
-            .some(
-              (worker) =>
-                worker.threadId === threadId && worker.runId === candidate.owner.previousRunId,
-            )
-        )
-          throw new Error(
-            "The original assignment changed or stopped during continuation verification.",
-          );
-      }
-      store.set(key, { ...store.get(key), phase: "accepted", accepted });
-      const workers = store.get(`workers:${workId}`, []);
-      store.set(`workers:${workId}`, [
-        ...workers.filter((worker) => worker.threadId !== accepted.threadId),
-        {
-          threadId: accepted.threadId,
-          runId: accepted.runId,
-          status: accepted.status ?? "preparing",
-          environmentId,
-          projectId,
-          projectTitle: project.title,
-          title: title ?? candidate?.thread.title,
-          targetVersion: taskTarget(store, workId, projectId)?.version,
-          originRunId: coordinatorRunId,
-          sourceEnvironmentId: verifiedSource.provenance.environmentId,
-          assignmentWorkId,
-          routingReceipt: key,
-        },
-      ]);
-      store.set(`waiting-workers:${workId}:${coordinatorRunId}`, true);
-      ensureGoal(
-        store,
-        workId,
-        projectId,
-        intent === "continue"
-          ? assignmentWorkId
-          : (store.get(`work-goal-correction:${workId}`) ?? workId),
-        true,
-      );
-      if (input.manualContinuation && candidate) {
-        const original = workById(store, assignmentWorkId);
-        if (!original) throw new Error("The original assignment is no longer available.");
-        const tracked = store.get(`workers:${assignmentWorkId}`, []);
-        store.set(`workers:${assignmentWorkId}`, [
-          ...tracked.filter((worker) => worker.threadId !== threadId),
-          { ...candidate.owner, routingReceipt: key },
-        ]);
-        store.set(`waiting-workers:${assignmentWorkId}:${original.run_id}`, true);
-        store.put("work", {
-          ...original,
-          status: "waiting_for_workers",
-          result: null,
-          error: null,
-          updated_at: new Date().toISOString(),
-        });
-        const queue = store.get("queue", []),
-          entry = queue.find((item) => item.workId === assignmentWorkId);
-        if (entry) {
-          entry.status = "running";
-          entry.completion = null;
-          entry.blockKind = null;
-          entry.updatedAt = new Date().toISOString();
-          store.set("queue", queue);
-        }
-      }
-      if (recovery && retainedSource(store, work, authority.source)) {
-        const currentWork = authority.source;
-        const worker = store
-          .get(`workers:${workId}`, [])
-          .find((worker) => worker.routingReceipt === key);
-        if (!worker) throw new Error("The routed worker is no longer available.");
-        const currentWorkers = store.get(`workers:${currentWork.id}`, []);
-        store.set(`workers:${currentWork.id}`, [
-          ...currentWorkers.filter((owner) => owner.threadId !== worker.threadId),
-          worker,
-        ]);
-        store.set(`waiting-workers:${currentWork.id}:${currentWork.run_id}`, true);
-      }
-      if (recovery) {
-        const original = workById(store, workId);
-        if (!original) throw new Error("The original assignment is no longer available.");
-        store.put("work", {
-          ...original,
-          status: "waiting_for_workers",
-          result: null,
-          error: null,
-          updated_at: new Date().toISOString(),
-        });
-        store.set(`waiting-workers:${workId}:${original.run_id}`, true);
-        const queue = store.get("queue", []),
-          entry = queue.find((item) => item.workId === workId);
-        if (entry) {
-          entry.status = "running";
-          entry.completion = null;
-          entry.blockKind = null;
-          entry.updatedAt = new Date().toISOString();
-          store.set("queue", queue);
-        }
-      }
-      if (input.purpose === "shipment") store.set(`release-required:${workId}`, true);
-    });
-    return accepted;
   }
 }
