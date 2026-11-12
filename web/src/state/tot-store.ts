@@ -186,19 +186,6 @@ const revisionOf = (value: { rev?: number; revision?: number }) =>
       ? value.revision
       : null;
 
-/** An earlier page may land only while the startup generation and cursor that requested it are still current. */
-export function acceptEarlierPage(input: {
-  requestedGeneration: number;
-  requestedCursor: string;
-  currentGeneration: number;
-  currentCursor: string | null;
-}): boolean {
-  return (
-    input.requestedGeneration === input.currentGeneration &&
-    input.requestedCursor === input.currentCursor
-  );
-}
-
 /**
  * One normalized client store. Every fetch result is reconciled against the previous state so
  * unchanged entities keep their identity; selectors then skip components whose slice did not move.
@@ -795,12 +782,7 @@ export class TotStore {
     const requestedGeneration = this.startupGeneration;
     const requestedCursor = history.cursor;
     const stillCurrent = () =>
-      acceptEarlierPage({
-        requestedGeneration,
-        requestedCursor,
-        currentGeneration: this.startupGeneration,
-        currentCursor: this.state.history.cursor,
-      });
+      this.startupGeneration === requestedGeneration && this.state.history.cursor === requestedCursor;
     const discardStalePage = () => {
       if (stillCurrent()) return false;
       this.set({ history: { ...this.state.history, loading: false } });

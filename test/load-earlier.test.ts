@@ -100,44 +100,7 @@ test("loadEarlier keeps a matching page and drops a stale one without sticking l
     });
   });
 
-  const { TotStore: Store, acceptEarlierPage } = await import("../web/src/state/tot-store.ts");
-  assert.equal(
-    acceptEarlierPage({
-      requestedGeneration: 4,
-      requestedCursor: "c1",
-      currentGeneration: 4,
-      currentCursor: "c1",
-    }),
-    true,
-  );
-  assert.equal(
-    acceptEarlierPage({
-      requestedGeneration: 4,
-      requestedCursor: "c1",
-      currentGeneration: 5,
-      currentCursor: "c1",
-    }),
-    false,
-  );
-  assert.equal(
-    acceptEarlierPage({
-      requestedGeneration: 4,
-      requestedCursor: "c1",
-      currentGeneration: 4,
-      currentCursor: "c2",
-    }),
-    false,
-  );
-  assert.equal(
-    acceptEarlierPage({
-      requestedGeneration: 4,
-      requestedCursor: "c1",
-      currentGeneration: 4,
-      currentCursor: null,
-    }),
-    false,
-  );
-
+  const { TotStore: Store } = await import("../web/src/state/tot-store.ts");
   const ids = (store: { getState(): { messages: { id: string; text: string }[] } }) =>
     store.getState().messages.map((message) => message.id);
   const loaded = async () => {
