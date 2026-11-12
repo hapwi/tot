@@ -8,6 +8,7 @@ import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app
 import { HostAppUpdates } from "./host-app-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { hostUpdatePolicy } from "./host-update-policy.ts";
+import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
@@ -730,6 +731,15 @@ const server = createServer(async (req, res) => {
       const known = url.searchParams.get("revision");
       return json(res, 200, promptStash.read(known === null ? null : Number(known)));
     }
+    if (req.method === "GET" && url.pathname === "/api/host-update-boundary")
+      return json(res, 200, hostUpdateBoundaryView(store));
+    if (req.method === "GET" && url.pathname === "/api/machines" && url.searchParams.get("identity") === "1")
+      return json(res, 200, hostIdentityView(store, {
+        version: serviceVersion,
+        sourceCommit: serviceIdentity.sourceCommit,
+        workerEnvironmentId: t3.connection()?.environmentId ?? null,
+        projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
+      }));
     if (req.method === "GET" && url.pathname === "/api/machines")
       return json(res, 200, {
         ...pairing.list(),
