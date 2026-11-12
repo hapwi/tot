@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Loading earlier messages no longer adds messages from an older view or leaves the loading state stuck after the conversation reloads.
+
 - The desktop app can stop its local host after the helper process restarts. It still refuses to stop a host it did not start.
 
 - Reject a direct desktop update whose downloaded file does not match its sha256 digest, instead of installing it.
