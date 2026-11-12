@@ -1,4 +1,5 @@
 import { ChangedUpdateOffer, changedUpdateOffer } from "./update-offer.ts";
+import { hostReconnectWaitMs } from "../src/update-timing.ts";
 export type HostUpdateView = {
   instanceId: string;
   backendVersion: string;
@@ -43,8 +44,8 @@ export async function updateRemoteHost({
   version,
   transport,
   progress,
-  wait = () => new Promise<void>((resolve) => setTimeout(resolve, 2000)),
-  attempts = 450,
+  wait = () => new Promise<void>((resolve) => setTimeout(resolve, hostReconnectWaitMs)),
+  attempts = Math.ceil((15 * 60_000) / hostReconnectWaitMs),
 }: {
   version: string;
   transport: ReturnType<typeof hostUpdateTransport>;

@@ -233,3 +233,17 @@ test("Tot overrides a saved Queue default before T3 resolves dispatch, retaining
   );
   assert.equal(nativeFollowUpDefault("mcp:worker", "queue"), "queue");
 });
+
+test("device provenance can be pinned before native acceptance without creating work", t => {
+  const { store, session, client, workArea } = fixture(t);
+  const first = workArea.register({ visible: true }, {});
+  const input = { id: "ed0d1a34-d814-4602-8c37-891f34b5664d", environmentId: session.environmentId, threadId: session.threadId };
+  assert.deepEqual(client.associateInput({ headers: {} }, { ...input, clientToken: first.clientToken }, {}, workArea), { associated: true });
+  const binding = store.get(`work-client:${input.id}`);
+  assert.ok(binding);
+  assert.equal(store.all("work", "id=?", input.id).length, 0);
+  assert.equal(store.all("messages").length, 0);
+  const other = workArea.register({ visible: true }, {});
+  client.associateInput({ headers: {} }, { ...input, clientToken: other.clientToken }, {}, workArea);
+  assert.deepEqual(store.get(`work-client:${input.id}`), binding, "another window cannot silently replace the source of an accepted retry");
+});
