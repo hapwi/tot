@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, openSync, closeSync, readFileSync, statSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Store } from "./store.ts";
@@ -24,7 +24,7 @@ export const processTools = [
   {
     name: "tot_run",
     description:
-      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: starting a dev server, running a script, checking status. It waits at most waitSeconds (default 15, max 30), returning as soon as waitFor matches the output, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
+      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: starting a dev server, running a script, checking status. It waits at most waitSeconds (default 15, max 30), returning as soon as the output contains waitFor text, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -34,7 +34,7 @@ export const processTools = [
         waitFor: {
           type: "string",
           maxLength: 200,
-          description: "Text or regular expression that means the command is ready, such as 'ready' or 'listening'. Defaults to the first local URL printed.",
+          description: "Literal text that means the command is ready, such as 'ready'. Separate alternatives with |, as in 'ready|listening'. Not a regular expression. Defaults to the first local URL printed.",
         },
         waitSeconds: { type: "integer", minimum: 0, maximum: MAX_WAIT_SECONDS },
       },
@@ -67,14 +67,31 @@ const alive = (pid: number) => {
 };
 
 function tail(path: string, bytes = 4000) {
+  let fd: number | undefined;
   try {
     const size = statSync(path).size;
-    const text = readFileSync(path, "utf8");
-    return size > bytes ? text.slice(-bytes) : text;
+    fd = openSync(path, "r");
+    const length = Math.min(size, bytes);
+    const buffer = Buffer.alloc(length);
+    const read = readSync(fd, buffer, 0, length, Math.max(0, size - length));
+    let start = 0;
+    const chunk = buffer.subarray(0, read);
+    if (size > bytes) {
+      while (start < chunk.length && (chunk[start]! & 0b1100_0000) === 0b1000_0000) start++;
+    }
+    return chunk.subarray(start).toString("utf8");
   } catch {
     return "";
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
+
+// Tot's own credentials, like TOT_PUSH_PRIVATE_KEY, stay out of commands it runs. The user's
+// environment passes through, so git over SSH, display access and version managers keep working.
+const TOT_SECRET_ENV = /^TOT_\w*(KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIAL|PRIVATE)/i;
+const commandEnvironment = (source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(source).filter(([key]) => !TOT_SECRET_ENV.test(key)));
 
 export class Processes {
   private readonly store: Store;
@@ -124,8 +141,11 @@ export class Processes {
       cwd: input.cwd,
       detached: true,
       stdio: ["ignore", fd, fd],
-      env: { ...process.env, FORCE_COLOR: "0", CI: "1" },
+      env: { ...commandEnvironment(), FORCE_COLOR: "0", CI: "1" },
     });
+    // A failed spawn has no pid and emits "error" on a later tick. Without a listener
+    // that event is unhandled and stops the service; the missing pid reports the failure.
+    child.on("error", () => {});
     closeSync(fd);
     if (!child.pid) throw new Error("The command could not start.");
     child.unref();
@@ -148,19 +168,20 @@ export class Processes {
         }),
       ),
     );
-    let ready: RegExp;
-    try {
-      ready = input.waitFor ? new RegExp(input.waitFor, "i") : URL_PATTERN;
-    } catch {
-      ready = new RegExp(input.waitFor!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    }
+    // Literal text, never a regular expression: a pattern from the model could stall the host.
+    const needles = input.waitFor?.toLowerCase().split("|").filter(Boolean);
     const deadline = Date.now() + Math.min(input.waitSeconds ?? 15, MAX_WAIT_SECONDS) * 1000;
     const exit = this.exits.get(id)!;
     let exited = false;
     void exit.then(() => (exited = true));
     while (!exited && Date.now() < deadline) {
-      ready.lastIndex = 0;
-      if (ready.test(tail(log))) break;
+      const output = tail(log);
+      if (needles?.length) {
+        if (needles.some((needle) => output.toLowerCase().includes(needle))) break;
+      } else {
+        URL_PATTERN.lastIndex = 0;
+        if (URL_PATTERN.test(output)) break;
+      }
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     if (exited) await exit;

@@ -52,6 +52,7 @@
   "test/local-release.test.ts",
   "test/setting-queue.test.ts",
   "test/native-overlay-barrier.test.ts",
+  "test/overlay-watchers.test.ts",
   "test/native-input-link.test.ts",
   "test/catalog-cache.test.ts",
   "test/compact-tool-context.test.ts",

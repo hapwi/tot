@@ -270,6 +270,10 @@ export class RoutineScheduler {
         return { ...run, ...this.runnerOf(run).inspect(run) };
       });
   }
+  private storedRun(id: string): RoutineRun | null {
+    const row = this.store.statement("SELECT value FROM tot_routine_runs WHERE id=?").get(id);
+    return row ? (JSON.parse(String(row.value)) as RoutineRun) : null;
+  }
   private saveRun(run: RoutineRun) {
     this.store
       .statement(
@@ -552,7 +556,10 @@ export class RoutineScheduler {
         } catch {
           /* Inspect the durable dispatch journal before retrying. */
         }
-        this.saveRun({ ...run, ...this.runnerOf(run).inspect(run) });
+        // Pause during dispatch writes cancelled. The pre-await snapshot must not restore it.
+        const current = this.storedRun(run.id);
+        if (current?.status === "cancelled") continue;
+        this.saveRun({ ...(current ?? run), ...this.runnerOf(run).inspect(run) });
       }
     } finally {
       this.ticking = false;
