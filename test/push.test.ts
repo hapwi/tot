@@ -757,3 +757,14 @@ test("a current worker needs-input report alerts once through needs-human, never
   await focused.push.poll();
   assert.equal(focused.sent.length, 0);
 });
+
+
+test("notification target discovery skips provider history and rechecks exact worker ownership", t => {
+  const f = fixture(t);
+  const read = t.mock.method(f.store, "all");
+  assert.equal(f.push.targets().length, 1);
+  assert.equal(read.mock.calls.filter(call => call.arguments[0] === "work").length, 0,
+    "notification checks must not materialize every historical prompt and activity");
+  f.store.set("stopped-run:run", { stopped: true });
+  assert.equal(f.push.targets().length, 0, "a newly stopped run is removed immediately");
+});
