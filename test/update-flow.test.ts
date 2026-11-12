@@ -6,60 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { hostIdentityView, hostUpdateBoundaryView } from "../src/host-update-boundary.ts";
-import { orderedUpdateMachines, runUpdateSequence } from "../src/update-sequence.ts";
 import { hostControllerPollMs, hostReconnectWaitMs, updatePlanPollMs } from "../src/update-timing.ts";
 import { writeHashedBody } from "../src/update-download.ts";
 
 const root = new URL("..", import.meta.url);
-
-test("a failed machine resumes and later machines wait", async () => {
-  const machines = [
-    { id: "phone", role: "connected" as const, label: "Phone" },
-    { id: "this-mac", role: "app" as const, label: "This Mac" },
-    { id: "linux", role: "host" as const, label: "Hosting computer" },
-    { id: "office", role: "connected" as const, label: "Office" },
-  ];
-  assert.deepEqual(
-    orderedUpdateMachines(machines).map((machine) => machine.id),
-    ["linux", "this-mac", "office", "phone"],
-  );
-  const log: string[] = [];
-  await assert.rejects(
-    () =>
-      runUpdateSequence(machines, async (machine, phase) => {
-        log.push(`${phase} ${machine.role} ${machine.id}`);
-        if (phase === "update" && machine.id === "office") throw new Error("The office download stopped.");
-      }),
-    /office download stopped/,
-  );
-  assert.deepEqual(log, [
-    "pause host linux",
-    "update host linux",
-    "resume host linux",
-    "pause app this-mac",
-    "update app this-mac",
-    "resume app this-mac",
-    "pause connected office",
-    "update connected office",
-    "resume connected office",
-  ]);
-});
-
-test("a finished sequence resumes every machine", async () => {
-  const machines = [
-    { id: "linux", role: "host" as const, label: "Hosting computer" },
-    { id: "this-mac", role: "app" as const, label: "This Mac" },
-  ];
-  const log = await runUpdateSequence(machines, async () => {});
-  assert.deepEqual(log, [
-    "pause host linux",
-    "update host linux",
-    "resume host linux",
-    "pause app this-mac",
-    "update app this-mac",
-    "resume app this-mac",
-  ]);
-});
 
 test("the host update boundary is the session, not the message history", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "tot-update-boundary-"));

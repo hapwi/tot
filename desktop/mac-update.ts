@@ -18,7 +18,7 @@ import { gunzipSync } from "node:zlib";
 import type { DownloadStage } from "./updates.ts";
 import type { BlockMap } from "builder-util-runtime/out/blockMapApi.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { writeHashedBody } from "../src/update-download.ts";
+import { DownloadBodyError, writeHashedBody } from "../src/update-download.ts";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -112,9 +112,9 @@ async function save(
       onChunk: (received) => report?.(received / total),
     });
   } catch (error) {
-    if (error instanceof Error && error.message === "The release download exceeds its recorded size.")
+    if (error instanceof DownloadBodyError && error.reason === "oversized")
       throw new Error(`${name} is larger than Tot allows for an update.`);
-    if (error instanceof Error && error.message === "The release download was cut short.")
+    if (error instanceof DownloadBodyError && error.reason === "truncated")
       throw new Error(`${name} was cut short. Try again.`);
     throw error;
   }

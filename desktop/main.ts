@@ -1359,10 +1359,12 @@ async function start() {
     controlledRequest = view.request;
     return view;
   };
+  let hostReportPending = false;
   const controlHostUpdate = async () => {
-    if (desktopWindow.isDestroyed()) return;
+    if (desktopWindow.isDestroyed() || hostReportPending) return;
     // Keep reporting progress during a long download/install and after app replacement.
-    const host = await reportHostUpdate().catch(() => null);
+    hostReportPending = true;
+    const host = await reportHostUpdate().catch(() => null).finally(() => { hostReportPending = false; });
     if (!host || hostControllerBusy || host.request?.phase !== "queued") return;
     hostControllerBusy = true;
     const request = host.request;
