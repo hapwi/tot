@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject a direct desktop update whose downloaded file does not match its sha256 digest, instead of installing it.
+
 - Keep watching a run after a stop command fails to send. Recovery reads that run without sending the interrupt again, and an explicit stop can still retry it.
 
 - Deny screen capture, clipboard reads, and device access from the desktop window. Notifications, sanitized clipboard copy, fullscreen, and media still work.
