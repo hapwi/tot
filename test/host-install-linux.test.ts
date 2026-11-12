@@ -163,9 +163,13 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     else process.env.PATH = oldPath;
     await rm(home, { recursive: true, force: true });
   });
+  const fetched: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string | URL | Request) => {
+    const target = String(url);
+    fetched.push(target);
     if (hostState === "active") {
-      if (String(url).endsWith("/api/machines")) return Response.json({ ...identity, ...(controlled ? { projectExecution: "tot" } : {}) });
+      const path = new URL(target).pathname;
+      if (path === "/api/machines") return Response.json({ ...identity, ...(controlled ? { projectExecution: "tot" } : {}) });
       return Response.json({
         instanceId: statusInstance,
         coordinator: {
@@ -178,10 +182,15 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
         },
       });
     }
-    throw new TypeError("No listener");
+    throw new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+    });
   });
   const { installHost } = await import("../scripts/host-install.ts");
   const busy = await installHost(bundle);
+  assert.ok(fetched.some((url) => url.includes("/api/machines?identity=1")));
+  assert.ok(fetched.some((url) => url.endsWith("/api/host-update-boundary")));
+  assert.equal(fetched.some((url) => url.includes("/api/state")), false);
   assert.deepEqual(busy.deferred, {
     version: "0.4.0-alpha.10",
     reason: "Waiting for Tot to finish its current turn.",

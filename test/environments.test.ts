@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { Connections } from "../src/connections.ts";
+import { Connections, recordWorkerEnvironment, workerEnvironment } from "../src/connections.ts";
 import { T3 } from "../src/t3.ts";
 import { validateRemoteEndpoint } from "../src/shared/environments.ts";
 
@@ -221,12 +221,40 @@ test("a turned-off remote keeps its work reachable and cannot be removed while w
   assert.equal(connections.forEnvironment("mac-env"), connections.remotes.get(slot));
   assert.equal(connections.workIn("mac-env").active, 1);
   assert.throws(() => connections.removeEnvironment(slot), /still reference/);
-  store.set("work-worker-environment:w1", null);
+  store.delete("work-worker-environment:w1");
   store.set("work-environment:w1", null);
   connections.removeEnvironment(slot);
   assert.equal(connections.remotes.size, 0);
   assert.equal(store.get(`connection:${slot}` as never), null);
   assert.deepEqual(connections.registry().remotes, []);
+});
+
+test("an absent worker environment falls back, and new writes do not store JSON null", (t) => {
+  const { store } = fixture(t);
+  const raw = (key: string) =>
+    store.statement("SELECT value FROM settings WHERE key=?").get(key) as { value: string } | undefined;
+  store.set("work-environment:w-absent", "local-env");
+  assert.equal(workerEnvironment(store, "w-absent"), "local-env");
+  assert.equal(raw("work-worker-environment:w-absent"), undefined);
+
+  store.statement("INSERT INTO settings (key,value) VALUES (?,?)").run(
+    "work-worker-environment:w-legacy",
+    "null",
+  );
+  store.set("work-environment:w-legacy", "mac-env");
+  assert.equal(store.get("work-worker-environment:w-legacy"), null);
+  assert.equal(workerEnvironment(store, "w-legacy"), "mac-env");
+  store.set("unrelated-setting", null);
+  assert.equal(store.get("unrelated-setting", "fallback"), null);
+
+  recordWorkerEnvironment(store, "w-legacy", null);
+  assert.equal(raw("work-worker-environment:w-legacy"), undefined);
+  assert.notEqual(raw("work-worker-environment:w-legacy")?.value, "null");
+  assert.equal(workerEnvironment(store, "w-legacy"), "mac-env");
+  recordWorkerEnvironment(store, "w-absent", undefined);
+  assert.equal(raw("work-worker-environment:w-absent"), undefined);
+  recordWorkerEnvironment(store, "w-bound", "mac-env");
+  assert.equal(raw("work-worker-environment:w-bound")?.value, JSON.stringify("mac-env"));
 });
 
 test("a remote can be neither this host's T3, Tot's runtime, nor a second copy of a worker", (t) => {

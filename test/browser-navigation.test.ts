@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveBrowserAddress } from "../desktop/browser-address.ts";
+import { automationPageUrl, resolveBrowserAddress } from "../desktop/browser-address.ts";
 import { browserUrl } from "../desktop/guards.ts";
-import { browserPermission } from "../desktop/browser-permissions.ts";
+import { browserPermission, mainWindowPermission } from "../desktop/browser-permissions.ts";
 import { isDirectAdd, runDirect } from "../web/src/lib/workbench.ts";
 
 test("Browser opens directly without selecting or inheriting a project", () => {
@@ -38,6 +38,13 @@ test("address bar distinguishes searches, public sites and local servers while r
     assert.throws(() => resolveBrowserAddress(input), input);
 });
 
+test("debugger page navigation keeps http addresses and rejects local-file schemes", () => {
+  assert.equal(automationPageUrl("https://example.com/path"), "https://example.com/path");
+  assert.equal(automationPageUrl("about:blank"), "about:blank");
+  for (const input of ["/local/path", "file:///etc/passwd", "FILE:///etc/passwd", "javascript:alert(1)", "chrome://settings", "devtools://devtools"])
+    assert.throws(() => automationPageUrl(input), /HTTP or HTTPS/);
+});
+
 test("a remote-connected browser can open this computer's explicit local page without embedding Tot", () => {
   assert.equal(
     browserUrl("http://localhost:5173", "https://tot.example.com"),
@@ -62,4 +69,27 @@ test("only the focused browser may write clipboard text; sites cannot read it or
     "display-capture",
   ])
     assert.equal(browserPermission(permission, true), false);
+});
+
+test("the main window allows notifications, sanitized clipboard writes, fullscreen, and media only", () => {
+  for (const permission of ["notifications", "clipboard-sanitized-write", "fullscreen", "media"])
+    assert.equal(mainWindowPermission(permission), true);
+  for (const permission of [
+    "display-capture",
+    "clipboard-read",
+    "geolocation",
+    "midi",
+    "midiSysex",
+    "hid",
+    "serial",
+    "usb",
+    "pointerLock",
+    "mediaKeySystem",
+    "fileSystem",
+    "openExternal",
+    "automatic-fullscreen",
+    "unknown",
+    "",
+  ])
+    assert.equal(mainWindowPermission(permission), false);
 });
