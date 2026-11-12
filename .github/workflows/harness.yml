@@ -6,10 +6,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: harness-dispatch-${{ github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   harness:
     name: Milestone and focused harness
