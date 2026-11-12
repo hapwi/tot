@@ -17,8 +17,21 @@ import { T3 } from "./t3.ts";
 export const isTotSource = (source: WorkSource | null): source is WorkSource =>
   ["tot-provider", "tot-t3"].includes(source?.backend ?? "");
 
-export const workerEnvironment = (store: Pick<Store, "get">, workId: string) =>
-  store.get(`work-worker-environment:${workId}`, store.get(`work-environment:${workId}`));
+export const workerEnvironment = (store: Pick<Store, "get">, workId: string) => {
+  const assigned = store.get(`work-worker-environment:${workId}`);
+  // A stored JSON null is a present row, so Store.get would ignore its fallback.
+  return assigned ?? store.get(`work-environment:${workId}`);
+};
+/** Leave the key absent until a real worker environment is known. JSON null must not be stored. */
+export function recordWorkerEnvironment(
+  store: Pick<Store, "set" | "delete">,
+  workId: string,
+  environmentId: string | null | undefined,
+) {
+  const key = `work-worker-environment:${workId}`;
+  if (environmentId == null) store.delete(key);
+  else store.set(key, environmentId);
+}
 export const sourceClient = (store: Store, t3: T3, work: WorkRow) =>
   t3.roles ? t3.roles.forWork(work) : t3;
 export function retainedSource(store: Store, target: WorkRow, source: WorkRow) {

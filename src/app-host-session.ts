@@ -18,7 +18,28 @@ export function appHostOwner(receipt: unknown, unit: string): AppHostOwner {
   return { instanceId: value.instanceId, dataDir: value.dataDir, unitSha256: value.unitSha256 };
 }
 
-type Command = { id: string; action: "start" | "install" | "prepare-update" | "stop" };
+type Command = {
+  id: string;
+  action: "start" | "install" | "prepare-update" | "stop";
+  instanceId?: string;
+};
+
+/** A new helper has an empty owner. Stop only the instance the desktop remembered. */
+export function ownerForStop(
+  memory: AppHostOwner | null,
+  requested: string | null | undefined,
+  installed: AppHostOwner | null,
+): AppHostOwner {
+  if (memory) {
+    if (!installed || JSON.stringify(installed) !== JSON.stringify(memory))
+      throw new Error("The hosting app no longer owns this local Tot service. It was preserved.");
+    return memory;
+  }
+  if (!requested) throw new Error("The hosting app has no recorded Tot instance to stop.");
+  if (!installed || installed.instanceId !== requested)
+    throw new Error("The hosting app no longer owns this local Tot service. It was preserved.");
+  return installed;
+}
 export type HostSessionReply =
   | { id: string; kind: "result"; value: unknown }
   | { id: string; kind: "progress"; text: string }
@@ -39,19 +60,19 @@ export function appHostSession(
     start: () => Promise<unknown>;
     install: (progress: (text: string) => void) => Promise<unknown>;
     prepareUpdate?: () => Promise<unknown>;
-    stop: () => Promise<void>;
+    stop: (instanceId?: string) => Promise<void>;
   },
 ) {
   let pending = Promise.resolve();
   let closing = false;
   const stops = new Set<string>();
-  const stop = (id?: string) => {
+  const stop = (id?: string, instanceId?: string) => {
     if (id) stops.add(id);
     if (closing) return;
     closing = true;
     void pending.then(async () => {
       try {
-        await operations.stop();
+        await operations.stop(instanceId);
         for (const id of stops) channel.send({ id, kind: "result", value: null });
         channel.finish(false);
       } catch (error) {
@@ -65,14 +86,14 @@ export function appHostSession(
   channel.disconnected(() => stop());
   channel.receive((message) => {
     if (!message || typeof message !== "object") return;
-    const { id, action } = message as Partial<Command>;
+    const { id, action, instanceId } = message as Partial<Command>;
     if (
       typeof id !== "string" ||
       !id ||
       !["start", "install", "prepare-update", "stop"].includes(action ?? "")
     )
       return;
-    if (action === "stop") return stop(id);
+    if (action === "stop") return stop(id, typeof instanceId === "string" ? instanceId : undefined);
     if (closing) return channel.send({ id, kind: "error", message: "Tot is shutting down." });
     pending = pending.then(async () => {
       try {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import { updateOrderedWork } from "../src/ordered-work.ts";
-import { verifyFreshTaskResume } from "../src/task-resumption.ts";
+import { verifyFreshTaskResume, withTaskLaunch } from "../src/task-resumption.ts";
 
 test("held task permits a fresh settled-worker handoff only after explicit current resumption", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-resume-")),
@@ -88,4 +88,34 @@ test("held task permits a fresh settled-worker handoff only after explicit curre
   plan.items[0].gate = "deferred";
   store.set("ordered-work", plan);
   assert.equal(await verifyFreshTaskResume(store, t3, "source", "task"), false);
+});
+
+test("resume launches for one task run one at a time, and other tasks are not held", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-task-launch-")),
+    store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const events: string[] = [];
+  let finishFirst!: () => void;
+  const first = withTaskLaunch(store, "task", async () => {
+    events.push("first:start");
+    await new Promise<void>((resolve) => (finishFirst = resolve));
+    events.push("first:end");
+    throw new Error("launch failed");
+  });
+  const second = withTaskLaunch(store, "task", async () => {
+    events.push("second:start");
+  });
+  await withTaskLaunch(store, "other", async () => {
+    events.push("other");
+  });
+  assert.deepEqual(events, ["first:start", "other"], "the same task waits; another task does not");
+  finishFirst();
+  await assert.rejects(first, /launch failed/);
+  await second;
+  assert.deepEqual(events, ["first:start", "other", "first:end", "second:start"]);
+  await withTaskLaunch(store, "task", async () => events.push("third"));
+  assert.equal(events.at(-1), "third", "a failed launch releases the task");
 });

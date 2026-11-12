@@ -33,6 +33,12 @@ import {
 import { fileURLToPath } from "node:url";
 
 const exec = promisify(execFile);
+export const closedHostPort = (error: unknown) =>
+  error instanceof TypeError &&
+  typeof error.cause === "object" &&
+  error.cause !== null &&
+  "code" in error.cause &&
+  error.cause.code === "ECONNREFUSED";
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const optional = async (path: string) => {
   try {
@@ -43,12 +49,17 @@ const optional = async (path: string) => {
     throw error;
   }
 };
-const quote = (value: string, argument = false) =>
-  `"${value
+export const quoteHostValue = (value: string, argument = false) => {
+  if (
+    [...value].some((character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)
+  )
+    throw new Error("Service configuration contains an unsupported control character.");
+  return `"${value
     .replaceAll("\\", "\\\\")
     .replaceAll('"', '\\"')
     .replaceAll("%", "%%")
     .replaceAll("$", () => (argument ? "$$" : "$"))}"`;
+};
 
 export function sameHostIdentity(
   previous: {
@@ -224,7 +235,7 @@ export async function installHost(
     deferred: { version: metadata.version, reason },
   });
   if (currentState === "active") {
-    const response = await fetch(`${origin}/api/machines`, {
+    const response = await fetch(`${origin}/api/machines?identity=1`, {
       redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
@@ -239,7 +250,7 @@ export async function installHost(
     // updateBoundary below repeats the authoritative checks after intake stops, closing the race
     // with a new message arriving during preparation.
     if (previousInstance.chatEnvironmentId) {
-      const status = await fetch(`${origin}/api/state?messages=1&native=1`, {
+      const status = await fetch(`${origin}/api/host-update-boundary`, {
         redirect: "error",
         signal: AbortSignal.timeout(5000),
       });
@@ -267,14 +278,14 @@ export async function installHost(
       };
     // An occupied listener must never be mistaken for a fresh host.
     try {
-      const response = await fetch(`${origin}/api/machines`, {
+      const response = await fetch(`${origin}/api/machines?identity=1`, {
         signal: AbortSignal.timeout(1000),
         redirect: "error",
       });
       await response.body?.cancel();
       throw new Error("The local Tot port is already occupied. Choose the existing host instead.");
     } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
+      if (!closedHostPort(error)) throw error;
     }
   }
   const destination = join(
@@ -343,10 +354,10 @@ export async function installHost(
       : `# Tot released host service v1\n[Unit]\nDescription=Tot released host\n\n[Service]\nType=simple\nWorkingDirectory=${destination.replaceAll("%", "%%")}\n${Object.entries(
           environment,
         )
-          .map(([key, value]) => `Environment=${quote(`${key}=${value}`)}`)
+          .map(([key, value]) => `Environment=${quoteHostValue(`${key}=${value}`)}`)
           .join(
             "\n",
-          )}\nExecStart=${args.map((arg) => quote(arg, true)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
+          )}\nExecStart=${args.map((arg) => quoteHostValue(arg, true)).join(" ")}\nRestart=on-failure\nRestartSec=2\nUMask=0077\n`;
   let store: Store | null = null;
   let switched = false;
   let runtimeAttempted = false;
@@ -426,9 +437,9 @@ export async function installHost(
     const readinessDeadline = Date.now() + 60000;
     while (Date.now() < readinessDeadline) {
       try {
-        // /api/machines also inspects Tailscale, whose commands can take ten seconds.
-        // Allow that response to finish without extending the overall startup deadline.
-        const response = await fetch(`${origin}/api/machines`, {
+        // Identity skips the device list and Tailscale. A full /api/machines read can wait on both.
+        // Allow the response to finish without extending the overall startup deadline.
+        const response = await fetch(`${origin}/api/machines?identity=1`, {
           redirect: "error",
           signal: AbortSignal.timeout(Math.max(1, Math.min(15000, readinessDeadline - Date.now()))),
         });

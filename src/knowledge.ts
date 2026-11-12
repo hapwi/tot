@@ -107,7 +107,16 @@ function applyKnowledge(store: Store, input: KnowledgeUpdate) {
     if (replace) {
       if (typeof replace !== "string" || replace.length > 6000)
         throw new Error("Use the exact superseded fact.");
-      row.text = row.text.replaceAll(replace, "");
+      const superseded = replace.trim();
+      // A multi-line passage is specific enough to remove verbatim. A single fact removes
+      // only whole lines, with or without a list marker, so a short word cannot cut other notes.
+      const bare = (line: string) => line.trim().replace(/^[-*•]\s+/, "");
+      if (superseded.includes("\n")) row.text = row.text.replaceAll(superseded, "");
+      else if (superseded)
+        row.text = row.text
+          .split("\n")
+          .filter((line) => bare(line) !== bare(superseded))
+          .join("\n");
     }
     corrections[input.key] = {
       fact: input.fact.trim(),
