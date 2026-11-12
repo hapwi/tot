@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep other threads' browser tabs listed when the host restarts its browser service. They refresh instead of disappearing.
+
 - Keep an agent thread available while another work-area view covers it, so switching back reopens the same conversation.
 
 - Loading earlier messages no longer adds messages from an older view or leaves the loading state stuck after the conversation reloads.
