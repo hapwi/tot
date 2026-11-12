@@ -29,7 +29,7 @@ export function WorkerFilesCard({
 }) {
   return (
     <details className="group min-w-0 py-3" data-slot="worker-files">
-      <summary className="tot-card tot-card-interactive inline-flex min-h-7 max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] text-foreground/80 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
+      <summary className="tot-card tot-card-interactive inline-flex min-h-7 max-w-full cursor-pointer list-none items-center gap-1.5 rounded-lg px-2 py-1 text-xs text-muted-foreground hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&::-webkit-details-marker]:hidden">
         <PaperclipIcon aria-hidden className="size-3.5 shrink-0" />
         <span>Files</span>
         <span className="text-muted-foreground tabular-nums">{count}</span>
@@ -84,45 +84,35 @@ export function WorkerUpdateCard({
     <Collapsible
       data-slot="worker-update"
       className={cn(
-        "tot-card group/result max-w-2xl min-w-0 overflow-hidden",
+        "tot-card group/result min-w-0 overflow-hidden",
         stack?.above ? "mt-0" : "mt-3",
         stack?.below ? "mb-1.5" : "mb-3",
       )}
     >
-      <div className="flex min-w-0 items-start gap-3 px-3.5 pt-3.5">
-        {/* The project's own icon identifies the card; the corner badge says how the run ended. */}
-        <span className="tot-card-tile relative mt-0.5 size-9">
-          {project ? (
-            <ProjectFavicon project={projectRecord} className="size-4.5" />
-          ) : (
-            <Icon aria-hidden className={cn("size-4", tone)} />
-          )}
-          {project && (
-            <span className="absolute -right-1 -bottom-1 flex size-4 items-center justify-center rounded-full bg-card">
-              <Icon aria-hidden className={cn("size-3.5", tone)} />
-            </span>
-          )}
-        </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex min-w-0 items-center gap-2">
-            <h3 className="min-w-0 flex-1 truncate text-ui font-semibold leading-5" title={task}>
-              {task}
-            </h3>
-            <span className={cn("tot-status-chip", tone)}>{status}</span>
-          </div>
-          {summary && (
-            <p className="line-clamp-2 text-ui leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-              {summary}
-            </p>
-          )}
+      {/* One column: the mark says how the run ended, and everything else lines up under the title. */}
+      <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-4 pt-4 pb-2">
+        <Icon aria-hidden className={cn("mt-0.5 size-4", tone)} />
+        <div className="flex min-w-0 items-center gap-3">
+          <h3 className="min-w-0 flex-1 truncate text-ui font-medium" title={task}>
+            {task}
+          </h3>
+          <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+            {project && (
+              <>
+                <ProjectFavicon project={projectRecord} className="size-3.5 self-center" />
+                <span className="max-w-40 truncate">{project}</span>
+                <span aria-hidden>·</span>
+              </>
+            )}
+            <span className={cn(update.failed && "text-destructive")}>{status}</span>
+          </span>
         </div>
-      </div>
-      {/* One quiet footer: where it ran on the left, what you can do on the right. */}
-      <div className="flex min-w-0 items-center gap-1 pt-1.5 pr-2 pb-2 pl-[3.875rem]">
-        {project && (
-          <span className="min-w-0 truncate text-ui-2xs text-muted-foreground">{project}</span>
+        {summary && (
+          <p className="col-start-2 line-clamp-2 text-ui leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            {summary}
+          </p>
         )}
-        <span className="ml-auto flex shrink-0 items-center gap-0.5">
+        <div className="col-start-2 -ml-2 flex min-w-0 items-center gap-1">
           <Button
             variant="ghost"
             size="xs"
@@ -152,11 +142,11 @@ export function WorkerUpdateCard({
               </Button>
             </CollapsibleTrigger>
           )}
-        </span>
+        </div>
       </div>
       {/* Height follows Radix's measured content, so opening grows smoothly instead of snapping. */}
       <CollapsibleContent className="overflow-hidden data-[state=closed]:animate-collapsible-up data-[state=open]:animate-collapsible-down motion-reduce:animate-none">
-        <div className="flex min-w-0 flex-col gap-3 border-t bg-muted/40 py-3.5 pr-3.5 pl-[3.875rem] text-ui">
+        <div className="flex min-w-0 flex-col gap-3 border-t py-4 pr-4 pl-11 text-ui">
           <Markdown text={result} resultCards />
           <CopyButton
             text={result}

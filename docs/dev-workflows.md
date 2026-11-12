@@ -1,6 +1,6 @@
 # Dev workflow polish
 
-This pass follows [Unslop by Damir Sokolovsky](https://github.com/heydamir/unslop), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), while keeping Tot's brand, companion and approved composer placement.
+This pass keeps Tot's brand, companion and approved composer placement.
 
 The direction is a persistent project lead for people managing work across their computers: calm, exact and a little warm. The interface uses the existing neutral surfaces and Inter type, with source artwork and meaningful result data carrying the visual detail. Pebble remains Tot's recognizable signature. Spacing follows the existing 4px scale; hierarchy uses compact headings, ordinary labels and quieter supporting text. Sections keep one primary action and reveal optional setup only when requested.
 

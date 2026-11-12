@@ -228,7 +228,7 @@ export function TasksMenu() {
         <div className="max-h-[min(28rem,calc(var(--tot-viewport-height,100svh)-8rem))] overflow-y-auto overscroll-contain">
           {groups.map((group) => (
             <section key={group.label} aria-label={group.label} className="p-1">
-              <h3 className="px-2 pt-1.5 pb-1 text-ui-2xs font-medium tracking-wide text-muted-foreground uppercase">
+              <h3 className="px-2 pt-1.5 pb-1 text-xs font-medium text-muted-foreground">
                 {group.label}
               </h3>
               <ul className="flex flex-col gap-px">

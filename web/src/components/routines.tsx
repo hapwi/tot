@@ -101,11 +101,11 @@ function upcoming(at: Date, timeZone: string) {
 }
 
 const statusTone: Partial<Record<Routine["lastRunStatus"], string>> = {
-  succeeded: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
-  failed: "bg-destructive/12 text-destructive",
-  running: "bg-muted text-foreground",
-  pending: "bg-muted text-foreground",
-  skipped: "bg-(--tot-waiting)/15 text-(--tot-waiting)",
+  succeeded: "text-(--tot-settled)",
+  failed: "text-destructive",
+  running: "text-foreground",
+  pending: "text-foreground",
+  skipped: "text-(--tot-waiting)",
 };
 
 const lastRun: Record<Routine["lastRunStatus"], string> = {
@@ -388,8 +388,8 @@ function RoutineRow({ task, projects, history, onChange }: {
       <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
         <span
           className={cn(
-            "rounded-md px-2 py-1",
-            statusTone[task.lastRunStatus] ?? "bg-muted text-muted-foreground",
+            "tot-status-chip",
+            statusTone[task.lastRunStatus] ?? "text-muted-foreground before:hidden",
           )}
         >
           {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
@@ -453,7 +453,7 @@ function RoutineRow({ task, projects, history, onChange }: {
                   <span
                     className={cn(
                       "mt-1 size-2 shrink-0 rounded-full",
-                      run.status === "succeeded" ? "bg-emerald-500" : run.status === "failed" ? "bg-destructive" : "bg-muted-foreground/50",
+                      run.status === "succeeded" ? "bg-(--tot-settled)" : run.status === "failed" ? "bg-destructive" : "bg-muted-foreground/50",
                     )}
                   />
                   <span className="min-w-0">

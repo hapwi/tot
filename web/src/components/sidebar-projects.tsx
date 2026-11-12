@@ -97,7 +97,7 @@ function ActivityMark({
         <span
           className={cn(
             "relative size-2 rounded-full",
-            activity.waiting ? "bg-amber-500" : "bg-sidebar-primary",
+            activity.waiting ? "bg-(--tot-waiting)" : "bg-sidebar-primary",
           )}
         />
       </span>

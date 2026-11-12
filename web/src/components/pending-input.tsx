@@ -324,7 +324,7 @@ function QuestionHeader({
 }) {
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-1.5 py-1 pr-1 pl-3">
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--tot-waiting)" />
       <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
         {request.projectTitle && (
           <span className="font-medium text-foreground">{request.projectTitle}</span>
@@ -538,7 +538,7 @@ function QuestionForm({
           <legend
             ref={heading}
             tabIndex={-1}
-            className="mb-2 w-full wrap-anywhere text-[15px] leading-snug font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 md:mb-1.5 md:text-sm"
+            className="mb-2 w-full wrap-anywhere text-body leading-snug font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60 md:mb-1.5 md:text-sm"
           >
             {question.question}
           </legend>
@@ -699,10 +699,10 @@ function QuestionOptions({
             >
               {checked && <CheckIcon className="size-3" />}
             </span>
-            <span className="min-w-0 flex-1 wrap-anywhere text-[15px] leading-snug md:text-sm">
+            <span className="min-w-0 flex-1 wrap-anywhere text-body leading-snug md:text-sm">
               <span>{option.label}</span>
               {option.description && option.description.trim() !== option.label.trim() && (
-                <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground md:text-xs">
+                <span className="mt-0.5 block text-ui leading-snug text-muted-foreground md:text-xs">
                   {option.description}
                 </span>
               )}

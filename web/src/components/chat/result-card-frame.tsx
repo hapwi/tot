@@ -7,6 +7,7 @@ import { Separator } from "@/components/ui/separator";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { AppIcon } from "@/components/app-icon";
 import { brandIcons } from "@/lib/brand-icons";
+import { ChevronDownIcon } from "@/components/icons";
 import type { ResultBrand, ResultField, ResultSource, TotResultCard } from "../../../../backend/packages/shared/src/totResultCard.ts";
 
 export function ResultLogo({ src, name, size = 10 }: { src?: string; name: string; size?: 4 | 6 | 10 }) {
@@ -26,14 +27,14 @@ export function ResultFrame({ title, description, action, leading, brand, source
   const when = date || checkedAt;
   return <section aria-label={title} data-slot="tot-result-card" data-result-source={source.label}
     className={cn("my-1 w-full min-w-0", wide ? "max-w-3xl" : "max-w-md")}>
-    <Card>
+    <Card className="tot-card ring-0">
       <CardHeader className="flex flex-wrap justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-3">
           {leading}
           {brand && <ResultLogo src={brand.logoUrl} name={brand.name} />}
           <div className="min-w-0 [overflow-wrap:anywhere]">
-            <CardTitle>{title}</CardTitle>
-            {description && <CardDescription className="mt-1">{description}</CardDescription>}
+            <CardTitle className="text-body">{title}</CardTitle>
+            {description && <CardDescription className="mt-0.5 text-ui">{description}</CardDescription>}
           </div>
         </div>
         {action && <CardAction className="max-w-full [&_[data-slot=badge]]:h-auto [&_[data-slot=badge]]:min-h-5 [&_[data-slot=badge]]:max-w-full [&_[data-slot=badge]]:whitespace-normal">{action}</CardAction>}
@@ -42,7 +43,7 @@ export function ResultFrame({ title, description, action, leading, brand, source
         {children}
         {details && <ResultDisclosure title={details.title}><ResultFields fields={details.fields} /></ResultDisclosure>}
       </CardContent>
-      {when && <CardFooter>
+      {when && <CardFooter className="border-t-0 bg-transparent pt-0">
         <time className="text-xs text-muted-foreground tabular-nums" dateTime={when} title={checkedAt ? `Checked ${new Date(checkedAt).toLocaleString()}` : undefined}>
           {!date && checkedAt ? new Date(checkedAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
             : new Date(`${date}T00:00:00Z`).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}
@@ -63,8 +64,8 @@ export function ResultDisclosure({ title = "Details", children, defaultOpen = fa
   const [open, setOpen] = useState(defaultOpen);
   return <Collapsible open={open} onOpenChange={next => { setOpen(next); onOpenChange?.(next); }} className="mt-4">
     <Separator className="mb-2" />
-    <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm" data-result-details className="w-full justify-between">
-      {title}<span aria-hidden>{open ? "−" : "+"}</span>
+    <CollapsibleTrigger asChild><Button type="button" variant="ghost" size="sm" data-result-details className="-mx-2 w-[calc(100%+1rem)] justify-between px-2 text-muted-foreground hover:text-foreground aria-expanded:text-foreground">
+      {title}<ChevronDownIcon aria-hidden className={cn("transition-transform duration-150 motion-reduce:transition-none", open && "rotate-180")} />
     </Button></CollapsibleTrigger>
     <CollapsibleContent><div className="pt-4">{children}</div></CollapsibleContent>
   </Collapsible>;

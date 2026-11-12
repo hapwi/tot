@@ -10,7 +10,7 @@ Onboarding hides the conversation composer and workspace chrome only before the 
 
 ## Design reference
 
-The visual refinement references [Unslop by Damir Sokolovsky](https://github.com/heydamir/unslop), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): quiet chrome, restrained accents, clear type roles and consistent spacing. Tot keeps its own companion, components and product flow. Unslop is not installed or required at runtime.
+The visual refinement uses quiet chrome, restrained accents, clear type roles and consistent spacing. Tot keeps its own companion, components and product flow.
 
 ## Verification limits
 

@@ -59,7 +59,7 @@ function Failure({ message, output }: { message: string; output?: string | null 
       {output && (
         <details className="text-muted-foreground">
           <summary className="cursor-pointer">Installer output</summary>
-          <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-[0.7rem] whitespace-pre-wrap">
+          <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-ui-2xs whitespace-pre-wrap">
             {output}
           </pre>
         </details>
@@ -248,10 +248,10 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
   const singleAction = single !== null && outdatedAction(single, false, singleOutcome);
 
   const tone = failed
-    ? "bg-destructive/12 text-destructive"
+    ? "text-destructive"
     : !working && finished > 0 && !prompts.length
-      ? "bg-(--tot-settled)/12 text-(--tot-settled)"
-      : "bg-muted text-foreground";
+      ? "text-(--tot-settled)"
+      : "text-foreground";
   return (
     <div
       role="status"
@@ -262,7 +262,7 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
       <div className="flex items-start gap-2.5">
         <span
           aria-hidden
-          className={`flex size-8 shrink-0 items-center justify-center rounded-lg ${tone}`}
+          className={`tot-card-tile size-8 ${tone}`}
         >
           {failed ? (
             <TriangleAlertIcon className="size-4" />

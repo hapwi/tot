@@ -11,10 +11,10 @@ import { isRecord } from "../../../../src/shared/json.ts";
 const statusDots: Record<ChatSubagent["status"], string> = {
   idle: "bg-muted-foreground/60",
   pending: "bg-muted-foreground/60",
-  running: "bg-blue-500",
-  waiting: "bg-amber-500",
-  completed: "bg-emerald-500",
-  failed: "bg-red-500",
+  running: "bg-primary",
+  waiting: "bg-(--tot-waiting)",
+  completed: "bg-(--tot-settled)",
+  failed: "bg-destructive",
   cancelled: "bg-muted-foreground/60",
   interrupted: "bg-muted-foreground/60",
 };
@@ -92,7 +92,7 @@ export function SubagentActivity({
         >
           <span aria-hidden="true" className="relative flex size-1.5">
             {status === "running" && (
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-blue-500/70 motion-reduce:hidden" />
+              <span className="absolute inline-flex size-full animate-ping rounded-full bg-primary/70 motion-reduce:hidden" />
             )}
             <span className={`relative inline-flex size-1.5 rounded-full ${statusDots[status]}`} />
           </span>

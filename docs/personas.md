@@ -20,4 +20,4 @@ For Tot, the usable specialist contract is:
 
 Creation and review use one updating card. A successful matching save receipt or a matching newly saved inventory record establishes Saved; prose alone does not. Saving/editing does not automatically schedule work or publish a template. Private histories, reference notes, logins and credentials stay private. Community discovery, template import/export and public sharing are separate future capabilities, not implemented or implied by these changes.
 
-The chat and settings treatment follows [Unslop by Damir Sokolovsky](https://github.com/heydamir/unslop), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): neutral surfaces, compact identity, readable content, consistent spacing and meaningful state rather than repeated decorative cards.
+The chat and settings treatment uses neutral surfaces, compact identity, readable content, consistent spacing and meaningful state rather than repeated decorative cards.

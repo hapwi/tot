@@ -234,7 +234,7 @@ export function PromptStash({
           {entries.length > 0 && (
             <span
               aria-hidden
-              className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
+              className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-ui-2xs leading-none font-semibold text-primary-foreground tabular-nums ring-2 ring-background"
             >
               {entries.length}
             </span>
@@ -332,7 +332,7 @@ export function PromptStash({
                     <span
                       className={cn(
                         "truncate text-sm leading-snug",
-                        !text && "text-muted-foreground italic",
+                        !text && "text-muted-foreground",
                       )}
                     >
                       {preview}
@@ -374,7 +374,7 @@ export function PromptStash({
                       )}
                       {context > 0 && <span className="shrink-0">{context} context</span>}
                       {dropped > 0 && (
-                        <span className="flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-400">
+                        <span className="flex shrink-0 items-center gap-1 text-(--tot-waiting)">
                           <TriangleAlertIcon className="size-3" aria-hidden />
                           {plural(dropped, "image")} not saved
                         </span>

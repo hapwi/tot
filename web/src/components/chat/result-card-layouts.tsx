@@ -131,7 +131,7 @@ export function DomainResultCard({ card }: { card: DomainCard }) {
     {card.checks?.length ? <ul className="flex flex-col gap-3">
       {card.checks.map((check, index) => <li key={index} className="flex items-center gap-3 text-sm">
         <span aria-hidden className={cn("flex size-4 shrink-0 items-center justify-center", check.state === "passed" ? "text-(--tot-settled)" : check.state === "failed" ? "text-destructive" : check.state === "pending" ? "text-(--tot-waiting)" : "text-muted-foreground")}>{check.state === "passed" ? <CheckIcon className="size-4" /> : check.state === "failed" ? <TriangleAlertIcon className="size-4" /> : <span className="size-1.5 rounded-full bg-current" />}</span>
-        <span className="min-w-0 flex-1">{check.label}</span><Badge variant={check.state === "passed" ? "success" : check.state === "failed" ? "destructive" : check.state === "pending" ? "warning" : "outline"}>{check.state}</Badge>
+        <span className="min-w-0 flex-1">{check.label}</span><span className="shrink-0 text-xs text-muted-foreground capitalize">{check.state}</span>
       </li>)}
     </ul> : null}
     {card.fields?.length ? <div className="mt-4"><Separator className="mb-4" /><ResultFields fields={card.fields} /></div> : null}

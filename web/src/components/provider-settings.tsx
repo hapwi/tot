@@ -170,12 +170,12 @@ function ProviderItem({
   const ready = row.enabled && row.installed && row.auth === "authenticated";
   const needsSignIn = row.enabled && row.installed && row.auth !== "authenticated";
   const chip = !row.enabled
-    ? { label: "Off", tone: "bg-muted text-muted-foreground" }
+    ? { label: "Off", tone: "text-muted-foreground before:hidden" }
     : !row.installed
-      ? { label: "Not installed", tone: "bg-muted text-muted-foreground" }
+      ? { label: "Not installed", tone: "text-muted-foreground before:hidden" }
       : ready
-        ? { label: row.authLabel ?? "Signed in", tone: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400" }
-        : { label: "Sign in needed", tone: "bg-(--tot-waiting)/15 text-(--tot-waiting)" };
+        ? { label: row.authLabel ?? "Signed in", tone: "text-(--tot-settled)" }
+        : { label: "Sign in needed", tone: "text-(--tot-waiting)" };
   return (
     <li
       className={cn(
@@ -186,7 +186,7 @@ function ProviderItem({
       <div className="flex min-w-0 items-center gap-3.5 p-4">
         <span
           className={cn(
-            "flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted [&_svg]:size-5",
+            "tot-card-tile size-10 [&_svg]:size-5",
             !row.enabled && "opacity-50",
           )}
         >
@@ -201,7 +201,7 @@ function ProviderItem({
               </span>
             )}
           </p>
-          <span className={cn("mt-1 inline-flex max-w-full truncate rounded-full px-2 py-0.5 text-xs font-medium", chip.tone)}>
+          <span className={cn("tot-status-chip mt-1 truncate", chip.tone)}>
             {chip.label}
           </span>
         </div>
@@ -246,7 +246,7 @@ function ProviderItem({
               {state.output && (
                 <details>
                   <summary className="cursor-pointer">Installer output</summary>
-                  <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-[0.7rem] whitespace-pre-wrap">
+                  <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-ui-2xs whitespace-pre-wrap">
                     {state.output}
                   </pre>
                 </details>

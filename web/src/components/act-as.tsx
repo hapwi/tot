@@ -131,7 +131,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
     <div className="flex min-w-0 flex-col gap-1.5">
       <span className="text-xs font-medium text-foreground/80">{label}</span>
       {children}
-      {hint && <span className="text-[0.7rem] leading-snug text-muted-foreground">{hint}</span>}
+      {hint && <span className="text-ui-2xs leading-snug text-muted-foreground">{hint}</span>}
     </div>
   );
 }
@@ -392,7 +392,7 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; on
             {persona.description || "No description yet."}
           </p>
           {persona.apps?.length ? <div className="mt-2"><AppMentionChips apps={persona.apps} /></div> : null}
-          <p className="mt-1.5 flex flex-wrap gap-x-3 text-[0.7rem] text-muted-foreground">
+          <p className="mt-1.5 flex flex-wrap gap-x-3 text-ui-2xs text-muted-foreground">
             <span role="status" className={cn("inline-flex items-center gap-2", status.state === "attention" && "text-(--tot-waiting)")}>
               <span aria-hidden className={cn("size-1.5 rounded-full", status.state === "attention" ? "bg-(--tot-waiting)" : status.state === "working" ? "bg-foreground/60" : "bg-muted-foreground/40")} />
               {status.label}

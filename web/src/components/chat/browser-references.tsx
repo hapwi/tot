@@ -188,7 +188,7 @@ function BrowserReferenceCard({
         )}
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5 leading-tight">
-        <span className="truncate text-[0.8125rem] font-medium text-foreground">{title}</span>
+        <span className="truncate text-ui font-medium text-foreground">{title}</span>
         <span
           role={failed ? "alert" : uploading ? "status" : undefined}
           className={cn("truncate text-xs text-muted-foreground", failed && "text-destructive")}
