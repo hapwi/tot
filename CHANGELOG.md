@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A command that fails to start no longer stops the Tot host.
+
 ## 0.15.3 - 2026-11-11
 
 Published as [`v0.15.3`](https://github.com/hapwi/tot/releases/tag/v0.15.3) from `52a74c7b7646fc1630c715e7dd957b8623df9f4d` using the local release workflow. GitHub release ID `442089994` is Latest stable with twelve verified assets: the standard Linux/Mac updater files and installer, plus two native build receipts. Linux passed 22 milestone checks and 1,088 focused checks (one skipped). Both platforms passed packaging, source/digest verification, isolated packaged host/backend startup and the real desktop-entry check. The CI-only Mac LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.
