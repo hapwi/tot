@@ -1,5 +1,6 @@
 import { taskChangeCurrent } from "../task-change.ts";
 import type { WorkRow } from "../shared/records.ts";
+import { absorbedRequests, assignmentRequest } from "./absorbed-requests.ts";
 import type { TotToolArguments } from "../shared/tool-contracts.ts";
 import type { DeveloperBrief } from "../shared/worker-mcp.ts";
 import { requestWorkflow } from "../hapstack-context.ts";
@@ -118,8 +119,22 @@ export function prepareDeveloperBrief(
           },
         )
         .sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
-  // An empty list means the same as none: this turn's own feedback.
-  const ids = (input.feedbackIds?.length ? input.feedbackIds : null) ?? [focusedWork && !ordered && !continuation ? focusedWork.id : source.id];
+  // A message sent while Tot was replying binds this turn's tools to itself, so an assignment for
+  // an earlier message in the same turn would land on the newest one. Offer those messages too.
+  const ownTurn = !routineIntake && !focusedWork && !ordered && !continuation;
+  if (ownTurn)
+    for (const id of absorbedRequests(store, source.id)) {
+      const work = feedback.some((item) => item.id === id) ? null : store.all("work", "id=?", id)[0];
+      if (work) feedback.unshift(work);
+    }
+  // An empty list means the same as none: the turn's message this brief is about.
+  const ids = (input.feedbackIds?.length ? input.feedbackIds : null) ?? [
+    focusedWork && !ordered && !continuation
+      ? focusedWork.id
+      : ownTurn
+        ? assignmentRequest(store, source, [input.intendedBehavior, ...input.acceptanceCriteria].join("\n"))
+        : source.id,
+  ];
   if (
     !Array.isArray(ids) ||
     !ids.length ||
