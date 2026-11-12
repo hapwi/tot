@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask Tot to forget something it remembers and it removes that fact, so it no longer comes back in later conversations. Only your own request removes a memory.
+
 - Correcting one saved fact removes only a line that exactly matches it, and leaves other notes that merely contain those words.
 
 - A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.
