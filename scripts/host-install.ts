@@ -33,6 +33,12 @@ import {
 import { fileURLToPath } from "node:url";
 
 const exec = promisify(execFile);
+export const closedHostPort = (error: unknown) =>
+  error instanceof TypeError &&
+  typeof error.cause === "object" &&
+  error.cause !== null &&
+  "code" in error.cause &&
+  error.cause.code === "ECONNREFUSED";
 const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const optional = async (path: string) => {
   try {
@@ -279,7 +285,7 @@ export async function installHost(
       await response.body?.cancel();
       throw new Error("The local Tot port is already occupied. Choose the existing host instead.");
     } catch (error) {
-      if (!(error instanceof TypeError)) throw error;
+      if (!closedHostPort(error)) throw error;
     }
   }
   const destination = join(

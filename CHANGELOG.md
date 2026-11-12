@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Host install stops when another program already answers on the chosen port, instead of treating any connection error as a free port.
 - Host install refuses settings that contain control characters, so a value cannot add lines to the Linux service file.
 - Browser automation can open only web addresses in the preview, not local files or browser-internal pages.
 - A command that fails to start no longer stops the Tot host.
