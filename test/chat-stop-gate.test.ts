@@ -153,11 +153,15 @@ test("stop survives coordinator replacement; only newer genuine user input reope
   assert.equal(f.store.get("stopped-run:run"), true);
 });
 
-test("interrupted runs without an adopted work record still pause; queue cancellation does not", (t) => {
+test("only a stop request pauses automation; a cut-off run and queue cancellation do not", (t) => {
   const f = fixture(t);
   f.chat.receiveRun(nativeRun("queued", "thread", "cancelled", { completedAt: stopped }));
   assert.equal(automationPaused(f.store, f.session), false);
+  // A restart, update or provider failure can end a run interrupted with no one asking to stop.
   f.chat.receiveRun(nativeRun("run", "thread", "interrupted", { completedAt: stopped }));
+  assert.equal(automationPaused(f.store, f.session), false);
+  assert.equal(f.store.get("stopped-run:run"), null);
+  f.stop();
   assert.equal(automationPaused(f.store, f.session), true);
   observeAutomationControl(f.store, f.session, stopped, false);
   assert.equal(automationPaused(f.store, f.session), true);

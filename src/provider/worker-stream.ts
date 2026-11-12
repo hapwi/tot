@@ -1,3 +1,4 @@
+import { settleToldTasks } from "../task-settlement.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
 import { traceHandoff } from "../handoff-timing.ts";
 import { adoptRestartedRun, pendingUpdateRun } from "../chat/restart-ownership.ts";
@@ -1666,6 +1667,16 @@ export class WorkerStream {
   }
   rearmBlockedWakes() {
     this.classifyLegacyBlockedWakes();
+    // A result, question, handoff or progress update whose delivery kept failing counts as handled,
+    // as in Upcomputer's task wakes, instead of standing as a blocker. Saved budget and card
+    // recoveries keep their explicit reconciliation.
+    for (const { key, value } of this.wakeRows(
+      "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:recovery-*' AND phase='retry-blocked' AND json_extract(value,'$.failure')='exhausted' LIMIT 64",
+    ))
+      this.store.transaction(() => {
+        if (value.event?.reportKey) markReportTold(this.store, value.event.reportKey, "retired:send-failed");
+        this.store.set(key, { ...value, phase: "historical" });
+      });
     const grant = this.grantFingerprint();
     for (const { key, value } of this.wakeRows(
       "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='retry-blocked' AND json_extract(value,'$.failure')='needs-user'",
@@ -1728,6 +1739,7 @@ export class WorkerStream {
     this.autonomy.pump();
     this.rearmBlockedWakes();
     reconcileTaskReports(this.store);
+    settleToldTasks(this.store);
     const coordinator = this.coordinator;
     if (coordinator?.active()) await this.settleResults(coordinator);
     const session = coordinator?.session();

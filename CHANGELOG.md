@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Tot's tool calls no longer fail at random after a short pause with "the connection failed". The host closed idle connections after a few seconds while Tot's model client still reused them; the host now keeps them open longer than the client does.
+
+- A turn cut off by a restart, an update or a provider failure no longer counts as a stop. Tot no longer goes quiet until your next message; it picks the unfinished work up again. Only a stop you ask for pauses Tot.
+
+- A task's status follows its workers, as in Grok Bot: once every worker run has ended and Tot has been told the results, the task takes the latest run's result without waiting for Tot to record an assessment.
+
+- Result deliveries that kept failing count as handled instead of standing as "Saved work needs attention" blockers.
+
 - Worker results that finish close together reach Tot as one message, and Tot answers them in one reply that covers each task. A finished result waits only while another worker in the conversation is still running, and never more than a minute; a lone result is reported at once, and a failure goes out immediately with any results waiting beside it.
 
 - A worker result Tot's backend keeps refusing to take counts as handled after five tries, instead of becoming a "needs attention" item. Its result card is already in the conversation. A result waiting for you to reconnect still waits.
