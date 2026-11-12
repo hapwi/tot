@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep knowledge history export to the newest 50 snapshots.
+- Keep the newest 50 knowledge history snapshots in each project. Older snapshots are deleted.
 
 ## 0.15.4 - 2026-11-11
 
