@@ -222,14 +222,23 @@ function useReplyTarget(
   return { replyTo, reply, chooseReply, clearReply };
 }
 
+// The activity row's height (h-8) plus the dock's gap (gap-2) above the composer.
+const ACTIVITY_RESERVE = 40;
+
 function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
   const [composerInset, setComposerInset] = useState(0);
-  // T3 ChatView measures the overlay; the timeline and a covering work area reserve only its actual
-  // footprint. Committing synchronously keeps both in the same frame as the composer's new geometry.
+  // T3 ChatView measures the overlay; the timeline and a covering work area reserve its footprint.
+  // Committing synchronously keeps both in the same frame as the composer's new geometry. An empty
+  // activity row is hidden but its space stays reserved, so cards arriving or leaving never move
+  // the conversation.
   useLayoutEffect(() => {
     const node = composerOverlay.current;
     if (!node) return;
-    const measure = () => setComposerInset(Math.ceil(node.getBoundingClientRect().height));
+    const measure = () => {
+      const activity = node.querySelector('[data-slot="work-summary"]');
+      const reserve = activity && getComputedStyle(activity).display === "none" ? ACTIVITY_RESERVE : 0;
+      setComposerInset(Math.ceil(node.getBoundingClientRect().height) + reserve);
+    };
     const observer = new ResizeObserver(() => flushSync(measure));
     observer.observe(node);
     measure();
