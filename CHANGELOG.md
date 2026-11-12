@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Closing the QR scanner while the camera is starting turns the camera off.
 - App connections refuse site-local IPv6 addresses (fec0::/10), like other private addresses.
 - Host install stops when another program already answers on the chosen port, instead of treating any connection error as a free port.
 - Host install refuses settings that contain control characters, so a value cannot add lines to the Linux service file.
