@@ -2,6 +2,7 @@ import type { WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
+import { automationPageUrl } from "./browser-address.ts";
 import { captureBrowserSnapshot } from "./capture.ts";
 import { BrowserAutomationFocus } from "./browser-automation-focus.ts";
 import {
@@ -327,6 +328,7 @@ export class DeviceBrowser {
             const stream = sessionId ?? "main";
             if (method === "Page.startScreencast") tab.focus.stream(stream, true);
             if (method === "Page.stopScreencast") tab.focus.stream(stream, false);
+            if (method === "Page.navigate") automationPageUrl(params.url);
             if (method === "Page.captureScreenshot" && !sessionId &&
                 params.fromSurface === false && params.format === "png" && !params.clip) {
               const png = await captureBrowserSnapshot(tab.wc, () =>
