@@ -51,9 +51,38 @@ extension ProtocolChecks {
         check(try BrowserAddress.parse("computer.tailnet.ts.net").scheme == "https")
         check(try BrowserAddress.parse("http://localhost:3000").host == "localhost")
         check(BrowserAddress.isLoopback(try BrowserAddress.parse("http://127.0.0.1:3000")))
+        check(try BrowserAddress.parse("127.0.0.1").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("127.0.0.1")))
+        check(try BrowserAddress.parse("127.1.2.3").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("127.1.2.3")))
+        check(try BrowserAddress.parse("[::1]").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("[::1]")))
+        check(try BrowserAddress.parse("foo.localhost").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("foo.localhost")))
+        let publicLoopbackName = try BrowserAddress.parse("127.example.com")
+        check(publicLoopbackName.scheme == "https" && !BrowserAddress.isLoopback(publicLoopbackName), "127.example.com is a public host")
+        let localhostSuffix = try BrowserAddress.parse("localhost.example.com")
+        check(localhostSuffix.scheme == "https" && !BrowserAddress.isLoopback(localhostSuffix), "localhost.example.com is a public host")
+        let unspecifiedSuffix = try BrowserAddress.parse("0.0.0.0.example.com")
+        check(unspecifiedSuffix.scheme == "https" && !BrowserAddress.isLoopback(unspecifiedSuffix), "0.0.0.0.example.com is a public host")
+        check(try BrowserAddress.parse("0.0.0.0").scheme == "http" && !BrowserAddress.isLoopback(try BrowserAddress.parse("0.0.0.0")))
         for invalid in ["javascript:alert(1)", "file:///etc/passwd", "https://user:password@example.com", "https://", "data:text/html,hello"] {
             do { _ = try BrowserAddress.parse(invalid); check(false, "Unsafe browser address accepted") }
             catch { }
+        }
+        var httpExceptions = HTTPExceptionAllowlist()
+        httpExceptions.allow(try BrowserAddress.parse("http://example.com:8080"))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:8080")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://EXAMPLE.com:8080/still-allowed")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com:80")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("https://example.com:8080")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("https://example.com")))
+        httpExceptions.allow(try BrowserAddress.parse("http://example.com"))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:80")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com/path")))
+        check(httpExceptions.allows(try BrowserAddress.parse("http://example.com:8080")))
+        check(!httpExceptions.allows(try BrowserAddress.parse("http://example.com:81")))
+        let settings = URL(string: "app-settings:")!
+        check(BrowserAddress.isPairingSettingsURL(settings) && !BrowserAddress.permits(settings), "Open Settings must be a system action, not an in-app page.")
+        for other in ["https://tot.example", "http://127.0.0.1", "tel:15555550123", "mailto:tot@example.com", "app-settings:root=WIFI", "app-settings://prefs", "javascript:alert(1)", "file:///etc/passwd"] {
+            check(URL(string: other).map(BrowserAddress.isPairingSettingsURL) != true, "Only the pairing scanner settings URL can leave the app.")
         }
         let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Zl1sAAAAASUVORK5CYII=")!
         let image: DroppedAttachment

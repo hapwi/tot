@@ -104,13 +104,13 @@ export async function uploadPhoto(
       throw error;
     }
   }
+  const connection = t3.connection();
+  if (!providerSessionId && (!prepared || !connection))
+    throw new Error("The T3 attachment connection changed.");
   const id = randomUUID();
   const fileName = `${id}.${imageMime(mimeType) ? formats[mimeType] : "bin"}`;
   mkdirSync(join(directory, "photos"), { recursive: true, mode: 0o700 });
   writeFileSync(join(directory, "photos", fileName), bytes, { mode: 0o600 });
-  const connection = t3.connection();
-  if (!providerSessionId && (!prepared || !connection))
-    throw new Error("The T3 attachment connection changed.");
   const owner = providerSessionId
     ? { providerSessionId }
     : {

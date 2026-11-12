@@ -6,10 +6,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: harness-pr-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   harness:
     name: Milestone and focused harness

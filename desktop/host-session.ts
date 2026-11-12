@@ -19,6 +19,7 @@ export class DesktopHostSession {
   >();
   private root: string;
   private environment: NodeJS.ProcessEnv;
+  private instanceId: string | null = null;
   constructor(root: string, environment = process.env) {
     this.root = root;
     this.environment = environment;
@@ -71,20 +72,35 @@ export class DesktopHostSession {
       id = String(++this.sequence);
     return new Promise<unknown>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, progress });
-      child.send!({ id, action }, (error) => {
+      child.send!(
+        action === "stop" ? { id, action, instanceId: this.instanceId } : { id, action },
+        (error) => {
         if (!error || !this.pending.delete(id)) return;
         reject(error);
       });
     });
   }
+  private remember(value: unknown) {
+    if (
+      value &&
+      typeof value === "object" &&
+      "instanceId" in value &&
+      typeof value.instanceId === "string" &&
+      value.instanceId
+    )
+      this.instanceId = value.instanceId;
+  }
   async start() {
-    await this.request("start");
+    this.remember(await this.request("start"));
   }
   install(progress: (text: string) => void) {
-    return this.request("install", progress);
+    return this.request("install", progress).then((value) => {
+      this.remember(value);
+      return value;
+    });
   }
   async prepareUpdate() {
-    await this.request("prepare-update");
+    this.remember(await this.request("prepare-update"));
   }
   stop(): Promise<void> {
     if (!this.owned) return Promise.resolve();

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appHostSession, appHostOwner } from "../src/app-host-session.ts";
+import { appHostSession, appHostOwner, ownerForStop } from "../src/app-host-session.ts";
 import { DesktopHostSession } from "../desktop/host-session.ts";
 import { desktopLifecycle } from "../desktop/lifecycle.ts";
 
@@ -25,6 +25,42 @@ test("app ownership refuses a customized service or an unrelated installation", 
   assert.throws(() => appHostOwner(receipt, unit + " changed"), /preserved/);
   assert.throws(() => appHostOwner({ ...receipt, product: "Other" }, unit), /preserved/);
   assert.throws(() => appHostOwner({ ...receipt, dataDir: "relative" }, unit), /preserved/);
+});
+
+test("a fresh helper stops only the instance the desktop recorded", () => {
+  const installed = { instanceId: "kept", dataDir: "/data", unitSha256: "abc" };
+  assert.deepEqual(ownerForStop(null, "kept", installed), installed);
+  assert.deepEqual(ownerForStop(installed, null, installed), installed);
+  assert.throws(() => ownerForStop(null, "other", installed), /preserved/);
+  assert.throws(() => ownerForStop(null, undefined, installed), /no recorded/);
+  assert.throws(() => ownerForStop(null, "kept", null), /preserved/);
+  assert.throws(
+    () => ownerForStop({ ...installed, instanceId: "memory" }, "memory", installed),
+    /preserved/,
+  );
+});
+
+test("stop forwards the desktop's recorded instance id", async () => {
+  const events = new EventEmitter();
+  const stopped: Array<string | undefined> = [];
+  appHostSession(
+    {
+      receive: (listener) => events.on("message", listener),
+      disconnected: (listener) => events.on("disconnect", listener),
+      send: () => {},
+      finish: () => {},
+    },
+    {
+      start: async () => ({ instanceId: "kept" }),
+      install: async () => {},
+      stop: async (instanceId?: string) => {
+        stopped.push(instanceId);
+      },
+    },
+  );
+  events.emit("message", { id: "stop-kept", action: "stop", instanceId: "kept" });
+  await tick();
+  assert.deepEqual(stopped, ["kept"]);
 });
 
 test("losing the app during an accepted install waits for it before stopping the host", async () => {

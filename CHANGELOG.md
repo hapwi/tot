@@ -4,6 +4,50 @@
 
 - Keep saved photos readable after the data directory moves. New records store a file name resolved under the current photos directory, and older absolute paths fall back to the same file name when the data directory has moved.
 
+- Keep Tot's own keys, such as the push signing key, out of commands it runs for you. tot_run now matches wait text literally, with | between alternatives, instead of as a regular expression.
+
+- Keep a desktop overlay's click barrier in place while another overlay is still open, and release it only when the last overlay watcher leaves.
+
+- On iPhone, allowing an HTTP site now covers only that address and port, not every port on the same host.
+
+- Cancel downloads from other sites in the desktop main window. The workbench's own file link still downloads, and the in-app browser still blocks every download.
+
+- The Open Settings button in the iPhone pairing scanner opens Settings again.
+
+- Open public names such as `127.example.com`, `localhost.example.com`, and `0.0.0.0.example.com` as remote HTTPS sites in the iPhone browser. Only localhost, its subdomains, `::1`, and `127.0.0.0/8` refer to the phone.
+
+- Replies no longer show part of Tot's hidden memory block when it arrives split across streamed pieces.
+
+- Importing older memory keeps a line even when it appears inside a longer existing line.
+
+- Correcting one saved fact removes only a line that exactly matches it, and leaves other notes that merely contain those words.
+
+- A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.
+
+- Pausing a routine while it is starting keeps that run cancelled.
+
+- Keep other threads' browser tabs listed when the host restarts its browser service. They refresh instead of disappearing.
+
+- Keep an agent thread available while another work-area view covers it, so switching back reopens the same conversation.
+
+- Loading earlier messages no longer adds messages from an older view or leaves the loading state stuck after the conversation reloads.
+
+- The desktop app can stop its local host after the helper process restarts. It still refuses to stop a host it did not start.
+
+- Reject a direct desktop update whose downloaded file does not match its sha256 digest, instead of installing it.
+
+- Keep watching a run after a stop command fails to send. Recovery reads that run without sending the interrupt again, and an explicit stop can still retry it.
+
+- Deny screen capture, clipboard reads, and device access from the desktop window. Notifications, sanitized clipboard copy, fullscreen, and media still work.
+
+- A browser tab that failed to open can be opened again without restarting Tot.
+- The fallback page no longer misses an update that arrives while it is already refreshing.
+- Closing the QR scanner while the camera is starting turns the camera off.
+- App connections refuse site-local IPv6 addresses (fec0::/10), like other private addresses.
+- Host install stops when another program already answers on the chosen port, instead of treating any connection error as a free port.
+- Host install refuses settings that contain control characters, so a value cannot add lines to the Linux service file.
+- Browser automation can open only web addresses in the preview, not local files or browser-internal pages.
+- A command that fails to start no longer stops the Tot host.
 ## 0.15.4 - 2026-11-11
 
 Published as [`v0.15.4`](https://github.com/hapwi/tot/releases/tag/v0.15.4) from `0d3e7d756d68492dc2ced24ed425259577d29c8a` using native local builds. GitHub release ID `442137976` is Latest stable with twelve verified assets, including both native build receipts. Linux passed 22 milestone checks and 1,117 focused checks (one skipped). Both platforms passed packaging, asset verification, isolated packaged host/backend startup and the real desktop-entry check. Mac verification resumed successfully after freeing duplicate temporary build staging; the CI-only LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.
