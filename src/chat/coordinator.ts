@@ -85,6 +85,7 @@ import { acknowledgeTaskReports } from "../task-reports.ts";
 import { backgroundOutcomes } from "./background-outcomes.ts";
 import { pendingThen, thenText, trackedQuestionText, capturePromisedSteps, completePromisedSteps } from "./developer-brief.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { recordWorkerEnvironment } from "../connections.ts";
 import type { Store } from "../store.ts";
 
 const now = () => new Date().toISOString();
@@ -602,10 +603,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
       this.store.set(`work-environment:${id}`, session.environmentId);
       this.store.set(`coordinator-environment:${work.coordinator_id}`, session.environmentId);
-      this.store.set(
-        `work-worker-environment:${id}`,
-        this.worker.connection()?.environmentId ?? null,
-      );
+      recordWorkerEnvironment(this.store, id, this.worker.connection()?.environmentId);
       this.store.put("messages", {
         id,
         project_id: "__workspace__",
@@ -1901,10 +1899,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       primaryMessageId: run?.userMessageId ?? message.id,
     });
     this.store.set(`work-environment:${work.id}`, session.environmentId);
-    this.store.set(
-      `work-worker-environment:${work.id}`,
-      this.worker.connection()?.environmentId ?? null,
-    );
+    recordWorkerEnvironment(this.store, work.id, this.worker.connection()?.environmentId);
     this.store.set(`chat-message-work:${session.id}:${message.id}`, work.id);
     this.store.set(`chat-message-input:${session.id}:${message.id}`, work.id);
     this.store.set(`provider-input:${work.id}`, {
@@ -2910,8 +2905,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (pendingReport && !actionable)
         this.store.set(`report-only:${id}`, event.reportKey);
       this.store.set(`work-environment:${id}`, session.environmentId);
-      this.store.set(
-        `work-worker-environment:${id}`,
+      recordWorkerEnvironment(
+        this.store,
+        id,
         this.store.get(`work-worker-environment:${original.id}`),
       );
       this.store.set(`provider-current-control:${original.id}`, id);

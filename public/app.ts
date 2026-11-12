@@ -388,14 +388,20 @@ function render() {
   if ($("#conversation"))
     $("#conversation").scrollTop = atBottom ? $("#conversation").scrollHeight : scroll;
 }
+let queuedRefresh = false;
 async function refresh() {
-  if (loadingState) return;
+  if (loadingState) {
+    queuedRefresh = true;
+    return;
+  }
   loadingState = true;
+  queuedRefresh = false;
   try {
     state = await api<LegacyState>("/api/state");
     render();
   } finally {
     loadingState = false;
+    if (queuedRefresh) void refresh();
   }
 }
 $("#settings-button").onclick = settings;
