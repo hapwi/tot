@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A browser tab that failed to open can be opened again without restarting Tot.
 - The fallback page no longer misses an update that arrives while it is already refreshing.
 - Closing the QR scanner while the camera is starting turns the camera off.
 - App connections refuse site-local IPv6 addresses (fec0::/10), like other private addresses.
