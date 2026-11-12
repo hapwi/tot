@@ -213,6 +213,9 @@ export interface WorkerFact {
   visibleAt?: string;
 }
 export interface WorkerReport {
+  /** When the conversation's queued notification about this result was accepted. */
+  toldAt?: string;
+  toldInputId?: string;
   acknowledgement?:
     | { kind: "visible-assessed-result"; messageId: string; acknowledgedAt: string }
     | { kind: "visible-terminal-result"; acknowledgedAt: string }

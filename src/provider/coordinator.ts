@@ -1305,27 +1305,6 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       void this.dispatch(work).catch(() => {});
   }
 
-  async canRetryReport(input: InputReceipt) {
-    const session = this.session();
-    if (!session?.nativeThreadId || input.sessionId !== session.id || !input.nativeTurnId)
-      return false;
-    const client = await this.transport(session);
-    const data = await client.request("thread/read", {
-      threadId: session.nativeThreadId,
-      includeTurns: true,
-    });
-    const turn = data.thread?.turns?.find((turn) => turn.id === input.nativeTurnId);
-    if (
-      data.thread?.id !== session.nativeThreadId ||
-      !turn ||
-      !["completed", "failed"].includes(turn.status)
-    )
-      return false;
-    for (const item of turn.items ?? [])
-      if (item.type === "agentMessage")
-        this.projectMessage(session, input, item.id, item.text, true, item.phase);
-    return true;
-  }
   retainedEventWork(event: {
     workId: string;
     key: string;
