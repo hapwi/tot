@@ -170,7 +170,6 @@ test("a direct download whose sha256 digest does not match is rejected before it
 
 test("a direct download digest that is not sha256 and 64 lowercase hex fails closed", async () => {
   const digests = [
-    null,
     "",
     "sha256:",
     `sha256:${"ab".repeat(31)}a`,
@@ -197,6 +196,16 @@ test("a direct download digest that is not sha256 and 64 lowercase hex fails clo
     await assert.rejects(downloads.text(name), /sha256 checksum/);
     assert.equal(direct, 0, `downloaded despite digest ${JSON.stringify(digest)}`);
   }
+});
+
+test("a null digest from an older release asset downloads unchecked, as the host does", async () => {
+  const downloads = new ReleaseDownloads(
+    version,
+    "https://host.invalid",
+    async () => Response.json({ name, url: cdn, size: 12, digest: null }),
+    async () => new Response("direct bytes"),
+  );
+  assert.equal(await downloads.text(name), "direct bytes");
 });
 
 test("a digested direct download with no body fails closed", async () => {

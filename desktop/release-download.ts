@@ -6,9 +6,9 @@ import type { AppAdapter } from "electron-updater/out/AppAdapter.js";
 
 const sha256DigestPattern = /^sha256:[a-f0-9]{64}$/;
 
-/** Missing digests stay unchecked. Any other value is not a checksum we can trust. */
+/** Missing digests stay unchecked, as on the host. GitHub reports a missing digest as null. */
 function sha256Digest(digest: unknown) {
-  if (digest === undefined) return undefined;
+  if (digest == null) return undefined;
   if (typeof digest !== "string" || !sha256DigestPattern.test(digest))
     throw new Error("The direct update digest is not a sha256 checksum.");
   return digest.slice("sha256:".length);
