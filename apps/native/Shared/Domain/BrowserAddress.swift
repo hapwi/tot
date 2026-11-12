@@ -24,8 +24,10 @@ enum BrowserAddress {
             return url
         }
         guard !value.contains(where: { $0.isWhitespace }) else { throw TotError.message("Remove spaces from the website address.") }
-        let loopback = value.range(of: #"^(localhost(?:\.|:|$)|127\.|\[::1\]|0\.0\.0\.0)"#, options: [.regularExpression, .caseInsensitive]) != nil
-        let address = explicitWeb ? value : "\(loopback || hostPort || (looksHost && value.range(of: #":[0-9]+"#, options: .regularExpression) != nil) ? "http" : "https")://" + value
+        let host = inputHost(value)
+        // 0.0.0.0 is an unspecified bind address and stays HTTP. It is not this phone.
+        let localHTTP = isLoopbackHost(host) || isUnspecifiedIPv4(host)
+        let address = explicitWeb ? value : "\(localHTTP || hostPort || (looksHost && value.range(of: #":[0-9]+"#, options: .regularExpression) != nil) ? "http" : "https")://" + value
         guard let url = URL(string: address), permits(url),
               url.port == nil || (1...65535).contains(url.port!) else {
             throw TotError.message("Use an HTTP or HTTPS website address without an embedded username or password.")
@@ -38,9 +40,55 @@ enum BrowserAddress {
         !(url.host ?? "").isEmpty && url.user == nil && url.password == nil
     }
 
+    /// Exact pairing-scanner Settings URL (`UIApplication.openSettingsURLString`, `app-settings:`).
+    /// Other schemes and other `app-settings` resources stay closed.
+    static func isPairingSettingsURL(_ url: URL) -> Bool {
+        guard let settings = URL(string: "app-settings:") else { return false }
+        return url == settings
+    }
+
     static func isLoopback(_ url: URL) -> Bool {
-        let host = url.host?.lowercased() ?? ""
-        return host == "localhost" || host.hasSuffix(".localhost") || host == "[::1]" || host == "::1" || host.hasPrefix("127.")
+        isLoopbackHost(url.host ?? "")
+    }
+
+    /// This phone only: `localhost`, a host ending in `.localhost`, `::1`, or IPv4 127.0.0.0/8.
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        let name = normalizedHost(host)
+        if name == "localhost" || name == "::1" { return true }
+        if name.hasSuffix(".localhost") {
+            let prefix = name.dropLast(".localhost".count)
+            if !prefix.isEmpty && !prefix.hasSuffix(".") { return true }
+        }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        for (index, part) in parts.enumerated() {
+            guard part.allSatisfy({ $0 >= "0" && $0 <= "9" }), let value = Int(part), value <= 255 else { return false }
+            if index == 0 && value != 127 { return false }
+        }
+        return true
+    }
+
+    private static func isUnspecifiedIPv4(_ host: String) -> Bool {
+        normalizedHost(host) == "0.0.0.0"
+    }
+
+    private static func normalizedHost(_ host: String) -> String {
+        var name = host.lowercased()
+        if name.hasPrefix("["), name.hasSuffix("]"), name.count >= 2 {
+            name = String(name.dropFirst().dropLast())
+        }
+        if name.hasSuffix(".") { name.removeLast() }
+        return name
+    }
+
+    private static func inputHost(_ value: String) -> String {
+        if value.hasPrefix("[") {
+            if let end = value.firstIndex(of: "]") {
+                return String(value[value.index(after: value.startIndex)..<end])
+            }
+        }
+        let end = value.firstIndex(where: { $0 == ":" || $0 == "/" || $0 == "?" || $0 == "#" }) ?? value.endIndex
+        return String(value[..<end])
     }
 }
 
