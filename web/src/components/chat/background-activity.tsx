@@ -31,7 +31,7 @@ import { useCompanionMood } from "@/hooks/use-companion-mood";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
-import { WorkingCard } from "./working-indicator";
+import { WorkingCard, useLingeringCard, useSteadyStart } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
 
@@ -115,6 +115,7 @@ export function BackgroundActivity() {
           persona={persona}
           agents={agents}
           environmentId={session?.environmentId}
+          animate={animate}
         />
       ))}
       <BackgroundActivityCards
@@ -145,12 +146,16 @@ export function BackgroundActivity() {
   );
 }
 
-function PersonaActivityCard({ persona, agents, environmentId }: {
-  persona: PersonaSummary; agents: Agent[]; environmentId?: string;
+/** A working persona's card behaves like Tot's: it rides out brief gaps, slides in and out, and its timer never jumps back. */
+function PersonaActivityCard({ persona, agents, environmentId, animate }: {
+  persona: PersonaSummary; agents: Agent[]; environmentId?: string; animate: boolean;
 }) {
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
-  if (!persona.working) return null;
+  const working = Boolean(persona.working);
+  const card = useLingeringCard(working, animate);
+  const since = useSteadyStart(working && !persona.attention, persona.startedAt);
+  if (!card.mounted) return null;
   const roots = persona.threads?.length ? persona.threads : persona.threadId
     ? [{ threadId: persona.threadId, title: "Main thread", working: persona.working, attention: persona.attention, startedAt: persona.startedAt }] : [];
   const children = environmentId ? [...new Map(roots.flatMap(root =>
@@ -164,14 +169,17 @@ function PersonaActivityCard({ persona, agents, environmentId }: {
     navigation?.thread(threadId, environmentId, agent);
   };
   return (
+    <div data-slot="tot-working-card" data-state={card.open ? "open" : "closed"} data-motion={animate ? "on" : "off"}
+      className="tot-working-card grid shrink-0" aria-hidden={!card.open || undefined}>
+    <div className="flex min-w-0 overflow-hidden">
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" aria-label={`View ${persona.name} threads`}
+        <button type="button" aria-label={`View ${persona.name} threads`} tabIndex={card.open ? undefined : -1}
           disabled={!roots.length || !environmentId || !navigation}
           className="tot-card inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <PersonaIcon persona={persona} className="ml-0.5 size-5 rounded-md" />
           <span role="status" className={needsInput ? "text-(--tot-waiting)" : "text-foreground/80"}>{label}</span>
-          {!needsInput && persona.startedAt && <AgentElapsed status="running" startedAt={persona.startedAt} />}
+          {!needsInput && since !== null && <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />}
           {children.length + roots.length > 1 && <span className="text-muted-foreground tabular-nums">{children.length + roots.length}</span>}
         </button>
       </PopoverTrigger>
@@ -192,6 +200,8 @@ function PersonaActivityCard({ persona, agents, environmentId }: {
         ))}
       </PopoverContent>
     </Popover>
+    </div>
+    </div>
   );
 }
 

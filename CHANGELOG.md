@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A working persona's card above the composer behaves like Tot's: it stays up through short pauses instead of flickering, slides in and out, and its timer keeps counting instead of resetting.
+
 - A persona's reply appears as soon as the persona finishes. Tot follows the backend's live thread updates instead of rereading each persona thread every two seconds.
 
 - Tot's tool calls no longer fail at random after a short pause with "the connection failed". The host closed idle connections after a few seconds while Tot's model client still reused them; the host now keeps them open longer than the client does.
