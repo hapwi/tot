@@ -15,6 +15,14 @@ export function normalizeBrowserUrl(raw: string) {
   return url.href;
 }
 
+/** Page.navigate is issued by the debugger, so the tab's will-navigate guard does not see it. */
+export function automationPageUrl(value: unknown) {
+  if (value === "about:blank") return value;
+  const protocol = typeof value === "string" && URL.canParse(value) ? new URL(value).protocol : "";
+  if (protocol !== "http:" && protocol !== "https:") throw new Error("Use an HTTP or HTTPS address.");
+  return value as string;
+}
+
 export function resolveBrowserAddress(raw: string) {
   const value = raw.trim();
   if (!value || value.length > 8192) throw new Error("Enter a website or search term.");
