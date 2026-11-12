@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep saved photos readable after the data directory moves. New records store a file name resolved under the current photos directory, and older absolute paths still open when that file is there.
+- Keep saved photos readable after the data directory moves. New records store a file name resolved under the current photos directory, and older absolute paths fall back to the same file name when the data directory has moved.
 
 ## 0.15.4 - 2026-11-11
 

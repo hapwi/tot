@@ -47,4 +47,14 @@ test("saved photos use a file name and stay readable when the data directory mov
     uploadedAt: Date.now(),
   });
   assert.equal(photoBytes(open, "legacy").bytes.toString(), "legacy");
+  open.set("photo:moved-legacy", {
+    id: "moved-legacy",
+    path: join(source, "photos", saved.path),
+    type: "file",
+    name: "notes.txt",
+    mimeType: "text/plain",
+    sizeBytes: 4,
+    uploadedAt: Date.now(),
+  });
+  assert.equal(photoBytes(open, "moved-legacy").bytes.toString(), "kept");
 });

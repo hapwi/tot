@@ -1,6 +1,6 @@
 import type { T3 } from "./t3.ts";
-import { mkdirSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync, readFileSync, unlinkSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { MAX_PHOTO_BYTES, MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "./photo-limits.ts";
 import type { Store } from "./store.ts";
@@ -24,20 +24,14 @@ export const photoView = (photo: StoredPhoto) => ({
   url: `/api/photo?id=${photo.id}`,
 });
 
-function dataDirectory(store: Store): string {
-  const rows = store.statement("PRAGMA database_list").all() as { name: string; file: string }[];
-  const file = rows.find((row) => row.name === "main")?.file;
-  if (!file) throw new Error("Photo storage is unavailable.");
-  return dirname(file);
-}
-
-// Records store a file name so a moved data directory still resolves. Legacy rows may be absolute.
+// Records store a file name so a moved data directory still resolves. A legacy absolute path
+// that no longer exists falls back to the same file name under the current photos directory.
 export function resolvePhotoPath(store: Store, storedPath: string): string {
-  if (isAbsolute(storedPath)) return storedPath;
   const name = basename(storedPath);
-  if (!name || name !== storedPath || name === "." || name === "..")
-    throw new Error("Photo not found.");
-  return join(dataDirectory(store), "photos", name);
+  const current = join(store.directory, "photos", name);
+  if (isAbsolute(storedPath)) return existsSync(storedPath) ? storedPath : current;
+  if (name !== storedPath || name === "." || name === "..") throw new Error("Photo not found.");
+  return current;
 }
 
 export async function uploadPhoto(
