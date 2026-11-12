@@ -68,7 +68,7 @@ import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { Store } from "./store.ts";
-import { Pairing, forwardedRequest, PAIRING_SCOPES } from "./pairing.ts";
+import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
 import { registerWorkerReference } from "./work-references.ts";
 import { ProjectRouter, projectOwner } from "./project-routing.ts";
@@ -136,7 +136,7 @@ const privateNetwork = new PrivateNetwork(origin);
 let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
-if (savedNetwork?.enabled) pairing.requireRemoteDevices = true;
+if (savedNetwork?.enabled || remotePairingRequired(publicOrigin)) pairing.requireRemoteDevices = true;
 function setNetworkOrigin(next: string) {
   allowedOrigins.delete(publicOrigin);
   allowedHosts.delete(new URL(publicOrigin).host);
