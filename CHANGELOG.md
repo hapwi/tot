@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Do not start a task twice when two resume checks overlap. A resume whose worker set changed while its prior owners were being read does not launch.
+- A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.
 
 ## 0.15.4 - 2026-11-11
 

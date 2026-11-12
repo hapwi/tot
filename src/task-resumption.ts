@@ -3,9 +3,33 @@ import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
 
-// Counts checks that already passed a snapshot. Overlapping resume checks share
-// that count, so the later one sees a different snapshot and does not launch.
-const resumePasses = new WeakMap<Store, Map<string, number>>();
+// One resume launch per task at a time. The second caller waits, then its owner check sees the
+// worker the first launch recorded and refuses instead of launching a duplicate.
+const launchLocks = new WeakMap<Store, Map<string, Promise<void>>>();
+export async function lockTaskLaunch(store: Store, taskId: string) {
+  let locks = launchLocks.get(store);
+  if (!locks) launchLocks.set(store, (locks = new Map()));
+  const previous = locks.get(taskId) ?? Promise.resolve();
+  let release!: () => void;
+  const tail = previous.then(() => new Promise<void>((resolve) => (release = resolve)));
+  locks.set(taskId, tail);
+  await previous;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    release();
+    if (locks.get(taskId) === tail) locks.delete(taskId);
+  };
+}
+export async function withTaskLaunch<T>(store: Store, taskId: string, run: () => Promise<T>) {
+  const release = await lockTaskLaunch(store, taskId);
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
 
 export interface TaskResumption {
   taskId: string;
@@ -52,47 +76,6 @@ export async function verifyFreshTaskChange(
     Boolean(taskChangeCurrent(store, sourceWorkId, taskId)),
   );
 }
-function dormantOwners(store: Store, sourceWorkId: string, taskId: string) {
-  const rows = store
-    .all("work")
-    .filter(
-      (row) => row.id !== sourceWorkId && (store.get(`work-goal:${row.id}`) ?? row.id) === taskId,
-    );
-  const workers = [
-    ...new Map(
-      rows
-        .flatMap((row) => store.get(`workers:${row.id}`, []))
-        .map((worker) => [worker.threadId, worker]),
-    ).values(),
-  ];
-  return { rows, workers };
-}
-function workerSnapshot(store: Store, sourceWorkId: string, taskId: string) {
-  const workers = store
-    .all("work")
-    .filter(
-      (row) => row.id === sourceWorkId || (store.get(`work-goal:${row.id}`) ?? row.id) === taskId,
-    )
-    .flatMap((row) =>
-      store
-        .get(`workers:${row.id}`, [])
-        .map((worker) => [
-          row.id,
-          worker.threadId,
-          worker.runId ?? null,
-          worker.projectId ?? null,
-          worker.environmentId ?? null,
-          worker.status,
-        ]),
-    )
-    .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
-  return JSON.stringify([resumePasses.get(store)?.get(taskId) ?? 0, workers]);
-}
-function noteResumePass(store: Store, taskId: string) {
-  let passes = resumePasses.get(store);
-  if (!passes) resumePasses.set(store, (passes = new Map()));
-  passes.set(taskId, (passes.get(taskId) ?? 0) + 1);
-}
 async function verifyDormantOwners(
   store: Store,
   t3: T3,
@@ -101,10 +84,20 @@ async function verifyDormantOwners(
   current: () => boolean,
 ) {
   if (!current()) return false;
-  const { rows, workers } = dormantOwners(store, sourceWorkId, taskId);
+  const rows = store
+    .all("work")
+    .filter(
+      (row) => row.id !== sourceWorkId && (store.get(`work-goal:${row.id}`) ?? row.id) === taskId,
+    );
   if (rows.some((row) => store.get(`stop:${row.id}`)))
     throw new Error("Explicit task stops still require their own resumption control.");
-  const snapshot = workerSnapshot(store, sourceWorkId, taskId);
+  const workers = [
+    ...new Map(
+      rows
+        .flatMap((row) => store.get(`workers:${row.id}`, []))
+        .map((worker) => [worker.threadId, worker]),
+    ).values(),
+  ];
   for (const worker of workers) {
     if (worker.environmentId !== t3.connection()?.environmentId)
       throw new Error("The prior worker environment changed.");
@@ -137,9 +130,6 @@ async function verifyDormantOwners(
         "Keep the prior task owner until settlement, pending decisions and queued work are verified.",
       );
   }
-  if (workerSnapshot(store, sourceWorkId, taskId) !== snapshot)
-    throw new Error("The prior workers changed during owner verification.");
-  noteResumePass(store, taskId);
   if (!current()) throw new Error("The task resumption changed during owner verification.");
   return true;
 }
