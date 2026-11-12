@@ -49,13 +49,19 @@ export class SharedBrowsers {
         if (!this.stopped) void this.refresh(id).catch((error) => this.failed(error));
       }
   }
+  /** A new server epoch belongs to every allowed thread. Refresh the others instead of publishing an empty list. */
+  private noteEpoch(epoch: string, exceptThread: string) {
+    if (this.epoch === epoch) return false;
+    this.epoch = epoch;
+    this.revisions.clear();
+    for (const id of this.threads)
+      if (id !== exceptThread) void this.refresh(id).catch((error) => this.failed(error));
+    return true;
+  }
   receive = (event: BrowserEvent) => {
     if (this.stopped || !this.threads.has(event.threadId)) return;
-    if (this.epoch !== event.serverEpoch) {
-      this.epoch = event.serverEpoch;
-      this.revisions.clear();
-      this.set({ tabs: [] });
-    }
+    if (this.noteEpoch(event.serverEpoch, event.threadId))
+      this.set({ tabs: this.state.tabs.filter((tab) => tab.threadId !== event.threadId) });
     if (event.revision <= (this.revisions.get(event.threadId) ?? -1)) return;
     this.revisions.set(event.threadId, event.revision);
     if (event.type === "opened" || event.type === "navigated" || event.type === "resized")
@@ -88,11 +94,7 @@ export class SharedBrowsers {
     if (this.epoch !== epoch && this.epoch !== list.serverEpoch) return;
     if (this.epoch === list.serverEpoch && list.revision < (this.revisions.get(threadId) ?? -1))
       return;
-    if (this.epoch !== list.serverEpoch) {
-      this.revisions.clear();
-      this.set({ tabs: [] });
-    }
-    this.epoch = list.serverEpoch;
+    this.noteEpoch(list.serverEpoch, threadId);
     this.revisions.set(threadId, list.revision);
     this.set({
       connected: true,

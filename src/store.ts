@@ -132,6 +132,10 @@ export class Store {
     // Listeners keep seeing one settings namespace; the wake table is a storage detail.
     if (result.changes) this.changed("settings", key);
   }
+  delete(key: string) {
+    const result = this.statement(`DELETE FROM ${tableFor(key)} WHERE key=?`).run(key);
+    if (result.changes) this.changed("settings", key);
+  }
   private retainSuperseded(key: string, next: WorkerRecord[]) {
     const previous = this.get<WorkerRecord[]>(key, []) ?? [];
     const added = supersededRuns(previous, next);
@@ -183,13 +187,10 @@ export class Store {
     }
     this.db.exec("BEGIN IMMEDIATE");
     this.pendingChanges = [];
+    let value: T;
     try {
-      const value = fn();
+      value = fn();
       this.db.exec("COMMIT");
-      const changes = this.pendingChanges;
-      this.pendingChanges = null;
-      for (const [table, key] of changes) this.changed(table, key);
-      return value;
     } catch (error) {
       this.pendingChanges = null;
       this.db.exec("ROLLBACK");
@@ -197,6 +198,11 @@ export class Store {
       this.taskReadRevision++;
       throw error;
     }
+    // Committed. A listener error past this point must not reach the rollback path.
+    const changes = this.pendingChanges;
+    this.pendingChanges = null;
+    for (const [table, key] of changes) this.changed(table, key);
+    return value;
   }
   close() {
     this.db.close();
