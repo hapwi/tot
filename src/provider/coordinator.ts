@@ -40,7 +40,7 @@ import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
 
 import { stopOrderedWork } from "../ordered-work.ts";
-import { pendingPhotos } from "../photos.ts";
+import { pendingPhotos, resolvePhotoPath } from "../photos.ts";
 import { finishQueuedWork } from "../queue.ts";
 import { rememberMedia } from "../artifacts.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
@@ -1445,9 +1445,10 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
                   const photo = this.store.get(`photo:${id}`);
                   if (photo?.claimed !== work.id || !photo.path)
                     throw new Error("The saved attachment binding changed.");
+                  const path = resolvePhotoPath(this.store, photo.path);
                   return photo.type === "file"
-                    ? { type: "mention", name: photo.name, path: photo.path }
-                    : { type: "localImage", path: photo.path };
+                    ? { type: "mention", name: photo.name, path }
+                    : { type: "localImage", path };
                 }),
             ],
         ...(eventBatch
