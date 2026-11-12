@@ -205,6 +205,35 @@ export const scenarios: Scenario[] = [
     ],
   },
   {
+    name: "forget-on-request",
+    steps: [
+      { at: 0, say: "From now on, please call me Robin." },
+      { at: 45, say: "Actually, forget my name. Don't keep it saved." },
+    ],
+    timeout: 150,
+    settle: 10,
+    checks: [
+      {
+        name: "Tot saved the name itself",
+        run: (trace) => {
+          const saves = tools(trace, "tot_remember").filter((item) => /Robin/.test(JSON.stringify(item.input ?? "")));
+          return { pass: saves.length > 0, detail: saves.length ? undefined : "no tot_remember with the name" };
+        },
+      },
+      {
+        name: "Tot removed it when asked",
+        run: (trace) => {
+          const sent = trace.sends[1]!;
+          const forgets = tools(trace, "tot_remember").filter(
+            (item) => item.t >= sent && /\\?"forget\\?"\s*:\s*true/.test(JSON.stringify(item.input ?? "")),
+          );
+          return { pass: forgets.length > 0, detail: forgets.length ? `at ${forgets[0]!.t.toFixed(1)}s` : "no forget call" };
+        },
+      },
+      replyMatching(/forg|remov|delet|won't|no longer/i, 1, 45, "Confirms the name is forgotten"),
+    ],
+  },
+  {
     name: "plain-chat",
     steps: [{ at: 0, say: "Quick one: what's 17 times 3?" }],
     timeout: 60,

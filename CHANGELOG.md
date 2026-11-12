@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- When a worker finishes, Tot's reply about the result now appears in the conversation after the result card. Previously the reply could be dropped when the worker also sent a handoff, leaving only the card, and Tot was woken again and again for the same result until it gave up.
+
+- Worker results that finish back to back now sit together as one stack in the conversation instead of separate, evenly spaced cards.
+
+- Settings → General keeps the last 20 versions of your custom instructions. Open Earlier versions to read one and restore it. Tot can also tell you what your instructions used to say.
+
+- Ask Tot how many tokens it and its project workers have used in the last day, week or overall. Counts come from provider turns Tot observed; it is not a bill. Turns from before this version count only in the overall total.
+
+- When you report a problem with Tot itself, Tot knows where its own service logs and diagnostics live on the host and reads them before guessing. Restarts, updates and data changes still need your approval.
+
 - Keep the conversation still when activity cards above the composer appear or leave. The space for the activity row stays reserved while the row is empty.
 
 - Keep Tot's working card for the whole run. It no longer disappears when Tot writes a message between steps or while the conversation resyncs, and Tot's subagent cards also stay through a resync.

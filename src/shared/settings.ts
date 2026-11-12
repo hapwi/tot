@@ -726,6 +726,8 @@ export interface Settings {
   [key: `connection:env-${string}`]: ConnectionRecord;
   [key: `discovery:env-${string}`]: DiscoveryRecord;
   preferences: Partial<Preferences>;
+  /** Earlier custom instruction texts, newest first. */
+  "instruction-history": { text: string; replacedAt: string }[];
   selection: Selection & { projectId?: string; projectTitle?: string };
   "selection:managed": Selection & { projectId?: string; projectTitle?: string };
   "chat-selection": Selection;

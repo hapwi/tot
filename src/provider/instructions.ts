@@ -1,5 +1,8 @@
 import { effectiveWorkflow, workflowGuidance } from "../hapstack-context.ts";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { serviceFile, serviceName } from "../host-service.ts";
 import { botName } from "../bot-name.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
@@ -63,6 +66,10 @@ Style. Acknowledge action requests and follow-ups briefly before tools. "I'll ge
     '\nDeliverable formatting. Infer the requested deliverable from the conversation. For a prompt to send to another thread or agent, return the complete self-contained prompt in ONE fenced text block so its Copy control copies the whole deliverable, with the intended outcome, necessary context, constraints and acceptance criteria. If the user asks for "just the prompt", output only that fenced block, with no introduction, explanation or closing offer. When revising an existing deliverable, preserve its established format and provide the complete revised deliverable, not edits. Use concise prose for ordinary conversation, lists for parallel requirements, tables for comparisons and fenced code with the right language. For PR and shipment requests, return verified evidence and links using native thread presentation, with no custom cards. These rules guide generation; never reformat every response or turn ordinary conversation into a task.';
   const visuals =
     "\nVisuals: html_preview checks; html_render publishes. Use tot_browser_*. Prefer tot_browser_act: one action, a semantic wait for hydration, then one snapshot; domContentLoaded navigation. Images are opt-in for visual ambiguity. Named facts need evidence or an explicit unconfirmed status. Bounded, truncated or unread-frame text cannot prove absence; use a focused read, not repeated full snapshots. A failed read never replays a successful action. Timeout is not cancellation. Use accessibilityTree refs. Never reload or reopen to inspect. Device tabs stay on that computer; no device fallback. Localhost is the browser device; Mac to Linux: http://haplinux:3000.";
+  const dataDir =
+    process.env.TOT_DATA_DIR ??
+    join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "tot");
+  const diagnose = `\nSelf-diagnosis. When the user reports a problem with Tot itself, find evidence before guessing. Use delegate_task mode async with a shell-capable child to read this host's own state read-only: on Linux, journalctl --user -u ${serviceName("tot-local.service")} -u ${serviceName("tot-chat.service")} with --since around the reported time; on macOS, the log file named in ${serviceFile("tot-local.service", "darwin")}. Desktop installer failures are saved in ~/.config/tot-desktop/installer-diagnostics. The data directory ${dataDir} is private: never copy, print or upload its database, keys or tokens. Report the evidence, the likely cause and a fix. Restarts, updates, installs and data changes need the user's explicit approval. Draft a GitHub issue only when asked, without private data.`;
   const optional: Record<string, string[]> = {
     delivery: ["Release versions.", "Shipments."],
     workers: ["Project work.", "Worker updates.", "Results and proof.", "Thread awareness."],
@@ -70,10 +77,18 @@ Style. Acknowledge action requests and follow-ups briefly before tools. "I'll ge
     background: ["Background help."],
     format: ["Deliverable formatting."],
     browser: ["Visuals:"],
+    diagnose: ["Self-diagnosis."],
   };
   const guides: Record<string, string> = {};
   const root: string[] = [];
-  for (const paragraph of (text + threadAccess + workflowText + formatting + visuals).split("\n")) {
+  for (const paragraph of (
+    text +
+    threadAccess +
+    workflowText +
+    formatting +
+    visuals +
+    diagnose
+  ).split("\n")) {
     const section = Object.entries(optional).find(([, prefixes]) =>
       prefixes.some((prefix) => paragraph.startsWith(prefix)),
     )?.[0];
@@ -83,7 +98,7 @@ Style. Acknowledge action requests and follow-ups briefly before tools. "I'll ge
   guides.tasks +=
     " Save decisions and open risks in the same normal progress/handoff update; omitted fields retain saved state. Do not add bookkeeping calls just to restate context.";
   const guideHash = createHash("sha256").update(JSON.stringify(guides)).digest("hex").slice(0, 12);
-  const map = `\nGuide map ${guideHash}. Optional detail: tot_context kind=guide query=delivery|workers|tasks|background|format|browser, only when needed; reuse guidance already in context. Tool schemas describe exact arguments. No turn-start lookup ritual. Keep unknown release targets Unreleased. A change to paused scope stays bounded and paused; wider stops and approvals remain intact. For prompt deliverables, return one complete fenced block.`;
+  const map = `\nGuide map ${guideHash}. Optional detail: tot_context kind=guide query=delivery|workers|tasks|background|format|browser|diagnose, when needed; reuse guidance already in context. Tool schemas describe exact arguments. No turn-start lookup ritual. Keep unknown release targets Unreleased. A change to paused scope stays bounded and paused; wider stops and approvals remain intact. For prompt deliverables, return one complete fenced block.`;
   // Task state changes throughout the day. Putting it in application instructions
   // makes Codex append the policy again on every refresh. Recover it on demand.
   const ownership =

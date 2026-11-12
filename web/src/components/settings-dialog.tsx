@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   BlocksIcon,
   CalendarClockIcon,
+  ChevronDownIcon,
   CpuIcon,
   DownloadIcon,
   FolderIcon,
@@ -17,7 +18,7 @@ import {
   SunIcon,
 } from "@/components/icons";
 
-import { post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
+import { getJson, post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
 import { appearances, colors, companionArt, companionColors, devLook } from "@/lib/companion";
 import { settingsSources, useSetting } from "@/lib/settings-data";
 import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
@@ -726,15 +727,27 @@ function InstructionsSection({
 }) {
   const [text, setText] = useState(saved);
   const [status, setStatus] = useState<"idle" | "saving" | "saved">("idle");
+  const [history, setHistory] = useState<{ text: string; replacedAt: string }[]>([]);
   const wasOpen = useRef(false);
   useEffect(() => {
     if (open && !wasOpen.current) setText(saved);
     wasOpen.current = open;
   }, [open, saved]);
-  async function commit() {
-    if (text === saved) return;
+  // Each save of a changed text records the one it replaced, so a re-read follows every save.
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    getJson<{ history: { text: string; replacedAt: string }[] }>("/api/instruction-history")
+      .then((value) => current && setHistory(value.history))
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [open, saved]);
+  async function commit(next = text) {
+    if (next === saved) return;
     setStatus("saving");
-    await save({ customInstructions: text });
+    await save({ customInstructions: next });
     setStatus("saved");
   }
   return (
@@ -770,6 +783,48 @@ function InstructionsSection({
           <p className="self-end px-2 text-xs text-muted-foreground tabular-nums">
             {text.length}/{INSTRUCTIONS_MAX}
           </p>
+        )}
+        {history.length > 0 && (
+          <details className="group border-t px-2 pt-2" data-slot="instruction-history">
+            <summary className="flex min-h-7 cursor-pointer list-none items-center gap-1.5 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground [&::-webkit-details-marker]:hidden">
+              <ChevronDownIcon
+                aria-hidden
+                className="size-3 transition-transform group-open:rotate-180 motion-reduce:transition-none"
+              />
+              Earlier versions
+              <span className="tabular-nums">{history.length}</span>
+            </summary>
+            <ul className="flex flex-col gap-1 py-2">
+              {history.map((entry) => (
+                <li
+                  key={entry.replacedAt}
+                  className="flex items-start gap-3 rounded-md px-2 py-1.5 hover:bg-muted/50"
+                >
+                  <div className="min-w-0 flex-1">
+                    <p className="text-ui-2xs text-muted-foreground">
+                      Replaced {relativeTime(entry.replacedAt)}
+                    </p>
+                    <p className="line-clamp-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {entry.text}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    aria-label={`Restore the instructions replaced ${relativeTime(entry.replacedAt)}`}
+                    onClick={() => {
+                      setText(entry.text);
+                      void commit(entry.text);
+                    }}
+                  >
+                    Restore
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
       </div>
     </SettingsSection>

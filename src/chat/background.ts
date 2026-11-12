@@ -6,6 +6,24 @@ import { taskSubject } from "../worker-facts.ts";
 import { backgroundOutcomes } from "./background-outcomes.ts";
 import { acknowledgeAnsweredResult, taskReportNarrative } from "../task-reports.ts";
 
+/** The completed or failed report of exactly this worker run, if its result was captured. */
+function runResultReport(
+  store: BackgroundWork["main"]["store"],
+  event: { workId: string; environmentId: string; threadId: string; runId: string },
+) {
+  const row = store.db
+    .prepare(
+      `SELECT key FROM settings WHERE key GLOB 'worker-report:*'
+       AND json_extract(value,'$.event.update.kind') IN ('completed','failed')
+       AND json_extract(value,'$.event.workId')=? AND json_extract(value,'$.event.environmentId')=?
+       AND json_extract(value,'$.event.threadId')=? AND json_extract(value,'$.event.runId')=? LIMIT 1`,
+    )
+    .get(event.workId, event.environmentId, event.threadId, event.runId);
+  const key = row ? (String(row.key) as `worker-report:${string}`) : null;
+  const report = key ? store.get(key) : null;
+  return key && report ? { key, report } : null;
+}
+
 /** One private coordination thread, independently scheduled from the user's conversation. */
 export class BackgroundWork {
   readonly main: T3ChatCoordinator;
@@ -147,11 +165,21 @@ export class BackgroundWork {
         const reportKey = control?.reportKey;
         const report = reportKey?.startsWith("worker-report:")
           ? this.main.store.get(reportKey as `worker-report:${string}`) : null;
+        const exactRun = Boolean(report?.event) && report!.event.workId === control?.workId &&
+          report!.event.environmentId === control?.environmentId &&
+          report!.event.threadId === control?.threadId && report!.event.runId === control?.runId;
+        // A worker's handoff and its finished run are one result. Tot's answer to the handoff is
+        // the reply the user is waiting for once the run's card shows, even after the card
+        // covered the handoff's own record.
+        const finished = exactRun && report!.event.update?.kind === "worker-handoff"
+          ? runResultReport(this.main.store, report!.event) : null;
         // A dismissed no-change report has no user-facing outcome to announce.
-        if (report?.phase === "dismissed") {
+        if (report?.phase === "dismissed" && !(finished && report.acknowledgement?.kind === "visible-terminal-result")) {
           this.main.store.set(key, { ...result, delivered: true });
           continue;
         }
+        // If the run's card is still being saved, retain the answer for the next flush.
+        if (finished && finished.report.fact?.phase !== "visible") continue;
         const outcomes = backgroundOutcomes(this.main.store, scope.workIds);
         const visibleKey = (id: string) => `chat-background-visible:${JSON.stringify([scope.parentSessionId, scope.parentEpoch, id])}` as const;
         const attention = report && [report.status, report.event?.update?.kind]
@@ -161,21 +189,18 @@ export class BackgroundWork {
         // A worker can finish without changing the task's gate (for example, pushing an
         // existing PR). Tot's answer still belongs in chat after the card, even while the
         // separate assessment record is pending. This never marks the task completed.
-        const exactFinishedRun = (report?.event.update.kind === "completed" || report?.event.update.kind === "failed") &&
-          report.event.workId === control?.workId &&
-          report.event.environmentId === control?.environmentId &&
-          report.event.threadId === control?.threadId && report.event.runId === control?.runId;
+        const exactFinishedRun = Boolean(finished) || ((report?.event.update.kind === "completed" || report?.event.update.kind === "failed") && exactRun);
         // If the card's save is still in flight, retain the answer for the next flush.
-        if (exactFinishedRun && !completedReport && report.fact?.phase !== "visible") continue;
+        if (exactFinishedRun && !finished && !completedReport && report!.fact?.phase !== "visible") continue;
         const finishedRunReport = completedReport || exactFinishedRun;
         const resultVisibleKey = finishedRunReport && reportKey ? visibleKey(reportKey) : null;
         const resultAlreadyVisible = resultVisibleKey && this.main.store.get(resultVisibleKey) === reportKey;
-        const deliveredOutcome = (id: string) => finishedRunReport && report.event.workId === id
+        const deliveredOutcome = (id: string) => finishedRunReport && report!.event.workId === id
           ? `${outcomes[id]}:${reportKey}` : outcomes[id];
         const changed = scope.workIds.filter(id =>
           !(resultAlreadyVisible && !attention && report?.event.workId === id) &&
-          (scope.outcomes?.[id] !== outcomes[id] || (attention && report.event.workId === id) ||
-            (finishedRunReport && report.event.workId === id)) &&
+          (scope.outcomes?.[id] !== outcomes[id] || (attention && report!.event.workId === id) ||
+            (finishedRunReport && report!.event.workId === id)) &&
           this.main.store.get(visibleKey(id)) !== deliveredOutcome(id));
         if (!changed.length) {
           this.main.store.set(key, { ...result, delivered: true });
@@ -199,6 +224,11 @@ export class BackgroundWork {
           for (const id of changed) this.main.store.set(visibleKey(id), deliveredOutcome(id)!);
           if (resultVisibleKey && changed.includes(report!.event.workId))
             this.main.store.set(resultVisibleKey, reportKey!);
+          // The handoff answer also answers its finished run, which must not wake Tot again.
+          if (finished) {
+            this.main.store.set(visibleKey(finished.key), finished.key);
+            acknowledgeAnsweredResult(this.main.store, finished.key, visible);
+          }
           // Tot's answer to a finished run is now in chat; stop re-waking it for the same result.
           if (exactFinishedRun && !completedReport && reportKey?.startsWith("worker-report:"))
             acknowledgeAnsweredResult(this.main.store, reportKey as `worker-report:${string}`, visible);

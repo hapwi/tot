@@ -202,7 +202,8 @@ type ChatRecord14 = {
     | "guide"
     | "reply"
     | "recovery"
-    | "apps";
+    | "apps"
+    | "usage";
   query?: string;
   projectId?: string;
   workId?: string;

@@ -52,11 +52,14 @@ export function WorkerUpdateCard({
   narrative,
   onReply,
   actions,
+  stack,
 }: {
   update: WorkerUpdate;
   narrative?: string;
   onReply: () => void;
   actions?: ReactNode;
+  /** Neighbouring results: the gap between back-to-back cards closes so they read as one group. */
+  stack?: { above: boolean; below: boolean };
 }) {
   const { project, task } = splitWorkerTitle(update.title);
   const projects = useKnownProjects();
@@ -80,7 +83,11 @@ export function WorkerUpdateCard({
   return (
     <Collapsible
       data-slot="worker-update"
-      className="tot-card group/result my-3 min-w-0 overflow-hidden"
+      className={cn(
+        "tot-card group/result min-w-0 overflow-hidden",
+        stack?.above ? "mt-0" : "mt-3",
+        stack?.below ? "mb-1.5" : "mb-3",
+      )}
     >
       {/* One column: the mark says how the run ended, and everything else lines up under the title. */}
       <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-4 pt-4 pb-2">

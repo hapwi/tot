@@ -1,3 +1,4 @@
+import { usageSummary } from "../run-usage.ts";
 import { specialistCommand } from "../specialists.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
 import { cleanupManagedWorktree, cleanupManagedRemoteBranch, assertManagedCleanupOwners } from "../managed-worktree-cleanup.ts";
@@ -1088,7 +1089,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return {
         ...this.store.get("preferences"),
         identity: { name: providerInstructions(this.store).name, kind: "Tot Bot" },
+        instructionHistory: (this.store.get("instruction-history") ?? []).slice(0, 5).map((entry) => ({
+          replacedAt: entry.replacedAt,
+          text: entry.text.slice(0, 2000),
+        })),
       };
+    if (args.kind === "usage") return usageSummary(this.store);
     if (args.kind === "guide") {
       const guides = providerInstructions(this.store).guides;
       if (!args.query || !Object.hasOwn(guides, args.query))
