@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { Readable, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { directAssetTicket, type DesktopRelease } from "../src/desktop-releases.ts";
 import { ReleaseDownloads, linuxUpdateInfo } from "../desktop/release-download.ts";
 import { releaseDownloadUrl } from "../desktop/download-security.ts";
@@ -91,6 +93,146 @@ test("the client sends only ticket requests to the paired host and downloads byt
         init.credentials === "omit" && init.headers === undefined && init.redirect === "error",
     ),
   );
+});
+
+test("a matching sha256 digest returns the hashed bytes without buffering the rest of the body first", { timeout: 5000 }, async () => {
+  const body = "direct bytes";
+  const bytes = new TextEncoder().encode(body);
+  const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const downloads = new ReleaseDownloads(
+    version,
+    "https://host.invalid",
+    async () => Response.json({ name, url: cdn, size: bytes.length, digest }),
+    async () => {
+      let sent = 0;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            if (sent === 0) {
+              sent++;
+              controller.enqueue(bytes.subarray(0, 6));
+              return;
+            }
+            if (sent === 1) {
+              await gate;
+              sent++;
+              controller.enqueue(bytes.subarray(6));
+              return;
+            }
+            controller.close();
+          },
+        }),
+      );
+    },
+  );
+  const response = await downloads.asset(name);
+  const reader = response.body?.getReader();
+  assert.ok(reader);
+  const first = await reader.read();
+  assert.equal(new TextDecoder().decode(first.value), "direct");
+  release?.();
+  const second = await reader.read();
+  assert.equal(new TextDecoder().decode(second.value), " bytes");
+  assert.equal((await reader.read()).done, true);
+  assert.equal(await downloads.text(name), body);
+  assert.deepEqual(new Uint8Array(await (await downloads.asset(name)).arrayBuffer()), bytes);
+});
+
+test("a direct download whose sha256 digest does not match is rejected before it is saved", async () => {
+  const body = "tampered bytes";
+  const digest = `sha256:${createHash("sha256").update("expected bytes").digest("hex")}`;
+  const downloads = new ReleaseDownloads(
+    version,
+    "https://host.invalid",
+    async () => Response.json({ name, url: cdn, size: body.length, digest }),
+    async () => new Response(body),
+  );
+  await assert.rejects(downloads.text(name), /integrity check/);
+  await assert.rejects((await downloads.asset(name)).text(), /integrity check/);
+  const response = await downloads.asset(name);
+  assert.ok(response.body);
+  await assert.rejects(
+    pipeline(
+      Readable.fromWeb(response.body),
+      new Writable({
+        write(_chunk, _encoding, callback) {
+          callback();
+        },
+      }),
+    ),
+    /integrity check/,
+  );
+});
+
+test("a direct download digest that is not sha256 and 64 lowercase hex fails closed", async () => {
+  const digests = [
+    "",
+    "sha256:",
+    `sha256:${"ab".repeat(31)}a`,
+    `sha256:${"ab".repeat(32)}0`,
+    `SHA256:${"ab".repeat(32)}`,
+    `sha256:${"AB".repeat(32)}`,
+    `sha256:${"gg".repeat(32)}`,
+    `sha512:${"ab".repeat(32)}`,
+    ` ${"ab".repeat(32)}`,
+    1,
+  ];
+  for (const digest of digests) {
+    let direct = 0;
+    const downloads = new ReleaseDownloads(
+      version,
+      "https://host.invalid",
+      async () => Response.json({ name, url: cdn, size: 20, digest }),
+      async () => {
+        direct++;
+        return new Response("direct bytes");
+      },
+    );
+    await assert.rejects(downloads.asset(name), /sha256 checksum/);
+    await assert.rejects(downloads.text(name), /sha256 checksum/);
+    assert.equal(direct, 0, `downloaded despite digest ${JSON.stringify(digest)}`);
+  }
+});
+
+test("a null digest from an older release asset downloads unchecked, as the host does", async () => {
+  const downloads = new ReleaseDownloads(
+    version,
+    "https://host.invalid",
+    async () => Response.json({ name, url: cdn, size: 12, digest: null }),
+    async () => new Response("direct bytes"),
+  );
+  assert.equal(await downloads.text(name), "direct bytes");
+});
+
+test("a digested direct download with no body fails closed", async () => {
+  const downloads = new ReleaseDownloads(
+    version,
+    "https://host.invalid",
+    async () => Response.json({ name, url: cdn, size: 20, digest: `sha256:${"ab".repeat(32)}` }),
+    async () => new Response(null, { status: 200 }),
+  );
+  await assert.rejects(downloads.asset(name), /empty/);
+});
+
+test("an expired direct URL is renewed once and the replacement body is hashed", async () => {
+  const body = "direct bytes";
+  const digest = `sha256:${createHash("sha256").update(body).digest("hex")}`;
+  let direct = 0;
+  const downloads = new ReleaseDownloads(
+    version,
+    "https://host.invalid",
+    async () => Response.json({ name, url: cdn, size: body.length, digest }),
+    async () => {
+      direct++;
+      return direct === 1 ? new Response("expired", { status: 403 }) : new Response(body);
+    },
+  );
+  assert.equal(await (await downloads.asset(name)).text(), body);
+  assert.equal(direct, 2);
 });
 
 test("old hosts fail clearly instead of silently relaying an archive", async () => {

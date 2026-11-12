@@ -1,7 +1,49 @@
+import { createHash } from "node:crypto";
 import { releaseFeedName } from "./release-version.ts";
 import { releaseDownloadUrl, type DownloadTicket } from "./download-security.ts";
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
 import type { AppAdapter } from "electron-updater/out/AppAdapter.js";
+
+const sha256DigestPattern = /^sha256:[a-f0-9]{64}$/;
+
+/** Missing digests stay unchecked, as on the host. GitHub reports a missing digest as null. */
+function sha256Digest(digest: unknown) {
+  if (digest == null) return undefined;
+  if (typeof digest !== "string" || !sha256DigestPattern.test(digest))
+    throw new Error("The direct update digest is not a sha256 checksum.");
+  return digest.slice("sha256:".length);
+}
+
+/** Hash while the caller reads. A mismatch errors the stream before it is treated as complete. */
+function verifiedDownload(response: Response, expected: string) {
+  const source = response.body;
+  if (!source) throw new Error("The direct update download is empty.");
+  const reader = source.getReader();
+  const hash = createHash("sha256");
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) {
+        if (hash.digest("hex") !== expected)
+          throw new Error("The direct update download failed its integrity check.");
+        controller.close();
+        return;
+      }
+      if (!value) throw new Error("The direct update download failed its integrity check.");
+      const bytes = Buffer.from(value);
+      hash.update(bytes);
+      controller.enqueue(bytes);
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+  return new Response(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
 
 /** The paired transport fetches small authorization tickets only, never application files. */
 export class ReleaseDownloads {
@@ -47,6 +89,7 @@ export class ReleaseDownloads {
   async asset(name: string): Promise<Response> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const ticket = await this.resolve(name);
+      const digest = sha256Digest(ticket.digest);
       let response: Response;
       try {
         // Never use hostFetch here: it carries the host's pairing cookie.
@@ -71,7 +114,7 @@ export class ReleaseDownloads {
           "GitHub could not deliver this update. Retry to obtain a fresh download URL.",
         );
       }
-      return response;
+      return digest ? verifiedDownload(response, digest) : response;
     }
     throw new Error("The direct update download could not be authorized.");
   }

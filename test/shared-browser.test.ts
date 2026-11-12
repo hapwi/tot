@@ -168,6 +168,40 @@ test("a disconnected subscription cannot resurrect a closed tab with a late list
   assert.deepEqual(store.getState().tabs, []);
 });
 
+test("one thread's server epoch change refreshes the other threads instead of clearing them", async (t) => {
+  const f = fixture(t);
+  await tick();
+  f.store.allowThreads(["child"]);
+  await tick();
+  f.store.receive(event(tab("parent", "keep"), 1));
+  f.store.receive(event(tab("child", "also"), 1));
+  assert.deepEqual(
+    f.store.getState().tabs.map((item) => item.tabId).sort(),
+    ["also", "keep"],
+  );
+  const listed: string[] = [];
+  f.list(async (id) => {
+    listed.push(id);
+    return {
+      sessions: [tab(id, id === "child" ? "fresh-child" : "fresh-parent")],
+      serverEpoch: "two",
+      revision: 4,
+    };
+  });
+  const published: number[] = [];
+  const unsubscribe = f.store.subscribe(() => published.push(f.store.getState().tabs.length));
+  t.after(unsubscribe);
+  f.store.receive(event(tab("parent", "next"), 2, "two"));
+  await tick();
+  await tick();
+  assert.deepEqual(listed, ["child"]);
+  assert.deepEqual(
+    f.store.getState().tabs.map((item) => item.tabId).sort(),
+    ["fresh-child", "next"],
+  );
+  assert.equal(published.includes(0), false);
+});
+
 test("host and remote clients share exact tabs and reconcile closure after reconnect without opening replacements", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let sessions = [tab("parent", "shared")];

@@ -322,6 +322,49 @@ test("root mismatch and a stale coordinator cannot dispatch; uncertain launch ne
   );
   assert.equal(mutations(f).length, 1);
 });
+test("a thread id returned before identity or bookkeeping fails stays uncertain and is not launched again", async (t) => {
+  const saved = (f: ReturnType<typeof fixture>) =>
+    f.store.get("project-route:current:routing-fixture-0001");
+  const blocked = async (f: ReturnType<typeof fixture>) => {
+    const receipt = saved(f);
+    assert.equal(receipt?.phase, "uncertain");
+    assert.equal(receipt?.threadId, "fresh");
+    assert.equal(receipt?.accepted?.threadId, "fresh");
+    assert.equal(
+      (f.store.get("workers:current") ?? []).some((worker) => worker.threadId === "fresh"),
+      false,
+    );
+    await assert.rejects(f.router.dispatch(f.input), /acceptance is uncertain/);
+    await assert.rejects(
+      f.router.dispatch({ ...f.input, routeId: "routing-fixture-0002" }),
+      /uncertain acceptance/,
+    );
+    assert.equal(mutations(f).filter((call) => call.name === "t3_thread_launch").length, 1);
+  };
+  const mismatched = fixture(t);
+  const call = mismatched.t3.call;
+  t.mock.method(mismatched.t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
+    const result = await call(name, args);
+    if (name === "t3_thread_launch")
+      return Object.assign({}, result, { projectId: "other-project" });
+    return result;
+  });
+  await assert.rejects(mismatched.router.dispatch(mismatched.input), /different routing identity/);
+  await blocked(mismatched);
+
+  const booked = fixture(t);
+  const set = booked.store.set.bind(booked.store);
+  t.mock.method(booked.store, "set", (key: string, value: unknown) => {
+    if (
+      key === "workers:current" &&
+      booked.calls.some((entry) => entry.name === "t3_thread_launch")
+    )
+      throw new Error("owner bookkeeping failed");
+    return set(key, value);
+  });
+  await assert.rejects(booked.router.dispatch(booked.input), /owner bookkeeping failed/);
+  await blocked(booked);
+});
 test("the existing guidance dispatch rejects a settled project owner before sending", async (t) => {
   const f = fixture(t);
   f.store.set("workers:current", [{ ...f.store.get("workers:prior")![0], status: "running" }]);

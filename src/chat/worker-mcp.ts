@@ -6,6 +6,7 @@ import type { T3 } from "../t3.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import {
   verifyFreshTaskResume,
+  lockTaskLaunch,
   taskResumeCurrent,
   verifyFreshTaskChange,
 } from "../task-resumption.ts";
@@ -328,8 +329,9 @@ export class WorkerMcp {
     };
   }
   async call(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
+    const held: (() => void)[] = [];
     try {
-      return await this.dispatchCall(binding, name, input, invocationProjection);
+      return await this.dispatchCall(binding, name, input, invocationProjection, held);
     } catch (error) {
       if (!(error instanceof WriterBusyError) || !["t3_thread_launch", "t3_thread_send"].includes(name) || !isRecord(input))
         throw error;
@@ -344,9 +346,11 @@ export class WorkerMcp {
         }
       }
       return queueBehindWriter(this.chat.store, error.blockingWorkId, name, queuedInput, binding.workId);
+    } finally {
+      for (const release of held) release();
     }
   }
-  private async dispatchCall(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
+  private async dispatchCall(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection, held: (() => void)[] = []) {
     if (["create_threads", "delegate_task"].includes(name))
       throw new Error(
         "Project workers require a prepared task contract and t3_thread_launch; native research uses Tot's own backend.",
@@ -509,6 +513,8 @@ export class WorkerMcp {
       !["done", "shipped", "superseded"].includes(
         taskLifecycle(store, referencedTask)?.status ?? "",
       );
+    // Held until this call returns, so an overlapping resume of the same task waits for this launch.
+    if (launch && unfinishedReference) held.push(await lockTaskLaunch(store, referencedTask!));
     const freshResume = Boolean(
       launch &&
       unfinishedReference &&

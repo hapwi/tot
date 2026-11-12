@@ -205,6 +205,10 @@ export function pairingOrigin(value: string | URL) {
   return url.origin;
 }
 
+export function remotePairingRequired(origin: string): boolean {
+  return !["127.0.0.1", "localhost", "[::1]", "::1"].includes(new URL(origin).hostname);
+}
+
 export class Pairing {
   requireRemoteDevices = process.env.TOT_HOST_RELEASE === "1";
   store: Store;

@@ -45,6 +45,7 @@ import { finishQueuedWork } from "../queue.ts";
 import { rememberMedia } from "../artifacts.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { recordWorkerEnvironment } from "../connections.ts";
 import type { Store } from "../store.ts";
 
 const pin = JSON.parse(readFileSync(new URL("./codex-pin.json", import.meta.url), "utf8"));
@@ -1238,10 +1239,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         sessionId: session.id,
         epoch: session.epoch,
       });
-      this.store.set(
-        `work-worker-environment:${id}`,
-        this.worker.connection()?.environmentId ?? null,
-      );
+      recordWorkerEnvironment(this.store, id, this.worker.connection()?.environmentId);
       this.store.put("messages", {
         id,
         project_id: "__workspace__",
@@ -1390,8 +1388,9 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         epoch: session.epoch,
         assignmentWorkId: original.id,
       });
-      this.store.set(
-        `work-worker-environment:${id}`,
+      recordWorkerEnvironment(
+        this.store,
+        id,
         this.store.get(`work-worker-environment:${original.id}`),
       );
       this.store.set(`provider-current-control:${original.id}`, id);
