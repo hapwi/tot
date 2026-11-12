@@ -1077,6 +1077,9 @@ export class WorkerMcp {
           ]);
           store.set(`work-worker-environment:${workId}`, environmentId);
           store.set(`waiting-workers:${workId}:${binding.coordinatorRunId}`, true);
+          // An earlier message whose own run already ended now has a worker again.
+          if (launch && workId !== sourceWorkId && chat.work(workId)?.status === "completed")
+            chat.update(workId, { status: "waiting_for_workers" });
           if (acceptedProjectId)
             ensureGoal(
               store,

@@ -1,4 +1,5 @@
 import { controlScope } from "./control-scope.ts";
+import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { resultPreviewView } from "./result-previews.ts";
@@ -1504,6 +1505,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       runId: run.id,
       status: run.status,
       observedAt: now(),
+      completedAt: run.completedAt,
     });
     for (const steered of this.store.all("work", "run_id=?", run.id)) {
       const followup = this.store.get(`provider-input:${steered.id}`);
@@ -1535,6 +1537,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         runId: run.id,
         status: run.status,
         observedAt: now(),
+        completedAt: run.completedAt,
       });
     }
     if (finished) {
@@ -2898,6 +2901,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (binding.primaryMessageId ?? binding.messageId);
         const focus = this.store.get(`chat-request-focus:${sourceWorkId}`),
           retained = this.store.get(`chat-retained-request:${workId}`);
+        // An earlier message whose turn took in this one while still running: the live turn is
+        // answering both, though its tools are bound to the newest.
+        const absorbedRequest =
+          currentInput?.phase === "accepted" &&
+          currentInput.runId === coordinatorRunId &&
+          absorbedRequests(this.store, sourceWorkId).includes(workId);
         const requestContinuation =
           binding.assignmentWorkId === workId &&
           focus?.workId === workId &&
@@ -2963,6 +2972,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         const completedPendingRequest = requestContinuation && currentTarget.status === "completed";
         if (
           (!sameTurnRequest &&
+            !absorbedRequest &&
             !requestContinuation &&
             !sameSessionControl &&
             !taskControl &&
@@ -2975,6 +2985,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ) &&
             !completedBySource &&
             !completedPendingRequest &&
+            !absorbedRequest &&
             !taskControl &&
             !retainedAssessment)
         )

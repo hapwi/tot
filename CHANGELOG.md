@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- You can send Tot a second, separate change while it is still replying to the first, and each change gets its own task and worker. Tot used to file the first change under your newest message, then refuse the second with "This task already has a worker" and fold it into the first worker's run.
+
 - A working persona's card above the composer behaves like Tot's: it stays up through short pauses instead of flickering, slides in and out, and its timer keeps counting instead of resetting.
 
 - A persona's reply appears as soon as the persona finishes. Tot follows the backend's live thread updates instead of rereading each persona thread every two seconds.

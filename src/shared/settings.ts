@@ -827,6 +827,8 @@ export interface Settings {
     status: string;
     purpose?: "request" | "report";
     observedAt: string;
+    /** When T3 recorded the run as finished, on its own clock. */
+    completedAt?: string | null;
     backend?: string;
   };
   [key: `message-source:${string}`]: {
