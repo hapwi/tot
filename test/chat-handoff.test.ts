@@ -67,27 +67,16 @@ function fixture(t: test.TestContext) {
   return { store, chat, handoff, selection, projection, directory };
 }
 
-async function activeFixture(t: test.TestContext, background = false) {
+async function activeFixture(t: test.TestContext) {
   const f = fixture(t);
   t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: f.selection.environmentId }));
   await f.handoff.finishPrepared(record(f.selection));
   await f.handoff.activate({ epoch: "accepted-epoch", resume: false });
-  if (background) {
-    const parent = f.chat.requireSession();
-    f.chat.saveSession({
-      ...parent,
-      id: "private-session",
-      epoch: "private-epoch",
-      threadId: "private-thread",
-    });
-    f.store.set("chat-background-parent", { sessionId: parent.id, epoch: parent.epoch });
-    f.store.set("chat-background-session", "private-session");
-  }
   return f;
 }
 
-test("pause revokes authority before holding both exact coordinator queues and retains history", async (t) => {
-  const f = await activeFixture(t, true);
+test("pause revokes authority before holding the conversation's exact queue and retains history", async (t) => {
+  const f = await activeFixture(t);
   const calls: unknown[] = [];
   f.store.set("test-unsent-input", { text: "Keep this draft" });
   f.store.set("preferences", { nickname: "Keep Tot's notes" });
@@ -101,17 +90,17 @@ test("pause revokes authority before holding both exact coordinator queues and r
   await f.handoff.pause({ epoch: "accepted-epoch" });
   assert.deepEqual(
     calls.map((row: any) => row.threadId),
-    ["persistent-thread", "private-thread"],
+    ["persistent-thread"],
   );
   assert.deepEqual(
     f.store.get("chat-handoff")?.queueHolds?.map((row) => row.state),
-    ["held", "held"],
+    ["held"],
   );
   assert.equal(f.chat.session()?.threadId, "persistent-thread");
   assert.equal(f.store.get("preferences")?.nickname, "Keep Tot's notes");
   assert.deepEqual(f.store.get("test-unsent-input"), { text: "Keep this draft" });
   await f.handoff.pause({ epoch: "accepted-epoch" });
-  assert.equal(calls.length, 2, "accepted holds are not resent");
+  assert.equal(calls.length, 1, "accepted holds are not resent");
 });
 
 test("an uncertain pause stays revoked and retries the saved queue command after reopening", async (t) => {
@@ -156,18 +145,13 @@ test("an uncertain pause stays revoked and retries the saved queue command after
   assert.equal(f.chat.active(), false);
 });
 
-test("pause rejects a running private coordinator and never holds queues on a changed host", async (t) => {
-  const f = await activeFixture(t, true);
-  const background = f.chat.requireSession("private-session");
-  f.chat.saveSession({ ...background, state: "running", activeRunId: "private-run" });
+test("pause rejects unfinished accepted work and never holds queues on a changed host", async (t) => {
+  const f = await activeFixture(t);
+  const session = f.chat.requireSession();
   let calls = 0;
   t.mock.method(f.chat, "command", async () => {
     calls++;
   });
-  await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /private coordination turn/);
-  assert.equal(f.chat.active(), true);
-  assert.equal(calls, 0);
-  f.chat.saveSession(background);
   f.store.put("work", {
     id: "private-work",
     project_id: "__workspace__",
@@ -180,8 +164,8 @@ test("pause rejects a running private coordinator and never holds queues on a ch
   });
   f.store.set("work-source:private-work", {
     backend: "tot-t3",
-    sessionId: background.id,
-    epoch: background.epoch,
+    sessionId: session.id,
+    epoch: session.epoch,
   });
   await assert.rejects(f.handoff.pause({ epoch: "accepted-epoch" }), /accepted Tot Chat work/);
   assert.equal(f.chat.active(), true);
@@ -204,7 +188,7 @@ test("a changed coordinator during queue acceptance cannot receive the former pa
 });
 
 test("resume retains the conversation, releases each queue once and gives each pause its own cycle", async (t) => {
-  const f = await activeFixture(t, true);
+  const f = await activeFixture(t);
   const calls: any[] = [];
   t.mock.method(f.chat, "recover", () => {});
   t.mock.method(f.chat, "command", async (command: any) => {
@@ -221,10 +205,10 @@ test("resume retains the conversation, releases each queue once and gives each p
   assert.deepEqual(f.chat.requireSession(), original);
   assert.deepEqual(
     calls.filter((row) => row.type === "queue.resume").map((row) => row.threadId),
-    ["persistent-thread", "private-thread"],
+    ["persistent-thread"],
   );
   await f.handoff.resume({ epoch: original.epoch, pauseId: first.pauseId! });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 2);
   await f.handoff.pause({ epoch: original.epoch });
   const second = f.store.get("chat-handoff")!;
   assert.notEqual(first.pauseId, second.pauseId);

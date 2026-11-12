@@ -48,7 +48,6 @@ import { retainUnassessedAssignment } from "../coordinator-source.ts";
 import {
   acknowledgeCoveredHandoff,
   acknowledgeSeenProgress,
-  acknowledgeAnsweredInChat,
   acknowledgeSupersededResult,
   acknowledgeVisibleResult,
   reconcileTaskReports,
@@ -1400,10 +1399,7 @@ export class WorkerStream {
       if (Date.now() - Date.parse(value.observedAt ?? "") > STALE_WAKE_MS) continue;
       const source = this.store.get(`work-source:${event.workId}`);
       const session = coordinator.session();
-      const current =
-        source &&
-        (source.sessionId === session?.id ||
-          (source.lane === "background" && source.sessionId === this.store.get("chat-background-session")));
+      const current = source && source.sessionId === session?.id;
       if (!current) continue;
       try {
         coordinator.retainedEventWork({
@@ -1793,7 +1789,6 @@ export class WorkerStream {
       )
         continue;
       if (
-        acknowledgeAnsweredInChat(this.store, wake.event.reportKey) ||
         acknowledgeVisibleResult(this.store, wake.event.reportKey) ||
         acknowledgeSupersededResult(this.store, wake.event.reportKey) ||
         (input.status === "completed" &&
@@ -1960,15 +1955,7 @@ export class WorkerStream {
         continue;
       }
       const source = this.store.get(`work-source:${work.id}`);
-      // A result whose first delivery found Tot busy was already handed to the background session.
-      // Its retry belongs to that same current background session, not the main one.
-      const handedToBackground =
-        source?.lane === "background" &&
-        source.sessionId === this.store.get("chat-background-session");
-      if (
-        !source ||
-        (!handedToBackground && (source.sessionId !== session.id || source.epoch !== session.epoch))
-      ) {
+      if (!source || source.sessionId !== session.id || source.epoch !== session.epoch) {
         // It belongs to a conversation session that has ended; no later session will deliver it.
         if (!source || source.sessionId !== session.id) this.store.set(row.key, { ...saved, event, phase: "historical" });
         continue;

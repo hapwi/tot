@@ -1,3 +1,4 @@
+import type { ReadStore } from "../store.ts";
 import type { Store } from "../store.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
@@ -100,7 +101,7 @@ export function retainDelegatedRequest(store: Store, session: ChatProviderSessio
   });
 }
 
-export function requestGate(store: Store, session: ChatProviderSession, row: RetainedRequest) {
+export function requestGate(store: ReadStore, session: ChatProviderSession, row: RetainedRequest) {
   const source = store.get(`work-source:${row.workId}`);
   if (
     row.sessionId !== session.id ||

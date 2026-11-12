@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Worker results and unfinished-request checks now arrive in your conversation. Tot answers them there after its current reply. The hidden background thread that used to handle them and then copy Tot's answer into the chat is gone, so a reply can no longer be dropped in that copy step or stranded by a restart.
+
 - Restarting the Tot host no longer strands Tot's in-flight background coordination. Recovery could run before the background coordinator was ready and hand that work to the project-worker route, which rejected it and left it stuck as recovering. One host had collected 2,432 such entries.
 
 - Internal coordination entries that were never sent, and that no pending retry still needs, are retired after an hour instead of staying queued forever.

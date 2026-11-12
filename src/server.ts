@@ -41,7 +41,6 @@ import { validBotName, botName } from "./bot-name.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
-import { BackgroundWork } from "./chat/background.ts";
 import { validateSelection, holdsDispatch } from "./runtime-transition.ts";
 import { sourceIdentity } from "./source-identity.ts";
 import { DesktopReleases } from "./desktop-releases.ts";
@@ -202,7 +201,6 @@ chatProvider.hostLinks = hostLinks;
 chatProvider.hostFleet = hostFleet;
 const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc, () => notify(["work", "agents"]));
 const projects = new TotProjects(store, t3, chatProvider.rpc);
-const backgroundWork = new BackgroundWork(chatProvider, dataDir, origin, notify);
 const privateSettlement = new PrivateThreadSettlement(chatProvider);
 const providerMaintenance = new ProviderMaintenance({
   store,
@@ -293,10 +291,8 @@ routines.liveProjectTarget = liveRoutineProjectTarget;
 nativeProvider.routines = routines;
 chatProvider.routines = routines;
 chatProvider.processes = new Processes(store, dataDir);
-// Worker results are handled in the background session, which finishes the same requests.
-backgroundWork.coordinator.processes = chatProvider.processes;
 const actAs = new ActAs(dataDir, store);
-nativeProvider.actAs = chatProvider.actAs = backgroundWork.coordinator.actAs = actAs;
+nativeProvider.actAs = chatProvider.actAs = actAs;
 // Each persona is its own thread; a /command message goes straight to it, not through Tot.
 const personaThreads = new PersonaThreads(chatProvider, actAs);
 actAs.delivery = personaThreads;
@@ -371,11 +367,6 @@ nativeProvider.shipmentCleanup = shipmentCleanup;
 chatProvider.shipmentCleanup = shipmentCleanup;
 nativeProvider.taskLifecycle = taskLifecycle;
 chatProvider.taskLifecycle = taskLifecycle;
-Object.assign(backgroundWork.coordinator, {
-  engine, router: projectRouter, stream: workerStream, pendingInputs, checkVerifier: taskChecks,
-  shipmentSettlement, shipmentCleanup, taskLifecycle, routines,
-});
-backgroundWork.coordinator.nativeMcp.browsers = desktopBrowsers;
 const providerHandoff = new ProviderHandoff(
   store,
   connections,
@@ -1221,7 +1212,6 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/setup") {
         const result = await chatHandoff.setup();
         await projects.initialize();
-        await backgroundWork.initialize();
         return json(res, 200, result);
       }
       if (url.pathname === "/api/chat/catalog")
@@ -1233,7 +1223,6 @@ const server = createServer(async (req, res) => {
         if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {
           const prepared = await chatHandoff.prepare();
           await chatHandoff.activate({ epoch: prepared.epoch, resume: false });
-          await backgroundWork.initialize();
         }
         return json(res, 200, selected);
       }
@@ -1254,9 +1243,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/pause")
         return json(res, 200, await chatHandoff.pause(strings(input, ["epoch"])));
       if (url.pathname === "/api/chat/resume") {
-        const result = await chatHandoff.resume(strings(input, ["epoch"], ["pauseId"]));
-        await backgroundWork.initialize();
-        return json(res, 200, result);
+        return json(res, 200, await chatHandoff.resume(strings(input, ["epoch"], ["pauseId"])));
       }
       if (url.pathname === "/api/provider-plugins/action")
         return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
@@ -2094,7 +2081,6 @@ try {
       store.set("tot-project-error", projectError(error));
     }
   if (chatProvider.active()) await chatProvider.discover();
-  await backgroundWork.initialize();
 } catch (error) {
   store.set("chat-connection-error", errorMessage(error));
 }
@@ -2180,8 +2166,6 @@ const reconcile = async () => {
         .recover()
         .then(() => store.get("tot-project-error") && store.set("tot-project-error", null))
         .catch((error) => store.set("tot-project-error", projectError(error))),
-      backgroundWork.initialize().catch(error => store.set("chat-background-error", errorMessage(error))),
-      backgroundWork.flush().catch(error => store.set("chat-background-error", errorMessage(error))),
       Promise.resolve().then(() => engine.recover()),
       Promise.resolve().then(() => chatHandoff.recover()),
       workerStream.recover(),

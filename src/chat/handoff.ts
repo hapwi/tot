@@ -760,21 +760,7 @@ export class TotChatHandoff {
         "Pausing Tot Chat requires the exact active epoch and an idle decision-free conversation.",
       );
     this.assertNoUncertainty();
-    const backgroundParent = this.store.get("chat-background-parent");
-    const background =
-      backgroundParent?.sessionId === session.id && backgroundParent.epoch === epoch
-        ? this.chat.session(this.store.get("chat-background-session"))
-        : null;
-    if (
-      background &&
-      (background.state !== "idle" ||
-        background.activeInputId ||
-        background.activeRunId ||
-        background.environmentId !== session.environmentId ||
-        this.chat.backgroundCoordinator?.pending().length)
-    )
-      throw new Error("Finish the private coordination turn before pausing Tot Chat.");
-    const sessions = [session, ...(background ? [background] : [])];
+    const sessions = [session];
     if (
       this.store.all("work").some(
         (work) =>
@@ -1031,7 +1017,6 @@ export class TotChatHandoff {
       throw error;
     }
     this.chat.recover();
-    this.chat.backgroundCoordinator?.recover();
     this.notify(["connection"]);
     return this.view();
   }

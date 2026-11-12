@@ -41,7 +41,6 @@ export class ThreadWatchHost {
   owner(): WatchOwner | null {
     const session = this.chat.session();
     return !this.closed &&
-      !this.chat.background &&
       this.chat.active() &&
       session &&
       !automationPaused(this.chat.store, session)

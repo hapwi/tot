@@ -1,3 +1,4 @@
+import { controlScope } from "./control-scope.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
 import { personaRoutine, personaRoutineTool } from "./persona-routines.ts";
 import { resultPreviewView } from "./result-previews.ts";
@@ -82,7 +83,6 @@ import type { AppConnections } from "../app-connections.ts";
 import { appProviderAvailable } from "./app-connection-gateway.ts";
 import { stopOrderedWork } from "../ordered-work.ts";
 import { acknowledgeTaskReports } from "../task-reports.ts";
-import { backgroundOutcomes } from "./background-outcomes.ts";
 import { pendingThen, thenText, trackedQuestionText, capturePromisedSteps, completePromisedSteps } from "./developer-brief.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { recordWorkerEnvironment } from "../connections.ts";
@@ -121,8 +121,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   discovery: Promise<ChatCatalog> | null = null;
   instructionRefresh: Promise<void> | null = null;
   budgeting: Promise<void> | null = null;
-  private acceptedInputRead: Promise<void> | null = null;
-  private acceptedInputReadAt = 0;
   private reportRetryChecks: { key: string; expiresAt: number; values: Map<string, boolean> } | null = null;
   private publicFactsRead: { key: string; promise: Promise<void> } | null = null;
   synchronized = false;
@@ -138,11 +136,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
   hostFleet?: TotHostFleet;
-  backgroundCoordinator?: T3ChatCoordinator;
-  readonly background: boolean;
   /** Delivers a /command message to its Act As persona's own thread. */
   onActAsInvoke?: (personaId: string, text: string, messageId: string, attachments: ChatMessage["attachments"]) => void;
-  onBackgroundResult?: (workId: string, text: string, messageId: string) => void;
 
   constructor(
     store: Store,
@@ -150,10 +145,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     directory: string,
     origin: string,
     notify: (topics?: string[]) => void,
-    background = false,
   ) {
-    super(store, worker, directory, origin, notify, !background);
-    this.background = background;
+    super(store, worker, directory, origin, notify, true);
     this.rpc = new T3ChatClient(store);
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
@@ -181,18 +174,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.personaCollaboration = new PersonaCollaboration(this);
   }
   active() {
-    const parent = this.background && this.store.get("chat-background-parent");
-    return this.store.get("coordinator-backend") === "tot-t3" &&
-      (!parent || !automationPaused(this.store, this.session(parent.sessionId)));
+    return this.store.get("coordinator-backend") === "tot-t3";
   }
+  /** Work that a retired background lane left behind belongs to no live coordinator. */
   owns(work: WorkRow | null | undefined) {
     const source = this.store.get(`work-source:${work?.id}`);
-    return source?.backend === "tot-t3" && Boolean(source.lane === "background") === this.background;
+    return source?.backend === "tot-t3" && source.lane !== "background";
   }
-  session(id: string | null | undefined = this.store.get(this.background ? "chat-background-session" : "chat-current-session")) {
+  session(id: string | null | undefined = this.store.get("chat-current-session")) {
     return id ? this.store.get(`chat-session:${id}`) : null;
   }
-  requireSession(id = this.store.get(this.background ? "chat-background-session" : "chat-current-session")) {
+  requireSession(id = this.store.get("chat-current-session")) {
     const session = this.session(id);
     if (!session) throw new Error("This Tot Chat session is unavailable.");
     return session;
@@ -202,56 +194,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const { updatedAt: _nextTime, ...next } = session;
     if (JSON.stringify(previous) === JSON.stringify(next)) return;
     this.store.set(`chat-session:${session.id}`, { ...session, updatedAt: now() });
-  }
-  dispatch(work: WorkRow, events: unknown[] | null = null): Promise<void> {
-    if (events && this.backgroundCoordinator && !this.background &&
-      ["provider-control", "request-control"].includes(this.store.get(`work-kind:${work.id}`) ?? ""))
-      return this.backgroundCoordinator.dispatch(this.backgroundCoordinator.bindControl(work), events);
-    return super.dispatch(work, events);
-  }
-  /** Delegate a validated server control; original user inputs and task owners never move. */
-  bindControl(work: WorkRow) {
-    const session = this.requireSession(), source = this.store.get(`work-source:${work.id}`);
-    if (source?.lane === "background") {
-      if (source.sessionId !== session.id) throw new Error("This control belongs to a previous background session.");
-      return this.work(work.id)!;
-    }
-    if (!source || !["provider-control", "request-control"].includes(this.store.get(`work-kind:${work.id}`) ?? "") ||
-      work.run_id || this.store.get(`provider-input:${work.id}`))
-      throw new Error("Only an undispatched, validated background control can leave the foreground.");
-    const parent = this.session(source.sessionId);
-    const currentParent = this.store.get("chat-background-parent");
-    if (!parent || parent.id !== currentParent?.sessionId || parent.epoch !== currentParent.epoch ||
-      source.epoch !== parent.epoch || automationPaused(this.store, parent))
-      throw new Error("The original conversation changed or stopped before background dispatch.");
-    const event = this.store.get(`worker-control:${work.id}`);
-    const reviewRun = this.store.get(`chat-request-control:${work.id}`);
-    const workIds = event ? [event.workId] :
-      (this.store.get(`chat-request-review:${parent.id}:${reviewRun}`)?.workIds ?? []).filter(id => {
-        const row = this.store.get(`chat-retained-request:${id}`);
-        return row?.status === "pending" && !requestGate(this.store, parent, row);
-      });
-    if (!workIds.length || workIds.some(id => this.store.get(`stop:${id}`)))
-      throw new Error("The background control has no current, unstopped task scope.");
-    this.store.transaction(() => {
-      this.store.set(`chat-background-control:${work.id}`, { source, parentSessionId: parent.id, parentEpoch: parent.epoch, workIds,
-        outcomes: backgroundOutcomes(this.store, workIds) });
-      this.store.set(`work-source:${work.id}`, { ...source, lane: "background", sessionId: session.id,
-        epoch: session.epoch, threadId: session.threadId, environmentId: session.environmentId });
-      this.update(work.id, { coordinator_id: `tot-t3:${session.id}`, thread_id: session.threadId });
-      for (const id of workIds) this.store.set(`work-activity-provider-session:${id}`, session.id);
-    });
-    return this.work(work.id)!;
-  }
-  backgroundScope(sourceWorkId: string) {
-    if (!this.background) return null;
-    const scope = this.store.get(`chat-background-control:${sourceWorkId}`);
-    const parent = scope && this.session(scope.parentSessionId);
-    const current = this.store.get("chat-background-parent");
-    if (!scope || !parent || parent.id !== current?.sessionId || parent.epoch !== scope.parentEpoch ||
-      parent.epoch !== current.epoch || this.store.get("chat-current-session") !== parent.id || automationPaused(this.store, parent))
-      throw new Error("This background control's original conversation changed or stopped.");
-    return { ...scope, parent };
   }
   configuration() {
     return this.store.get("chat-config");
@@ -774,7 +716,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           this.synchronized = false;
           if (this.closed) return;
           this.store.set(
-            this.background ? "chat-background-error" : "chat-connection-error",
+            "chat-connection-error",
             "Tot Chat disconnected. Its accepted message IDs and stream cursor are retained.",
           );
           this.notify(["connection"]);
@@ -850,67 +792,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       );
     if (work) void this.dispatch(work).catch(() => {});
     else this.recoverRequests();
-  }
-  async recoverAcceptedInput() {
-    const session = this.session();
-    const input =
-      session?.activeInputId && this.store.get(`provider-input:${session.activeInputId}`);
-    const stoppedScope = () =>
-      input &&
-      this.store
-        .get(`chat-background-control:${input.workId}`)
-        ?.workIds.some((id) => this.store.get(`stop:${id}`));
-    if (
-      !this.background ||
-      !this.synchronized ||
-      !session ||
-      !input ||
-      input.sessionId !== session.id ||
-      input.kind !== "tool-result" ||
-      input.phase !== "accepted" ||
-      input.runId ||
-      !input.messageId ||
-      this.dispatches.size ||
-      automationPaused(this.store, session) ||
-      this.store.get(`stop:${input.workId}`) ||
-      stoppedScope()
-    )
-      return;
-    if (this.acceptedInputRead) return this.acceptedInputRead;
-    if (Date.now() - this.acceptedInputReadAt < 30_000) return;
-    this.acceptedInputReadAt = Date.now();
-    this.acceptedInputRead = (async () => {
-      const projection = await this.rpc.request("orchestration.getThreadProjection", {
-        threadId: session.threadId,
-      });
-      const current = this.session();
-      const receipt = this.store.get(`provider-input:${input.id}`);
-      if (
-        receipt?.phase !== "accepted" || receipt.runId ||
-        projection.thread.id !== session.threadId ||
-        current?.id !== session.id ||
-        current.epoch !== session.epoch ||
-        current.activeInputId !== input.id ||
-        automationPaused(this.store, current) ||
-        this.store.get(`stop:${input.workId}`) ||
-        stoppedScope()
-      )
-        return;
-      // A dispatch receipt can arrive after its run's last stream event. Read that run;
-      // absence from a projection never authorizes another dispatch or an idle reset.
-      const run = projection.runs.find(
-        (run) => run.threadId === session.threadId && run.userMessageId === input.messageId,
-      );
-      if (!run) return;
-      this.receiveNativeChildren(projection.subagents ?? [], true);
-      this.receiveRun(run);
-      for (const message of projection.messages)
-        if (message.runId === run.id) this.receiveMessage(message);
-      this.notify();
-    })().finally(() => {
-      this.acceptedInputRead = null;
-    });
-    return this.acceptedInputRead;
   }
   // One durable check per overlapped user turn, never a self-rearming background loop.
   recoverRequests() {
@@ -1069,9 +950,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     await authority.verify(projection);
     authority.assertCurrent();
-    const backgroundScope = this.backgroundScope(source.id);
-    const requestSession = backgroundScope?.parent ?? session;
-    const rows = requests(this.store, requestSession).filter(row => !backgroundScope || backgroundScope.workIds.includes(row.workId));
+    const requestSession = session;
+    const rows = requests(this.store, requestSession);
     if (args.action === "read") {
       const offset = args.offset ?? 0;
       if (!Number.isSafeInteger(offset) || Number(offset) < 0)
@@ -1084,7 +964,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ...row,
           request: this.work(row.workId)?.request.slice(0, 2500),
           gate: requestGate(this.store, requestSession, row),
-          children: this.nativeMcp.requestChildren(row.workId, source.id),
+          children: this.nativeMcp.requestChildren(row.workId),
           reconciliations: requestReconciliations(this.store, row.workId),
         })),
         nextOffset: Number(offset) + 4 < pending.length ? Number(offset) + 4 : null,
@@ -1364,7 +1244,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!session || !this.active()) return;
     if (item.kind === "synchronized") {
       this.synchronized = true;
-      this.store.set(this.background ? "chat-background-error" : "chat-connection-error", null);
+      this.store.set("chat-connection-error", null);
       this.notify(["connection"]);
       this.recover();
       return;
@@ -1569,9 +1449,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (!run.delegatedCompletion || run.delegatedCompletion.disposition === "disposed")
       completePromisedSteps(this.store, input, run.status);
     const finished = terminal.has(run.status);
-    if (this.background && run.status === "completed" &&
-      run.delegatedCompletion?.disposition !== "open" && work.result?.trim())
-      this.onBackgroundResult?.(work.id, work.result, `background-result:${run.id}`);
     if (!finished && input.nativeClient) observeRequest(this.store, session, workId, run.id);
     if (!finished)
       for (const current of this.store.all("work", "run_id=?", run.id)) {
@@ -1763,8 +1640,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.work(message.id)
     )
       return;
-    const backgroundScope = this.background ? this.backgroundScope(parentWorkId!) : null;
-    if (backgroundScope?.workIds.some(id => this.store.get(`stop:${id}`))) return;
     const at = message.createdAt;
     const parentInputId = this.store.get(`chat-message-input:${session.id}:${parent.userMessageId}`);
     const parentInput = parentInputId ? this.store.get(`provider-input:${parentInputId}`) : null;
@@ -1787,16 +1662,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         updated_at: at,
       });
       this.store.set(`work-kind:${message.id}`, "native-child-result");
-      if (backgroundScope) {
-        this.store.set(`chat-background-control:${message.id}`,
-          this.store.get(`chat-background-control:${parentWorkId}`)!);
-        const control = this.store.get(`worker-control:${parentWorkId}`);
-        if (control) this.store.set(`worker-control:${message.id}`, control);
-      }
       this.store.set(`chat-native-completion:${message.id}`, { sourceWorkId, ...completion });
       this.store.set(`work-source:${message.id}`, {
         backend: "tot-t3",
-        ...(backgroundScope ? { lane: "background" as const, assignmentWorkId: source.assignmentWorkId } : {}),
         sessionId: session.id,
         epoch: session.epoch,
         environmentId: session.environmentId,
@@ -1846,7 +1714,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // conversation history for Tot, not a request.
     if (!message.runId && message.text.includes("<tot-act-as>")) return;
     // A message that calls a persona by /command goes straight to that persona's thread.
-    const actAsNote = !this.background && /<tot-act-as>([^\n]{1,16000})<\/tot-act-as>\s*$/.exec(message.text);
+    const actAsNote = /<tot-act-as>([^\n]{1,16000})<\/tot-act-as>\s*$/.exec(message.text);
     if (actAsNote)
       try {
         const note = JSON.parse(actAsNote[1]!) as { invoke?: unknown };
@@ -2033,17 +1901,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     }
     if (message.role !== "assistant") return;
-    if (this.background) {
-      if (!message.runId || message.streaming) return;
-      const run = this.store.get(`chat-run:${session.id}:${message.runId}`);
-      const workId = run && this.store.get(`chat-message-work:${session.id}:${run.userMessageId}`);
-      if (workId && this.owns(this.work(workId))) {
-        this.update(workId, { result: message.text });
-        if (run?.status === "completed" && run.delegatedCompletion?.disposition !== "open" && message.text.trim())
-          this.onBackgroundResult?.(workId, message.text, `background-result:${message.runId}`);
-      }
-      return;
-    }
     if (!message.runId) return this.mirrorFact(message, session);
     const oldId = `tot-chat-message:${session.environmentId}:${message.id}`,
       saved = this.store.all("messages", "id=?", oldId)[0];
@@ -2562,7 +2419,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   }
   async syncPublicFacts() {
     const session = this.session();
-    if (this.background || !this.active() || !session) return;
+    if (!this.active() || !session) return;
     const identity = (value: ChatProviderSession | null) =>
       value && JSON.stringify([value.id, value.epoch, value.environmentId, value.threadId]);
     const key = identity(session)!;
@@ -3004,7 +2861,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const current = this.store.get(`work-source:${sourceWorkId}`),
         session = this.session(binding?.sessionId);
       const currentTarget = this.work(workId);
-      const backgroundScope = this.backgroundScope(sourceWorkId);
       const completion = this.store.get(`chat-native-completion:${sourceWorkId}`);
       if (
         completion &&
@@ -3043,8 +2899,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !row ||
           row.status !== "pending" ||
           row.revision !== selected.revision ||
-          requestGate(this.store, backgroundScope?.parent ?? session, row) ||
-          (backgroundScope && !backgroundScope.workIds.includes(workId))
+          requestGate(this.store, session, row)
         )
           throw new Error("The selected request changed or is no longer allowed to continue.");
       }
@@ -3087,16 +2942,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           retained?.retained &&
           retained.status === "pending" &&
           retained.revision === focus.revision &&
-          !requestGate(this.store, backgroundScope?.parent ?? session, retained) &&
-          (!backgroundScope || backgroundScope.workIds.includes(workId));
+          !requestGate(this.store, session, retained);
         const sameSessionControl =
           ["provider-control", "native-child-result"].includes(this.store.get(`work-kind:${sourceWorkId}`) ?? "") &&
           binding.assignmentWorkId === workId &&
           original?.backend === "tot-t3" &&
-          original.sessionId === (backgroundScope?.parent.id ?? session.id) &&
-          original.epoch === (backgroundScope?.parent.epoch ?? session.epoch) &&
+          original.sessionId === session.id &&
+          original.epoch === session.epoch &&
           event?.workId === workId &&
-          (!backgroundScope || backgroundScope.workIds.includes(workId)) &&
           !this.store.get(`stopped-run:${event.runId}`) &&
           acceptedRun(this.store, workId, event) !== null;
         const taskControl =
@@ -3104,16 +2957,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           binding.assignmentWorkId === workId &&
           event?.taskOwned === true &&
           event.workId === workId &&
-          event.sessionId === (backgroundScope?.parent.id ?? session.id) &&
-          event.epoch === (backgroundScope?.parent.epoch ?? session.epoch) &&
-          (!backgroundScope || backgroundScope.workIds.includes(workId)) &&
+          event.sessionId === session.id &&
+          event.epoch === session.epoch &&
           !this.store.get(`stopped-run:${event.runId}`);
         // Task assessment belongs to Tot, independently of project execution. A current
         // user or the parent's scoped private coordinator may reconcile an old result.
         // The internal capability still requires exact terminal-item verification.
-        const assessmentParent = backgroundScope?.parent ?? session;
-        const assessmentSource = backgroundScope
-          ? backgroundScope.workIds.some(id =>
+        const assessmentParent = session;
+        // A result or unfinished-request turn may assess only the tasks it was sent about.
+        const scopedTasks = controlScope(this.store, sourceWorkId)?.workIds;
+        const assessmentSource = scopedTasks
+          ? scopedTasks.some(id =>
               (this.store.get(`work-goal:${id}`) ?? id) ===
               (this.store.get(`work-goal:${workId}`) ?? workId))
           : currentInput?.nativeClient && currentInput.kind === "user";
@@ -3228,14 +3082,6 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         return reply(403, { error: "Invalid Tot Chat tool identity." });
       const claims = JSON.parse(Buffer.from(token[1], "base64url").toString()),
         session = this.session();
-      if (this.backgroundCoordinator && typeof claims.threadId === "string") {
-        const background = this.backgroundCoordinator.session();
-        const child = background && this.store.db.prepare(
-          "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.childThreadId')=? LIMIT 1",
-        ).get(background.id, claims.threadId);
-        if (background && (claims.threadId === background.threadId || child))
-          return this.backgroundCoordinator.handleMcp(req, res, body);
-      }
       if (
         !session ||
         hash(this.rpc.runtime()) !== hash(runtime) ||
@@ -3313,8 +3159,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                     .filter((tool) => !isNativeUiTool(tool.name))
                     .map(projectTool),
                   requestTool,
-                  ...(!this.background ? threadWatchTools : []),
-                  ...(!this.background ? hostTools : []),
+                  ...threadWatchTools,
+                  ...hostTools,
                   ...coordinatorTools.filter(
                     (tool) => !["tot_chat_handoff_ack", "tot_route"].includes(tool.name),
                   ),

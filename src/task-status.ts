@@ -1,3 +1,4 @@
+import { controlScope } from "./chat/control-scope.ts";
 import { createHash } from "node:crypto";
 import type { CoordinatorBinding, SourceAuthority } from "./provider/coordinator-base.ts";
 import type { ReadStore, Store } from "./store.ts";
@@ -40,7 +41,7 @@ export async function updateTaskStatus(
       !(store.get(`task-identity:${input.taskId}`) || store.get(`goal:${input.taskId}`) ||
         store.get(`workers:${input.taskId}`, []).length)))
       throw new Error("Choose an existing canonical task from Tot's task UI.");
-    const scope = store.get(`chat-background-control:${sourceId}`);
+    const scope = controlScope(store, sourceId);
     const userId = input.userWorkId ?? sourceId;
     const user = store.all("work", "id=?", userId)[0];
     const receipt = store.get(`provider-input:${userId}`);

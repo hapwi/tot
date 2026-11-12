@@ -182,6 +182,7 @@ export class PrivateThreadSettlement {
         );
       return;
     }
+    // The former private coordination thread is settled once it is idle; nothing uses it now.
     const id = this.store.get("chat-background-session"),
       session = id ? this.store.get(`chat-session:${id}`) : null;
     const clear = () => {

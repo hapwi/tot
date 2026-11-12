@@ -10,13 +10,12 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { Engine } from "../src/engine.ts";
 
-test("background recovery stays with its owner and never enters legacy worker recovery", (t) => {
+test("work left by the retired background lane never enters legacy worker recovery", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-background-recovery-"));
   const store = new Store(directory);
   const worker = new T3(store);
   const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
   const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
-  chat.backgroundCoordinator = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {}, true);
   const provider = new Coordinators(store, native, chat);
   t.after(() => {
     provider.close();
@@ -28,33 +27,28 @@ test("background recovery stays with its owner and never enters legacy worker re
     const id = `control-${i}`;
     store.put("work", {
       id, project_id: "p", coordinator_id: "tot-t3:background", request: "", prompt: "",
-      status: "recovering", thread_id: "background", run_id: null,
-      error: "A Tot-owned conversation source cannot route through the project-worker T3 client.",
+      status: "queued", thread_id: "background", run_id: null, error: null,
       created_at: "2026-10-25", updated_at: "2026-10-25",
     });
     store.set(`work-source:${id}`, { backend: "tot-t3", lane: "background", sessionId: "background", epoch: "epoch" });
-    assert.equal(provider.owns(store.all("work", "id=?", id)[0]), true);
-    assert.equal(provider.owner(id), chat.backgroundCoordinator);
+    assert.equal(provider.owns(store.all("work", "id=?", id)[0]), false);
   }
   const foreground = t.mock.method(chat, "recover", () => {});
-  const background = t.mock.method(chat.backgroundCoordinator, "recover", () => {});
   const engine = new Engine(store, worker);
   engine.provider = provider;
   const legacy = t.mock.method(engine, "watch", () => {});
   const revision = store.readRevision;
   for (let i = 0; i < 3; i++) engine.recover();
   assert.equal(foreground.mock.callCount(), 3);
-  assert.equal(background.mock.callCount(), 3);
   assert.equal(legacy.mock.callCount(), 0);
-  assert.equal(store.readRevision, revision, "recovery does not overwrite background receipts or task states");
+  assert.equal(store.readRevision, revision, "recovery does not rewrite the retired rows");
 });
 
-test("right after a restart, background work waits for its coordinator instead of being stranded", async (t) => {
+test("right after a restart, Tot's own work is never routed to the project-worker engine", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-background-restart-"));
   const store = new Store(directory);
   const worker = new T3(store);
   const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
-  // The background coordinator attaches only after its asynchronous setup; recovery can run first.
   const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
   const provider = new Coordinators(store, native, chat);
   t.after(() => {
@@ -69,7 +63,7 @@ test("right after a restart, background work waits for its coordinator instead o
     created_at: "2026-11-11", updated_at: "2026-11-11",
   });
   store.set("work-source:control-in-flight", { backend: "tot-t3", lane: "background", sessionId: "background", epoch: "epoch" });
-  assert.equal(provider.owns(store.all("work", "id=?", "control-in-flight")[0]), false, "not attached yet");
+  assert.equal(provider.owns(store.all("work", "id=?", "control-in-flight")[0]), false, "no live coordinator owns it");
   t.mock.method(chat, "recover", () => {});
   const engine = new Engine(store, worker);
   engine.provider = provider;
@@ -79,7 +73,7 @@ test("right after a restart, background work waits for its coordinator instead o
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.mock.callCount(), 0);
   const row = store.all("work", "id=?", "control-in-flight")[0];
-  assert.deepEqual([row.status, row.error], ["queued", null], "the row stays for its own coordinator");
+  assert.deepEqual([row.status, row.error], ["queued", null], "the row is left untouched");
 });
 
 test("dispatch ordering avoids materializing historical prompts and preserves serialization", async (t) => {
