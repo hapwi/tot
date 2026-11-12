@@ -395,10 +395,28 @@ test("explicitly retained promises survive a single-message turn and stop does n
     revision: 0,
     reason: "Check the archive size and transfer path before reporting the cause.",
   });
+  // The user's stop arrives as its own interrupt request before the run ends.
+  chat.receiveActivity({ type: "run_interrupt_request", threadId: "thread", runId: "run",
+    startedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } as never, 1);
   finish("interrupted");
   assert.equal(store.get("chat-retained-request:first")?.status, "pending");
   assert.equal(store.get("chat-request-review:session:run"), null);
   assert.equal(chat.recoverRequests(), false);
+});
+
+test("a turn cut off without a stop, by a restart or provider failure, gets its unfinished-request check", async (t) => {
+  const { store, chat, start, finish } = fixture(t);
+  start();
+  await chat.requestToolCall("session", {
+    action: "retain",
+    workId: "first",
+    revision: 0,
+    reason: "Check the archive size and transfer path before reporting the cause.",
+  });
+  finish("interrupted");
+  assert.equal(store.get("stopped-run:run"), null, "a cut-off turn is unfinished, not stopped");
+  assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+  assert.equal(store.get("chat-request-review:session:run")?.phase, "pending", "Tot picks the work up again");
 });
 
 test("late steering acceptance does not reopen a completed conversation for cleanup", (t) => {

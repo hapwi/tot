@@ -422,6 +422,10 @@ test("waiting to completed and duplicate events report one terminal run, using s
   await restarted.wake();
   assert.equal(f.deliveries.length, 1);
   assert.equal(f.store.get("worker-wake:duplicate")!.phase, "coalesced");
+  // The finished task settled from its run. A follow-up run reopens it, as routing a
+  // continuation does.
+  assert.equal(f.chat.work("owner").status, "completed");
+  f.chat.update("owner", { status: "waiting_for_workers" });
   f.store.set("workers:owner", [
     {
       environmentId: "regular",
@@ -1397,6 +1401,27 @@ test("a send the backend keeps refusing counts as handled after five tries, its 
   assert.equal(f.store.get(reportKey)!.fact?.phase, "visible", "the worker's result card is in the conversation");
 });
 
+test("a delivery that exhausted its retries counts as handled instead of standing as a blocker", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Changed README.md.")]);
+  await f.receive("completed", 1);
+  const [row] = f.store.db.prepare("SELECT key,value FROM worker_wakes WHERE key LIKE 'worker-wake:%' AND json_extract(value,'$.event.reportKey') IS NOT NULL").all();
+  const key = String(row.key) as `worker-wake:${string}`;
+  const wake = JSON.parse(String(row.value));
+  const reportKey = wake.event.reportKey as `worker-report:${string}`;
+  // As a run of failed recoveries left it: "Saved work needs attention".
+  f.store.set(key, { ...wake, phase: "retry-blocked", failure: "exhausted" });
+  f.store.set(reportKey, { ...f.store.get(reportKey)!, toldAt: undefined });
+  const recovery = "worker-wake:recovery-budget" as const;
+  f.store.set(recovery, { ...wake, key: recovery, phase: "retry-blocked", failure: "exhausted", recoveryKind: "budget" });
+  const delivered = f.deliveries.length;
+  await f.stream.wake();
+  assert.equal(f.store.get(key)!.phase, "historical");
+  assert.equal(f.store.get(reportKey)!.toldInputId, "retired:send-failed");
+  assert.equal(f.store.get(recovery)!.phase, "retry-blocked", "a saved budget recovery keeps its explicit reconciliation");
+  assert.equal(f.deliveries.length, delivered);
+});
+
 test("results an older host blocked after ten turns are kept as history, never replayed", async (t) => {
   const f = fixture(t);
   f.setMessages([workerMessage("Changed README.md.")]);
@@ -2134,7 +2159,10 @@ test("a saved handoff rides the one report path: visible while the coordinator i
     .map((row) => JSON.parse(String(row.value)));
   assert.equal(report.handoffReceiptId, receipt.receiptId);
   assert.equal(handoffState(f.store, receipt), "delivered");
-  assert.equal(f.chat.work("owner").status, "waiting_for_workers", "the handoff completed nothing");
+  // The run finished and its result was told, so the task follows the run; the handoff itself
+  // records no assessment of the work.
+  assert.equal(f.chat.work("owner").status, "completed");
+  assert.equal(f.store.get("provider-outcome:owner"), null, "the handoff assessed nothing");
 });
 
 test("a handoff saved after the report was captured still joins the fact, and a worker with no handoff keeps the native fallback", async (t) => {

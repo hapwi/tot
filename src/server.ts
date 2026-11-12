@@ -1,3 +1,4 @@
+import { keepIdleConnections } from "./http-keepalive.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
 import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
@@ -2085,6 +2086,7 @@ try {
   store.set("chat-connection-error", errorMessage(error));
 }
 privateSettlement.start();
+keepIdleConnections(server);
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
   if (!process.env.TOT_PUBLIC_ORIGIN && savedNetwork?.enabled && savedNetwork.mode === "embedded") {

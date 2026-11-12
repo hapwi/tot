@@ -1416,11 +1416,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       ((updateSource?.environmentId === session.environmentId && updateSource.threadId === run.threadId) ||
         (this.store.get("chat-update-pause")?.environmentId === session.environmentId && this.store.get("chat-update-pause")?.runs
           .some(target => target.threadId === run.threadId && target.runId === run.id)));
-    if (["interrupted", "cancelled"].includes(run.status) && !updateCut) {
-      this.store.set(`stopped-run:${run.id}`, true);
-      if (run.status === "interrupted" && run.completedAt)
-        observeAutomationControl(this.store, session, run.completedAt, true);
-    }
+    // A user's stop arrives as its own interrupt request (receiveActivity) or through stop().
+    // A run that ends interrupted without one was cut off, by a restart, an update or a provider
+    // failure: it is unfinished, not stopped, and must not pause Tot's automation.
+    if (run.status === "cancelled" && !updateCut) this.store.set(`stopped-run:${run.id}`, true);
     this.store.set(`chat-run:${session.id}:${run.id}`, {
       id: run.id,
       userMessageId: run.userMessageId,
@@ -1539,10 +1538,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
     if (finished) {
-      settleRequests(this.store, session, run.id, run.status, input.phase !== "terminal");
+      // A cut-off turn's requests get the same unfinished-request check as a finished turn, so Tot
+      // picks the work up again. A stop recorded in the meantime still gates that check.
+      const cutOff = run.status === "interrupted" && !this.store.get(`stopped-run:${run.id}`);
+      const endStatus = cutOff ? "completed" : run.status;
+      settleRequests(this.store, session, run.id, endStatus, input.phase !== "terminal");
       // A transport terminal is not evidence that every overlapping request was addressed.
       if (!this.store.get(`workers:${workId}`, []).length)
-        this.update(workId, { status: retainedStatus(this.store, workId, run.status) });
+        this.update(workId, { status: retainedStatus(this.store, workId, endStatus) });
       this.event(
         session,
         input,
@@ -1564,7 +1567,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         finishQueuedWork(
           this.store,
           workId,
-          outcome ? run.status : retainedStatus(this.store, workId, run.status),
+          outcome ? run.status : retainedStatus(this.store, workId, endStatus),
           outcome
             ? `<tot-outcome work-id="${workId}" status="${outcome.status}">${outcome.evidence}</tot-outcome>`
             : (work.result ?? ""),
