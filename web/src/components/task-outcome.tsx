@@ -170,16 +170,16 @@ export function OutcomeCard({
             className="flex min-h-7 min-w-40 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
             {project ? <ProjectFavicon project={project} className="size-4" /> : <StateMark state={outcome.state} className="size-3.5" />}
-            <span className="min-w-0 text-[0.8125rem] font-medium text-foreground/90 [overflow-wrap:anywhere]">
+            <span className="min-w-0 text-ui font-medium text-foreground [overflow-wrap:anywhere]">
               {project && <span className="font-normal text-muted-foreground">{project.title} · </span>}
               {outcome.title}
             </span>
             <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none" />
           </button>
         </CollapsibleTrigger>
-        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">
           <span
-            className={cn("tot-status-chip h-auto min-h-5 py-0.5 whitespace-normal [overflow-wrap:anywhere]", tone[outcome.state] ?? "text-muted-foreground")}
+            className={cn("tot-status-chip whitespace-normal [overflow-wrap:anywhere] before:hidden", tone[outcome.state] ?? "text-muted-foreground")}
             title={[outcome.status, outcome.shipment].filter(Boolean).join(" · ")}
           >
             {outcome.status}

@@ -419,7 +419,7 @@ export function AppsConnections({
     <div className="@container flex min-w-0 flex-col gap-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 flex-col gap-1">
-          <p className="text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
+          <p className="text-ui leading-relaxed text-pretty text-muted-foreground">
             Use apps already available to {providerName}, or add something new.
           </p>
         </div>

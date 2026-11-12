@@ -187,7 +187,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
 const settingsPages = settingsGroups.flatMap((group) => group.pages);
 
 const navTriggerClass =
-  "h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-[0.8125rem] font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:opacity-80 data-active:[&_svg]:opacity-100";
+  "h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-ui font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:opacity-80 data-active:[&_svg]:opacity-100";
 
 const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
   { value: "light", label: "Light", icon: SunIcon },
@@ -485,7 +485,7 @@ function VersionLine({
         ]
       : [["Tot", app ?? host]];
   return (
-    <dl className="flex flex-col gap-0.5 px-2.5 text-[11px] leading-4 text-muted-foreground/70">
+    <dl className="flex flex-col gap-0.5 px-2.5 text-ui-2xs leading-4 text-muted-foreground/70">
       {rows.map(([label, value]) => (
         <div key={label} className="flex min-w-0 gap-1.5">
           <dt className="shrink-0">{label}</dt>

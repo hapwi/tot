@@ -79,7 +79,7 @@ export function PullRequestCard({ pr }: { pr: PullRequest }) {
             {pr.host} · {pr.repository} #{pr.number}
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-            <span className={cn("tot-status-chip capitalize", stateTone(pr))}>
+            <span className={cn("tot-status-chip capitalize before:hidden", stateTone(pr))}>
               {stateLabel(pr)}
             </span>
             <span className="text-muted-foreground">{sourceLabel(pr)}</span>

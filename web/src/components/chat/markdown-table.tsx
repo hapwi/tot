@@ -60,7 +60,7 @@ export function MarkdownTable({
     }
   };
   return (
-    <div className="tot-markdown-table min-w-0 max-w-full">
+    <div className="tot-markdown-table group/table min-w-0 max-w-full">
       <div
         ref={container}
         data-wrapped={wrapped}
@@ -74,7 +74,7 @@ export function MarkdownTable({
         </table>
       </div>
       {(clipped || source) && (
-        <div className="mt-0.5 flex items-center justify-between">
+        <div className="mt-1 flex items-center justify-between opacity-0 transition-opacity duration-150 group-focus-within/table:opacity-100 group-hover/table:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-100">
           {clipped ? (
             <Button
               type="button"
