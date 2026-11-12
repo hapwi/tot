@@ -33,7 +33,8 @@ export function stopRun(
   if (existing) return existing;
   const operation = (async () => {
     let saved = store.get<StopIntent>(key);
-    if (!request && !saved?.sent) throw new Error("No stop request is recorded for this run.");
+    // sent:false still records a stop. Observation reads it and does not interrupt again.
+    if (!request && !saved) throw new Error("No stop request is recorded for this run.");
     const data = await t3.call("t3_thread_read", {
       threadId,
       runLimit: 50,
@@ -49,7 +50,6 @@ export function stopRun(
         saved = { requestedAt: new Date().toISOString(), sent: true };
         store.set(key, saved);
       }
-      if (!saved?.sent && !request) throw new Error("No stop request is recorded for this run.");
       run = await t3.call("t3_thread_wait", { threadId, runId, timeoutMs: 1000 }, 15000);
     }
     const result: StopResult = {

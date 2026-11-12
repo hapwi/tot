@@ -94,6 +94,9 @@ export async function uploadPhoto(
       throw error;
     }
   }
+  const connection = t3.connection();
+  if (!providerSessionId && (!prepared || !connection))
+    throw new Error("The T3 attachment connection changed.");
   const id = randomUUID();
   mkdirSync(join(directory, "photos"), { recursive: true, mode: 0o700 });
   const path = join(
@@ -102,9 +105,6 @@ export async function uploadPhoto(
     `${id}.${imageMime(mimeType) ? formats[mimeType] : "bin"}`,
   );
   writeFileSync(path, bytes, { mode: 0o600 });
-  const connection = t3.connection();
-  if (!providerSessionId && (!prepared || !connection))
-    throw new Error("The T3 attachment connection changed.");
   const owner = providerSessionId
     ? { providerSessionId }
     : {
