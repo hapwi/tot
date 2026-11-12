@@ -15,17 +15,12 @@ export function normalizeBrowserUrl(raw: string) {
   return url.href;
 }
 
-const BLOCKED_PAGE_URL = /^(?:about|blob|chrome|chrome-untrusted|data|devtools|file|filesystem|javascript|view-source):/i;
-
 /** Page.navigate is issued by the debugger, so the tab's will-navigate guard does not see it. */
 export function automationPageUrl(value: unknown) {
-  if (typeof value !== "string") throw new Error("Enter an HTTP or HTTPS preview URL.");
-  const url = value.trim();
-  if (!url || url.length > 8192) throw new Error("Enter an HTTP or HTTPS preview URL.");
-  if (url === "about:blank") return url;
-  if (BLOCKED_PAGE_URL.test(url) || (/^[a-z][a-z\d+.-]*:/i.test(url) && !/^https?:/i.test(url)))
-    throw new Error("Use an HTTP or HTTPS address.");
-  return url;
+  if (value === "about:blank") return value;
+  const protocol = typeof value === "string" && URL.canParse(value) ? new URL(value).protocol : "";
+  if (protocol !== "http:" && protocol !== "https:") throw new Error("Use an HTTP or HTTPS address.");
+  return value as string;
 }
 
 export function resolveBrowserAddress(raw: string) {
