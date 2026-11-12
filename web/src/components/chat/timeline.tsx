@@ -43,6 +43,7 @@ import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
 import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
 import { internalBackgroundItem, mainConversationNotice } from "@/lib/chat/background-visibility";
 import { outcomeHosts } from "@/lib/chat/outcome-hosts";
+import { resultStacks, type Stack } from "@/lib/chat/result-stacks";
 export { outcomeHosts } from "@/lib/chat/outcome-hosts";
 import { Activity, ConversationNotices, isActivityItem } from "./activity";
 import { ChatAttachment } from "./assets";
@@ -250,6 +251,8 @@ function rowType(row: Row) {
 
 const NO_OUTCOMES: readonly string[] = [];
 
+const UNSTACKED: Stack = { above: false, below: false };
+
 /** Public message content and the exact task outcome it hosts. */
 const MessageItem = memo(function MessageItem({
   item,
@@ -258,6 +261,7 @@ const MessageItem = memo(function MessageItem({
   outcomes,
   setup,
   setupPersona,
+  stack = UNSTACKED,
 }: {
   item: Exclude<TurnItem, { type: "user_message" }>;
   source?: Projection["messages"][number];
@@ -265,6 +269,7 @@ const MessageItem = memo(function MessageItem({
   outcomes: readonly string[];
   setup?: PersonaSetup;
   setupPersona?: Persona;
+  stack?: Stack;
 }) {
   const session = useDirectChat()!;
   const pending = useDirectChatSelector((state) => Boolean(state.pending));
@@ -300,7 +305,7 @@ const MessageItem = memo(function MessageItem({
   if (update)
     return (
       <div data-chat-message={item.id}>
-        <WorkerUpdateCard update={update} narrative={narrative} onReply={replyToItem}
+        <WorkerUpdateCard update={update} narrative={narrative} onReply={replyToItem} stack={stack}
           actions={outcomes.map(taskId => <MessageOutcome key={taskId} taskId={taskId} actionsOnly />)} />
         <div className="flex flex-wrap gap-2">
           {attachments.map((attachment) => (
@@ -424,11 +429,13 @@ const TimelineRow = memo(
     showResults,
     outcomes,
     fullActivity = false,
+    stack,
   }: {
     row: Row;
     showResults: boolean;
     outcomes: readonly string[];
     fullActivity?: boolean;
+    stack?: Stack;
   }) {
     return (
       <div className="tot-thread-content-lane">
@@ -451,7 +458,7 @@ const TimelineRow = memo(
               context={row.source?.context}
             />
           ) : (
-            <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} setup={row.setup} setupPersona={row.setupPersona} />
+            <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} setup={row.setup} setupPersona={row.setupPersona} stack={stack} />
           )
         ) : row.kind === "visual" ? (
           <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
@@ -629,6 +636,7 @@ export function DirectTimeline({
     !state.history.hasMore && !state.error,
   );
   const hosts = useMemo(() => outcomeHosts(rows, outcomeTasks), [rows, outcomeTasks]);
+  const stacks = useMemo(() => resultStacks(rows), [rows]);
   const renderItem = useCallback(
     ({ item }: { item: Row }) => (
       <TimelineRow
@@ -636,9 +644,10 @@ export function DirectTimeline({
         fullActivity={surface === "work-area"}
         showResults={item.kind === "message" && lastAssistant.get(item.row.item.runId) === item.key}
         outcomes={hosts.get(item.key) ?? NO_OUTCOMES}
+        stack={stacks.get(item.key)}
       />
     ),
-    [lastAssistant, hosts, surface],
+    [lastAssistant, hosts, stacks, surface],
   );
   return (
     <div

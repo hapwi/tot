@@ -1122,6 +1122,15 @@ const server = createServer(async (req, res) => {
             ]),
           ).values(),
         ];
+        const previousInstructions = stored?.customInstructions ?? "";
+        if (previousInstructions.trim() && previousInstructions !== customInstructions)
+          store.set(
+            "instruction-history",
+            [
+              { text: previousInstructions, replacedAt: new Date().toISOString() },
+              ...(store.get("instruction-history") ?? []),
+            ].slice(0, 20),
+          );
         store.set("preferences", {
           hapstack: p.hapstack,
           ...companion,
@@ -1819,6 +1828,8 @@ const server = createServer(async (req, res) => {
       res.setHeader("content-type", photo.mimeType);
       return res.end(photo.bytes);
     }
+    if (url.pathname === "/api/instruction-history")
+      return json(res, 200, { history: store.get("instruction-history") ?? [] });
     if (url.pathname === "/api/memory/export") {
       const text = await exportPersonalMemory(store, {
         projectId: url.searchParams.get("projectId") ?? "__workspace__",

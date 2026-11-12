@@ -326,6 +326,33 @@ test("Tot answers after a finished card even when the task gate and assessment s
   assert.deepEqual(facts, [summary, blocker], "a new actionable blocker is still reported");
 });
 
+test("Tot's answer to a handoff covered by the finished card reaches chat and settles that run", async t => {
+  const f = await fixture(t);
+  f.store.put("work", { ...f.original, status: "waiting_for_workers" });
+  f.background.coordinator.bindControl(f.control);
+  const run = { workId: "task", environmentId: "tot", threadId: "project-thread", runId: "project-run" };
+  // The run's handoff was answered by Tot, then dismissed because the run's own card was visible.
+  f.store.set("worker-control:control", { ...f.store.get("worker-control:control")!, reportKey: "worker-report:handoff" });
+  f.store.set("worker-report:handoff", { phase: "dismissed", event: { ...run, update: { kind: "worker-handoff" } },
+    acknowledgement: { kind: "visible-terminal-result", acknowledgedAt: "2026-11-11" } } as never);
+  f.store.set("worker-report:result", { phase: "pending", event: { ...run, update: { kind: "completed" } },
+    fact: { phase: "pending", messageId: "card" } } as never);
+  const facts: string[] = [];
+  t.mock.method(f.main, "recordFact", async (fact: any) => { facts.push(fact.text); return { messageId: fact.messageId }; });
+  const answer = "The syncing issue is still unresolved. Which device and app version are you on?";
+  f.background.coordinator.onBackgroundResult!("control", answer, "handoff-answer");
+  await f.background.flush();
+  assert.deepEqual(facts, [], "the answer waits for the run's card");
+  assert.notEqual(f.store.get("chat-background-result:control")?.delivered, true);
+  f.store.set("worker-report:result", { ...f.store.get("worker-report:result")!, fact: { phase: "visible", messageId: "card" } } as never);
+  await f.background.flush();
+  await f.background.flush();
+  assert.deepEqual(facts, [answer], "Tot's reply follows the card once, without an Update header");
+  // The finished run is answered, so its wake no longer asks Tot again and again.
+  assert.equal(f.store.get("worker-report:result")?.acknowledgement?.kind, "answered-result");
+  assert.equal(f.store.all("work", "id=?", "task")[0]?.status, "waiting_for_workers", "no outcome is invented");
+});
+
 test("an unchanged task cannot borrow another run's finished card for a completion reply", async t => {
   const f = await fixture(t);
   f.background.coordinator.bindControl(f.control);
