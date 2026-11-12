@@ -187,13 +187,10 @@ export class Store {
     }
     this.db.exec("BEGIN IMMEDIATE");
     this.pendingChanges = [];
+    let value: T;
     try {
-      const value = fn();
+      value = fn();
       this.db.exec("COMMIT");
-      const changes = this.pendingChanges;
-      this.pendingChanges = null;
-      for (const [table, key] of changes) this.changed(table, key);
-      return value;
     } catch (error) {
       this.pendingChanges = null;
       this.db.exec("ROLLBACK");
@@ -201,6 +198,11 @@ export class Store {
       this.taskReadRevision++;
       throw error;
     }
+    // Committed. A listener error past this point must not reach the rollback path.
+    const changes = this.pendingChanges;
+    this.pendingChanges = null;
+    for (const [table, key] of changes) this.changed(table, key);
+    return value;
   }
   close() {
     this.db.close();
