@@ -14,7 +14,7 @@ type EngineOptions = {
 import type { T3 } from "./t3.ts";
 import { botName } from "./bot-name.ts";
 import { holdsDispatch } from "./runtime-transition.ts";
-import { sourceClient, assertWorker, workerEnvironment, retainedSource } from "./connections.ts";
+import { sourceClient, assertWorker, workerEnvironment, retainedSource, isTotSource } from "./connections.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
@@ -1972,6 +1972,7 @@ ${request}`;
       this.provider.recover();
       return;
     }
+    if (isTotSource(this.store.get(`work-source:${id}`))) return;
     if (this.watching.has(id) || this.stopped) return;
     const saved = this.work(id);
     if (!saved) return;
@@ -2054,7 +2055,10 @@ ${request}`;
     ))
       if (
         (active.has(w.status) || (terminal.has(w.status) && !w.result)) &&
-        !this.provider?.owns(w)
+        !this.provider?.owns(w) &&
+        // Tot's own conversation work belongs to its provider even before that provider (such as
+        // the background coordinator after a restart) has attached. This engine cannot route it.
+        !isTotSource(this.store.get(`work-source:${w.id}`))
       )
         this.watch(w.id);
     for (const message of this.store.all(
