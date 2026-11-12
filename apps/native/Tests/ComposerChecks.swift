@@ -51,6 +51,17 @@ extension ProtocolChecks {
         check(try BrowserAddress.parse("computer.tailnet.ts.net").scheme == "https")
         check(try BrowserAddress.parse("http://localhost:3000").host == "localhost")
         check(BrowserAddress.isLoopback(try BrowserAddress.parse("http://127.0.0.1:3000")))
+        check(try BrowserAddress.parse("127.0.0.1").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("127.0.0.1")))
+        check(try BrowserAddress.parse("127.1.2.3").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("127.1.2.3")))
+        check(try BrowserAddress.parse("[::1]").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("[::1]")))
+        check(try BrowserAddress.parse("foo.localhost").scheme == "http" && BrowserAddress.isLoopback(try BrowserAddress.parse("foo.localhost")))
+        let publicLoopbackName = try BrowserAddress.parse("127.example.com")
+        check(publicLoopbackName.scheme == "https" && !BrowserAddress.isLoopback(publicLoopbackName), "127.example.com is a public host")
+        let localhostSuffix = try BrowserAddress.parse("localhost.example.com")
+        check(localhostSuffix.scheme == "https" && !BrowserAddress.isLoopback(localhostSuffix), "localhost.example.com is a public host")
+        let unspecifiedSuffix = try BrowserAddress.parse("0.0.0.0.example.com")
+        check(unspecifiedSuffix.scheme == "https" && !BrowserAddress.isLoopback(unspecifiedSuffix), "0.0.0.0.example.com is a public host")
+        check(try BrowserAddress.parse("0.0.0.0").scheme == "http" && !BrowserAddress.isLoopback(try BrowserAddress.parse("0.0.0.0")))
         for invalid in ["javascript:alert(1)", "file:///etc/passwd", "https://user:password@example.com", "https://", "data:text/html,hello"] {
             do { _ = try BrowserAddress.parse(invalid); check(false, "Unsafe browser address accepted") }
             catch { }
