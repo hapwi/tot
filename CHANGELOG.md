@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep a desktop overlay's click barrier in place while another overlay is still open, and release it only when the last overlay watcher leaves.
+
 - On iPhone, allowing an HTTP site now covers only that address and port, not every port on the same host.
 
 - Cancel downloads from other sites in the desktop main window. The workbench's own file link still downloads, and the in-app browser still blocks every download.
