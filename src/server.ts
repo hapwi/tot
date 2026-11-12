@@ -1,3 +1,4 @@
+import { retireUnsentControls } from "./control-retirement.ts";
 import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
 import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
@@ -2188,6 +2189,7 @@ const reconcile = async () => {
       workerStream.wake(),
       shipmentCleanup.reconcile(),
       taskLifecycle.reconcileCommands(),
+      Promise.resolve().then(() => retireUnsentControls(store)),
     ]);
   } finally {
     reconciledRevision = store.readRevision;

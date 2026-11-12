@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Restarting the Tot host no longer strands Tot's in-flight background coordination. Recovery could run before the background coordinator was ready and hand that work to the project-worker route, which rejected it and left it stuck as recovering. One host had collected 2,432 such entries.
+
+- Internal coordination entries that were never sent, and that no pending retry still needs, are retired after an hour instead of staying queued forever.
+
 - Tot's working timer counts from when the work began and keeps counting. It no longer jumps back when the run moves from queued to started, briefly disappears during a resync, or restarts when Tot continues the same work after a worker result.
 
 - The host no longer checks every thread of an old unfinished task for questions every five seconds. A thread is checked each pass only while its worker runs and for 15 minutes after it finishes; older threads are checked every two minutes. On a busy host this cut about 120 backend calls every five seconds.

@@ -49,6 +49,39 @@ test("background recovery stays with its owner and never enters legacy worker re
   assert.equal(store.readRevision, revision, "recovery does not overwrite background receipts or task states");
 });
 
+test("right after a restart, background work waits for its coordinator instead of being stranded", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-background-restart-"));
+  const store = new Store(directory);
+  const worker = new T3(store);
+  const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  // The background coordinator attaches only after its asynchronous setup; recovery can run first.
+  const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  const provider = new Coordinators(store, native, chat);
+  t.after(() => {
+    provider.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("coordinator-backend", "tot-t3");
+  store.put("work", {
+    id: "control-in-flight", project_id: "p", coordinator_id: "tot-t3:background", request: "", prompt: "",
+    status: "queued", thread_id: "background", run_id: null, error: null,
+    created_at: "2026-11-11", updated_at: "2026-11-11",
+  });
+  store.set("work-source:control-in-flight", { backend: "tot-t3", lane: "background", sessionId: "background", epoch: "epoch" });
+  assert.equal(provider.owns(store.all("work", "id=?", "control-in-flight")[0]), false, "not attached yet");
+  t.mock.method(chat, "recover", () => {});
+  const engine = new Engine(store, worker);
+  engine.provider = provider;
+  const calls = t.mock.method(worker, "call", async () => assert.fail("Tot's own work reached the project-worker route"));
+  engine.recover();
+  engine.watch("control-in-flight");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.mock.callCount(), 0);
+  const row = store.all("work", "id=?", "control-in-flight")[0];
+  assert.deepEqual([row.status, row.error], ["queued", null], "the row stays for its own coordinator");
+});
+
 test("dispatch ordering avoids materializing historical prompts and preserves serialization", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-dispatch-order-"));
   const store = new Store(directory);
