@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep watching a run after a stop command fails to send. Recovery reads that run without sending the interrupt again, and an explicit stop can still retry it.
+
 - Deny screen capture, clipboard reads, and device access from the desktop window. Notifications, sanitized clipboard copy, fullscreen, and media still work.
 
 - A browser tab that failed to open can be opened again without restarting Tot.
