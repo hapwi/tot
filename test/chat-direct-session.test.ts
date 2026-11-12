@@ -173,7 +173,7 @@ test("compaction accepts a queued follow-up without waiting for the refresh or c
   const delivery = f.session.send(command, draft, {
     onStaged: () => f.storage.setItem("next-draft", "New input during refresh"),
   });
-  const saved = JSON.parse([...f.values.values()].find((value) => value.startsWith("{"))!);
+  const saved = JSON.parse([...f.values.values()].find((value) => value.startsWith("["))!)[0];
   assert.deepEqual(saved.command, command);
   assert.deepEqual(saved.draft, draft);
   f.session.thread.receive({
@@ -223,8 +223,10 @@ test("the pending command is saved before sending and survives an uncertain ackn
   assert.equal(restored.getState().pending?.command.commandId, command.commandId);
   fixture.live(restored);
   assert.equal(fixture.calls.length, 1);
-  await assert.rejects(restored.send(fixture.command()), /previous message/);
-  assert.equal(fixture.calls.length, 1);
+  fixture.request(async () => ({ sequence: 3 }));
+  await restored.send(fixture.command());
+  assert.equal(fixture.calls.length, 2);
+  assert.equal(restored.getState().pendingSends[0].command.commandId, command.commandId);
   fixture.session.close();
   restored.close();
 });
@@ -438,7 +440,7 @@ test("a failed delivery check never resends; a second lost acknowledgement retai
   });
   await assert.rejects(f.session.retryPending(), ChatAcceptanceUnknown);
   assert.equal(f.session.getState().pending?.phase, "unconfirmed");
-  assert.deepEqual(JSON.parse([...f.values.values()][0]).command, command);
+  assert.deepEqual(JSON.parse([...f.values.values()][0])[0].command, command);
   f.session.close();
 });
 
@@ -471,7 +473,7 @@ test("a late delivery check cannot clear a newer pending message", async () => {
   complete(nativeProjection({ messages: [nativeMessage(first.messageId)] }));
   await check;
   assert.equal(f.session.getState().pending?.command.commandId, next.commandId);
-  assert.equal(JSON.parse([...f.values.values()][0]).command.commandId, next.commandId);
+  assert.equal(JSON.parse([...f.values.values()][0])[0].command.commandId, next.commandId);
   f.session.close();
 });
 
@@ -621,7 +623,7 @@ test("uploading stages the long message and local image before upload or accepta
   assert.equal(restored.recoverPreparing(), null, "upload recovery runs only once and never dispatches");
   restored.close();
   assert.equal(f.calls.length, 0);
-  await assert.rejects(f.session.send(f.command()), /previous message/);
+  await assert.rejects(f.session.send(command), /already has a delivery receipt/);
   const attachment = { type: "image", id: "native-image", name: "fixture.png", mimeType: "image/png", sizeBytes: 68 };
   finishUpload({ attachments: [attachment] });
   await new Promise<void>((resolve) => queueMicrotask(resolve));
@@ -707,7 +709,7 @@ test("a send stages before the first attachment upload and joins that queue with
   assert.deepEqual(f.session.getState().optimistic[0].localAttachments, [local]);
   assert.equal(f.calls.length, 0);
   assert.equal(chatWorking(f.session.getState()), false);
-  await assert.rejects(f.session.send(command), /previous message/);
+  await assert.rejects(f.session.send(command), /already has a delivery receipt/);
   const photo = { ...local, id: "native", url: "/saved.png" };
   photos = [{ ...photos[0], photo }] as unknown as typeof photos;
   for (const listener of listeners) listener();
@@ -767,7 +769,7 @@ test("a late older acknowledgement cannot clear a newer follow-up receipt", asyn
   acknowledgeFirst();
   await sendingFirst;
   assert.equal(f.session.getState().pending?.command.commandId, next.commandId);
-  assert.equal(JSON.parse([...f.values.values()][0]).command.commandId, next.commandId);
+  assert.equal(JSON.parse([...f.values.values()][0])[0].command.commandId, next.commandId);
   acknowledgeNext();
   await sendingNext;
   assert.equal(f.session.getState().pending, null);
@@ -790,81 +792,49 @@ test("upload completion preserves the pasted preview and draft id while persisti
   assert.deepEqual(attachmentRecovery(completed), photo, "reload keeps the host upload, never a dead blob URL");
 });
 
-test("rapid follow-up waits for acceptance, refreshes delivery mode, and prevents duplicate waiters", async () => {
+test("rapid follow-ups stage and dispatch before any earlier acknowledgement", async t => {
   const f = setup();
-  let acknowledge!: () => void;
-  f.request(
-    () =>
-      new Promise((resolve) => {
-        acknowledge = () => resolve({ sequence: 2 });
-      }),
-  );
-  f.session.thread.receive({
-    kind: "snapshot",
-    snapshotSequence: 2,
-    projection: nativeProjection({ runs: [nativeRun("working", "thread", "starting")] }),
-  });
-  f.session.thread.receive({ kind: "synchronized" });
-  const first = f.session.send(f.command());
-  const next = f.command();
-  let staged = 0;
-  const follow = f.session.send(
-    next,
-    { text: "Next draft", photoIds: [] },
-    {
-      onStaged: () => {
-        staged++;
-      },
-    },
-  );
-  assert.equal(f.calls.length, 1);
-  assert.equal(staged, 0, "the composer retains its durable draft until acceptance");
-  await assert.rejects(f.session.send(next), /already waiting/);
-  f.request(async () => ({ sequence: 3 }));
-  acknowledge();
-  await Promise.all([first, follow]);
-  assert.equal(staged, 1);
-  assert.equal(f.calls.length, 2);
-  assert.deepEqual((f.calls[1].input as MessageCommand).dispatchMode, {
-    type: "queue_after_active",
-  });
-  assert.equal((f.calls[1].input as MessageCommand).commandId, next.commandId);
-  f.session.close();
+  t.after(() => f.session.close());
+  const acknowledgements: (() => void)[] = [];
+  f.request(() => new Promise(resolve => acknowledgements.push(() => resolve({ sequence: 2 }))));
+  const commands = [f.command(), f.command(), f.command()];
+  const staged: string[] = [];
+  const sends = commands.map(command => f.session.send(command, { text: command.text, photoIds: [] }, {
+    onStaged: () => staged.push(command.messageId),
+  }));
+  assert.deepEqual(staged, commands.map(command => command.messageId));
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.session.getState().pendingSends.length, 3);
+  await assert.rejects(f.session.send(commands[1]), /already has a delivery receipt/);
+  acknowledgements[2]();
+  await sends[2];
+  assert.equal(f.session.getState().pendingSends.length, 2);
+  assert.equal(f.session.getState().accepted?.messageId, commands[2].messageId);
+  acknowledgements[0]();
+  acknowledgements[1]();
+  await Promise.all(sends);
+  assert.equal(f.session.getState().accepted?.messageId, commands[2].messageId, "late receipts cannot replace the newest acceptance");
+  assert.equal(f.values.size, 0);
 });
 
-test("uncertainty, disconnect, rejection and closure retain a waiting follow-up without dispatch", async () => {
-  for (const outcome of ["unknown", "disconnect", "reject", "close"]) {
-    const f = setup();
-    let reject!: (error: Error) => void;
-    f.request(
-      () =>
-        new Promise((_, fail) => {
-          reject = fail;
-        }),
-    );
-    const first = f.session.send(f.command());
-    const firstFailed = assert.rejects(first);
-    let staged = false;
-    const follow = f.session.send(
-      f.command(),
-      { text: "Preserved", photoIds: [] },
-      {
-        onStaged: () => {
-          staged = true;
-        },
-      },
-    );
-    const followFailed = assert.rejects(follow, /retained/);
-    if (outcome === "disconnect") f.session.thread.offline();
-    if (outcome === "close") f.session.close();
-    reject(outcome === "unknown" ? new ChatAcceptanceUnknown() : new Error("Rejected"));
-    await Promise.all([firstFailed, followFailed]);
-    assert.equal(staged, false);
-    assert.equal(f.calls.length, 1);
-    f.session.close();
-  }
+test("multiple uncertain receipts survive reload and reconcile independently without resending", async t => {
+  const f = setup();
+  t.after(() => f.session.close());
+  const commands = [f.command(), f.command()];
+  f.request(async () => { throw new ChatAcceptanceUnknown(); });
+  for (const command of commands) await assert.rejects(f.session.send(command), ChatAcceptanceUnknown);
+  const restored = new ChatSession("environment", "thread", f.rpc, f.storage);
+  t.after(() => restored.close());
+  f.live(restored);
+  assert.deepEqual(restored.getState().pendingSends.map(item => item.command), commands);
+  f.request(async () => nativeProjection({ messages: [nativeMessage(commands[1].messageId)] }));
+  await restored.reconcile();
+  assert.deepEqual(restored.getState().pendingSends.map(item => item.command), [commands[0]]);
+  assert.equal(f.calls.filter(call => call.tag === "orchestration.dispatchCommand").length, 2);
+  f.request(async () => ({ sequence: 4 }));
+  await restored.send(f.command());
+  assert.equal(restored.getState().pendingSends.length, 1, "the next message does not erase the unresolved older receipt");
 });
-
 
 test("native upload recovery keeps the draft file key separate from the server attachment identity", () => {
   const uploaded = { id: "server-image", nativeAttachmentId: "server-image", name: "image.png", url: "", mimeType: "image/png", sizeBytes: 12 };
@@ -887,8 +857,63 @@ test("message staging remains immediate during connected history replay, without
   f.request(async () => { throw new ChatAcceptanceUnknown(); });
   await assert.rejects(f.session.send(f.command()), ChatAcceptanceUnknown);
   assert.equal(f.session.getState().pending?.phase,"unconfirmed");
-  const count=f.calls.length;
-  await assert.rejects(f.session.send(f.command()), /previous message/);
-  assert.equal(f.calls.length,count,"uncertain delivery never authorizes a second send");
+  const previous = f.session.getState().pending!.command;
+  f.request(async () => ({ sequence: 4 }));
+  await f.session.send(f.command());
+  assert.equal(f.session.getState().pending?.command.commandId, previous.commandId, "new sends preserve the older uncertain identity");
   f.session.close();
+});
+
+
+test("device provenance is ready before native tools start while the next draft stays sendable", async t => {
+  const f = setup();
+  t.after(() => f.session.close());
+  let connected!: () => void;
+  const sources = new Set<string>();
+  f.session.prepareInput(command => new Promise(resolve => {
+    connected = () => { sources.add(command.messageId); resolve(); };
+  }));
+  let staged = false;
+  const command = f.command();
+  f.request(async (_tag, input) => {
+    assert.ok(sources.has((input as MessageCommand).messageId), "the provider cannot run before the request's device is attached");
+    return { sequence: 2 };
+  });
+  const sending = f.session.send(command, undefined, { onStaged: () => { staged = true; } });
+  assert.equal(staged, true);
+  assert.equal(f.calls.length, 0);
+  connected();
+  await sending;
+  assert.equal(f.calls.length, 1);
+});
+
+test("one message's preparation failure cannot discard a newer receipt", async t => {
+  const f = setup();
+  t.after(() => f.session.close());
+  const first = f.command(), second = f.command();
+  let fail!: (error: Error) => void;
+  f.session.prepareInput(command => command.messageId === first.messageId
+    ? new Promise((_, reject) => { fail = reject; }) : Promise.resolve());
+  f.request(async () => { throw new ChatAcceptanceUnknown(); });
+  const firstSend = f.session.send(first);
+  const rejected = assert.rejects(firstSend, /Device unavailable/);
+  await assert.rejects(f.session.send(second), ChatAcceptanceUnknown);
+  fail(new Error("Device unavailable"));
+  await rejected;
+  assert.deepEqual(f.session.getState().pendingSends.map(item => item.command), [second]);
+  assert.deepEqual(f.session.getState().optimistic.map(item => item.command), [second]);
+});
+
+test("a legacy receipt migrates without resending or preventing a new message", async t => {
+  const f = setup();
+  f.session.close();
+  const original = f.command();
+  f.storage.setItem("tot:chat-pending:environment:thread", JSON.stringify({ command: original, phase: "sending" }));
+  const restored = new ChatSession("environment", "thread", f.rpc, f.storage);
+  t.after(() => restored.close());
+  f.live(restored);
+  await restored.send(f.command());
+  assert.equal(f.values.has("tot:chat-pending:environment:thread"), false);
+  assert.equal(restored.getState().pending?.command.commandId, original.commandId);
+  assert.equal(f.calls.length, 1);
 });
