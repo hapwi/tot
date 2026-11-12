@@ -32,6 +32,7 @@ import type { CompanionMood } from "@/lib/companion-mood";
 import { chatNeedsInput } from "../../../../src/chat/request-state";
 import { chatWorking } from "@/lib/chat/session";
 import { WorkingCard } from "./working-indicator";
+import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
 
 const subscribeNothing = () => () => {};
@@ -102,7 +103,7 @@ export function BackgroundActivity() {
       <WorkingCard
         visible={working.tot}
         name={name}
-        startedAt={run?.startedAt ?? run?.requestedAt ?? chat?.pending?.submittedAt}
+        startedAt={workStartedAt(run, chat?.pending?.submittedAt)}
         label={foregroundWorking ? (coordinator?.label ?? `${name} is working`) : `${name} is working`}
         attention={foregroundWorking && (coordinator?.attention ?? false)}
         animate={animate}
