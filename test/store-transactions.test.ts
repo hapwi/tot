@@ -40,6 +40,18 @@ test("a caught nested rollback preserves outer writes and discards inner notific
   assert.deepEqual(notified, ["outer", "after"]);
 });
 
+test("a listener error after commit is not reported as a rollback", (t) => {
+  const { store } = fixture(t);
+  const stop = store.subscribe(() => {
+    throw new Error("listener failed");
+  });
+  assert.throws(() => store.transaction(() => store.set("ok", true)), /listener failed/);
+  assert.equal(store.get("ok"), true);
+  stop();
+  store.set("next", true);
+  assert.equal(store.get("next"), true);
+});
+
 test("an outer rollback also rolls back released nested writes", (t) => {
   const { store, notified } = fixture(t);
   assert.throws(() => store.transaction(() => {

@@ -41,19 +41,21 @@ export function NativeAgentThread({
   );
   const run = activeChatRun(state.projection);
   const title = task?.current ?? task?.title ?? state.projection?.thread.title ?? agent.title;
+  // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
+  // resume() does not restart a session that eviction already stopped.
+  useEffect(
+    () => nativeThreadSessions.retain(environmentId, agent.threadId),
+    [session, environmentId, agent.threadId],
+  );
   useEffect(() => {
     if (!active) return;
-    const release = nativeThreadSessions.retain(environmentId, agent.threadId);
-    const stop = watchForeground(
+    session.thread.start();
+    return watchForeground(
       { window, document },
       session.thread.resume,
       session.thread.offline,
     );
-    return () => {
-      stop();
-      release();
-    };
-  }, [session, environmentId, agent.threadId, active]);
+  }, [session, active]);
   return (
     <ThreadConversationProvider session={session}>
       <section

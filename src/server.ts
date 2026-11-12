@@ -8,6 +8,7 @@ import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app
 import { HostAppUpdates } from "./host-app-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { hostUpdatePolicy } from "./host-update-policy.ts";
+import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary.ts";
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
@@ -67,7 +68,7 @@ import { WorkArea } from "./work-area.ts";
 import { coordinatorSource } from "./coordinator-source.ts";
 import { goalCorrection, ensureGoal, goalView, updateGoal } from "./goal-progress.ts";
 import { Store } from "./store.ts";
-import { Pairing, forwardedRequest, PAIRING_SCOPES } from "./pairing.ts";
+import { Pairing, forwardedRequest, PAIRING_SCOPES, remotePairingRequired } from "./pairing.ts";
 import { PromptStash, MAX_PROMPT_STASH_BODY_BYTES } from "./prompt-stash.ts";
 import { registerWorkerReference } from "./work-references.ts";
 import { ProjectRouter, projectOwner } from "./project-routing.ts";
@@ -135,7 +136,7 @@ const privateNetwork = new PrivateNetwork(origin);
 let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
-if (savedNetwork?.enabled) pairing.requireRemoteDevices = true;
+if (savedNetwork?.enabled || remotePairingRequired(publicOrigin)) pairing.requireRemoteDevices = true;
 function setNetworkOrigin(next: string) {
   allowedOrigins.delete(publicOrigin);
   allowedHosts.delete(new URL(publicOrigin).host);
@@ -730,6 +731,15 @@ const server = createServer(async (req, res) => {
       const known = url.searchParams.get("revision");
       return json(res, 200, promptStash.read(known === null ? null : Number(known)));
     }
+    if (req.method === "GET" && url.pathname === "/api/host-update-boundary")
+      return json(res, 200, hostUpdateBoundaryView(store));
+    if (req.method === "GET" && url.pathname === "/api/machines" && url.searchParams.get("identity") === "1")
+      return json(res, 200, hostIdentityView(store, {
+        version: serviceVersion,
+        sourceCommit: serviceIdentity.sourceCommit,
+        workerEnvironmentId: t3.connection()?.environmentId ?? null,
+        projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
+      }));
     if (req.method === "GET" && url.pathname === "/api/machines")
       return json(res, 200, {
         ...pairing.list(),
