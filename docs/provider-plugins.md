@@ -137,7 +137,7 @@ Apps & connections opens the selected provider’s Browse catalog, grouped by ca
 
 Direct connections are services attached to Tot itself, separate from provider apps. The custom endpoint form is disclosed on demand. Existing explicit conversation grants, reconnect behavior and provider action approvals remain intact. Browsing or installing does not verify account access.
 
-The presentation applies [Unslop by Damir Sokolovsky](https://github.com/heydamir/unslop), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): Tot’s existing neutral surfaces and font, clear headings, consistent row spacing and source logos as content. Shared Settings rows use 16px padding, empty states avoid nested decorative cards, and optional setup stays behind compact disclosures. Model, reasoning, access and Hapstack share one composer popover; only the model list scrolls. The native user selection endpoint retains authority for explicit access changes.
+The presentation uses Tot’s existing neutral surfaces and font, clear headings, consistent row spacing and source logos as content. Shared Settings rows use 16px padding, empty states avoid nested decorative cards, and optional setup stays behind compact disclosures. Model, reasoning, access and Hapstack share one composer popover; only the model list scrolls. The native user selection endpoint retains authority for explicit access changes.
 
 ## Select apps in chat
 
