@@ -3,6 +3,7 @@ import { AgentElapsed } from "@/components/agent-task";
 import { Companion } from "@/components/companion";
 import type { CompanionMood } from "@/lib/companion-mood";
 import { cn } from "@/lib/utils";
+import { steadyStart } from "@/lib/chat/work-started";
 
 const HANDOFF_MS = 650;
 const EXIT_MS = 180;
@@ -30,6 +31,17 @@ export function WorkingCard({
 }) {
   const [mounted, setMounted] = useState(visible);
   const [open, setOpen] = useState(visible && !animate);
+  // One continuous stretch of work keeps one start. A card leaving keeps its last time while it
+  // fades; work that begins again starts from its own reported start.
+  const [since, setSince] = useState<number | null>(() => steadyStart(null, startedAt));
+  const [shownFor, setShownFor] = useState(visible);
+  if (visible !== shownFor) {
+    setShownFor(visible);
+    if (visible) setSince(steadyStart(null, startedAt));
+  }
+  useLayoutEffect(() => {
+    if (visible) setSince((shown) => steadyStart(shown, startedAt));
+  }, [visible, startedAt]);
   useLayoutEffect(() => {
     if (visible) {
       setMounted(true);
@@ -70,7 +82,7 @@ export function WorkingCard({
           >
             {label}
           </span>
-          {startedAt && <AgentElapsed status="running" startedAt={startedAt} />}
+          {since !== null && <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />}
         </div>
       </div>
     </div>

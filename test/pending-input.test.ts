@@ -60,6 +60,7 @@ test("a completed co-owner cannot throttle question polling for an active shared
   const f = fixture(t);
   const work = f.store.all("work")[0];
   f.store.put("work", { ...work, status: "running" });
+  f.store.set("workers:work", f.store.get("workers:work")!.map((worker) => ({ ...worker, status: "running" })));
   f.store.put("work", { ...work, id: "later-completed" });
   f.store.set("work-worker-environment:later-completed", "env");
   f.store.set("workers:later-completed", f.store.get("workers:work"));
@@ -71,6 +72,26 @@ test("a completed co-owner cannot throttle question polling for an active shared
     f.pending.view().some((record) => record.threadId === "worker" && record.status === "pending"),
   );
 });
+test("a task still waiting on long-finished workers does not ask about their threads every pass", async (t) => {
+  const f = fixture(t);
+  const work = f.store.all("work")[0];
+  f.store.put("work", { ...work, status: "waiting_for_workers" });
+  const lists = () => f.calls.filter((call) => call.name === "t3_pending_request_list" && call.input.threadId === "worker").length;
+  // Finished a day ago: its run cannot be asking now, so it moves to the slow check.
+  f.store.set("workers:work", f.store.get("workers:work")!.map((worker) => ({
+    ...worker, status: "completed", completedAt: new Date(Date.now() - 24 * 3600e3).toISOString() })));
+  f.setOpen([]);
+  await f.pending.refresh();
+  await f.pending.refresh();
+  assert.equal(lists(), 1, "one check, then the two-minute cadence");
+  // A worker that just finished can still leave a question, so it stays on every pass.
+  f.store.set("workers:work", f.store.get("workers:work")!.map((worker) => ({
+    ...worker, completedAt: new Date().toISOString() })));
+  await f.pending.refresh();
+  await f.pending.refresh();
+  assert.equal(lists(), 3);
+});
+
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-pending-input-"));
   const store = new Store(directory);

@@ -2,7 +2,18 @@ import { isRecord, errorMessage } from "./shared/json.ts";
 import type { InputQuestion } from "../web/src/lib/api.ts";
 import type { CoordinatorRow, WorkRow } from "./shared/records.ts";
 import type { PendingInputRecord, PendingAnswerInput } from "./shared/pending-input.ts";
-type QuestionTarget = { threadId: string; projectId?: string; title: string; workId: string };
+/**
+ * `liveUntil`: until then the thread may be asking, so it is checked on every pass rather than
+ * every two minutes. A question can outlive its run, so a finished worker stays live a while.
+ */
+type QuestionTarget = { threadId: string; projectId?: string; title: string; workId: string; liveUntil: number };
+const settledWorkerStatuses = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
+const SETTLED_WORKER_LIVE_MS = 15 * 60 * 1000;
+const workerLiveUntil = (worker: { status?: string; completedAt?: string | null }) => {
+  if (!settledWorkerStatuses.has(String(worker.status ?? ""))) return Infinity;
+  const completed = Date.parse(worker.completedAt ?? "");
+  return Number.isFinite(completed) ? completed + SETTLED_WORKER_LIVE_MS : 0;
+};
 import type { T3 } from "./t3.ts";
 import { type Connections, workerEnvironment } from "./connections.ts";
 import { createHash } from "node:crypto";
@@ -163,8 +174,10 @@ export class PendingInputs {
       const active = !inactiveWorkStatuses.has(work.status);
       const addTarget = (target: QuestionTarget) => {
         // Historical owners must not slow polling for a thread with current work.
-        if (active || !activeThreads.has(target.threadId)) targets.set(target.threadId, target);
-        if (active) activeThreads.add(target.threadId);
+        const previous = targets.get(target.threadId);
+        if (!activeThreads.has(target.threadId) || (target.liveUntil > 0 && target.liveUntil >= (previous?.liveUntil ?? 0)))
+          targets.set(target.threadId, target);
+        if (target.liveUntil > 0) activeThreads.add(target.threadId);
       };
       const environment = this.store.get(`work-environment:${work.id}`);
       const proven = environment
@@ -177,6 +190,7 @@ export class PendingInputs {
           projectId: coordinator.project_id,
           title: "Tot conversation",
           workId: work.id,
+          liveUntil: active ? Infinity : 0,
         });
       for (const worker of this.store.get(`workers:${work.id}`, []))
         if (
@@ -189,6 +203,9 @@ export class PendingInputs {
             projectId: worker.projectId,
             title: worker.title ?? "Project work",
             workId: work.id,
+            // An unfinished task keeps a finished worker's thread on the slow check: its run can
+            // no longer ask, and a task waiting on old workers must not poll every pass forever.
+            liveUntil: active ? workerLiveUntil(worker) : 0,
           });
     }
     const values = [...targets.values()];
@@ -290,9 +307,7 @@ export class PendingInputs {
           record.threadId === target.threadId &&
           ["pending", "unverified"].includes(record.status),
       );
-      const work = this.store.all("work", "id=?", target.workId)[0];
-      const active = work && !inactiveWorkStatuses.has(work.status);
-      if (!open && !active && Date.now() - (this.checked.get(key) ?? 0) < 120000) continue;
+      if (!open && !(target.liveUntil > Date.now()) && Date.now() - (this.checked.get(key) ?? 0) < 120000) continue;
       this.checked.set(key, Date.now());
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each target updates the shared question records before the next thread is listed

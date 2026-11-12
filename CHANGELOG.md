@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tot's working timer counts from when the work began and keeps counting. It no longer jumps back when the run moves from queued to started, briefly disappears during a resync, or restarts when Tot continues the same work after a worker result.
+
+- The host no longer checks every thread of an old unfinished task for questions every five seconds. A thread is checked each pass only while its worker runs and for 15 minutes after it finishes; older threads are checked every two minutes. On a busy host this cut about 120 backend calls every five seconds.
+
 - When a worker finishes, Tot's reply about the result now appears in the conversation after the result card. Previously the reply could be dropped when the worker also sent a handoff, leaving only the card, and Tot was woken again and again for the same result until it gave up.
 
 - Worker results that finish back to back now sit together as one stack in the conversation instead of separate, evenly spaced cards.
