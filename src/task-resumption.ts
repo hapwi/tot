@@ -3,6 +3,34 @@ import { workById } from "./coordinator-source.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
 
+// One resume launch per task at a time. The second caller waits, then its owner check sees the
+// worker the first launch recorded and refuses instead of launching a duplicate.
+const launchLocks = new WeakMap<Store, Map<string, Promise<void>>>();
+export async function lockTaskLaunch(store: Store, taskId: string) {
+  let locks = launchLocks.get(store);
+  if (!locks) launchLocks.set(store, (locks = new Map()));
+  const previous = locks.get(taskId) ?? Promise.resolve();
+  let release!: () => void;
+  const tail = previous.then(() => new Promise<void>((resolve) => (release = resolve)));
+  locks.set(taskId, tail);
+  await previous;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    release();
+    if (locks.get(taskId) === tail) locks.delete(taskId);
+  };
+}
+export async function withTaskLaunch<T>(store: Store, taskId: string, run: () => Promise<T>) {
+  const release = await lockTaskLaunch(store, taskId);
+  try {
+    return await run();
+  } finally {
+    release();
+  }
+}
+
 export interface TaskResumption {
   taskId: string;
   sourceWorkId: string;

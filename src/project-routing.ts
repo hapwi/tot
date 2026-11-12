@@ -1,4 +1,4 @@
-import { verifyFreshTaskResume, taskResumeCurrent } from "./task-resumption.ts";
+import { verifyFreshTaskResume, taskResumeCurrent, withTaskLaunch } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
 import { firstBy } from "./shared/first-by.ts";
@@ -637,7 +637,12 @@ export class ProjectRouter {
       throw new Error(
         "A route for this assignment/project is in progress. Reconcile it before dispatching again.",
       );
-    const pending = this.route(input).finally(() => this.inflight.delete(key));
+    const correction = this.store.get(`work-goal-correction:${input.workId}`);
+    const pending = (
+      correction && input.intent === "new"
+        ? withTaskLaunch(this.store, correction, () => this.route(input))
+        : this.route(input)
+    ).finally(() => this.inflight.delete(key));
     this.inflight.set(key, pending);
     return pending;
   }

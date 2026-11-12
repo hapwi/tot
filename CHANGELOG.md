@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.
+
 - Pausing a routine while it is starting keeps that run cancelled.
 
 - Keep other threads' browser tabs listed when the host restarts its browser service. They refresh instead of disappearing.
