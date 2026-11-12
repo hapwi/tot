@@ -23,12 +23,12 @@ const focusRing =
 
 const statuses: Record<string, { glyph: string; tone: string }> = {
   modified: { glyph: "M", tone: "text-primary" },
-  added: { glyph: "A", tone: "text-emerald-600 dark:text-emerald-400" },
+  added: { glyph: "A", tone: "text-(--tot-settled)" },
   deleted: { glyph: "D", tone: "text-destructive" },
   renamed: { glyph: "R", tone: "text-primary" },
   copied: { glyph: "C", tone: "text-primary" },
   untracked: { glyph: "U", tone: "text-muted-foreground" },
-  conflicted: { glyph: "!", tone: "text-amber-600 dark:text-amber-400" },
+  conflicted: { glyph: "!", tone: "text-(--tot-waiting)" },
 };
 
 function Glyph({ status }: { status: string }) {
@@ -221,7 +221,7 @@ function ChangedFiles({
             <Glyph status={entry.status} />
             <PathLabel path={entry.path} />
             <span className="ml-auto shrink-0 font-mono text-xs tabular-nums">
-              <span className="text-emerald-600 dark:text-emerald-400">
+              <span className="text-(--tot-settled)">
                 {entry.additions == null ? "" : `+${entry.additions}`}
               </span>{" "}
               <span className="text-destructive">

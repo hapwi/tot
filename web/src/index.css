@@ -127,7 +127,7 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
 }
 .tot-composer-shell {
   --tot-composer-surface: var(--card);
-  --tot-composer-edge: color-mix(in srgb, var(--foreground) 18%, transparent);
+  --tot-composer-edge: var(--input);
   /* The whole dock (questions, notices, agent bar, composer) stays below the floating header. Panels
      above the composer shrink and scroll inside themselves; the composer never gives up height. */
   max-height: calc(
@@ -137,13 +137,20 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
   overscroll-behavior: contain;
   pointer-events: auto;
 }
-.dark .tot-composer-shell {
-  --tot-composer-surface: color-mix(in srgb, var(--card) 94%, var(--foreground));
-  --tot-composer-edge: rgb(255 255 255 / 12%);
+/* A scroller clips its children's shadows at its own square edges. Reach 12px past the composer
+   on each side and 16px below, with matching negative margins, so the shadow is never cut off. */
+.tot-composer-shell.tot-composer-stack {
+  width: calc(100% + 24px);
+  max-width: calc(46rem + 24px);
+  margin-inline: max(-12px, calc((100% - 46rem - 24px) / 2));
+  margin-bottom: -16px;
+  padding: 0 12px 16px;
 }
 .tot-composer-tray {
   pointer-events: auto;
-  box-shadow: var(--tot-shadow-popover);
+  background: var(--tot-composer-surface);
+  border-color: var(--tot-composer-edge);
+  box-shadow: var(--tot-shadow-composer);
 }
 .tot-composer-tray > section {
   border: 0;
@@ -167,7 +174,7 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
   isolation: isolate;
   background: var(--tot-composer-surface);
   border-color: var(--tot-composer-edge);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+  box-shadow: var(--tot-shadow-composer);
   opacity: 1;
 }
 /* One composer surface keeps recovery, the prompt and controls in the same panel. */
@@ -200,17 +207,12 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
 .tot-composer-context {
   white-space: nowrap;
 }
-.tot-composer-tray {
-  background: var(--tot-composer-surface);
-  border-color: var(--tot-composer-edge);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
-}
 .tot-conversation-pane,
 .tot-workbench {
   margin: 8px;
   border: 1px solid var(--border);
   border-radius: 18px;
-  background: var(--card);
+  background: var(--background);
 }
 .tot-workbench:not([data-overlay]) {
   margin-left: 0;
@@ -303,59 +305,59 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Tot follows T3's design (MIT, vendor/t3/LICENSE): a near-white neutral canvas with zinc ink,
-   tighter radii and quiet elevation. Color is kept for meaning; the accent follows the companion. */
+/* T3 Soft (the user's chosen theme): a soft neutral canvas, slightly lighter raised surfaces, and
+   a neutral sidebar shade that frames the panes. Color is kept for meaning; the accent follows the
+   companion, and the default Cobalt companion uses the theme's own blue. */
 :root {
-  --tot-accent: #315fdc;
-  --background: #fcfcfc;
-  --foreground: #18181b;
-  --card: #ffffff;
-  --card-foreground: #18181b;
-  --tot-floating-surface: #ffffff;
-  --tot-floating-hover: #f4f4f5;
-  --tot-floating-border: #e4e4e7;
-  --tot-floating-border-hover: #d4d4d8;
+  --tot-accent: #1b4ed8;
+  --background: oklch(0.973146 0 0);
+  --foreground: oklch(0.273936 0.005477 286.033);
+  --card: oklch(0.988087 0 0);
+  --card-foreground: oklch(0.273936 0.005477 286.033);
+  --tot-card-surface: var(--card);
+  --tot-floating-surface: oklch(0.988087 0 0);
+  --tot-floating-hover: oklch(0.946388 0.001333 286.374);
+  --tot-floating-border: oklch(0.907562 0.004045 286.319);
+  --tot-floating-border-hover: oklch(0.858774 0.005471 286.284);
   --tot-floating-shadow: none;
-  --popover: #ffffff;
-  --popover-foreground: #18181b;
+  --popover: oklch(0.988087 0 0);
+  --popover-foreground: oklch(0.273936 0.005477 286.033);
   --primary: var(--tot-accent);
-  --primary-foreground: #ffffff;
-  --secondary: #fafafa;
-  --secondary-foreground: #27272a;
-  --muted: #fafafa;
-  --muted-foreground: #71717a;
-  --accent: #f4f4f5;
-  /* One step past the accent, so a user turn stands off the near-white canvas. */
-  --message-surface: color-mix(in srgb, #e4e4e7 55%, #f4f4f5);
-  --accent-foreground: #18181b;
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: #e4e4e7;
-  --input: #d4d4d8;
-  --ring: color-mix(in oklab, var(--tot-accent) 55%, white);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.964154 0 0);
+  --secondary-foreground: oklch(0.273936 0.005477 286.033);
+  --muted: oklch(0.964154 0 0);
+  --muted-foreground: oklch(0.524253 0.015552 285.851);
+  --accent: oklch(0.946388 0.001333 286.374);
+  --accent-foreground: oklch(0.210331 0.00586 285.885);
+  --message-surface: oklch(0.946388 0.001333 286.374);
+  --destructive: oklch(0.509494 0.208583 28.513);
+  --border: oklch(0.907562 0.004045 286.319);
+  --input: oklch(0.858774 0.005471 286.284);
+  --ring: var(--tot-accent);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: #fafafa;
-  --sidebar-foreground: #18181b;
+  --sidebar: oklch(0.952131 0 0);
+  --sidebar-foreground: oklch(0.273936 0.005477 286.033);
   --sidebar-primary: var(--tot-accent);
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #f4f4f5;
-  --sidebar-accent-foreground: #18181b;
-  --sidebar-border: #e4e4e7;
-  --sidebar-ring: color-mix(in oklab, var(--tot-accent) 55%, white);
-  /* Workbench: a second ground one step off the chat, plus the states the assignment spine shows. */
-  --tot-bench: #ffffff;
-  --tot-waiting: #b45309;
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.928255 0.00134 286.373);
+  --sidebar-accent-foreground: oklch(0.273936 0.005477 286.033);
+  --sidebar-border: oklch(0.907562 0.004045 286.319);
+  --sidebar-ring: var(--tot-accent);
+  /* Workbench: the same canvas as the conversation, plus the states the assignment spine shows. */
+  --tot-bench: var(--background);
+  --tot-waiting: oklch(0.544718 0.153926 45.693);
   --tot-settled: #047857;
   --tot-weather-cool: #0369a1;
   /* Elevation: cards rest on a faint shadow; menus and popovers float; dialogs float highest. */
-  /* Thread cards: white on the white pane in light, one surface step above the pane in dark. */
-  --tot-card-surface: #ffffff;
-  --tot-shadow-card: 0 1px 2px rgb(0 0 0 / 4%), 0 1px 1px rgb(0 0 0 / 2%);
-  --tot-card-border-hover: #d4d4d8;
+  --tot-shadow-card: 0 1px 2px rgb(0 0 0 / 4%);
+  --tot-card-border-hover: oklch(0.858774 0.005471 286.284);
+  --tot-shadow-composer: 0 1px 2px rgb(0 0 0 / 5%), 0 6px 16px -6px rgb(0 0 0 / 10%);
   --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px -6px rgb(0 0 0 / 12%);
   --tot-shadow-dialog: 0 2px 6px rgb(0 0 0 / 4%), 0 24px 64px -12px rgb(0 0 0 / 22%);
 }
@@ -394,54 +396,57 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
   --tot-accent: #4b5260;
 }
 
-/* Dark: a true black canvas matching the sidebar. Raised surfaces keep the tone they had over
-   neutral-950, so cards, popovers and the composer still lift; borders and hover states provide
-   separation without milky gray fills. */
+/* T3 Soft dark: a soft charcoal canvas, raised surfaces one step lighter, hairline borders. Depth
+   comes from surface steps rather than shadows. */
 .dark {
-  --background: #000000;
-  --foreground: #f5f5f5;
-  --card: #111111;
-  --card-foreground: #f5f5f5;
-  --tot-floating-surface: #19191b;
-  --tot-floating-hover: #232326;
-  --tot-floating-border: rgb(255 255 255 / 9%);
-  --tot-floating-border-hover: rgb(255 255 255 / 14%);
+  --background: oklch(0.191251 0 0);
+  --foreground: oklch(0.970151 0 0);
+  --card: oklch(0.222129 0 0);
+  --card-foreground: oklch(0.970151 0 0);
+  --tot-card-surface: var(--card);
+  --tot-floating-surface: oklch(0.222129 0 0);
+  --tot-floating-hover: oklch(0.235031 0 0);
+  --tot-floating-border: oklch(0.260325 0 0);
+  --tot-floating-border-hover: oklch(0.301184 0 0);
   --tot-floating-shadow: none;
-  --popover: #111111;
-  --popover-foreground: #f5f5f5;
+  --popover: oklch(0.222129 0 0);
+  --popover-foreground: oklch(0.970151 0 0);
   --primary: color-mix(in oklab, var(--tot-accent) 82%, white);
-  --primary-foreground: #ffffff;
+  --primary-foreground: oklch(1 0 0);
   /* Fills stay opaque: Tot swaps a card's background for these on hover, and a translucent fill
-     there would show the black canvas through the card. Each steps above the #111111 card. */
-  --secondary: #1b1b1c;
-  --secondary-foreground: #f5f5f5;
-  --muted: #1b1b1c;
-  --muted-foreground: #a3a3a3;
-  --accent: #212122;
-  --accent-foreground: #f5f5f5;
-  /* A user turn sits above the composer tone, level with the selected sidebar row. */
-  --message-surface: #202021;
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: rgb(255 255 255 / 8%);
-  --input: rgb(255 255 255 / 11%);
-  --ring: color-mix(in oklab, var(--tot-accent) 70%, white);
-  --sidebar: #000000;
-  --sidebar-foreground: #f1f3f7;
-  --sidebar-primary: color-mix(in oklab, var(--tot-accent) 82%, white);
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #191a1d;
-  --sidebar-accent-foreground: #f7f9ff;
-  --sidebar-border: rgb(255 255 255 / 8%);
-  --sidebar-ring: color-mix(in oklab, var(--tot-accent) 70%, white);
-  --tot-bench: #0a0a0a;
-  --tot-waiting: #fbbf24;
+     there would show the canvas through the card. */
+  --secondary: oklch(0.222129 0 0);
+  --secondary-foreground: oklch(0.970151 0 0);
+  --muted: oklch(0.222129 0 0);
+  --muted-foreground: oklch(0.646727 0 0);
+  --accent: oklch(0.235031 0 0);
+  --accent-foreground: oklch(0.970151 0 0);
+  --message-surface: oklch(0.235031 0 0);
+  --destructive: oklch(0.702184 0.189226 22.228);
+  --border: oklch(0.260325 0 0);
+  --input: oklch(0.285017 0 0);
+  --ring: var(--primary);
+  --sidebar: oklch(0.22645 0 0);
+  --sidebar-foreground: oklch(0.963768 0.005758 264.532);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.285017 0 0);
+  --sidebar-accent-foreground: oklch(0.970151 0 0);
+  --sidebar-border: oklch(0.28908 0 0);
+  --sidebar-ring: var(--primary);
+  --tot-bench: var(--background);
+  --tot-waiting: oklch(0.829017 0.171221 81.038);
   --tot-settled: #34d399;
   --tot-weather-cool: #7dd3fc;
-  --tot-card-surface: #171718;
   --tot-shadow-card: none;
-  --tot-card-border-hover: rgb(255 255 255 / 14%);
-  --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 50%), 0 12px 32px -8px rgb(0 0 0 / 70%);
-  --tot-shadow-dialog: 0 2px 8px rgb(0 0 0 / 50%), 0 32px 80px -16px rgb(0 0 0 / 85%);
+  --tot-card-border-hover: oklch(0.301184 0 0);
+  --tot-shadow-composer: none;
+  --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px -8px rgb(0 0 0 / 55%);
+  --tot-shadow-dialog: 0 2px 8px rgb(0 0 0 / 40%), 0 32px 80px -16px rgb(0 0 0 / 70%);
+}
+/* The default Cobalt companion takes the theme's exact dark blue instead of a mixed tint. */
+:root.dark:is([data-tot-color="blue"], :not([data-tot-color])) {
+  --primary: oklch(0.570912 0.210134 263.99);
 }
 
 @layer base {
@@ -1058,7 +1063,7 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
 /* Workbench: the work area beside (or over) the conversation. */
 @layer components {
   .tot-workbench {
-    --tot-bench: var(--card);
+    --tot-bench: var(--background);
   }
   .tot-workbench > [data-slot="workbench-header"] {
     border-radius: 17px 17px 0 0;
@@ -1327,7 +1332,4 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
   min-height: 2.75rem;
 }
 
-@media (max-width: 639px) {
-  :root.dark { --background: #111111; }
-  .tot-conversation-pane, .tot-workbench { background: var(--background); }
-}
+

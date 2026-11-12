@@ -24,7 +24,7 @@ export const companionBodies: Record<Appearance, string> = {
  * shading. `accent` drives the UI accent; `filter` is also applied by canvas consumers.
  */
 export const companionPalette = {
-  blue: { label: "Cobalt", accent: "#315fdc", filter: "none" },
+  blue: { label: "Cobalt", accent: "#1b4ed8", filter: "none" },
   sky: {
     label: "Sky",
     accent: "#1f7ad9",

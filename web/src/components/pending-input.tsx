@@ -324,7 +324,7 @@ function QuestionHeader({
 }) {
   return (
     <div className="flex min-w-0 shrink-0 items-center gap-1.5 py-1 pr-1 pl-3">
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-amber-500" />
+      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--tot-waiting)" />
       <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
         {request.projectTitle && (
           <span className="font-medium text-foreground">{request.projectTitle}</span>

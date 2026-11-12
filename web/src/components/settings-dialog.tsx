@@ -962,7 +962,7 @@ function ThemePreview({ theme }: { theme: Theme }) {
     <span
       className={cn(
         "flex flex-1 flex-col justify-end gap-1.5 p-2.5",
-        dark ? "bg-[#0a0a0a]" : "bg-[#fcfcfc]",
+        dark ? "bg-[#141414]" : "bg-[#f6f6f6]",
       )}
     >
       <span className={cn("h-1.5 w-3/5 rounded-full", dark ? "bg-white/25" : "bg-black/15")} />
@@ -970,7 +970,7 @@ function ThemePreview({ theme }: { theme: Theme }) {
       <span
         className={cn(
           "h-4 rounded-md border",
-          dark ? "border-white/15 bg-[#161616]" : "border-black/10 bg-white",
+          dark ? "border-white/15 bg-[#1b1b1b]" : "border-black/10 bg-[#fbfbfb]",
         )}
       />
     </span>

@@ -130,11 +130,11 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
                     className="focus-ring-inset col-span-3 grid h-9 grid-cols-subgrid items-center gap-x-2.5 rounded-md px-2 text-left text-ui transition-colors hover:bg-accent"
                   >
                     <span className="truncate">{project.title}</span>
-                    <span className="text-right font-mono text-ui-xs tabular-nums text-emerald-700 dark:text-emerald-400">
+                    <span className="text-right font-mono text-ui-xs tabular-nums text-(--tot-settled)">
                       +{project.additions.toLocaleString()}
                     </span>
                     <span
-                      className="text-right font-mono text-ui-xs tabular-nums text-red-700 dark:text-red-400"
+                      className="text-right font-mono text-ui-xs tabular-nums text-destructive"
                       title={project.truncated ? "Large change; counts may be partial" : undefined}
                     >
                       −{project.deletions.toLocaleString()}

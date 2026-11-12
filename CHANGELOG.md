@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Use the T3 Soft theme across the app in light and dark: a soft canvas for the conversation and work area, raised surfaces for cards and the composer, and a sidebar shade around the panes. The default Cobalt companion color uses the theme's blue. Desktop windows and the host connection screens follow the dark theme instead of black, and their buttons use the theme blue instead of lime.
+
+- Fade the conversation out under the header on wider windows, so scrolled text no longer runs behind the companion and controls.
+
+- Remove the gray box that showed behind the composer's rounded corners in light mode.
+
+- Show provider sign-in, routine runs and update status as a dot and label, like statuses in the conversation. Make off switches visible in dark mode.
+
 - Restyle the conversation and its cards. A status is now one quiet signal, a small dot or mark with a plain label, instead of a tinted pill beside an icon. Worker results line up in one column under their title and span the message width. Result cards share one width and surface, with a chevron on expandable sections. Cards sit one surface step above the conversation in dark. Small labels use sentence case.
 
 - Apply Tot's own text sizes everywhere they were set. Class merging read them as text colors and dropped them beside a real color, so replies rendered at 16px instead of 15px and many labels inherited the wrong size.
