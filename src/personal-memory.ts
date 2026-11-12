@@ -280,10 +280,20 @@ export function mergeLegacyKnowledge(
   if (!safeMemoryText(text)) return;
   const previous = store.all("knowledge", "project_id=?", projectId)[0];
   preserveKnowledge(store, previous);
-  const additions = text
-    .trim()
-    .split("\n")
-    .filter((line: string) => line.trim() && !previous?.text.includes(line));
+  // Exact trimmed lines only. A new line inside an older line is still new.
+  const seen = new Set(
+    (previous?.text ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean),
+  );
+  const additions: string[] = [];
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    additions.push(trimmed);
+  }
   if (!additions.length) return;
   store.put("knowledge", {
     project_id: projectId,
