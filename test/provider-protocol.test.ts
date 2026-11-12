@@ -156,7 +156,7 @@ test("public native replies retain exact session ownership and streamed text acr
   assert.equal(store.get("provider-session:session")?.nativeThreadId, "native");
 });
 
-test("streamed provider text follows the saved message and drops provider-text", (t) => {
+test("streamed provider text hides split fact envelopes and drops its buffer on completion", (t) => {
   const { store, coordinator } = coordinatorFixture(t, ProviderCoordinator);
   coordinator.closed = true;
   const at = "2026-11-02T00:00:00.000Z";
@@ -212,17 +212,23 @@ test("streamed provider text follows the saved message and drops provider-text",
       method: "item/agentMessage/delta",
       params: { threadId: "native", turnId: "turn", itemId: "reply", delta: text },
     });
-  store.set(textKey, "stale prefix");
   delta("Saved ");
   assert.equal(store.all("messages", "id=?", "provider-message:session:reply")[0]?.text, "Saved ");
-  assert.equal(store.get(textKey), null);
-  store.set(textKey, "deleted blob");
-  delta("reply");
+  delta("reply\n<tot-facts>[");
   assert.equal(store.all("messages")[0]?.text, "Saved reply");
-  assert.equal(store.get(textKey), null);
-  delta("\n<tot-facts>[]</tot-facts>\n");
+  delta("]</tot-facts>\n");
+  assert.equal(store.all("messages")[0]?.text, "Saved reply", "a split fact envelope never shows");
+  assert.equal(store.get(textKey), "Saved reply\n<tot-facts>[]</tot-facts>\n");
+  coordinator.notification("session", {
+    method: "item/completed",
+    params: {
+      threadId: "native",
+      turnId: "turn",
+      item: { type: "agentMessage", id: "reply", text: "Saved reply\n<tot-facts>[]</tot-facts>\n" },
+    },
+  });
   assert.equal(store.all("messages")[0]?.text, "Saved reply");
-  assert.equal(store.get(textKey), null);
+  assert.equal(store.get(textKey), null, "completion drops the streaming buffer");
   assert.equal(
     (
       store.db

@@ -1584,10 +1584,13 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       const phase = this.store.get(`provider-phase:${sessionId}:${p.itemId}`);
       if (phase != null && !["commentary", "partial_answer", "final_answer"].includes(phase))
         return;
-      const messageId = `provider-message:${session.id}:${p.itemId}`,
-        previous = this.store.all("messages", "id=?", messageId)[0]?.text ?? "";
+      // Accumulate raw text. The saved message has a partial fact envelope stripped,
+      // so rebuilding from it would leak the envelope's closing half into the reply.
+      const key = `provider-text:${sessionId}:${p.itemId}` as const,
+        previous = this.store.get(key, "");
       if (previous.length + p.delta.length > 500000)
         throw new Error("Provider reply exceeds the saved response bound.");
+      this.store.set(key, previous + p.delta);
       this.projectMessage(session, input, p.itemId, previous + p.delta, false, phase);
       return;
     }
@@ -1719,9 +1722,12 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         work_id: work.id,
         created_at: previous?.created_at ?? now(),
       });
-      const textKey = `provider-text:${session.id}:${itemId}`;
-      if (this.store.statement("DELETE FROM settings WHERE key=?").run(textKey).changes)
-        this.store.changed("settings", textKey);
+      if (complete) {
+        // The completed item carries the full text, so the streaming buffer is no longer needed.
+        const textKey = `provider-text:${session.id}:${itemId}`;
+        if (this.store.statement("DELETE FROM settings WHERE key=?").run(textKey).changes)
+          this.store.changed("settings", textKey);
+      }
       this.store.set(`message-source:${id}`, {
         backend: "tot-provider",
         sessionId: session.id,
