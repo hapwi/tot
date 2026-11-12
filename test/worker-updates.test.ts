@@ -1,3 +1,4 @@
+import { controlMember, controlMembers } from "../src/chat/control-scope.ts";
 import { timeHandoffRpc, type HandoffTiming } from "../src/handoff-timing.ts";
 import { nativeThread, nativeRun, nativeProjection } from "./fixtures/native-projection.ts";
 import type { T3ToolName } from "../src/shared/t3-contracts.ts";
@@ -743,6 +744,67 @@ test("a new accepted input during preparation keeps its active identity and prev
   assert.equal(f.store.get("provider-input:owner"), null);
 });
 
+function siblingWorker(t: test.TestContext, f: ReturnType<typeof fixture>) {
+  f.store.set("discovery", { projects: [{ id: "project", title: "Tot" }, { id: "other", title: "Other app" }] });
+  f.store.put("work", { ...f.chat.work("owner"), id: "other-owner", project_id: "other", request: "Fix login", run_id: "other-tot-run" });
+  f.store.set("work-source:other-owner", { ...f.store.get("work-source:owner"), messageId: "login-request" });
+  f.store.set("work-worker-environment:other-owner", f.store.get("work-worker-environment:owner") ?? "env");
+  const environmentId = f.store.get("connection")?.environmentId ?? "env";
+  f.store.set("workers:other-owner", [
+    { environmentId, threadId: "login-worker", runId: "login-run", projectId: "other", status: "running" },
+  ]);
+  const call = f.worker.call;
+  t.mock.method(f.worker, "call", async (name: T3ToolName, input: { threadId: string }) =>
+    input.threadId === "login-worker"
+      ? { thread: { threadId: "login-worker", projectId: "other" }, recentRuns: [{ runId: "login-run", status: "failed" }] }
+      : call(name, input),
+  );
+  const fail = async () => {
+    f.stream.receive(
+      { runs: [], key: hash([environmentId, "login-worker"]), environmentId, threadId: "login-worker", projectId: "other" },
+      { kind: "event", sequence: 1, event: { type: "run.updated", payload: { id: "login-run", threadId: "login-worker", status: "failed" } } },
+    );
+    await f.stream.wake();
+  };
+  return { environmentId, fail };
+}
+
+test("a finished result waits while a sibling worker runs; a failure goes at once and carries it along", async (t) => {
+  const f = fixture(t);
+  const sibling = siblingWorker(t, f);
+  await f.receive("completed", 1);
+  assert.equal(f.deliveries.length, 0, "the README result waits for the login worker");
+  const [held] = f.store.db.prepare("SELECT value FROM worker_wakes WHERE json_extract(value,'$.event.workId')='owner'").all()
+    .map((row) => JSON.parse(String(row.value)));
+  assert.ok(Date.parse(held.nextAttemptAt) > Date.now(), "it looks again shortly");
+  assert.ok(Date.parse(held.nextAttemptAt) <= Date.parse(held.observedAt) + 60_000, "never past a minute");
+  await sibling.fail();
+  assert.equal(f.deliveries.length, 1, "one message, one turn");
+  assert.deepEqual(f.deliveries[0].events.map((event) => [event.workId, event.update.kind]), [
+    ["other-owner", "failed"],
+    ["owner", "completed"],
+  ]);
+  for (const event of f.deliveries[0].events) assert.ok(f.store.get(event.reportKey!)!.toldAt);
+  const control = f.deliveries[0].control;
+  assert.deepEqual(controlMembers(f.store.get(`worker-control:${control.id}`)).map((member) => member.workId), ["other-owner", "owner"]);
+  assert.equal(controlMember(f.store.get(`worker-control:${control.id}`), "owner")?.reportKey, f.deliveries[0].events[1].reportKey);
+  assert.equal(controlMember(f.store.get(`worker-control:${control.id}`), "unrelated"), null);
+});
+
+test("a finished result is never held more than a minute for a sibling that keeps running", async (t) => {
+  const f = fixture(t);
+  siblingWorker(t, f);
+  await f.receive("completed", 1);
+  assert.equal(f.deliveries.length, 0);
+  const [row] = f.store.db.prepare("SELECT key,value FROM worker_wakes WHERE json_extract(value,'$.event.workId')='owner'").all();
+  const wake = JSON.parse(String(row.value));
+  f.store.set(String(row.key) as `worker-wake:${string}`, {
+    ...wake, observedAt: new Date(Date.now() - 61_000).toISOString(), nextAttemptAt: "2000-01-01T00:00:00Z" });
+  await f.stream.wake();
+  assert.equal(f.deliveries.length, 1);
+  assert.deepEqual(f.deliveries[0].events.map((event) => event.workId), ["owner"]);
+});
+
 test("interleaved projects wait for the conversation and retain distinct request reports after restart", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { environmentId: "regular", endpoint: "https://workers.example/mcp" });
@@ -819,19 +881,22 @@ test("interleaved projects wait for the conversation and retain distinct request
   const restarted = workerStream(t, reopened, f.worker, chat, () => {});
   await restarted.wake();
   await restarted.wake();
+  // Both results finished while Tot was busy, so they reach it together in one message.
+  assert.equal(f.deliveries.length, 1);
   assert.deepEqual(
-    f.deliveries.map((delivery) => [delivery.events[0].workId, delivery.events[0].update.kind]),
+    f.deliveries[0].events.map((event) => [event.workId, event.update.kind]),
     [
       ["owner", "completed"],
       ["other-owner", "failed"],
     ],
   );
-  const control = f.deliveries[1].control;
+  const control = f.deliveries[0].control;
   chat.update(control.id, { run_id: "login-report-run" });
   const prepared = prepareTaskReport(reopened, chat.work(control.id), {
     kind: "result",
     status: "failed",
     summary: "Login verification failed.",
+    workId: "other-owner",
   });
   assert.equal(prepared.text, "**Failed**\n> Request: Fix login\n\nLogin verification failed.");
   chat.receiveMessage({

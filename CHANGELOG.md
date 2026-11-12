@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Worker results that finish close together reach Tot as one message, and Tot answers them in one reply that covers each task. A finished result waits only while another worker in the conversation is still running, and never more than a minute; a lone result is reported at once, and a failure goes out immediately with any results waiting beside it.
+
 - A worker result Tot's backend keeps refusing to take counts as handled after five tries, instead of becoming a "needs attention" item. Its result card is already in the conversation. A result waiting for you to reconnect still waits.
 
 - Tot is told about each worker result once. It is no longer woken again and again until it reports on a result, which used to end with "Tot could not process its handoff after 10 attempts." Results that older versions blocked this way are kept as history rather than replayed into the conversation.

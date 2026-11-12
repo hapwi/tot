@@ -1,3 +1,4 @@
+import { controlMember } from "../chat/control-scope.ts";
 import { usageSummary } from "../run-usage.ts";
 import { specialistCommand } from "../specialists.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
@@ -353,7 +354,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       });
     }
     if (name === "tot_task_update") {
-      const proof = this.store.get(`worker-control:${work.id}`);
+      const saved = this.store.get(`worker-control:${work.id}`);
+      const proof = controlMember(saved, args.workId);
       const report = proof?.reportKey?.startsWith("worker-report:")
         ? this.store.get(proof.reportKey as `worker-report:${string}`)
         : null;
@@ -365,7 +367,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           { threadId: proof.threadId, runId: proof.runId },
         ]);
         this.source(binding).assertCurrent();
-        if (JSON.stringify(this.store.get(`worker-control:${work.id}`)) !== JSON.stringify(proof))
+        if (JSON.stringify(this.store.get(`worker-control:${work.id}`)) !== JSON.stringify(saved))
           throw new Error("The pending worker report changed during check verification.");
       }
       return prepareTaskReport(this.store, work, args);

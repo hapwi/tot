@@ -1,3 +1,4 @@
+import { controlMembers } from "./chat/control-scope.ts";
 import { conciseTaskTitle, incompleteTaskTitle } from "./shared/task-title.ts";
 import { userTaskAcceptance, userTaskDismissal } from "./task-acceptance.ts";
 import { applyTaskStatus } from "./task-status.ts";
@@ -326,12 +327,14 @@ export function workSummary(
     )
     .all())
     speaks(row.workId, row.runId);
+  // A result turn speaks for every task whose result it was told, not only the first.
   for (const row of store.db
     .prepare(
-      "SELECT json_extract(control.value,'$.workId') AS workId, work.run_id AS runId FROM settings control JOIN work ON control.key = 'worker-control:' || work.id WHERE control.key GLOB 'worker-control:*'",
+      "SELECT control.value AS proof, work.run_id AS runId FROM settings control JOIN work ON control.key = 'worker-control:' || work.id WHERE control.key GLOB 'worker-control:*'",
     )
     .all())
-    speaks(row.workId, row.runId);
+    for (const member of controlMembers(JSON.parse(String(row.proof))))
+      speaks(member.workId, row.runId);
   for (const row of store.db
     .prepare(
       "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.status') IS NOT NULL",

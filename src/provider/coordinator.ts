@@ -221,7 +221,7 @@ const tools = [
   {
     name: "tot_task_update",
     description:
-      "Compose one concise plain-language update for the current worker event. kind: review=recommendation, input=question, result=assessed outcome, progress=useful milestone. summary: 1–3 sentences without IDs/status codes/links. requestDescription explains the requested outcome and relevant screenshot/context, not vague quoted words. Return its text once unchanged; keep tasks separate. Finished turns and acceptance are not delivery.",
+      "Compose one concise plain-language update for the current worker event. kind: review=recommendation, input=question, result=assessed outcome, progress=useful milestone. summary: 1–3 sentences without IDs/status codes/links. requestDescription explains the requested outcome and relevant screenshot/context, not vague quoted words. When several results arrived together, call it once per task with that task's workId and put the texts in one reply. Return each text once unchanged; keep tasks separate. Finished turns and acceptance are not delivery.",
     inputSchema: schema(
       {
         kind: { enum: ["review", "input", "result", "progress", "no-change"] },
@@ -233,6 +233,10 @@ const tools = [
           type: "string",
           description:
             "One or two self-contained sentences explaining the user's requested outcome and relevant context. Name the affected behavior, screenshot symptom or earlier request instead of quoting vague words such as 'also seeing this'.",
+        },
+        workId: {
+          type: "string",
+          description: "For an update about several results that arrived together: the task this update is about.",
         },
       },
       ["kind", "status", "summary"],

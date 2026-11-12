@@ -30,3 +30,20 @@ test("a worker result is queued into Tot's own conversation, not a private threa
   assert.equal(commands[0].creationSource, "server");
   assert.equal(store.get("chat-background-session"), null, "no private thread is created");
 });
+
+test("a turn told about several results may act on exactly those tasks", async (t) => {
+  const { store } = coordinatorFixture(t, T3ChatCoordinator);
+  const { controlScope } = await import("../src/chat/control-scope.ts");
+  store.set("chat-session:main", { backend: "tot-t3", id: "main", epoch: "epoch", environmentId: "env", threadId: "main-thread",
+    projectId: "scratch", state: "running", activeInputId: null, activeRunId: "run", createdAt: "2026-11-12", updatedAt: "2026-11-12",
+    selection: { providerId: "codex", providerTitle: "Codex", modelId: "model", modelTitle: "Model" } });
+  store.set("work-kind:control", "provider-control");
+  store.set("work-source:control", { backend: "tot-t3", sessionId: "main", epoch: "epoch", environmentId: "env", threadId: "main-thread" });
+  const result = (workId: string) => ({ workId, environmentId: "env", threadId: `${workId}-worker`, runId: `${workId}-run` });
+  store.set("worker-control:control", { ...result("readme"), members: [result("login"), result("tests")] });
+  assert.deepEqual(controlScope(store, "control")?.workIds, ["readme", "login", "tests"]);
+  store.set("worker-control:control", result("readme"));
+  assert.deepEqual(controlScope(store, "control")?.workIds, ["readme"], "a single result keeps its own scope");
+  store.set("chat-session:main", { ...store.get("chat-session:main")!, epoch: "new" });
+  assert.equal(controlScope(store, "control"), null, "a replaced conversation grants nothing");
+});

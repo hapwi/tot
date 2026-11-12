@@ -66,6 +66,14 @@ type WorkerCoordinator = Pick<
   Partial<Pick<Coordinators, "recordFact">>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const now = () => new Date().toISOString();
+/**
+ * Results that finish close together reach Tot as one message. A finished result waits only while
+ * another worker of the same conversation still runs, rechecking every few seconds for up to a
+ * minute, so a lone result is reported at once and parallel work is reported together.
+ */
+const RESULT_RECHECK_MS = 3000;
+const RESULT_SETTLE_MAX_MS = 60_000;
+const RESULT_BATCH_LIMIT = 8;
 /** Sends of one result before it counts as handled anyway, as in Upcomputer's task wakes. */
 const RESULT_SEND_ATTEMPTS = 5;
 const BUDGET_PROBE_MINUTES = [15, 30, 60, 120, 240];
@@ -1014,6 +1022,62 @@ export class WorkerStream {
       });
   }
   /**
+   * When a finished result may be told: null now, or the time to look again. It waits only while
+   * another worker of the same conversation still runs, and at most a minute.
+   */
+  settleUntil(saved: WorkerWake, sessionId: string) {
+    const observed = Date.parse(saved.observedAt ?? ""),
+      at = Date.now();
+    if (!Number.isFinite(observed) || at - observed >= RESULT_SETTLE_MAX_MS) return null;
+    const cap = observed + RESULT_SETTLE_MAX_MS;
+    const running = this.store.db
+      .prepare(
+        `SELECT 1 FROM settings owner, json_each(owner.value) worker
+         JOIN settings source ON source.key = 'work-source:' || substr(owner.key, 9)
+         WHERE owner.key GLOB 'workers:*'
+         AND json_extract(worker.value,'$.status') IN ('preparing','queued','starting','running')
+         AND json_extract(source.value,'$.sessionId') = ?
+         AND NOT (json_extract(worker.value,'$.threadId') = ? AND json_extract(worker.value,'$.runId') = ?)
+         LIMIT 1`,
+      )
+      .get(sessionId, saved.threadId ?? "", saved.runId ?? "");
+    return running ? new Date(Math.min(cap, at + RESULT_RECHECK_MS)).toISOString() : null;
+  }
+  /** Finished results of the same conversation that can be told in the same message. */
+  resultCompanions(
+    primaryKey: string,
+    session: { id: string; epoch: string },
+    coordinator: WorkerCoordinator,
+  ) {
+    const companions: { key: `worker-wake:${string}`; wake: WorkerWake; event: WorkerEvent }[] = [];
+    for (const { key, value } of this.wakeRows(
+      `SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*'
+       AND key != ? AND phase='pending' AND environment_id = ?
+       AND json_extract(value,'$.event.reportKey') IS NOT NULL
+       AND json_extract(value,'$.event.update.kind') IN ('completed','failed')
+       AND json_extract(value,'$.inputId') IS NULL AND COALESCE(json_extract(value,'$.attempts'),0) = 0
+       ORDER BY rowid LIMIT 32`,
+      primaryKey,
+      this.worker.connection()?.environmentId ?? "",
+    )) {
+      if (companions.length >= RESULT_BATCH_LIMIT - 1) break;
+      const event = value.event!;
+      const report = this.store.get(event.reportKey!);
+      const source = this.store.get(`work-source:${event.workId}`);
+      if (
+        !report || report.toldAt || ["delivered", "dismissed"].includes(report.phase) ||
+        !coordinator.work(event.workId) ||
+        this.store.get(`stop:${event.workId}`) ||
+        this.store.get(`stopped-run:${event.runId}`) ||
+        source?.sessionId !== session.id ||
+        Date.now() - Date.parse(value.observedAt ?? "") > STALE_WAKE_MS
+      )
+        continue;
+      companions.push({ key, wake: value, event });
+    }
+    return companions;
+  }
+  /**
    * A notification the backend refused. Like Upcomputer's task wakes, a result whose send keeps
    * failing counts as handled after a few attempts: its card is already in the conversation, and
    * a send that cannot succeed must not pile up as a blocker. Sends waiting on the user's
@@ -1871,6 +1935,13 @@ export class WorkerStream {
           }
           this.store.set(turnKey, new Date().toISOString());
         }
+        if (event.update?.kind === "completed" && !saved.inputId) {
+          const until = this.settleUntil(saved, session.id);
+          if (until) {
+            this.store.set(row.key, { ...this.store.get(row.key)!, nextAttemptAt: until });
+            continue;
+          }
+        }
         // Every wake has a separate system control, including same-session work.
         // A monitoring turn must not overwrite the original user request/run.
         if (coordinator.work(event.workId)?.status === "completed") event.reportOnly = true;
@@ -1897,7 +1968,13 @@ export class WorkerStream {
       const latest = latestProgress(this.store, event);
       if (latest && latest !== event.update?.text)
         event = { ...event, update: { ...event.update!, text: latest } };
-      const inputId = `worker:${hash([event])}`;
+      // Other finished results of this conversation ride along, so Tot answers them in one turn.
+      const companions =
+        ["completed", "failed"].includes(event.update?.kind ?? "") && !saved.inputId
+          ? this.resultCompanions(row.key, session, coordinator)
+          : [];
+      const events = [event, ...companions.map((companion) => companion.event)];
+      const inputId = `worker:${hash(events)}`;
       this.store.transaction(() => {
         this.store.set(row.key, { ...saved, ...event, event, inputId, phase: "dispatching" });
         if (event.reportKey)
@@ -1908,6 +1985,27 @@ export class WorkerStream {
             event,
             observedAt: now(),
           });
+        for (const companion of companions)
+          this.store.set(companion.key, { ...companion.wake, inputId, phase: "dispatching" });
+        const proof = this.store.get(`worker-control:${work.id}`);
+        if (proof) {
+          const { members: _members, ...control } = proof;
+          this.store.set(`worker-control:${work.id}`, {
+            ...control,
+            ...(companions.length
+              ? {
+                  members: companions.map(({ event: member }) => ({
+                    workId: member.workId,
+                    environmentId: member.environmentId,
+                    threadId: member.threadId,
+                    runId: member.runId,
+                    eventKey: member.key,
+                    reportKey: member.reportKey,
+                  })),
+                }
+              : {}),
+          });
+        }
       });
       try {
         traceHandoff(this.store, {
@@ -1916,7 +2014,7 @@ export class WorkerStream {
           threadId: event.threadId,
           runId: event.runId,
         });
-        await coordinator.dispatch(work, [event]);
+        await coordinator.dispatch(work, events);
         traceHandoff(this.store, {
           phase: "wake.accepted",
           at: now(),
@@ -1926,10 +2024,20 @@ export class WorkerStream {
         this.store.transaction(() => {
           if (event.reportKey) markReportTold(this.store, event.reportKey, inputId);
           this.store.set(row.key, { ...event, event, inputId, phase: "delivered" });
+          for (const companion of companions) {
+            if (companion.event.reportKey) markReportTold(this.store, companion.event.reportKey, inputId);
+            this.store.set(companion.key, { ...companion.wake, inputId, phase: "delivered" });
+          }
         });
       } catch (error) {
-        if ((isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`))
-          this.sendFailed(row.key, error, event);
+        const refused = (isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`);
+        // Companions follow the message: refused, they wait for the next send on their own;
+        // uncertain, they wait for the same receipt as the first result.
+        for (const companion of companions)
+          this.store.set(companion.key, refused
+            ? { ...companion.wake, phase: "pending" }
+            : { ...companion.wake, inputId, phase: "uncertain" });
+        if (refused) this.sendFailed(row.key, error, event);
         else
           this.store.set(row.key, {
             ...this.store.get(row.key),

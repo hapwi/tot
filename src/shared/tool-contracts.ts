@@ -102,6 +102,7 @@ type ChatRecord5 = {
   status: "needs-input" | "completed" | "blocked" | "failed" | "local-review" | "running";
   summary: string;
   requestDescription?: string;
+  workId?: string;
 };
 type ChatRecord6 = {
   id: string;

@@ -65,6 +65,15 @@ export interface SourceLink {
   environmentId?: string;
   itemId?: string;
 }
+/** One worker result a result turn concerns. */
+export interface WorkerControlMember {
+  workId: string;
+  environmentId: string;
+  threadId: string;
+  runId: string;
+  eventKey?: string;
+  reportKey?: string;
+}
 export interface WorkerRecord {
   targetVersion?: string;
   threadId: string;
@@ -614,16 +623,12 @@ export interface Settings {
   >;
   [key: `worker-event:${string}`]: { workId: string; sent: boolean; runId?: string };
   [key: `worker-event-delivery:${string}`]: T3ToolOutput<"t3_thread_send">;
-  [key: `worker-control:${string}`]: {
-    workId: string;
-    environmentId: string;
-    threadId: string;
-    runId: string;
-    eventKey?: string;
-    reportKey?: string;
+  [key: `worker-control:${string}`]: WorkerControlMember & {
     taskOwned?: boolean;
     sessionId?: string;
     epoch?: string;
+    /** Other results told in the same turn. The fields above are the first result's. */
+    members?: WorkerControlMember[];
   };
   [key: `assessment-source:${string}`]: {
     workId: string;
