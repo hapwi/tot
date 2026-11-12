@@ -66,7 +66,8 @@ type WorkerCoordinator = Pick<
   Partial<Pick<Coordinators, "recordFact">>;
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const now = () => new Date().toISOString();
-const COORDINATOR_RETRY_CEILING_MS = 30 * 60 * 1000;
+/** Sends of one result before it counts as handled anyway, as in Upcomputer's task wakes. */
+const RESULT_SEND_ATTEMPTS = 5;
 const BUDGET_PROBE_MINUTES = [15, 30, 60, 120, 240];
 const RESUME_CHECK_MS = 30000;
 const TERMINAL_PAGE_CHARS = 20000;
@@ -1012,6 +1013,22 @@ export class WorkerStream {
         return value ? [{ key, value }] : [];
       });
   }
+  /**
+   * A notification the backend refused. Like Upcomputer's task wakes, a result whose send keeps
+   * failing counts as handled after a few attempts: its card is already in the conversation, and
+   * a send that cannot succeed must not pile up as a blocker. Sends waiting on the user's
+   * connection keep waiting for it.
+   */
+  sendFailed(key: `worker-wake:${string}`, error: unknown, event: WorkerEvent) {
+    retryWake(this.store, key, error, Date.now(), this.grantFingerprint());
+    const wake = this.store.get(key);
+    if (!wake || wake.failure === "needs-user" || wake.phase === "historical") return;
+    if (wake.failure !== "exhausted" && (wake.attempts ?? 0) < RESULT_SEND_ATTEMPTS) return;
+    this.store.transaction(() => {
+      if (event.reportKey) markReportTold(this.store, event.reportKey, "retired:send-failed");
+      this.store.set(key, { ...wake, phase: "historical" });
+    });
+  }
   parkWake(key: `worker-wake:${string}`, error: unknown, event?: WorkerEvent) {
     retryWake(this.store, key, error, Date.now(), this.grantFingerprint());
     const saved = this.store.get(key);
@@ -1912,7 +1929,7 @@ export class WorkerStream {
         });
       } catch (error) {
         if ((isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`))
-          retryWake(this.store, row.key, error, Date.now(), this.grantFingerprint());
+          this.sendFailed(row.key, error, event);
         else
           this.store.set(row.key, {
             ...this.store.get(row.key),

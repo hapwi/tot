@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A worker result Tot's backend keeps refusing to take counts as handled after five tries, instead of becoming a "needs attention" item. Its result card is already in the conversation. A result waiting for you to reconnect still waits.
+
 - Tot is told about each worker result once. It is no longer woken again and again until it reports on a result, which used to end with "Tot could not process its handoff after 10 attempts." Results that older versions blocked this way are kept as history rather than replayed into the conversation.
 
 - Worker results and unfinished-request checks now arrive in your conversation. Tot answers them there after its current reply. The hidden background thread that used to handle them and then copy Tot's answer into the chat is gone, so a reply can no longer be dropped in that copy step or stranded by a restart.
