@@ -206,6 +206,20 @@ test("keyed updates keep history and explicit corrections win over model memory 
   assert.match(exportPersonalMemory(f.store), /Prior fact values/);
   assert.match(exportPersonalMemory(f.store), /Use npm run build/);
 });
+test("legacy merge keeps a more specific line contained in an older line", (t) => {
+  const f = fixture(t);
+  const older = "User likes red apples from the market";
+  const specific = "User likes red apples";
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, older, { kind: "legacy", reference: "older" });
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, specific, { kind: "legacy", reference: "specific" });
+  assert.equal(f.store.all("knowledge")[0].text, `${older}\n${specific}`);
+  mergeLegacyKnowledge(f.store, WORKSPACE_ID, `  ${specific}  \n${older}`, {
+    kind: "legacy",
+    reference: "repeat",
+  });
+  assert.equal(f.store.all("knowledge")[0].text, `${older}\n${specific}`);
+});
+
 test("a short knowledge correction removes only an exact trimmed line", (t) => {
   const f = fixture(t);
   const note = [

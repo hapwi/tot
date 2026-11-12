@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Importing older memory keeps a line even when it appears inside a longer existing line.
+
 - Correcting one saved fact removes only a line that exactly matches it, and leaves other notes that merely contain those words.
 
 - A second resume launch for the same task now waits until the first launch finishes, so two launches no longer run at once.
