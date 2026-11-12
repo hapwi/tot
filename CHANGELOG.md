@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retry a busy-host update after five seconds instead of thirty, without interrupting the current native turn.
+
 - Download this app's update while the hosting computer is still installing. Install and relaunch wait until that host update finishes, and a failed host update does not install this app.
 
 - Keep the newest 50 knowledge history snapshots in each project. Older snapshots are deleted.
