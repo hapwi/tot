@@ -1309,6 +1309,29 @@ test("a result is told once: after its notification is accepted, no pass or rest
   assert.equal(live().n, 0);
 });
 
+test("a send the backend keeps refusing counts as handled after five tries, its card still shown", async (t) => {
+  const f = fixture(t);
+  f.setMessages([workerMessage("Changed README.md.")]);
+  let tries = 0;
+  t.mock.method(f.chat, "dispatch", async () => {
+    tries++;
+    throw Object.assign(new Error("The Tot Chat conversation became busy before dispatch."), { nonAccepted: true });
+  });
+  await f.receive("completed", 1);
+  for (let pass = 0; pass < 8; pass++) {
+    f.forceRetryDue();
+    await f.stream.wake();
+  }
+  assert.equal(tries, 5);
+  const wakes = f.store.db.prepare("SELECT value FROM worker_wakes WHERE key LIKE 'worker-wake:%'").all()
+    .map((row) => JSON.parse(String(row.value)));
+  const result = wakes.find((wake) => wake.event?.reportKey)!;
+  assert.equal(result.phase, "historical", "no blocker is left behind");
+  const reportKey = result.event.reportKey as `worker-report:${string}`;
+  assert.equal(f.store.get(reportKey)!.toldInputId, "retired:send-failed");
+  assert.equal(f.store.get(reportKey)!.fact?.phase, "visible", "the worker's result card is in the conversation");
+});
+
 test("results an older host blocked after ten turns are kept as history, never replayed", async (t) => {
   const f = fixture(t);
   f.setMessages([workerMessage("Changed README.md.")]);

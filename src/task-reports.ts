@@ -332,34 +332,6 @@ export function acknowledgeVisibleResult(store: Store, key: `worker-report:${str
 }
 
 /**
- * A typed handoff is the worker's own description of its result. Once the coordinator has taken it
- * and the same run's terminal result is visible, the worker is told "delivered", so Tot must not
- * keep re-waking the coordinator for it until the retry ceiling blocks the task.
- */
-export function acknowledgeCoveredHandoff(store: Store, key: `worker-report:${string}`) {
-  const report = store.get(key);
-  if (!report || ["delivered", "dismissed"].includes(report.phase)) return false;
-  const { event } = report;
-  if (event.update.kind !== "worker-handoff" || !event.update.receiptId) return false;
-  const receipt = store.get(`worker-handoff:${event.update.receiptId}`);
-  if (
-    !receipt ||
-    receipt.threadId !== event.threadId ||
-    receipt.runId !== event.runId ||
-    handoffState(store, receipt) !== "delivered"
-  )
-    return false;
-  store.set(key, {
-    ...report,
-    phase: "dismissed",
-    acknowledgement: { kind: "visible-terminal-result", acknowledgedAt: new Date().toISOString() },
-  });
-  const wake = store.get<unknown>(report.key);
-  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
-  return true;
-}
-
-/**
  * A completed result from an earlier run of the same worker thread is covered once a later run's
  * result was assessed against exact evidence and shown to the user. Questions, failures and
  * handoffs are never covered here, and nothing is covered without that later visible result.
@@ -429,62 +401,6 @@ export function acknowledgeSupersededResult(store: Store, key: `worker-report:${
     return true;
   }
   return false;
-}
-
-/**
- * Routine progress asks nothing of the coordinator. Once the coordinator turn that received it has
- * completed, the exact event is settled so it is not delivered again, even when the model stayed
- * silent as instructed. Results, questions and handoffs are never settled here.
- */
-export function acknowledgeSeenProgress(store: Store, key: `worker-report:${string}`) {
-  const report = store.get(key);
-  if (
-    !report ||
-    ["delivered", "dismissed"].includes(report.phase) ||
-    report.text ||
-    report.event.update.kind !== "progress"
-  )
-    return false;
-  store.set(key, {
-    ...report,
-    phase: "dismissed",
-    acknowledgement: {
-      kind: "coordinator-turn-completed",
-      acknowledgedAt: new Date().toISOString(),
-    },
-  });
-  const wake = store.get<unknown>(report.key);
-  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
-  return true;
-}
-
-/**
- * Tot answered a finished run in chat without the task_update packaging. That visible answer is the
- * delivery: settle the exact report and its wake so the background coordinator is not woken again
- * for the same result. The task's assessed outcome is untouched; until Tot records one, the task
- * waits for the user's review rather than looking like it is still being checked.
- */
-export function acknowledgeAnsweredResult(
-  store: Store,
-  key: `worker-report:${string}`,
-  summary: string,
-) {
-  const report = store.get(key);
-  if (
-    !report ||
-    ["delivered", "dismissed"].includes(report.phase) ||
-    !["completed", "failed"].includes(report.event.update.kind)
-  )
-    return false;
-  store.set(key, {
-    ...report,
-    phase: "dismissed",
-    ...(summary && !report.summary ? { summary } : {}),
-    acknowledgement: { kind: "answered-result", acknowledgedAt: new Date().toISOString() },
-  });
-  const wake = typeof report.key === "string" ? store.get<unknown>(report.key) : null;
-  if (isRecord(wake)) store.set(report.key, { ...wake, phase: "delivered" });
-  return true;
 }
 
 const reconciled = new WeakMap<Store, number>();
