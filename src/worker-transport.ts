@@ -103,7 +103,12 @@ export class WorkerTransport {
         startedAt: new Date().toISOString(),
       });
     })()
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
+        // The listener is stored before its address is published. recover() will not replace a
+        // server that is still up, and the open socket would keep the port.
+        const server = this.server;
+        this.server = null;
+        await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
         this.store.set("worker-transport", {
           phase: "failed",
           host: HOST,
