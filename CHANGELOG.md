@@ -12,6 +12,10 @@
 
 - When you report a problem with Tot itself, Tot knows where its own service logs and diagnostics live on the host and reads them before guessing. Restarts, updates and data changes still need your approval.
 
+- Keep the conversation still when activity cards above the composer appear or leave. The space for the activity row stays reserved while the row is empty.
+
+- Keep Tot's working card for the whole run. It no longer disappears when Tot writes a message between steps or while the conversation resyncs, and Tot's subagent cards also stay through a resync.
+
 - Use the T3 Soft theme across the app in light and dark: a soft canvas for the conversation and work area, raised surfaces for cards and the composer, and a sidebar shade around the panes. The default Cobalt companion color uses the theme's blue. Desktop windows and the host connection screens follow the dark theme instead of black, and their buttons use the theme blue instead of lime.
 
 - Fade the conversation out under the header on wider windows, so scrolled text no longer runs behind the companion and controls.

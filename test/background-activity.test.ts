@@ -282,7 +282,11 @@ test("the main conversation and each background job keep independent activity ca
     agents: [],
     coordinator: { ...coordinator, latest: { type: "assistant_message" } },
   });
-  assert.deepEqual(afterOutput, [], "the answer replaces the working caption");
+  assert.deepEqual(
+    afterOutput.map((row) => [row.id, row.label]),
+    [["coordinator:parent-run", "Dev Tot is working"]],
+    "an interim reply keeps the run's working row",
+  );
   assert.deepEqual(backgroundActivity({ ...input, coordinator }).map((row) => row.id), [
     "coordinator:parent-run",
     "child:child",
@@ -375,7 +379,9 @@ for (const chatStatus of ["connecting", "synchronizing", "disconnected"] as cons
     const rows = backgroundActivity({ ...input, agents: [], chatStatus,
       coordinator: { id: "main", title: "Tot", driver: null, model: "test", status: "running" } });
     if (chatStatus === "synchronizing") {
-      assert.deepEqual(rows, [], "the composer owns the conversation sync announcement");
+      // The composer owns the sync announcement; rows keep their last known working state.
+      assert.equal(rows.length, 2);
+      assert.ok(rows.every(row => !row.attention && !/sync/i.test(row.label)));
       return;
     }
     assert.equal(rows.length, 2);
@@ -386,9 +392,9 @@ for (const chatStatus of ["connecting", "synchronizing", "disconnected"] as cons
   });
 }
 
-test("independent project work remains visible while the conversation synchronizes", () => {
+test("subagents and project work stay visible while the conversation synchronizes", () => {
   const rows = backgroundActivity({ ...input, chatStatus: "synchronizing" });
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].id, "agent:worker-env:worker-thread");
-  assert.equal(rows[0].label, "Working on details");
+  assert.deepEqual(rows.map((row) => row.id), ["child:child", "agent:worker-env:worker-thread"]);
+  assert.equal(rows[1].label, "Working on details");
+  assert.ok(rows.every((row) => !row.attention));
 });
