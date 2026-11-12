@@ -105,8 +105,9 @@ export class Store {
     // Advance before deferred transaction notifications so reads within a transaction
     // cannot reuse state from before its writes. Rollbacks safely invalidate it too.
     this.readRevision++;
-    // Transport cursors do not change task membership, decisions, or report evidence.
-    if (table !== "settings" || !/^(chat-cursor:|worker-stream-cursor:)/.test(key ?? ""))
+    // Transport cursors and notification delivery receipts do not change task membership,
+    // decisions or report evidence. Push polling must not invalidate every task read cache.
+    if (table !== "settings" || !/^(chat-cursor:|worker-stream-cursor:|push-)/.test(key ?? ""))
       this.taskReadRevision++;
     if (this.pendingChanges) {
       this.pendingChanges.push([table, key]);
@@ -182,13 +183,10 @@ export class Store {
     }
     this.db.exec("BEGIN IMMEDIATE");
     this.pendingChanges = [];
+    let value: T;
     try {
-      const value = fn();
+      value = fn();
       this.db.exec("COMMIT");
-      const changes = this.pendingChanges;
-      this.pendingChanges = null;
-      for (const [table, key] of changes) this.changed(table, key);
-      return value;
     } catch (error) {
       this.pendingChanges = null;
       this.db.exec("ROLLBACK");
@@ -196,6 +194,11 @@ export class Store {
       this.taskReadRevision++;
       throw error;
     }
+    // Committed. A listener error past this point must not reach the rollback path.
+    const changes = this.pendingChanges;
+    this.pendingChanges = null;
+    for (const [table, key] of changes) this.changed(table, key);
+    return value;
   }
   close() {
     this.db.close();

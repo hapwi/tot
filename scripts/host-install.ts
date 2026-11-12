@@ -229,7 +229,7 @@ export async function installHost(
     deferred: { version: metadata.version, reason },
   });
   if (currentState === "active") {
-    const response = await fetch(`${origin}/api/machines`, {
+    const response = await fetch(`${origin}/api/machines?identity=1`, {
       redirect: "error",
       signal: AbortSignal.timeout(15000),
     });
@@ -244,7 +244,7 @@ export async function installHost(
     // updateBoundary below repeats the authoritative checks after intake stops, closing the race
     // with a new message arriving during preparation.
     if (previousInstance.chatEnvironmentId) {
-      const status = await fetch(`${origin}/api/state?messages=1&native=1`, {
+      const status = await fetch(`${origin}/api/host-update-boundary`, {
         redirect: "error",
         signal: AbortSignal.timeout(5000),
       });
@@ -272,7 +272,7 @@ export async function installHost(
       };
     // An occupied listener must never be mistaken for a fresh host.
     try {
-      const response = await fetch(`${origin}/api/machines`, {
+      const response = await fetch(`${origin}/api/machines?identity=1`, {
         signal: AbortSignal.timeout(1000),
         redirect: "error",
       });
@@ -431,9 +431,9 @@ export async function installHost(
     const readinessDeadline = Date.now() + 60000;
     while (Date.now() < readinessDeadline) {
       try {
-        // /api/machines also inspects Tailscale, whose commands can take ten seconds.
-        // Allow that response to finish without extending the overall startup deadline.
-        const response = await fetch(`${origin}/api/machines`, {
+        // Identity skips the device list and Tailscale. A full /api/machines read can wait on both.
+        // Allow the response to finish without extending the overall startup deadline.
+        const response = await fetch(`${origin}/api/machines?identity=1`, {
           redirect: "error",
           signal: AbortSignal.timeout(Math.max(1, Math.min(15000, readinessDeadline - Date.now()))),
         });

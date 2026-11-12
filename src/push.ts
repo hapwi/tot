@@ -437,6 +437,12 @@ export class PushNotifications {
   /** Live worker runs on every connected computer, each identified by the environment that owns it. */
   targets() {
     const targets = new Map<string, PushTarget>();
+    // Notification ownership only needs accepted workers, never prompts, transcripts or
+    // the thousands of provider/control rows that share the work table.
+    const owners = this.store.statement(`SELECT work.id, work.status, settings.value AS workers
+      FROM settings JOIN work ON work.id = substr(settings.key, 9)
+      WHERE settings.key GLOB 'workers:*'
+      ORDER BY work.created_at ASC`).all();
     for (const environmentId of workerEnvironmentIds(this.worker)) {
       const catalog = environmentClient(this.worker, environmentId)?.catalog();
       const projects = new Set(
@@ -444,14 +450,14 @@ export class PushNotifications {
           ? catalog.projects.map((project) => project.id)
           : [],
       );
-      for (const work of this.store.all("work")) {
+      for (const work of owners) {
         if (
-          workerEnvironment(this.store, work.id) !== environmentId ||
+          workerEnvironment(this.store, String(work.id)) !== environmentId ||
           this.store.get(`stop:${work.id}`) ||
-          ["cancelled", "interrupted", "rolled_back"].includes(work.status)
+          ["cancelled", "interrupted", "rolled_back"].includes(String(work.status))
         )
           continue;
-        for (const worker of this.store.get(`workers:${work.id}`, [])) {
+        for (const worker of JSON.parse(String(work.workers)) as WorkerRecord[]) {
           if (
             worker.environmentId !== environmentId ||
             !worker.threadId ||
@@ -466,7 +472,7 @@ export class PushNotifications {
             environmentId,
             projectId: worker.projectId,
             runId: worker.runId,
-            workId: work.id,
+            workId: String(work.id),
           });
         }
       }
