@@ -282,6 +282,7 @@ export function DirectComposer({
     });
   };
   const sendStarted = useRef(false);
+  const stagingOwner = useRef(0);
   const active = activeChatRun(state.projection);
   const working = Boolean(active) || chatWorking(state);
   const attachments = useAttachmentDraft(
@@ -343,7 +344,7 @@ export function DirectComposer({
   }, [photos, records]);
 
   // The saved preparation receipt owns the sent draft while the editor accepts the next one.
-  locked.current = busy || Boolean(state.pending);
+  locked.current = busy;
   const latest = useRef({ draft, tasks, records, photos });
   latest.current = { draft, tasks, records, photos };
   useEffect(() => {
@@ -388,9 +389,9 @@ export function DirectComposer({
       (photo) => (photo.photo || photo.file) && !photo.error && !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
     ),
   );
-  const canStash = !state.pending && hasReadyDraft;
-  const directPersona = personaInvocation(draft, personas, invoked).type === "invoke";
-  const ready = !blocked && hasReadyDraft && (directPersona || !state.pending || state.pending.phase === "sending");
+  const canStash = hasReadyDraft;
+  const ready = !blocked && hasReadyDraft;
+  const unconfirmed = state.pendingSends.filter(item => item.phase === "unconfirmed");
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
@@ -503,6 +504,8 @@ export function DirectComposer({
     if (!ready || !state.projection || sendStarted.current ||
       (!latest.current.draft.trim() && !latest.current.photos.length && !appMentionRecords(latest.current.records).length)) return;
     sendStarted.current = true;
+    const owner = ++stagingOwner.current;
+    let sentMessageId: string | undefined;
     const sent = latest.current;
     let submitted = false;
     let draftMoved = false;
@@ -555,7 +558,7 @@ export function DirectComposer({
         // A staged failure keeps the exact persona receipt for an explicit retry, never a Tot turn.
         report(error);
       } finally {
-        if (!staged) {
+        if (!staged && stagingOwner.current === owner) {
           sendStarted.current = false;
           setBusy(false);
         }
@@ -585,6 +588,7 @@ export function DirectComposer({
           })),
         ],
       } : undefined;
+      sentMessageId = command.messageId;
       command.context = context([]);
       flushDraft();
       setBusy(true);
@@ -624,11 +628,11 @@ export function DirectComposer({
     } catch (error) {
       // An unknown outcome keeps the receipt and never restores; a definite rejection returns the
       // exact message to the composer without discarding anything typed since.
-      if ((submitted || draftMoved) && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pending)
+      if ((submitted || draftMoved) && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pendingSends.some(item => item.command.messageId === sentMessageId))
         restoreRejected(sent);
       if (!(error instanceof ChatAcceptanceUnknown)) report(error);
     } finally {
-      if (!submitted) {
+      if (!submitted && stagingOwner.current === owner) {
         sendStarted.current = false;
         setBusy(false);
       }
@@ -639,14 +643,14 @@ export function DirectComposer({
       onError("Tot is paused. Resume in Settings before retrying.");
       return;
     }
-    const pending = session.getState().pending;
+    const pending = session.getState().pendingSends.find(item => item.phase === "unconfirmed");
     if (!pending || retryingSend) return;
     setRetryingSend(true);
     try {
-      await session.retryPending();
+      await session.retryPending(pending.command.messageId);
     } catch (error) {
       if (!(error instanceof ChatAcceptanceUnknown)) {
-        if (!session.getState().pending) {
+        if (!session.getState().pendingSends.some(item => item.command.messageId === pending.command.messageId)) {
           const message = taskMessage(pending.command.text);
           let records = pending.command.context?.records ?? [];
           try {
@@ -755,8 +759,6 @@ export function DirectComposer({
     editorRef.current?.focus({ preventScroll: true });
   });
   function restoreStash(entry: StashedPrompt) {
-    if (session.getState().pending)
-      throw new Error("Wait for your previous message's acceptance before restoring a saved prompt.");
     if (draft.trim() || tasks.length || photos.length || readingFiles || records.length)
       throw new Error("Save or clear your current draft before restoring another prompt.");
     const value = taskMessage(entry.prompt);
@@ -803,8 +805,8 @@ export function DirectComposer({
           <Button type="button" variant="ghost" size="xs" onClick={() => void session.personas.deliver(item.command.messageId, deliverPersona).catch(report)}>Retry send</Button>
         </div>
       ))}
-      {state.pending?.phase === "unconfirmed" && (
-        <SendRecovery status={state.status} checking={retryingSend} canRetry={messageReady} onRetry={() => void retrySend()} />
+      {unconfirmed.length > 0 && (
+        <SendRecovery count={unconfirmed.length} status={state.status} checking={retryingSend} canRetry={messageReady} onRetry={() => void retrySend()} />
       )}
       {photos.some((photo) => (photo.photo as NativeDraftPhoto | undefined)?.needsReattach) && (
         <p role="status" className="mb-2 text-xs text-muted-foreground">
@@ -890,7 +892,7 @@ export function DirectComposer({
             </ul>
           </PopoverContent>
         </Popover>
-        {blocked && state.pending?.phase !== "unconfirmed" && (
+        {blocked && (
           <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">{blocked}</p>
         )}
         <div data-slot="composer-previews" className="tot-composer-previews">
