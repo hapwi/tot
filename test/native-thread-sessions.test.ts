@@ -44,6 +44,22 @@ test("native thread switching paints the cached snapshot and resumes its cursor 
   } finally { f.pool.close(); }
 });
 
+test("a mounted thread stays in the cache while other threads pass the limit, and leaves only after release", () => {
+  const f = fixture(2);
+  try {
+    const hidden = f.pool.get("native", "hidden");
+    const release = f.pool.retain("native", "hidden");
+    f.pool.get("native", "second");
+    f.pool.get("native", "third");
+    assert.deepEqual(f.closed, ["native:second"], "a mounted thread is not evicted to make room");
+    assert.equal(f.pool.get("native", "hidden"), hidden, "the same session reopens without a new connection");
+    release();
+    f.pool.get("native", "fourth");
+    f.pool.get("native", "fifth");
+    assert.ok(f.closed.includes("native:hidden"), "an unmounted thread may still be evicted");
+  } finally { f.pool.close(); }
+});
+
 test("native thread cache is environment scoped, bounded and never evicts a mounted conversation", () => {
   const f = fixture();
   try {
