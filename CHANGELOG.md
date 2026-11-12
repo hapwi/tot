@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Cancel downloads from other sites in the desktop main window. The workbench's own file link still downloads, and the in-app browser still blocks every download.
+
 - The Open Settings button in the iPhone pairing scanner opens Settings again.
 
 - Open public names such as `127.example.com`, `localhost.example.com`, and `0.0.0.0.example.com` as remote HTTPS sites in the iPhone browser. Only localhost, its subdomains, `::1`, and `127.0.0.0/8` refer to the phone.
