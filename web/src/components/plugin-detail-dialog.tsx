@@ -110,7 +110,7 @@ export function PluginDetailDialog({
               </span>
             ) : installed ? (
               <span className="flex h-8 items-center gap-1.5 text-sm text-muted-foreground">
-                <CheckIcon className="size-4 text-emerald-500" /> Installed
+                <CheckIcon className="size-4 text-(--tot-settled)" /> Installed
               </span>
             ) : (
               <Button size="sm" disabled={!canInstall} onClick={onInstall}>

@@ -374,7 +374,7 @@ export function PromptStash({
                       )}
                       {context > 0 && <span className="shrink-0">{context} context</span>}
                       {dropped > 0 && (
-                        <span className="flex shrink-0 items-center gap-1 text-amber-600 dark:text-amber-400">
+                        <span className="flex shrink-0 items-center gap-1 text-(--tot-waiting)">
                           <TriangleAlertIcon className="size-3" aria-hidden />
                           {plural(dropped, "image")} not saved
                         </span>

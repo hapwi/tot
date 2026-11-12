@@ -48,9 +48,9 @@ export function updateTitle(state: UpdateState, step: UpdateStep) {
 }
 
 const tones = {
-  info: "bg-primary/12 text-primary",
-  done: "bg-(--tot-settled)/12 text-(--tot-settled)",
-  error: "bg-destructive/12 text-destructive",
+  info: "text-primary",
+  done: "text-(--tot-settled)",
+  error: "text-destructive",
 };
 
 function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
@@ -58,7 +58,7 @@ function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
   return (
     <span
       aria-hidden
-      className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg", tones[tone])}
+      className={cn("tot-card-tile size-8", tones[tone])}
     >
       {state.phase === "error" ? (
         <TriangleAlertIcon className="size-4" />

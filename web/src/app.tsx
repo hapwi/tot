@@ -889,7 +889,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
 
   return (
     <LocalNavigationContext.Provider value={navigation}>
-      <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background">
+      <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             {!onboarding && (
@@ -1057,6 +1057,12 @@ function ShellHeader({
         aria-hidden
         className="fixed inset-x-0 top-0 -z-10 h-[calc(var(--tot-safe-top)+3.25rem)] border-b border-border bg-background sm:hidden"
       />
+      {/* Wider windows: the conversation fades out under the header, so neither the companion nor
+          the controls sit on top of scrolled text. */}
+      <span
+        aria-hidden
+        className="absolute inset-x-0 top-[calc(-1*var(--tot-safe-top))] -z-10 h-[calc(var(--tot-safe-top)+4.5rem)] rounded-t-[17px] bg-linear-to-b from-background from-55% to-transparent max-sm:hidden"
+      />
       {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
       <div
         aria-hidden
@@ -1066,7 +1072,6 @@ function ShellHeader({
           showWelcome && "invisible",
         )}
       >
-        <span className="absolute -inset-x-8 -inset-y-4 -z-10 rounded-full bg-background/30 backdrop-blur-md [mask-image:radial-gradient(ellipse,black_35%,transparent_72%)] max-sm:hidden" />
         <HeaderCompanion working={working} />
         <span className="text-sm font-medium">{name}</span>
       </div>

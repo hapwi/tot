@@ -91,7 +91,7 @@ function RowStatus({ app, providerName }: { app: CatalogApp; providerName: strin
     return <span className="text-xs text-muted-foreground">Configured</span>;
   return (
     <span className="flex size-8 items-center justify-center" title="Installed">
-      <CheckIcon aria-label="Installed" className="size-4 text-emerald-500" />
+      <CheckIcon aria-label="Installed" className="size-4 text-(--tot-settled)" />
     </span>
   );
 }

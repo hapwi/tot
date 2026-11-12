@@ -28,7 +28,7 @@ export function PersonaSetupReply({ setup, persona, children }: { setup: Persona
         </div>
       </div>
       <span role="status" className="inline-flex items-center gap-1.5 rounded-md bg-muted px-2 py-1 text-xs text-muted-foreground">
-        {setup.phase === "creating" ? <Spinner aria-hidden className="size-3" /> : saved ? <CheckIcon aria-hidden className="size-3 text-emerald-600 dark:text-emerald-400" /> : setup.phase === "failed" ? <TriangleAlertIcon aria-hidden className="size-3 text-destructive" /> : null}{status}
+        {setup.phase === "creating" ? <Spinner aria-hidden className="size-3" /> : saved ? <CheckIcon aria-hidden className="size-3 text-(--tot-settled)" /> : setup.phase === "failed" ? <TriangleAlertIcon aria-hidden className="size-3 text-destructive" /> : null}{status}
       </span>
     </header>
     <div className="[&>.tot-chat-markdown]:text-sm [&>.tot-chat-markdown]:leading-relaxed">{children}</div>
