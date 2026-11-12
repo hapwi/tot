@@ -25,8 +25,6 @@ export class Coordinators {
   }
   owner(workId: string) {
     const source = this.store.get(`work-source:${workId}`);
-    if (source?.backend === "tot-t3" && source.lane === "background" && this.chat.backgroundCoordinator)
-      return this.chat.backgroundCoordinator;
     if (source?.backend === "tot-t3") return this.chat;
     if (source?.backend === "tot-provider") return this.native;
     const sessionId = this.store.get(`work-activity-provider-session:${workId}`);
@@ -36,17 +34,14 @@ export class Coordinators {
   set engine(value: Engine) {
     this.native.engine = value;
     this.chat.engine = value;
-    if (this.chat.backgroundCoordinator) this.chat.backgroundCoordinator.engine = value;
   }
   set router(value: ProjectRouter) {
     this.native.router = value;
     this.chat.router = value;
-    if (this.chat.backgroundCoordinator) this.chat.backgroundCoordinator.router = value;
   }
   set stream(value: WorkerStream) {
     this.native.stream = value;
     this.chat.stream = value;
-    if (this.chat.backgroundCoordinator) this.chat.backgroundCoordinator.stream = value;
   }
   active() {
     return (
@@ -56,8 +51,7 @@ export class Coordinators {
     );
   }
   owns(work: WorkRow | null | undefined) {
-    return this.native.owns(work) || this.chat.owns(work) ||
-      Boolean(this.chat.backgroundCoordinator?.owns(work));
+    return this.native.owns(work) || this.chat.owns(work);
   }
   work(id: string | null | undefined) {
     return this.native.work(id);
@@ -77,7 +71,7 @@ export class Coordinators {
       : this.current().view();
   }
   pending() {
-    return [...this.native.pending(), ...this.chat.pending(), ...(this.chat.backgroundCoordinator?.pending() ?? [])];
+    return [...this.native.pending(), ...this.chat.pending()];
   }
   submit(...args: Parameters<T3ChatCoordinator["submit"]>) {
     if (this.store.get("coordinator-backend") === "paused")
@@ -88,7 +82,6 @@ export class Coordinators {
   }
   recover() {
     this.current().recover();
-    this.chat.backgroundCoordinator?.recover();
   }
   source(args: CoordinatorBinding) {
     return this.owner(args.sourceWorkId ?? args.workId).source(args);
@@ -103,7 +96,6 @@ export class Coordinators {
     return this.owner(id).steer(id, text, clientId);
   }
   reconcile(id: string) {
-    if (id === this.chat.backgroundCoordinator?.session()?.id) return this.chat.backgroundCoordinator.reconcile(id);
     return (this.chat.session(id) ? this.chat : this.native).reconcile(id);
   }
   answer(
@@ -111,8 +103,7 @@ export class Coordinators {
       Parameters<ProviderCoordinator["answer"]>[0],
   ) {
     const request = this.store.get(`chat-request:${input.key}`);
-    return (request && this.chat.backgroundCoordinator && request.sessionId === this.chat.backgroundCoordinator.session()?.id
-      ? this.chat.backgroundCoordinator : request ? this.chat : this.native)!.answer(input);
+    return (request ? this.chat : this.native).answer(input);
   }
   canRetryReport(
     input: Parameters<T3ChatCoordinator["canRetryReport"]>[0],
@@ -167,6 +158,5 @@ export class Coordinators {
   close() {
     this.native.close();
     this.chat.close();
-    this.chat.backgroundCoordinator?.close();
   }
 }

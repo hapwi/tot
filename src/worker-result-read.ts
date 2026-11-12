@@ -1,3 +1,4 @@
+import { controlScope } from "./chat/control-scope.ts";
 import { acceptedRun, type RunReference } from "./accepted-runs.ts";
 import { workerEnvironment } from "./connections.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
@@ -28,15 +29,12 @@ export function workerResultRead(
     if (!store.all("work", "id=?", target.workId)[0])
       throw new Error("The accepted task is no longer available.");
     const scopedTo = (ids: string[]) => ids.includes(target.workId) || Boolean(acceptedRun(store, ids, ref));
-    const scope = store.get(`chat-background-control:${sourceId}`);
+    const scope = controlScope(store, sourceId);
     const origin = store.get(`work-source:${sourceId}`);
     if (scope) {
-      const parent = store.get(`chat-session:${scope.parentSessionId}`);
-      const current = store.get("chat-background-parent");
-      if (!parent || parent.epoch !== scope.parentEpoch ||
-        current?.sessionId !== parent.id || current.epoch !== parent.epoch ||
-        origin?.lane !== "background" || !scopedTo(scope.workIds))
-        throw new Error("This result is outside the current background task scope.");
+      // A result or unfinished-request turn reads only the results of the tasks it was sent about.
+      if (!scopedTo(scope.workIds))
+        throw new Error("This result is outside the tasks this notification concerns.");
     } else if (sourceId !== target.workId) {
       const kind = store.get(`work-kind:${sourceId}`);
       const control = store.get(`worker-control:${sourceId}`);

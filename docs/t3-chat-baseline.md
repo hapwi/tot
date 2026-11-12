@@ -1,6 +1,6 @@
 # T3 chat baseline
 
-**Current ownership:** Tot now owns project execution and private background coordination in its bundled Orchestrator V2 backend. Regular T3 is a separate app. [Project ownership](owned-projects.md) supersedes the external-worker routing described in the historical baseline below.
+**Current ownership:** Tot now owns project execution and result coordination in its bundled Orchestrator V2 backend. Regular T3 is a separate app. [Project ownership](owned-projects.md) supersedes the external-worker routing described in the historical baseline below.
 
 ## Tot-owned synchronization, controls and media
 

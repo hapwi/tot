@@ -88,8 +88,7 @@ export function prepareDeveloperBrief(
       throw new Error("A project routine brief needs its exact accepted occurrence, project and environment.");
     assertProjectRoutineTarget(store, source.id, { projectId: input.projectId, environmentId: input.environmentId, owned: true });
   }
-  const background = store.get(`chat-background-control:${source.id}`);
-  const session = origin && store.get(`chat-session:${background?.parentSessionId ?? origin.sessionId}`);
+  const session = origin && store.get(`chat-session:${origin.sessionId}`);
   const focusedInput = focus && store.get(`provider-input:${focus.workId}`);
   const sameTurnFocus = retained?.runId === source.run_id &&
     focusedInput?.kind === "user" && focusedInput.phase === "accepted" &&

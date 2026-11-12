@@ -12,17 +12,14 @@ import { changeTopics } from "../src/state-feed.ts";
 function fixture(t: test.TestContext) {
   const f = coordinatorFixture(t, T3ChatCoordinator);
   const { store, worker } = f;
-  const chat = new T3ChatCoordinator(store, worker, f.directory, "http://127.0.0.1:4317", () => {}, true);
+  const chat = new T3ChatCoordinator(store, worker, f.directory, "http://127.0.0.1:4317", () => {});
   t.after(() => { chat.taskLifecycle?.close(); chat.close(); });
   const selection = { providerId: "codex", providerTitle: "Codex", modelId: "model", modelTitle: "Model" };
   store.set("coordinator-backend", "tot-t3");
   store.set("chat-current-session", "main");
-  store.set("chat-background-session", "private");
-  store.set("chat-background-parent", { sessionId: "main", epoch: "epoch" });
+  // Tot's own conversation is running a server-created unfinished-request check.
   store.set("chat-session:main", { backend: "tot-t3", id: "main", epoch: "epoch", environmentId: "env",
-    threadId: "main", state: "idle", selection, createdAt: "2026-10-26", updatedAt: "2026-10-26" });
-  store.set("chat-session:private", { backend: "tot-t3", id: "private", epoch: "private-epoch", environmentId: "env",
-    threadId: "private", state: "running", activeInputId: "worker:notification", activeRunId: "private-run", selection,
+    threadId: "main", state: "running", activeInputId: "worker:notification", activeRunId: "private-run", selection,
     createdAt: "2026-10-26", updatedAt: "2026-10-26" });
   const row = { project_id: "project", coordinator_id: "tot", prompt: "", request: "Fix booking",
     status: "blocked", run_id: "old-run", created_at: "2026-10-26", updated_at: "2026-10-26" };
@@ -33,12 +30,17 @@ function fixture(t: test.TestContext) {
     environmentId: "env", threadId: "main", runId: "old-run" });
   store.set("provider-input:task", { id: "task", workId: "task", sessionId: "main", phase: "terminal",
     kind: "user", status: "completed", nativeClient: true, runId: "old-run", createdAt: "2026-10-26" });
-  store.set("work-source:control", { backend: "tot-t3", sessionId: "private", epoch: "private-epoch", lane: "background",
-    environmentId: "env", threadId: "private", runId: "private-run", messageId: "notification" });
-  store.set("provider-input:worker:notification", { id: "worker:notification", workId: "control", sessionId: "private", phase: "accepted",
+  store.set("work-source:control", { backend: "tot-t3", sessionId: "main", epoch: "epoch",
+    environmentId: "env", threadId: "main", runId: "private-run", messageId: "notification" });
+  store.set("provider-input:worker:notification", { id: "worker:notification", workId: "control", sessionId: "main", phase: "accepted",
     kind: "tool-result", runId: "private-run", createdAt: "2026-10-26" });
   store.set("work-kind:control", "request-control");
-  store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["followup"] });
+  // The check concerns only the follow-up request, which is still pending.
+  store.set("chat-request-control:control", "review-run");
+  store.set("chat-request-review:main:review-run" as never, { sessionId: "main", epoch: "epoch", runId: "review-run", workIds: ["followup"] } as never);
+  store.set("chat-retained-request:followup" as never, { workId: "followup", sessionId: "main", epoch: "epoch", threadId: "main",
+    runId: "old-run", retained: true, status: "pending", reason: null, revision: 1 } as never);
+  store.set("work-source:followup", { backend: "tot-t3", sessionId: "main", epoch: "epoch", environmentId: "env", threadId: "main", runId: "old-run" });
   const accepted = { environmentId: "env", projectId: "project", threadId: "worker", runId: "worker-run", status: "completed" };
   store.set("workers:task", [accepted]);
   store.set("work-worker-environment:task", "env");
@@ -50,7 +52,7 @@ function fixture(t: test.TestContext) {
   chat.taskLifecycle = new TaskLifecycle(store, worker);
   t.mock.method(chat.rpc, "request", async (method: any) => {
     assert.equal(method, "orchestration.getThreadProjection");
-    return { thread: { id: "private" }, runs: [{ id: "private-run", userMessageId: "notification", status: "running" }] };
+    return { thread: { id: "main" }, runs: [{ id: "private-run", userMessageId: "notification", status: "running" }] };
   });
   let afterRead = () => {};
   const calls: string[] = [];
@@ -77,7 +79,7 @@ test("Tot privately moves its retained task to review without acquiring project 
   const original = f.store.get("work-source:task");
   const accepted = f.store.get("workers:task");
   assert.throws(() => f.chat.source(f.execution), /ownership transfer/);
-  await f.chat.tool("private", "tot_outcome", f.args);
+  await f.chat.tool("main", "tot_outcome", f.args);
   assert.deepEqual(f.store.get("provider-outcome:task")?.review, f.args.review);
   assert.ok(f.store.get("provider-outcome:task")?.results?.[0].textHash);
   assert.equal(f.chat.work("task").status, "completed");
@@ -92,7 +94,7 @@ test("a completed read-only inspection leaves Checking after private assessment 
   const f = fixture(t);
   f.store.db.prepare("UPDATE work SET status='waiting_for_workers' WHERE id='task'").run();
   const { review: _review, ...args } = f.args;
-  await f.chat.tool("private", "tot_outcome", args);
+  await f.chat.tool("main", "tot_outcome", args);
   assert.equal(f.chat.work("task").status, "completed");
   assert.equal(workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")?.state, "done");
   assert.equal(f.chat.work("control").status, "running");
@@ -102,13 +104,12 @@ test("a completed read-only inspection leaves Checking after private assessment 
 for (const invalid of ["scope", "epoch", "hold", "stop", "results", "changed-scope", "changed-worker", "release", "input-owner", "input-session", "input-run"])
   test(`private task assessment preserves ${invalid} boundaries`, async t => {
     const f = fixture(t);
-    if (invalid === "scope") f.store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["other"] });
-    if (invalid === "epoch") f.store.set("chat-background-parent", { sessionId: "main", epoch: "new" });
+    if (invalid === "scope") f.store.set("chat-request-review:main:review-run" as never, { sessionId: "main", epoch: "epoch", runId: "review-run", workIds: ["other"] } as never);
+    if (invalid === "epoch") f.store.set("chat-session:main", { ...f.store.get("chat-session:main")!, epoch: "new" });
     if (invalid === "hold") f.store.set("ordered-work", { items: [{ workId: "task", gate: "deferred" }] });
     if (invalid === "stop") f.store.set("stop:task", true);
     if (invalid === "results") f.args.results = [];
-    if (invalid === "changed-scope") f.afterRead(() => f.store.set("chat-background-control:control",
-      { parentSessionId: "main", parentEpoch: "epoch", workIds: ["other"] }));
+    if (invalid === "changed-scope") f.afterRead(() => f.store.set("chat-request-review:main:review-run" as never, { sessionId: "main", epoch: "epoch", runId: "review-run", workIds: ["other"] } as never));
     if (invalid === "changed-worker") f.afterRead(() => f.store.set("workers:task",
       [{ ...f.store.get("workers:task")![0], runId: "another-run" }]));
     if (invalid === "release") f.store.set("release-required:task", true);
@@ -117,7 +118,7 @@ for (const invalid of ["scope", "epoch", "hold", "stop", "results", "changed-sco
       const field = invalid === "input-owner" ? "workId" : invalid === "input-session" ? "sessionId" : "runId";
       f.store.set(key, { ...f.store.get(key)!, [field]: "unrelated" });
     }
-    await assert.rejects(f.chat.tool("private", "tot_outcome", f.args));
+    await assert.rejects(f.chat.tool("main", "tot_outcome", f.args));
     assert.equal(f.store.get("provider-outcome:task"), null);
     assert.equal(f.chat.work("task").status, "blocked");
   });
@@ -143,12 +144,12 @@ test("an explicit user override can choose every displayed status despite stops 
   const workers = f.store.get("workers:task");
   let revision = 0;
   for (const status of ["needs-input", "working", "checking", "queued", "ready-to-test", "blocked", "failed", "partial", "held", "done", "shipped", "budget-wait"]) {
-    const read = await f.chat.tool("private", "tot_task_activity", { taskId: "task", action: "read" }) as { revision: number; statusRevision: number };
+    const read = await f.chat.tool("main", "tot_task_activity", { taskId: "task", action: "read" }) as { revision: number; statusRevision: number };
     assert.equal(read.revision, 0);
     assert.equal(read.statusRevision, revision);
     const command = { ...input, status, revision: read.statusRevision, requestId: `override-${status}` };
-    await f.chat.tool("private", "tot_task_activity", command);
-    await f.chat.tool("private", "tot_task_activity", command);
+    await f.chat.tool("main", "tot_task_activity", command);
+    await f.chat.tool("main", "tot_task_activity", command);
     const item = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;
     assert.equal(item.state, status);
     assert.ok(item.statusOverride);
@@ -156,7 +157,7 @@ test("an explicit user override can choose every displayed status despite stops 
     assert.equal(item.observedStatus?.state, "held");
     assert.equal(f.store.get("task-status:task")?.revision, ++revision);
   }
-  await f.chat.tool("private", "tot_task_activity", { ...input, action: "clear-status", revision, requestId: "clear-status" });
+  await f.chat.tool("main", "tot_task_activity", { ...input, action: "clear-status", revision, requestId: "clear-status" });
   const item = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;
   assert.equal(item.state, "held");
   assert.equal(item.statusOverride, undefined);
@@ -176,14 +177,13 @@ for (const invalid of ["user", "quote", "scope", "revision", "changed-scope"])
     const input = overrideRequest(f);
     if (invalid === "user") input.userWorkId = "control";
     if (invalid === "quote") input.evidence = "Invented user instruction";
-    if (invalid === "scope") f.store.set("chat-background-control:control",
-      { parentSessionId: "main", parentEpoch: "epoch", workIds: ["other"] });
+    if (invalid === "scope") f.store.set("chat-request-review:main:review-run" as never, { sessionId: "main", epoch: "epoch", runId: "review-run", workIds: ["other"] } as never);
     if (invalid === "revision") input.revision = 99;
     if (invalid === "changed-scope") t.mock.method(f.chat.rpc, "request", async () => {
-      f.store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["other"] });
-      return { thread: { id: "private" }, runs: [{ id: "private-run", userMessageId: "notification", status: "running" }] };
+      f.store.set("chat-request-review:main:review-run" as never, { sessionId: "main", epoch: "epoch", runId: "review-run", workIds: ["other"] } as never);
+      return { thread: { id: "main" }, runs: [{ id: "private-run", userMessageId: "notification", status: "running" }] };
     });
-    await assert.rejects(f.chat.tool("private", "tot_task_activity", input));
+    await assert.rejects(f.chat.tool("main", "tot_task_activity", input));
     assert.equal(f.store.get("task-status:task"), null);
   });
 
@@ -212,10 +212,10 @@ test("task status controls do not need a completed assignment's execution owners
   f.store.set("provider-input:worker:notification", { ...f.store.get("provider-input:worker:notification")!, assignmentWorkId: "task" });
   f.store.db.prepare("UPDATE work SET status='completed' WHERE id='task'").run();
   assert.throws(() => f.chat.source(f.execution), /ownership transfer/);
-  await f.chat.tool("private", "tot_tasks", {});
-  const read = await f.chat.tool("private", "tot_task_activity", { taskId: "task" });
+  await f.chat.tool("main", "tot_tasks", {});
+  const read = await f.chat.tool("main", "tot_task_activity", { taskId: "task" });
   assert.ok(read);
-  await f.chat.tool("private", "tot_task_activity", input);
+  await f.chat.tool("main", "tot_task_activity", input);
   assert.equal(f.store.get("task-status:task")?.state, "ready-to-test");
   assert.throws(() => f.chat.source(f.execution), /ownership transfer/);
 });
@@ -224,7 +224,7 @@ test("a displayed Done override does not hide a real running worker", async t =>
   const f = fixture(t);
   const input = overrideRequest(f);
   f.store.set("workers:task", [{ ...f.store.get("workers:task")![0], status: "running" }]);
-  await f.chat.tool("private", "tot_task_activity", { ...input, status: "done" });
+  await f.chat.tool("main", "tot_task_activity", { ...input, status: "done" });
   const item = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;
   assert.equal(item.state, "done");
   assert.equal(item.isWorking, true);
@@ -235,7 +235,7 @@ test("a displayed Done override does not hide a real running worker", async t =>
 test("a set status lapses once the user asks for more work on the task", async t => {
   const f = fixture(t);
   const input = overrideRequest(f);
-  await f.chat.tool("private", "tot_task_activity", { ...input, status: "ready-to-test" });
+  await f.chat.tool("main", "tot_task_activity", { ...input, status: "ready-to-test" });
   const before = workSummary(f.store, [], Date.now(), true).items.find(item => item.id === "task")!;
   assert.equal(before.state, "ready-to-test");
   const [work] = f.store.all("work", "id=?", "task");

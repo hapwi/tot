@@ -122,16 +122,6 @@ export class PeerAssignments {
         chat.rpc.runtime().environmentId !== source.environmentId
       )
         throw new Error("This peer preparation belongs to a former coordinator owner.");
-      if (chat.background) {
-        const parent = store.get("chat-background-parent");
-        const currentParent = chat.session(store.get("chat-current-session"));
-        if (
-          !parent ||
-          currentParent?.id !== parent.sessionId ||
-          currentParent.epoch !== parent.epoch
-        )
-          throw new Error("This peer preparation belongs to a former background parent.");
-      }
       if (
         current.thread.interactionMode !== "default" ||
         !modes.includes(mode) ||

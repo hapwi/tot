@@ -6,6 +6,13 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { workerResultRead } from "../src/worker-result-read.ts";
 
+function scopeTo(store: Store, workIds: string[]) {
+  store.set("chat-request-review:main:review-run" as never, { sessionId: "main", epoch: "epoch", runId: "review-run", workIds } as never);
+  for (const workId of workIds)
+    store.set(`chat-retained-request:${workId}` as never, { workId, sessionId: "main", epoch: "epoch", threadId: "main",
+      runId: "old-conversation-run", retained: true, status: "pending", reason: null, revision: 1 } as never);
+}
+
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-result-read-"));
   const store = new Store(directory);
@@ -18,11 +25,13 @@ function fixture(t: test.TestContext) {
   store.set("workers:followup", [worker]);
   store.set("work-worker-environment:task", "env");
   store.set("work-worker-environment:followup", "env");
-  store.set("work-source:control", { backend: "tot-t3", sessionId: "background", epoch: "bg-epoch",
-    environmentId: "env", threadId: "background", lane: "background", runId: "live-control-run" });
+  // An unfinished-request check running in Tot's conversation, about the follow-up only.
+  store.set("work-source:control", { backend: "tot-t3", sessionId: "main", epoch: "epoch",
+    environmentId: "env", threadId: "main", runId: "live-control-run" });
   store.set("chat-session:main", { id: "main", epoch: "epoch", environmentId: "env", threadId: "main" });
-  store.set("chat-background-parent", { sessionId: "main", epoch: "epoch" });
-  store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["followup"] });
+  store.set("work-kind:control", "request-control");
+  store.set("chat-request-control:control", "review-run");
+  scopeTo(store, ["followup"]);
   const binding = { sourceWorkId: "control", workId: "control", coordinatorRunId: "live-control-run" };
   const reference = { workId: "task", environmentId: "env", threadId: worker.threadId, runId: worker.runId };
   return { store, worker, binding, reference, directory };
@@ -61,8 +70,8 @@ test("only recorded historical runs are accepted, never a guessed run from the s
 for (const mismatch of ["scope", "parent", "environment", "thread", "run"] as const) {
   test(`worker result reads reject an unverified ${mismatch}`, t => {
     const f = fixture(t);
-    if (mismatch === "scope") f.store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["unrelated"] });
-    if (mismatch === "parent") f.store.set("chat-background-parent", { sessionId: "main", epoch: "new-epoch" });
+    if (mismatch === "scope") scopeTo(f.store, ["unrelated"]);
+    if (mismatch === "parent") f.store.set("chat-session:main", { ...f.store.get("chat-session:main")!, epoch: "new-epoch" });
     const ref = { ...f.reference,
       ...(mismatch === "environment" ? { environmentId: "foreign" } : {}),
       ...(mismatch === "thread" ? { threadId: "foreign" } : {}),
@@ -87,25 +96,23 @@ test("an async read rechecks scopes, accepted identity and the project", t => {
   f.store.set("workers:task", [{ ...f.worker, projectId: "changed-project" }]);
   assert.throws(() => access.assertCurrent(), /identity changed/);
   f.store.set("workers:task", [f.worker]);
-  f.store.set("chat-background-control:control", { parentSessionId: "main", parentEpoch: "epoch", workIds: ["unrelated"] });
-  assert.throws(() => access.assertCurrent(), /background task scope/);
+  scopeTo(f.store, ["unrelated"]);
+  assert.throws(() => access.assertCurrent(), /outside the tasks this notification concerns/);
 });
 
-test("the real background activity tool reads completed task results without granting execution ownership", async t => {
+test("a result check in Tot's conversation reads completed task results without granting execution ownership", async t => {
   const { T3 } = await import("../src/t3.ts");
   const { T3ChatCoordinator } = await import("../src/chat/coordinator.ts");
   const f = fixture(t);
   const client = new T3(f.store);
-  const chat = new T3ChatCoordinator(f.store, client, f.directory, "http://127.0.0.1:4317", () => {}, true);
+  const chat = new T3ChatCoordinator(f.store, client, f.directory, "http://127.0.0.1:4317", () => {});
   t.after(() => chat.close());
   const selection = { providerId: "codex", providerTitle: "Codex", modelId: "model", modelTitle: "Model" };
   f.store.set("coordinator-backend", "tot-t3");
   f.store.set("chat-current-session", "main");
-  f.store.set("chat-background-session", "background");
-  f.store.set("chat-session:main", { backend: "tot-t3", id: "main", epoch: "epoch", environmentId: "env", threadId: "main", state: "idle", createdAt: "2026-10-26", updatedAt: "2026-10-26", selection });
-  f.store.set("chat-session:background", { backend: "tot-t3", id: "background", epoch: "bg-epoch", environmentId: "env", threadId: "background", state: "running", activeInputId: "control", activeRunId: "live-control-run", createdAt: "2026-10-26", updatedAt: "2026-10-26", selection });
+  f.store.set("chat-session:main", { backend: "tot-t3", id: "main", epoch: "epoch", environmentId: "env", threadId: "main", state: "running", activeInputId: "control", activeRunId: "live-control-run", createdAt: "2026-10-26", updatedAt: "2026-10-26", selection });
   f.store.set("work-source:task", { backend: "tot-t3", sessionId: "main", epoch: "epoch", environmentId: "env", threadId: "main", runId: "old-conversation-run" });
-  f.store.set("provider-input:control", { id: "control", workId: "control", backend: "tot-t3", sessionId: "background", phase: "accepted", kind: "tool-result", runId: "live-control-run", createdAt: "2026-10-26" });
+  f.store.set("provider-input:control", { id: "control", workId: "control", backend: "tot-t3", sessionId: "main", phase: "accepted", kind: "tool-result", runId: "live-control-run", createdAt: "2026-10-26" });
   f.store.set("work-kind:control", "request-control");
   f.store.db.prepare("UPDATE work SET run_id=?,status='running' WHERE id='control'").run("live-control-run");
   chat.synchronized = true;
@@ -117,7 +124,7 @@ test("the real background activity tool reads completed task results without gra
   });
   const execution = { ...f.binding, workId: "task" };
   assert.throws(() => chat.source(execution), /ownership transfer/);
-  const result = await chat.tool("background", "tot_worker_activity", f.reference);
+  const result = await chat.tool("main", "tot_worker_activity", f.reference);
   assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
   assert.equal(result.items[0].text, "Completed worker result");
   assert.throws(() => chat.source(execution), /ownership transfer/);

@@ -475,16 +475,6 @@ export function acknowledgeAnsweredResult(
   return true;
 }
 
-/** A report whose finished run Tot already answered in chat, recorded by the background relay. */
-export function acknowledgeAnsweredInChat(store: Store, key: `worker-report:${string}`) {
-  const answered = store.db
-    .prepare(
-      "SELECT 1 FROM settings WHERE key GLOB 'chat-background-visible:*' AND value = ? LIMIT 1",
-    )
-    .get(JSON.stringify(key));
-  return Boolean(answered) && acknowledgeAnsweredResult(store, key, "");
-}
-
 const reconciled = new WeakMap<Store, number>();
 
 export function reconcileTaskReports(store: Store) {
