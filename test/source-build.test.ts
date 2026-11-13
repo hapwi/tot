@@ -92,6 +92,25 @@ test("desktop staging refuses missing runtime imports before producing a package
   await assert.rejects(stageDesktopSource(source, output), /imports missing/);
 });
 
+test("desktop packages include the updater download helper without the source checkout", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-updater-package-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "desktop"), output = join(directory, "output");
+  await mkdir(source);
+  await mkdir(join(directory, "src"));
+  await writeFile(join(source, "package.json"), '{"type":"module","main":"mac-update.js"}');
+  await writeFile(join(source, "mac-update.ts"),
+    'export { writeHashedBody } from "../src/update-download.ts";');
+  await writeFile(join(directory, "src/update-download.ts"),
+    await readFile(new URL("../src/update-download.ts", import.meta.url), "utf8"));
+  await stageDesktopSource(source, output);
+  const { writeHashedBody } = await import(pathToFileURL(join(output, "mac-update.js")).href);
+  const destination = join(directory, "download");
+  const hash = await writeHashedBody(new Response("Tot").body, destination, { limit: 3, expectedSize: 3 });
+  assert.equal(await readFile(destination, "utf8"), "Tot");
+  assert.match(hash, /^[a-f0-9]{64}$/);
+});
+
 test("desktop packages include the shared browser transport inside their app root", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-browser-package-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
