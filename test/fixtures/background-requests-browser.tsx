@@ -42,7 +42,7 @@ const projection = (threadId: string): ChatProjection => nativeProjection({
 });
 const rpc = {
   request: async (tag: string, command: ChatCommand) => {
-    if (tag === "orchestration.getThreadProjection") return projection(command.threadId);
+    if (tag === "orchestration.getThreadProjection") return projection(String(command.threadId));
     if (tag !== "orchestration.dispatchCommand" || command.type !== "runtime-request.respond" || !threadIds.includes(command.threadId))
       throw Error("A response reached the wrong fixture thread.");
     commands.push(command); pending.get(command.threadId)!.delete(command.requestId);

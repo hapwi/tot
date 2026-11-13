@@ -4,7 +4,8 @@ import { workerActivity } from "../web/src/lib/chat/worker-activity.ts";
 import { nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 import type { ChatRun } from "../src/chat/contracts.ts";
 
-const state = (status: ChatRun["status"] = "running", type = "", itemStatus = "running") => ({
+type ThreadState = Parameters<typeof workerActivity>[0];
+const state = (status: ChatRun["status"] = "running", type = "", itemStatus = "running"): ThreadState => ({
   status: "live" as const,
   projection: nativeProjection({
     runs: [nativeRun("run", "thread", status)],
@@ -23,7 +24,7 @@ const state = (status: ChatRun["status"] = "running", type = "", itemStatus = "r
           },
         ] as never)
       : [],
-  }),
+  }) as unknown as ThreadState["projection"],
 });
 
 test("worker activity persists between events and ends for every terminal run state", () => {
@@ -67,7 +68,7 @@ test("waiting, queueing, setup and disconnected snapshots have truthful activity
 test("activity ignores prior runs and linked threads", () => {
   for (const field of ["runId", "sourceThreadId"]) {
     const current = state("running", "reasoning");
-    const row = current.projection.visibleTurnItems[0]!;
+    const row = current.projection!.visibleTurnItems[0]!;
     if (field === "runId") row.item.runId = "old";
     else row.sourceThreadId = "other";
     assert.deepEqual(workerActivity(current), { label: "Working…", spinning: true });

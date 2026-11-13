@@ -554,7 +554,7 @@ test("installed Codex packages use cached display metadata and exact-name app ar
     const raw = await run(command);
     if (command.args[1] !== "list" || command.args.includes("--help")) return raw;
     const value = JSON.parse(raw);
-    value.installed = value.installed.map(row => ({ ...row, authPolicy: "ON_INSTALL" }));
+    value.installed = value.installed.map((row: Record<string, unknown>) => ({ ...row, authPolicy: "ON_INSTALL" }));
     return JSON.stringify(value);
   };
   f.manager.host.codexApps = async () => [{ id: "connected-app", runtimeName: "Sample Product", name: "Sample Product", icon: "https://example.com/logo.png", enabled: false, callable: false }];

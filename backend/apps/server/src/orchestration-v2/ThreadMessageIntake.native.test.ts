@@ -26,7 +26,7 @@ it.effect(
           run,
           message: { attachments: [] },
           delivery: input.mode === "queue" ? "queued" : "steered",
-        } as ThreadManagement.ThreadManagementSendResult);
+        } as unknown as ThreadManagement.ThreadManagementSendResult);
       },
     });
     return Effect.gen(function* () {

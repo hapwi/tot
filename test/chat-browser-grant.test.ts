@@ -17,7 +17,7 @@ console.log(JSON.stringify({ credential: 'fixture-credential' }));
   await writeFile(executable, script, { mode: 0o700 });
   t.mock.method(f.coordinator.rpc, "runtime", () => ({ executable, executableSha256: createHash("sha256").update(script).digest("hex"), baseDir: f.directory, endpoint: "http://127.0.0.1:4319" }));
   t.mock.method(f.coordinator.rpc, "descriptor", async () => ({}));
-  t.mock.method(globalThis, "fetch", async (_url, input) => {
+  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], input?: RequestInit) => {
     assert.deepEqual(JSON.parse(String(input?.body)), { credential: "fixture-credential" });
     return Response.json({ authenticated: true, expiresAt: "2099-01-01T00:00:00Z" }, { headers: { "set-cookie": "fixture=browser; HttpOnly" } });
   });

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - resolves home directories and joins paths; file work goes through the shared home helper.
 import * as os from "node:os";
 import * as path from "node:path";
 import { prepareIsolatedProviderHome } from "@t3tools/provider-core/server/isolatedProviderHome";

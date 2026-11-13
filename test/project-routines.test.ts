@@ -65,7 +65,7 @@ test("project intake uses a durable Tot occurrence and refuses a changed local p
   assert.equal(f.events.length, 1);
   const run = f.scheduler.history()[0]!;
   assert.equal((f.events[0]![0] as { projectId: string }).projectId, "project");
-  assert.deepEqual(f.store.get<any>(`project-routine:${run.id}`)?.target, target);
+  assert.deepEqual(f.store.get<{ target?: unknown }>(`project-routine:${run.id}`)?.target, target);
   assert.equal(f.store.get(`work-kind:${run.id}`), "routine-control");
   f.store.put("work", { ...f.chat.work(run.id)!, status: "completed" });
   assert.equal(f.runner.inspect(run).status, "failed", "ending the intake turn does not complete a project occurrence");

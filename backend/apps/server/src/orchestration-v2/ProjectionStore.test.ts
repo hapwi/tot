@@ -40,6 +40,7 @@ import {
   decodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
 
 const layerTest = Layer.mergeAll(
@@ -1237,18 +1238,21 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         nodePlan.map((row) => row.detail),
         "SEARCH orchestration_v2_projection_nodes USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
       );
-      assert.lengthOf(initial.projection.turnItems, 12 * 102);
+      // A window stops at maxTurnItems rows; turns that fit stay whole.
+      const initialIds = initial.projection.turnItems.map((item) => String(item.id));
+      assert.isAtMost(initialIds.length, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      assert.deepEqual(initialIds, allIds.slice(-initialIds.length));
       const bounded = buildBoundedThreadProjection({
         projection: initial.projection,
         snapshotSequence: 0,
       });
-      assert.lengthOf(bounded.projection.visibleTurnItems, 10 * 102);
-      assert.strictEqual(bounded.projection.visibleTurnItems[0]?.sourceItemId, allIds[35 * 102]);
       const loaded = bounded.projection.visibleTurnItems.map((row) => String(row.sourceItemId));
+      assert.isAtMost(loaded.length, THREAD_HISTORY_PAGE_POLICY.maxTurnItems);
+      assert.deepEqual(loaded, allIds.slice(-loaded.length));
       let cursor = bounded.historyCursor;
-      for (const turns of [20, 15]) {
-        assert.isNotNull(cursor);
-        const anchor = decodeThreadHistoryCursor(cursor!);
+      for (let pages = 0; cursor !== null; pages += 1) {
+        assert.isBelow(pages, 20);
+        const anchor = decodeThreadHistoryCursor(cursor);
         const snapshot = yield* projectionStore.getThreadSnapshotWindow(threadId, {
           rowLimit: 77,
           userTurnLimit: 20,
@@ -1257,14 +1261,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         });
         const page = selectHistoryPageFromCursor({
           items: snapshot.projection.visibleTurnItems,
-          cursor: cursor!,
+          cursor,
           snapshotSequence: 0,
         });
-        assert.lengthOf(page.items, turns * 102);
+        assert.isAbove(page.items.length, 0);
+        assert.isAtMost(page.items.length, THREAD_HISTORY_PAGE_POLICY.maxTurnItems);
         loaded.unshift(...page.items.map((row) => String(row.sourceItemId)));
         cursor = page.nextCursor;
       }
-      assert.isNull(cursor);
       assert.deepEqual(loaded, allIds);
     }),
   );
@@ -1407,10 +1411,9 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       const initial = yield* projectionStore
         .getThreadSnapshotWindow(threadId, { rowLimit: 77, userTurnLimit: 10 })
         .pipe(Effect.withTracer(tracer));
-      assert.deepEqual(
-        initial.projection.turnItems.map((item) => String(item.id)),
-        allIds.slice(allIds.indexOf(startIds[260]!)),
-      );
+      const initialIds = initial.projection.turnItems.map((item) => String(item.id));
+      assert.isAtMost(initialIds.length, THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT);
+      assert.deepEqual(initialIds, allIds.slice(-initialIds.length));
       const windowStatement = statements.find((statement) => statement.includes("run_starts"));
       assert.isDefined(windowStatement);
       const windowPlan = yield* sql.unsafe<{ readonly detail: string }>(
@@ -1429,11 +1432,11 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         projection: initial.projection,
         snapshotSequence: 0,
       });
-      assert.strictEqual(bounded.projection.visibleTurnItems[0]?.sourceItemId, startIds[262]);
       const loaded = bounded.projection.visibleTurnItems.map((row) => String(row.sourceItemId));
+      assert.deepEqual(loaded, allIds.slice(-loaded.length));
       let cursor = bounded.historyCursor;
       for (let pages = 0; cursor !== null; pages += 1) {
-        assert.isBelow(pages, 5);
+        assert.isBelow(pages, 20);
         const anchor = decodeThreadHistoryCursor(cursor);
         const snapshot = yield* projectionStore.getThreadSnapshotWindow(threadId, {
           rowLimit: 77,

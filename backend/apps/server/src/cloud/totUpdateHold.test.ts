@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import { it, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";

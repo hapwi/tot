@@ -305,9 +305,10 @@ export class TotProjects {
           "Reconnect T3 Code to refresh its project folders. Existing Tot projects are unchanged.",
         );
       const source = this.importClient.connection()!;
-      if (!localWorkerConnection(source)) {
-        const local = await this.importClient.descriptor("http://127.0.0.1:3773").catch(() => null);
-        if (local?.environmentId !== source.environmentId)
+      const local: boolean = localWorkerConnection(source);
+      if (!local) {
+        const host = await this.importClient.descriptor("http://127.0.0.1:3773").catch(() => null);
+        if (host?.environmentId !== source.environmentId)
           throw new Error("These T3 Code folders belong to another computer. Import from T3 Code on your Tot host, or add folders on this host instead.");
       }
       const discovered: typeof projects = [];
@@ -319,10 +320,11 @@ export class TotProjects {
             "T3 Code returned an incomplete project list. No new folders were imported.",
           );
         seen.add(cursor);
-        const page = await this.importClient.call("t3_project_list", { limit: 100, cursor });
+        const page: { projects: typeof projects; nextCursor?: number | null } =
+          await this.importClient.call("t3_project_list", { limit: 100, cursor });
         discovered.push(...page.projects);
-        cursor = page.nextCursor;
-      } while (cursor !== null && cursor !== undefined);
+        cursor = page.nextCursor ?? null;
+      } while (cursor !== null);
       if (this.importClient.connection()?.environmentId !== source.environmentId)
         throw new Error("The project source changed. Retry the import.");
       projects = discovered;

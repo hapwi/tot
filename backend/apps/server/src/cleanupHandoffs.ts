@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - cleanup handoffs are synchronous files shared with the Tot host.
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";

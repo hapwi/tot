@@ -239,7 +239,7 @@ test("organization respects actual access/Plan mode, active work and title-only 
   t.mock.method(chat, "source", () => ({ verify: async () => ({}), assertCurrent() {} }));
   t.mock.method(chat.rpc, "shellSnapshot", async () => snapshot([thread("a")]));
   const commands: unknown[] = [];
-  t.mock.method(chat, "command", async (command) => {
+  t.mock.method(chat, "command", async (command: Parameters<typeof chat.command>[0]) => {
     commands.push(command);
     return { sequence: 2 };
   });
@@ -334,8 +334,8 @@ test("host delivery uses a server notification and retries uncertain acceptance 
   chat.synchronized = true;
   t.mock.method(chat, "refreshInstructions", async () => {});
   let subscription: Record<string, unknown> | undefined;
-  t.mock.method(T3ChatClient.prototype, "request", async (_tag, payload) => {
-    subscription = payload;
+  t.mock.method(T3ChatClient.prototype, "request", async (_tag: string, payload: unknown) => {
+    subscription = payload as Record<string, unknown> | undefined;
     return new Promise(() => {});
   });
   const commands: ChatCommand[] = [];

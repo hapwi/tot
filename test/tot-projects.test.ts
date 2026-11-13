@@ -140,9 +140,9 @@ test("imports current T3 registrations through a separate read-only source witho
   for (const root of roots) await mkdir(root);
   f.store.set("tot-project-import-connection", { endpoint: "http://127.0.0.1:3773", environmentId: "source", version: "1", token: "source-only", expiresAt: Date.now() + 60000, scope: "orchestration:read", credentialId: "source" });
   const reads: unknown[] = [];
-  t.mock.method(f.service.importClient, "call", async (name, input) => {
+  t.mock.method(f.service.importClient, "call", async (name: string, input: unknown) => {
     assert.equal(name, "t3_project_list"); reads.push(input);
-    const index = input.cursor === 0 ? 0 : 1;
+    const index = (input as { cursor?: number }).cursor === 0 ? 0 : 1;
     return { projects: [{ id: `source-${index}`, title: `Imported ${index}`, workspaceRoot: roots[index] }], nextCursor: index === 0 ? 1 : null };
   });
   const result = await f.service.importProjects();
@@ -161,11 +161,11 @@ test("project import authorization requests read-only access and keeps its OAuth
   const original = f.store.get("connection");
   let registration: Record<string, unknown> | undefined;
   let scope = "orchestration:read orchestration:operate";
-  t.mock.method(f.service.importClient, "http", async (_endpoint, path, options) => {
+  t.mock.method(f.service.importClient, "http", async (...[_endpoint, path, options]: Parameters<typeof f.service.importClient.http>) => {
     if (path === "/.well-known/t3/environment") return { environmentId: "source", orchestrationProtocolVersion: 2, serverVersion: "1" };
     if (path === "/.well-known/oauth-authorization-server") return { issuer: "http://127.0.0.1:3773", registration_endpoint: "http://127.0.0.1:3773/register", authorization_endpoint: "http://127.0.0.1:3773/authorize", token_endpoint: "http://127.0.0.1:3773/token" };
     if (path === "/token") return { access_token: "source-only", expires_in: 600, scope };
-    registration = JSON.parse(options.body); return { client_id: "project-import-client" };
+    registration = JSON.parse(String(options?.body)); return { client_id: "project-import-client" };
   });
   const result = await f.service.beginImport("http://127.0.0.1:3773/mcp", "http://127.0.0.1:4617/auth/projects/callback");
   assert.equal(new URL(result.url).searchParams.get("scope"), "orchestration:read");

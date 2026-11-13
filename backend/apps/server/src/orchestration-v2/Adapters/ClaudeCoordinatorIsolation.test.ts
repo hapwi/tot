@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -98,7 +99,7 @@ describe("Tot coordinator Claude isolation", () => {
         await runtime.reconnectMcpServer("plugin:sample:fixture");
         const server = (await runtime.mcpServerStatus()).find(server => server.name === "plugin:sample:fixture");
         assert.strictEqual(server?.status, "connected");
-        assert.include(server?.tools?.map(tool => tool.name), "fixture_ping");
+        assert.include(server?.tools?.map(tool => tool.name) ?? [], "fixture_ping");
         cli(["disable", "sample@fixture", "--scope", "user"]);
         await runtime.applyFlagSettings(claudeNativeExtensionSettings(environment));
         const refreshed = await runtime.reloadPlugins();

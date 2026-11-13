@@ -283,7 +283,8 @@ export class ChatSession {
     if (this.closed) return false;
     if (projection.thread.id !== this.thread.threadId) throw new Error("The conversation identity changed.");
     const before = this.state.pendingSends.length;
-    const visible = this.confirm(projection);
+    // Same boundary as thread.ts: unknown future item kinds are not rendered.
+    const visible = this.confirm(projection as unknown as ChatThreadState["projection"]);
     return messageId ? visible.has(messageId) : this.state.pendingSends.length < before;
   }
   /** Only explicit retry replays an original ID; concurrent clicks join the same attempt. */

@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - resolves the Grok home path while building launch settings.
 import * as os from "node:os";
 import * as path from "node:path";
 import { prepareIsolatedProviderHome } from "@t3tools/provider-core/server/isolatedProviderHome";

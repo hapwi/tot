@@ -18,15 +18,16 @@ export function inlineChatImageLinks() {
     const visit = (node: Node) => {
       if (!node.children || node.type === "link" || node.type === "image") return;
       node.children = node.children.map((child) => {
+        const url = typeof child.url === "string" ? child.url : "";
         if (
           child.type === "link" &&
-          child.url &&
-          !/^[?#]/.test(child.url) &&
+          url &&
+          !/^[?#]/.test(url) &&
           !child.children?.some((item) => item.type === "image")
         ) {
-          const resource = chatMediaResource(child.url, "chat-image-link");
-          if (resource && /\.(?:png|jpe?g|webp|gif|avif)$/i.test(resource.path))
-            return { type: "image", url: child.url, alt: label(child) || "Image" };
+          const resource = chatMediaResource(url, "chat-image-link");
+          if (resource && typeof resource.path === "string" && /\.(?:png|jpe?g|webp|gif|avif)$/i.test(resource.path))
+            return { type: "image", url, alt: label(child) || "Image" };
         }
         visit(child);
         return child;

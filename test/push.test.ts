@@ -73,7 +73,7 @@ function fixture(t: test.TestContext, sendOverride?: () => unknown) {
     instanceId: "tot-instance",
     devices: () => devices,
     active: (device): device is PairedDevice =>
-      !!device && !device.revokedAt && device.expiresAt > clock,
+      !!device && !device.revokedAt && (device.expiresAt ?? 0) > clock,
   };
   const pending = { view: () => requests };
   const send = async (

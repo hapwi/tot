@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - resolves the Claude profile path for a synchronous settings read.
 import * as os from "node:os";
 import * as path from "node:path";
 import type { Settings } from "@anthropic-ai/claude-agent-sdk";
@@ -20,8 +21,8 @@ export function claudeNativeExtensionSettings(environment: NodeJS.ProcessEnv = p
     if (isExternalT3Extension(id)) enabledPlugins[id] = false;
   }
   return {
-    enabledPlugins: enabledPlugins as Settings["enabledPlugins"],
-    pluginConfigs: nativeExtensionTable(settings.pluginConfigs) as Settings["pluginConfigs"],
+    enabledPlugins: enabledPlugins as NonNullable<Settings["enabledPlugins"]>,
+    pluginConfigs: nativeExtensionTable(settings.pluginConfigs) as NonNullable<Settings["pluginConfigs"]>,
     ...(typeof settings.disableAllHooks === "boolean" ? { disableAllHooks: settings.disableAllHooks } : {}),
   };
 }

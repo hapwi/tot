@@ -150,7 +150,7 @@ test("a check never installs and honors the host's own spacing and toggle", asyn
   );
   const off = fixture([native("claudeAgent")], { checks: false });
   assert.equal(ready(await off.maintenance.check(true)).updateChecks, false);
-  assert.deepEqual(off.calls, []);
+  assert.equal(off.calls.length, 0);
   assert.equal(ready(await off.maintenance.check(false)).updateChecks, false);
   assert.deepEqual(off.calls.map(call => call.tag), ["server.refreshProviders"]);
   assert.equal(off.calls.some(call => call.tag === "server.updateSettings" || call.tag === "server.updateProvider"), false);

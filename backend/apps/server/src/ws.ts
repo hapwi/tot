@@ -2236,7 +2236,18 @@ const layerWsRpc = (
               }
             }
             // refreshModels is an explicit user check; do not change the saved automatic preference.
-            if (input.refreshModels && !(yield* serverSettings.getSettings).enableProviderUpdateChecks)
+            // An unreadable setting skips the manual check instead of failing the refresh.
+            const automaticChecks = input.refreshModels
+              ? yield* serverSettings.getSettings.pipe(
+                  Effect.map((settings) => settings.enableProviderUpdateChecks),
+                  Effect.catch((cause) =>
+                    Effect.logWarning("Failed to read provider update check setting", {
+                      detail: cause.message,
+                    }).pipe(Effect.as(true)),
+                  ),
+                )
+              : true;
+            if (!automaticChecks)
               providers = yield* providerMaintenanceRunner.checkProviders(providers);
             return { providers };
           }),

@@ -68,9 +68,9 @@ test("stable selection excludes prerelease flags and notes exclude other channel
 test("an explicit host refresh bypasses recent metadata and fetches all pages without caching", async (t) => {
   let target = "0.8.1";
   let calls = 0;
-  t.mock.method(globalThis, "fetch", async (_input, init) => {
+  t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     calls++;
-    assert.equal(init.cache, "no-store");
+    assert.equal(init?.cache, "no-store");
     return Response.json([release(target)]);
   });
   const host = new DesktopReleases("unused");
@@ -84,7 +84,7 @@ test("an explicit host refresh bypasses recent metadata and fetches all pages wi
 
 test("release catalog paginates before selecting the newest version", async (t) => {
   const urls: string[] = [];
-  t.mock.method(globalThis, "fetch", async (input) => {
+  t.mock.method(globalThis, "fetch", async (input: Parameters<typeof fetch>[0]) => {
     urls.push(String(input));
     return urls.length === 1
       ? Response.json([release("0.8.1")], {

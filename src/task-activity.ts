@@ -389,7 +389,7 @@ export async function updateTaskActivity(
             ? current?.sourceWorkId === sourceWorkId && taskActivity(store, input.taskId)
               ? "working"
               : "idle"
-            : input.action,
+            : (input.action as "working" | "idle" | "done"),
     sourceWorkId,
     runId: binding.coordinatorRunId,
     sourceBasis: hash(store.get(`work-source:${sourceWorkId}`)),

@@ -167,6 +167,7 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "subagent.stop":
     case "run.interrupt":
     case "queued-message.promote-to-steer":
+    case "queue.hold":
     case "queue.resume":
     case "queued-run.reorder":
     case "queued-run.cancel":
@@ -185,6 +186,10 @@ function commandThreadIds(command: OrchestrationV2Command): ReadonlyArray<Thread
     case "thread.fork":
     case "thread.merge_back":
       return [command.sourceThreadId, command.targetThreadId];
+    default: {
+      const unhandled: never = command;
+      return unhandled;
+    }
   }
 }
 

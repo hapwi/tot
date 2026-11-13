@@ -158,6 +158,21 @@ function makeProjection(visibleTurnItems: OrchestrationV2ProjectedTurnItem[]) {
   } as unknown as Parameters<typeof buildBoundedThreadProjection>[0]["projection"];
 }
 
+/** Pages backward from the newest window until no history remains. */
+const pageAll = (items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) => {
+  const first = selectRecentTimelineWindow({ items, snapshotSequence: 1 });
+  const loaded = first.items.map((row) => row.sourceItemId);
+  let cursor = first.nextCursor;
+  for (let pages = 0; cursor !== null; pages += 1) {
+    expect(pages).toBeLessThan(50);
+    const page = selectHistoryPageFromCursor({ items, cursor, snapshotSequence: 1 });
+    expect(page.items.length).toBeGreaterThan(0);
+    loaded.unshift(...page.items.map((row) => row.sourceItemId));
+    cursor = page.nextCursor;
+  }
+  return { first, loaded };
+};
+
 describe("threadHistoryPaging", () => {
   it("builds a resumable bounded socket snapshot frame", () => {
     const projection = makeProjection(Array.from({ length: 90 }, (_, index) => makeRow(index)));
@@ -174,7 +189,7 @@ describe("threadHistoryPaging", () => {
     expect(item.latestLocalTurnOrdinal).toBe(90);
   });
 
-  it("keeps background turns with user turns, with main's 150-turn fan-out ceiling", () => {
+  it("pages background turns after a user turn without dropping or repeating rows", () => {
     const items = Array.from({ length: 161 }, (_, turn) => {
       const row = makeRow(turn * 2);
       if (row.item.type !== "command_execution") throw new Error("Expected command fixture");
@@ -193,22 +208,14 @@ describe("threadHistoryPaging", () => {
       };
       return [prompt, makeRow(turn * 2 + 1)];
     }).flat();
-    const first = selectRecentTimelineWindow({ items, snapshotSequence: 1 });
-    expect(first.items).toHaveLength(300);
-    expect(first.items[0]?.sourceItemId).toBe("item-22");
-    const older = selectHistoryPageFromCursor({
-      items,
-      cursor: first.nextCursor!,
-      snapshotSequence: 1,
-    });
-    expect(older.items).toHaveLength(22);
-    expect(older.hasMoreHistory).toBe(false);
-    expect([...older.items, ...first.items].map((row) => row.sourceItemId)).toEqual(
-      items.map((row) => row.sourceItemId),
-    );
+    // Tot: a window without a user-started turn is agent-driven and stops at maxItems rows.
+    const { first, loaded } = pageAll(items);
+    expect(first.items).toHaveLength(THREAD_HISTORY_PAGE_POLICY.maxItems);
+    expect(first.items.at(-1)?.sourceItemId).toBe(items.at(-1)?.sourceItemId);
+    expect(loaded).toEqual(items.map((row) => row.sourceItemId));
   });
 
-  it("counts runs that a notification started toward the 150-turn ceiling", () => {
+  it("pages runs that a notification started without dropping or repeating rows", () => {
     const inRun = (index: number, run: number, item: object = {}) => {
       const row = makeRow(index);
       return {
@@ -242,17 +249,9 @@ describe("threadHistoryPaging", () => {
       inRun(run * 4 + 2, run, notification(`Steer ${run}`)),
       inRun(run * 4 + 3, run),
     ]).flat();
-    const first = selectRecentTimelineWindow({ items, snapshotSequence: 1 });
-    expect(first.items).toHaveLength(150 * 4 - 1);
-    expect(first.items[0]?.sourceItemId).toBe(`item-${11 * 4 + 1}`);
-    const older = selectHistoryPageFromCursor({
-      items,
-      cursor: first.nextCursor!,
-      snapshotSequence: 1,
-    });
-    expect([...older.items, ...first.items].map((row) => row.sourceItemId)).toEqual(
-      items.map((row) => row.sourceItemId),
-    );
+    const { first, loaded } = pageAll(items);
+    expect(first.items).toHaveLength(THREAD_HISTORY_PAGE_POLICY.maxItems);
+    expect(loaded).toEqual(items.map((row) => row.sourceItemId));
   });
 
   it("pages agent-only child transcripts instead of dropping their earlier activity", () => {

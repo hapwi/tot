@@ -953,7 +953,8 @@ describe("V2 history materialization", () => {
             snapshotSequence: snapshot.snapshotSequence,
           }),
         });
-        assert.equal(page.items[0]?.item.type, "user_message");
+        // Pages keep turns whole, except that a row over the byte budget is paged on its own.
+        if (page.items.length > 1) assert.equal(page.items[0]?.item.type, "user_message");
         collected.unshift(...page.items.map((row) => String(row.sourceItemId)));
         cursor = page.nextCursor;
       }

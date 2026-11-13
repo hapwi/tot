@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Tot cleanup handoff receipts are hashed and stored as plain JSON shared with the Tot host.
 import { archiveCleanupHandoffs } from "./cleanupHandoffs.ts";
 import { createHash } from "node:crypto";
 import {
@@ -486,7 +487,13 @@ const make = Effect.gen(function* () {
         );
       if (result === null) return null;
       if (result.exitCode === 0 || result.exitCode === allowedExitCode) return result;
-      if (result.stderr.toLowerCase().includes("not a git repository")) return null;
+      // Git 2.56 reports a broken worktree link as an invalid gitfile, not as a missing repository.
+      const stderr = result.stderr.toLowerCase();
+      if (
+        stderr.includes("not a git repository") ||
+        stderr.includes("does not point to a valid repository")
+      )
+        return null;
       return yield* failure(
         result.stderr.trim().split(/\r?\n/)[0]?.slice(0, 1000) || "command failed",
       );

@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-const { chromium } = createRequire(process.env.TOT_PLAYWRIGHT_PACKAGE ?? new URL("../../backend/apps/server/package.json", import.meta.url))("playwright-core");
+const { chromium } = createRequire(process.env.TOT_PLAYWRIGHT_PACKAGE ?? new URL("../../backend/apps/server/package.json", import.meta.url))("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
 const server = await createServer({
   configFile: false, root: process.cwd(), cacheDir: resolve("/tmp/tot-attachment-send-vite"),
   optimizeDeps: { entries: ["test/fixtures/attachment-send-browser.tsx"] },
@@ -138,7 +138,8 @@ try {
   await page.waitForFunction(() => !document.querySelector('button[aria-label="Send message"]')?.hasAttribute("disabled"), undefined, { timeout: 3000 });
   assert.equal(await page.getByRole("button", { name: "Send message", exact: true }).isDisabled(), false, "retained image bytes can upload after reload without reattachment");
   const retained = await page.evaluate(async () => {
-    const { draftFile } = await import("/web/src/lib/chat/draft-files.ts");
+    // Served by the fixture's Vite server; the browser resolves this path, not TypeScript.
+    const { draftFile } = await import(/* @vite-ignore */ "/web/src/lib/chat/draft-files.ts" as string) as typeof import("../../web/src/lib/chat/draft-files.ts");
     const scope = Object.keys(localStorage).find(key => key.includes("fixture:thread") && key.endsWith(":photos"))!;
     const [item] = JSON.parse(localStorage.getItem(scope)!);
     const file = await draftFile(scope, item.id, "read");

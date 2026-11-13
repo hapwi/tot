@@ -132,7 +132,7 @@ async function peer(t: test.TestContext, access = "control") {
   t.after(
     () =>
       new Promise<void>((resolve) => {
-        server.close(resolve);
+        server.close(() => resolve());
         server.closeAllConnections();
         pairing.close();
       }),
@@ -306,8 +306,8 @@ test("reservation replies cannot rebind the primary task identity or export addi
 test("read-only peer watches authenticate, filter private activity, and close on grant revocation", async (t) => {
   type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
   const handlers: ((event: ShellEvent) => void)[] = [];
-  t.mock.method(T3ChatClient.prototype, "request", async (_name, _input, options) => {
-    handlers.push(options.onItem);
+  t.mock.method(T3ChatClient.prototype, "request", async (_name: string, _input: unknown, options?: Parameters<T3ChatClient["request"]>[2]) => {
+    handlers.push(options!.onItem!);
     return new Promise(() => {});
   });
   const { links, pairing } = await peer(t, "read");
@@ -468,7 +468,7 @@ test("a pairing invitation for another origin is refused before consuming the gr
 test("fleet organization retries the same command, rejects payload reuse and never hides active work", async (t) => {
   const { chat, fleet } = fixture(t);
   const commands: unknown[] = [];
-  t.mock.method(chat, "command", async (command) => {
+  t.mock.method(chat, "command", async (command: Parameters<typeof chat.command>[0]) => {
     commands.push(command);
     if (commands.length === 1) throw new Error("uncertain response");
     return { sequence: 20 };
@@ -520,7 +520,7 @@ test("fleet organization retries the same command, rejects payload reuse and nev
 test("question answers require a fresh schema and retain their acceptance receipt after resolution", async (t) => {
   const { chat, fleet } = fixture(t);
   let answered = 0;
-  t.mock.method(chat.worker, "call", async (name) => {
+  t.mock.method(chat.worker, "call", async (name: string) => {
     if (name === "t3_pending_request_list") return { requestIds: answered ? [] : ["question"] };
     if (name === "t3_pending_request_read")
       return {
@@ -562,7 +562,7 @@ test("question answers require a fresh schema and retain their acceptance receip
 test("an uncertain question answer is never sent twice", async (t) => {
   const { chat, fleet } = fixture(t);
   let attempts = 0;
-  t.mock.method(chat.worker, "call", async (name) => {
+  t.mock.method(chat.worker, "call", async (name: string) => {
     if (name === "t3_pending_request_list") return { requestIds: ["question"] };
     if (name === "t3_pending_request_read") return { requestId: "question", questions: [] };
     attempts++;

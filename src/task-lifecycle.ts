@@ -712,7 +712,7 @@ export class TaskLifecycle {
       if (session) retainDelegatedRequest(this.store, session, authority.workId!);
     }
     const receipt = this.store.get(key)!.receipt;
-    return { requestId: input.requestId, workId: receipt.workId, status: receipt.status, reason: receipt.reason };
+    return { requestId: input.requestId, workId: receipt.workId, status: receipt.status, reason: "reason" in receipt ? receipt.reason : undefined };
   }
   private assertBackgroundAuthority(authority: LifecycleAuthority) {
     const work = authority.workId && workById(this.store, authority.workId);

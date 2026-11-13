@@ -44,7 +44,7 @@ export function projectRoutineInspection(chat: T3ChatCoordinator, run: RoutineRu
       receipt.native && receipt.accepted?.threadId === worker.threadId &&
       receipt.environmentId === run.projectTarget?.environmentId && worker.environmentId === run.projectTarget?.environmentId &&
       receipt.projectId === run.projectId && receipt.contract?.projectId === run.projectId &&
-      receipt.contract.workspaceRoot === run.projectTarget?.workspaceRoot && worker.projectId === run.projectId;
+      receipt.contract?.workspaceRoot === run.projectTarget?.workspaceRoot && worker.projectId === run.projectId;
   });
   if (!workers.length) {
     const uncertain = chat.store.db.prepare(

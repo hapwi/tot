@@ -4,7 +4,7 @@ export type ApprovalDecision = NonNullable<
   Extract<ChatCommand, { type: "runtime-request.respond" }>["decision"]
 >;
 type ApprovalItem = Extract<ChatTurnItem, { type: "approval_request" }>;
-type ApprovalOption = { decision: ApprovalDecision; label: string; warning?: string };
+type ApprovalOption = { decision: ApprovalDecision; label: string; warning?: string | null };
 
 /** Persistence is offered only when the provider can actually honor it. */
 export function approvalOptions(item: ApprovalItem | undefined): readonly ApprovalOption[] {

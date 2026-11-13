@@ -30,6 +30,7 @@ export type HostApproval = {
   respondable: boolean;
   reason: string | null;
 };
+type ApprovalItem = Extract<ChatProjection["turnItems"][number], { type: "approval_request" }>;
 function requestView(projection: ChatProjection, requestId: string): HostApproval {
   // Public runtime request rows are scoped by their projection; they do not carry threadId.
   const request = projection.runtimeRequests.find((request) => request.id === requestId);
@@ -40,7 +41,7 @@ function requestView(projection: ChatProjection, requestId: string): HostApprova
       item.requestId === requestId &&
       item.threadId === projection.thread.id,
   );
-  const approval = item?.type === "approval_request" ? item : null;
+  const approval = item?.type === "approval_request" ? (item as ApprovalItem) : null;
   const prompt = approval?.prompt ?? approval?.title ?? "";
   const warnings = (approval?.options ?? [])
     .filter((option) => once.has(option.decision))

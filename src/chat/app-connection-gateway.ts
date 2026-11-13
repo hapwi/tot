@@ -26,7 +26,7 @@ export function appProviderAvailable(
     | {
         enabled: boolean;
         installed: boolean;
-        availability?: string;
+        availability?: string | null;
         driver: string;
       }
     | undefined,

@@ -58,8 +58,13 @@ export function rememberWindowState(window: BrowserWindow, file: string, initial
     window.show();
     ready = true;
   });
-  for (const event of ["move", "resize", "maximize", "unmaximize", "enter-full-screen", "leave-full-screen"] as const)
-    window.on(event, schedule);
+  // Each event is registered by name so Electron's overloads type-check.
+  window.on("move", schedule);
+  window.on("resize", schedule);
+  window.on("maximize", schedule);
+  window.on("unmaximize", schedule);
+  window.on("enter-full-screen", schedule);
+  window.on("leave-full-screen", schedule);
   window.on("close", save);
   window.once("closed", () => clearTimeout(timer));
 }

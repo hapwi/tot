@@ -115,8 +115,8 @@ describe("OrchestratorMcpService", () => {
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (threadId, fields, filter) => {
             if (threadId === parentThreadId) {
-              if (fields.includes("subagents")) {
-                assert.deepEqual(fields, ["subagents"]);
+              if ((fields as ReadonlyArray<string>).includes("subagents")) {
+                assert.deepEqual(fields as ReadonlyArray<string>, ["subagents"]);
                 assert.deepEqual(filter?.subagentIds, [taskId]);
                 return Effect.succeed({
                   thread: parentProjection.thread,
@@ -127,7 +127,7 @@ describe("OrchestratorMcpService", () => {
                   })),
                 } as never);
               }
-              assert.deepEqual(fields, ["runs"]);
+              assert.deepEqual(fields as ReadonlyArray<string>, ["runs"]);
               assert.deepEqual(filter?.runStatuses, ThreadManagementService.ACTIVE_RUN_STATUSES);
               return Effect.succeed({ thread: parentProjection.thread,
                 runs: parentProjection.runs.filter(run => filter!.runStatuses!.includes(run.status)),
@@ -1057,7 +1057,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         NodeServices.layer,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: (_threadId, fields, filter) => {
-            assert.deepEqual(fields, ["runs"], "capability discovery must not load caller history");
+            assert.deepEqual(fields as ReadonlyArray<string>, ["runs"], "capability discovery must not load caller history");
             assert.deepEqual(filter?.runStatuses, ThreadManagementService.ACTIVE_RUN_STATUSES);
             return Effect.succeed({ thread: parentProjection([]).thread, runs: [] } as never);
           },

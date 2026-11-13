@@ -119,7 +119,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
 >;
 
 export interface ThreadManagementSendInput {
-  readonly resumeRunId?: RunId;
+  readonly resumeRunId?: RunId | undefined;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;

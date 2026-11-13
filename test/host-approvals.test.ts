@@ -67,7 +67,7 @@ function fixture(t: test.TestContext) {
   });
   t.mock.method(chat.rpc, "request", async () => projection);
   const commands: ChatCommand[] = [];
-  t.mock.method(chat, "command", async (command) => {
+  t.mock.method(chat, "command", async (command: Parameters<typeof chat.command>[0]) => {
     commands.push(command);
     return { sequence: 30 };
   });
@@ -155,7 +155,7 @@ test("a changed approval prompt is not approved with an earlier fingerprint", as
 
 test("uncertain approval responses retry the exact native receipt even after the request resolves", async (t) => {
   const f = fixture(t);
-  t.mock.method(f.chat, "command", async (command) => {
+  t.mock.method(f.chat, "command", async (command: Parameters<typeof f.chat.command>[0]) => {
     f.commands.push(command);
     if (f.commands.length === 1) throw new Error("lost response");
     return { sequence: 30 };
@@ -303,7 +303,7 @@ test("capability discovery pages actual models/options and excludes provider con
       },
     ],
   }));
-  t.mock.method(chat.worker, "call", async (name) => {
+  t.mock.method(chat.worker, "call", async (name: string) => {
     assert.equal(name, "orchestrator_capabilities");
     return {
       providers: [

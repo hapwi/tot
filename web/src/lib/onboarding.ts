@@ -1,4 +1,4 @@
-import type { Model, Provider } from "./api.ts";
+import type { Model, ModelOption, Provider } from "./api.ts";
 import type { ProviderRow } from "../../../src/shared/provider-maintenance.ts";
 
 export type OnboardingChoice = { providerId: string; modelId: string };
@@ -22,7 +22,8 @@ export function recommendedOnboardingChoice(
 }
 export function onboardingReasoning(model?: Model, recommended = false) {
   const option = model?.options?.find(
-    (o) => o.type === "select" && ["reasoningEffort", "effort", "thinkingLevel"].includes(o.id),
+    (o): o is Extract<ModelOption, { type: "select" }> =>
+      o.type === "select" && ["reasoningEffort", "effort", "thinkingLevel"].includes(o.id),
   );
   const choices = option?.options ?? [];
   const value =

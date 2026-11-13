@@ -37,7 +37,7 @@ test("controlled updates retain exact native runs and preserve disabled continua
   f.config.settings.projectSettingsOverrides = { project: { continueThreadsAfterServerUpdate: false } } as never;
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /disabled/);
   assert.deepEqual(hostUpdatePolicy(f.config), { available: true, enabled: true, pausedProjects: 1 });
-  assert.equal(f.config.settings.projectSettingsOverrides.project.continueThreadsAfterServerUpdate, false);
+  assert.equal((f.config.settings.projectSettingsOverrides as Record<string, { continueThreadsAfterServerUpdate?: boolean }>).project?.continueThreadsAfterServerUpdate, false);
   f.config.settings.projectSettingsOverrides = {};
   f.store.set("stop:request", { completed: false } as never);
   assert.throws(() => updatePauseRuns(f.store, [f.projection], f.config), /held work/);

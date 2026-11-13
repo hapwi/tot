@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - reads the host secret file and signs session claims with HMAC, which Effect's Crypto does not provide.
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isTotConversationThread } from "./runtimeInstructions.ts";
