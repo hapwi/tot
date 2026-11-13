@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ReadStore } from "./store.ts";
 import type { WorkRow } from "./shared/records.ts";
+import { generationCache } from "./generation-cache.ts";
 
 export type UserTaskDismissal = {
   taskId: string;
@@ -23,21 +24,19 @@ export type UserTaskAcceptance = {
 };
 const root = (store: ReadStore, id: string) => store.get(`work-goal:${id}`) ?? id;
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const groups = new WeakMap<ReadStore, { revision: number; value: Map<string, WorkRow[]> }>();
-/** The task's work rows, in the store's order. One grouping per task generation, not one scan of every row per task. */
+const taskGroups = generationCache<Map<string, WorkRow[]>>();
+/** The task's work rows, in the store's order. One grouping per store generation, not one scan of every row per task. */
 function taskRows(store: ReadStore, taskId: string) {
-  const revision = (store as ReadStore & { taskReadRevision?: number }).taskReadRevision;
-  const cached = groups.get(store);
-  if (revision !== undefined && cached?.revision === revision) return cached.value.get(taskId) ?? [];
-  const value = new Map<string, WorkRow[]>();
-  for (const row of store.all("work")) {
-    const id = root(store, row.id);
-    const group = value.get(id);
-    if (group) group.push(row);
-    else value.set(id, [row]);
-  }
-  if (revision !== undefined) groups.set(store, { revision, value });
-  return value.get(taskId) ?? [];
+  return taskGroups(store, () => {
+    const value = new Map<string, WorkRow[]>();
+    for (const row of store.all("work")) {
+      const id = root(store, row.id);
+      const group = value.get(id);
+      if (group) group.push(row);
+      else value.set(id, [row]);
+    }
+    return value;
+  }).get(taskId) ?? [];
 }
 export function taskAcceptanceScope(store: ReadStore, taskId: string) {
   const rows = taskRows(store, taskId).filter(

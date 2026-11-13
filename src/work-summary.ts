@@ -1,4 +1,5 @@
 import { controlMembers } from "./chat/control-scope.ts";
+import { generationCache } from "./generation-cache.ts";
 import { conciseTaskTitle, incompleteTaskTitle } from "./shared/task-title.ts";
 import { userTaskAcceptance, userTaskDismissal } from "./task-acceptance.ts";
 import { applyTaskStatus } from "./task-status.ts";
@@ -268,7 +269,29 @@ function taskState({
   return { state: "done", label: "Done" };
 }
 
+const summaries = generationCache<Map<string, { at: number; value: ReturnType<typeof buildWorkSummary> }>>();
+// Summaries change with the store; time only moves 12-hour windows and age labels.
+const SUMMARY_REUSE_MS = 5000;
+
+/** The Tasks summary, rebuilt once per store change instead of once per reader. */
 export function workSummary(
+  source: ReadStore,
+  pendingInputs: PendingInput[] = [],
+  now = Date.now(),
+  includeHistory = false,
+  includeResultSummaries = false,
+) {
+  const key = JSON.stringify([pendingInputs, includeHistory, includeResultSummaries]);
+  const built = summaries(source, () => new Map());
+  const hit = built.get(key);
+  if (hit && Math.abs(now - hit.at) < SUMMARY_REUSE_MS) return hit.value;
+  const value = buildWorkSummary(source, pendingInputs, now, includeHistory, includeResultSummaries);
+  if (built.size >= 8) built.clear();
+  built.set(key, { at: now, value });
+  return value;
+}
+
+function buildWorkSummary(
   source: ReadStore,
   pendingInputs: PendingInput[] = [],
   now = Date.now(),

@@ -1,4 +1,5 @@
 import { pendingUpdateRun } from "./chat/restart-ownership.ts";
+import { generationCache } from "./generation-cache.ts";
 import { taskChangeCurrent } from "./task-change.ts";
 import { retryFailure, retryExhaustedMessage } from "./retry-policy.ts";
 import { isExplicitLink } from "./task-pull-requests.ts";
@@ -980,12 +981,15 @@ export function taskReference(store: Store, text: string): { text: string; taskI
   return { text: suffix ? text.slice(0, suffix.index).trimEnd() : text, taskId };
 }
 
+const reservations = generationCache<Reservation[]>();
 export function focusedTracks(store: Pick<Store, "db" | "get" | "all">, workIds: string[]) {
   const selectedIds = new Set(workIds);
-  return store.db
-    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
-    .all()
-    .map((row) => JSON.parse(String(row.value)) as Reservation)
+  return reservations(store, () =>
+    store.db
+      .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+      .all()
+      .map((row) => JSON.parse(String(row.value)) as Reservation),
+  )
     .filter((track) => selectedIds.has(track.workId))
     .map((track) => {
       const receipt = store.get<Receipt>(track.receiptKey);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cut the host's background CPU further. The Tasks summary is built once per change instead of on every read (about 1 second each time on a real host database, now reused), task grouping and focused-scope reservations are derived once per change, and the 5-second recovery pass no longer reruns just because connection cursors moved.
 - Stop the host from freezing for seconds at a time, which disconnected the app and showed "Reconnecting to Tot" mid-work. Every state refresh looked up each finished worker's report by reading every stored report, and checked each dismissed or accepted task by scanning every work row. Reports now have an index and task rows are grouped once per change. On a copy of a real host database these checks dropped from about 22 seconds to under 0.2 seconds.
 
 ## 0.16.2 - 2026-11-13
