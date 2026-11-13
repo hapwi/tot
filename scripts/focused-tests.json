@@ -54,6 +54,8 @@
   "test/desktop-host-startup.test.ts",
   "test/app-host-session.test.ts",
   "test/desktop-updates.test.ts",
+  "test/desktop-update-checks.test.ts",
+  "test/browser-action-observation.test.ts",
   "test/coordinated-updates.test.ts",
   "test/release-cleanup.test.ts",
   "test/release-retry.test.ts",
