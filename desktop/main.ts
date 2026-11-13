@@ -946,10 +946,14 @@ async function start() {
           }
         : undefined,
     createUpdater: (version) =>
-      (macSigned ? createDirectMacUpdater : createDirectLinuxUpdater)(
-        new ReleaseDownloads(version, origin, hostFetch),
-        version,
-      ),
+      macSigned
+        ? createDirectMacUpdater(
+            new ReleaseDownloads(version, origin, hostFetch),
+            version,
+            undefined,
+            userData,
+          )
+        : createDirectLinuxUpdater(new ReleaseDownloads(version, origin, hostFetch), version),
   });
   if (lastUpdateFailure)
     updates.report(
