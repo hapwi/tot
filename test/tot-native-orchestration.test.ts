@@ -560,7 +560,7 @@ test("native mutations are hidden and refused; sends need this request's accepte
   }
   assert.match(
     (await f.invoke("t3_thread_send", { threadId: "unrelated" })).result.content[0].text,
-    /accepted research child/,
+    /follow-up was not sent.*No existing work was stopped/,
   );
   assert.equal(f.nativeCalls.length, before);
   await f.invoke("delegate_task", { task: "Research" });
@@ -1795,6 +1795,14 @@ test("verified child completion can reconcile only its original retained request
   });
   assert.equal(f.store.get("chat-retained-request:input")?.status, "addressed");
   assert.equal(f.store.get("chat-retained-request:other")?.status, "pending");
+  f.chat.receiveRun({ ...resumed, status: "completed" });
+  assert.deepEqual(f.store.get("chat-request-review:session:result-run")?.workIds, ["other"]);
+  f.store.set("chat-request-review:session:result-run", {
+    ...f.store.get("chat-request-review:session:result-run")!,
+    phase: "sent",
+  });
+  f.chat.receiveRun({ ...resumed, status: "completed" });
+  assert.equal(f.store.get("chat-request-review:session:result-run")?.phase, "sent");
 });
 
 test("a gateway projection can reconcile steering before pinning its invocation", async (t) => {

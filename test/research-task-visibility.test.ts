@@ -109,3 +109,21 @@ test("research tasks retain real stops and reject mismatched saved child identit
   });
   assert.equal(f.items().length, 0);
 });
+
+test("a retained next step appears in Tasks before any worker is launched", (t) => {
+  const f = fixture(t);
+  f.store.set("chat-session:session", {
+    id: "session",
+    epoch: "epoch",
+    environmentId: "native",
+    threadId: "main",
+  } as never);
+  f.store.set("chat-retained-request:request", {
+    ...f.store.get("chat-retained-request:request")!,
+    retention: "explicit",
+    reason: "After research, create the requested image",
+  });
+  assert.equal(f.items()[0]?.state, "queued");
+  assert.equal(f.items()[0]?.threads.length, 0);
+  assert.equal(f.store.get("workers:request"), null);
+});

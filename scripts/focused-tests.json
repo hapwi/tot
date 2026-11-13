@@ -55,6 +55,7 @@
   "test/app-host-session.test.ts",
   "test/desktop-updates.test.ts",
   "test/desktop-update-checks.test.ts",
+  "test/desktop-image-menu.test.ts",
   "test/browser-action-observation.test.ts",
   "test/coordinated-updates.test.ts",
   "test/release-cleanup.test.ts",
@@ -116,6 +117,7 @@
   "test/main-chat-delivery.test.ts",
   "test/work-summary.test.ts",
   "test/research-task-visibility.test.ts",
+  "test/chat-request-retention.test.ts",
   "test/background-visibility.test.ts",
   "test/task-settlement.test.ts"
 ]

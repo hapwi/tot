@@ -4,6 +4,12 @@
 
 Candidate: 0.17.3
 
+- Keep a generated image's Download link as a link when that same image is already shown. The link is no longer converted into a second full image preview.
+
+- Add native Copy image and Save image as actions to chat images, including expanded previews and blob-backed generated images. Saving prompts for a destination and keeps the original image bytes.
+
+- After a research result is delivered, queue one continuation check for retained next steps such as creating an image. Continue each step under its own saved request instead of trying to borrow the research notification's authority. Stops, holds and pending decisions remain in force.
+
 - Show accepted private research in Tasks, with its exact child thread and live state. Keep finished research open until Tot delivers its result. A rejected follow-up now explains that the original job was not stopped and how to select its retained request before continuing.
 
 - Inspect the same browser tab after a failed agent action or wait, including a screenshot unless explicitly disabled. Keep the original action outcome and forbid automatic replay, so a blocked click can reveal a dialog instead of being treated as a broken browser. Retain Playwright's blocking-element reason in timeout errors, following T3's browser implementation. Shared agent guidance now calls out stale refs and controls behind overlays.

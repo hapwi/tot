@@ -1671,7 +1671,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       // picks the work up again. A stop recorded in the meantime still gates that check.
       const cutOff = run.status === "interrupted" && !this.store.get(`stopped-run:${run.id}`);
       const endStatus = cutOff ? "completed" : run.status;
-      settleRequests(this.store, session, run.id, endStatus, input.phase !== "terminal");
+      settleRequests(
+        this.store,
+        session,
+        run.id,
+        endStatus,
+        input.phase !== "terminal",
+        input.phase !== "terminal" &&
+          run.status === "completed" &&
+          this.store.get(`work-kind:${workId}`) === "native-child-result" &&
+          Boolean(this.store.get(`chat-native-completion:${workId}`)),
+      );
       // A transport terminal is not evidence that every overlapping request was addressed.
       if (!this.store.get(`workers:${workId}`, []).length)
         this.update(workId, { status: retainedStatus(this.store, workId, endStatus) });

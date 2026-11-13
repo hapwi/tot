@@ -3,6 +3,17 @@ import type { RetainedRequest } from "./requests.ts";
 
 /** Project workers and private research retain separate execution/authority records. */
 export function researchTasks(store: ReadStore) {
+  const retained = new Map<string, RetainedRequest>();
+  for (const row of store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*' AND json_extract(value,'$.retained')=1 AND json_extract(value,'$.retention')='explicit'",
+    )
+    .all()) {
+    const request = JSON.parse(String(row.value)) as RetainedRequest;
+    const session = store.get(`chat-session:${request.sessionId}`);
+    if (session?.epoch === request.epoch && session.threadId === request.threadId)
+      retained.set(request.workId, request);
+  }
   const byWork = new Map<
     string,
     {
@@ -53,5 +64,5 @@ export function researchTasks(store: ReadStore) {
     });
     byWork.set(receipt.sourceWorkId, items);
   }
-  return byWork;
+  return { children: byWork, retained };
 }
