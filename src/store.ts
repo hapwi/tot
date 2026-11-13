@@ -47,6 +47,23 @@ export function migrateWorkerWakes(db: DatabaseSync) {
     throw error;
   }
 }
+/** Keys no current code reads: the private background thread (removed in #540) and retired flags. */
+const RETIRED_KEYS = [
+  "chat-background-control:*",
+  "chat-background-visible:*",
+  "chat-background-parent",
+  "chat-background-error",
+  "chat-background-create:*",
+  "chat-native-client-ready",
+  "hapstack-pin",
+];
+/** Deletes retired records. It finds nothing after the first run, so it is cheap at every start. */
+export function removeRetiredKeys(db: DatabaseSync) {
+  const remove = db.prepare("DELETE FROM settings WHERE key GLOB ?");
+  let removed = 0;
+  for (const pattern of RETIRED_KEYS) removed += Number(remove.run(pattern).changes);
+  return removed;
+}
 export class Store {
   readRevision = 0;
   taskReadRevision = 0;
@@ -96,6 +113,7 @@ export class Store {
       this.db.exec("ALTER TABLE knowledge ADD COLUMN details TEXT NOT NULL DEFAULT '{}'");
     migratePersonalMemory(this.db);
     migrateWorkerWakes(this.db);
+    removeRetiredKeys(this.db);
   }
   statement(sql: string) {
     if (!this.statements.has(sql)) {
