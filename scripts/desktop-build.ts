@@ -4,6 +4,7 @@ import { sourceIdentity } from "../src/source-identity.ts";
 import { assertReleaseSource } from "./release-source.ts";
 import { stageHostBundle, restoreSymlinks } from "./host-bundle.ts";
 import { packager } from "@electron/packager";
+import { UPDATE_CONFIG } from "../desktop/release-download.ts";
 import { mkdir, mkdtemp, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
 import { createHash } from "node:crypto";
@@ -205,6 +206,9 @@ if (platform === "darwin" && !macIdentity)
   execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
     stdio: "inherit",
   });
+// Electron's updater reads its cache folder from app-update.yml in Resources. electron-builder writes
+// it for the Linux AppImage; the Mac app is packaged without electron-builder, so write the same file.
+if (platform === "darwin") await writeFile(join(resources, "app-update.yml"), UPDATE_CONFIG);
 if (macIdentity) {
   // Sign last: every file written into the bundle above is part of the sealed signature.
   const { sign } = await import("@electron/osx-sign");

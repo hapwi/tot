@@ -94,6 +94,13 @@ if (target === "darwin-arm64") {
       ["--verify", "--deep", "--strict", join(extracted, "Tot.app")],
       { stdio: "inherit" },
     );
+    // Electron's updater cannot download into a Mac app without this file.
+    const updateConfig = await readFile(
+      join(extracted, "Tot.app/Contents/Resources/app-update.yml"),
+      "utf8",
+    ).catch(() => "");
+    if (!updateConfig.includes("updaterCacheDirName: tot-desktop-updater"))
+      throw new Error("The Mac app is missing its updater configuration (app-update.yml).");
   } finally {
     await rm(extracted, { recursive: true, force: true });
   }

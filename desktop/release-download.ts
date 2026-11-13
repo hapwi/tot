@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { releaseFeedName } from "./release-version.ts";
 import { releaseDownloadUrl, type DownloadTicket } from "./download-security.ts";
 import type { ProviderRuntimeOptions } from "electron-updater/out/providers/Provider.js";
@@ -234,10 +237,16 @@ export async function macUpdateInfo(downloads: ReleaseDownloads, version: string
   };
 }
 
+/** The updater configuration Electron's updater expects in Resources; the same file Linux ships. */
+export const UPDATE_CONFIG =
+  "provider: generic\nurl: https://tot.invalid/\nchannel: latest\nupdaterCacheDirName: tot-desktop-updater\n";
+
 export async function createDirectMacUpdater(
   downloads: ReleaseDownloads,
   version: string,
   app?: AppAdapter,
+  /** Where to write the updater configuration when the app bundle lacks one (0.17.0 and 0.17.1). */
+  fallbackDirectory?: string,
 ) {
   const [{ default: updater }, { Provider }] = await Promise.all([
     import("electron-updater"),
@@ -262,6 +271,12 @@ export async function createDirectMacUpdater(
     { provider: "custom", updateProvider: DirectProvider },
     app,
   );
+  const bundled = join(process.resourcesPath ?? "", "app-update.yml");
+  if (fallbackDirectory && !existsSync(bundled)) {
+    const config = join(fallbackDirectory, "app-update.yml");
+    await writeFile(config, UPDATE_CONFIG, { mode: 0o600 });
+    result.updateConfigPath = config;
+  }
   result.logger = { info() {}, warn() {}, error() {}, debug() {} };
   return result;
 }

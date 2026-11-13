@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix signed Mac updates. Electron's updater needs `app-update.yml` in the app's Resources, which the Mac packaging did not write, so 0.17.0 and 0.17.1 failed with "ENOENT … app-update.yml". The Mac build now writes it before signing, the app writes its own copy if the bundle lacks one, and release verification refuses a Mac app without it. Macs on 0.17.0 or 0.17.1 need this release installed once by hand.
+
 ## 0.17.1 - 2026-11-13
 
 Published as [`v0.17.1`](https://github.com/hapwi/tot/releases/tag/v0.17.1) from `17b371d082c31202bd4b3699ea1b0eed68dd8b95` using native local builds. GitHub release ID `444733297` is Latest stable with twelve verified assets, including both native build receipts. The Mac app is signed with Developer ID Application (team `6GM9XG5F45`), notarized and stapled; both platforms started their packaged host and native backend with isolated state. Publication did not install or restart either machine.
