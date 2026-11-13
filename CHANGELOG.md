@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.16.0
+## 0.16.0 - 2026-11-13
+
+Published as [`v0.16.0`](https://github.com/hapwi/tot/releases/tag/v0.16.0) from `e0795e766a645b2ffc1298c30196a9223769623f` using native local builds. GitHub release ID `443798115` is Latest stable with twelve verified assets, including both native build receipts. Publication does not install or restart either app.
 
 - Desktop releases include the shared download verification, update timing and workbench helpers.
 - Tot waits until a Codex conversation is idle before changing its provider. Older databases preserve saved model options when upgrading on Node 26, and unreadable provider settings no longer prevent a provider refresh.
