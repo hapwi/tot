@@ -194,10 +194,14 @@ export function backgroundActivity(input: {
         project.id === agent.projectId &&
         (!project.environmentId || project.environmentId === agent.environmentId),
     );
+    // A worker without a reported environment still names its project; one project with that id is it.
+    const byId = (input.projects ?? []).filter((project) => project.id === agent.projectId);
     const project =
       candidates.length === 1
         ? candidates[0]
-        : agent.projectId && agent.projectTitle
+        : !candidates.length && !agent.environmentId && byId.length === 1
+          ? byId[0]
+          : agent.projectId && agent.projectTitle
           ? {
               id: agent.projectId,
               title: agent.projectTitle,
