@@ -36,6 +36,7 @@ import type {
   PullRequest,
 } from "../web/src/lib/api.ts";
 import { isRecord } from "./shared/json.ts";
+import { researchTasks } from "./chat/research-tasks.ts";
 type AcceptedSelection = { instanceId: string; model?: string | null };
 type TaskRow = WorkRow & { workers: WorkerRecord[]; outcome: ReturnType<typeof taskOutcome> };
 type ReportSummary = { status: string; phase: string; at: string; summary: string | null };
@@ -312,6 +313,7 @@ function buildWorkSummary(
   includeResultSummaries = false,
 ) {
   const store = lifecycleSnapshot(source);
+  const researchByWork = researchTasks(store);
   const discovery = store.get("discovery"),
     providers = discovery?.providers ?? [];
   const projects = new Map((discovery?.projects ?? []).map((project) => [project.id, project]));
@@ -450,7 +452,13 @@ function buildWorkSummary(
     const owner = group.rows.find((row) => row.id === group.id) ?? group.rows[0];
     const goal = store.get(`goal:${group.id}`);
     const workers = group.rows.flatMap((row) => row.workers);
-    if (!workers.length && !store.get(`task-identity:${group.id}`) && !((goal?.version ?? 0) > 0))
+    const research = group.rows.flatMap((row) => researchByWork.get(row.id) ?? []);
+    if (
+      !workers.length &&
+      !research.length &&
+      !store.get(`task-identity:${group.id}`) &&
+      !((goal?.version ?? 0) > 0)
+    )
       continue;
     const workIds = new Set(group.rows.map((row) => row.id));
     const chatRuns = new Set<string>();
@@ -476,7 +484,7 @@ function buildWorkSummary(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
       ).values(),
     ];
-    const threadIds = new Set(threads.map((worker) => worker.threadId));
+    const threadIds = new Set([...threads, ...research].map((worker) => worker.threadId));
     const tracks = focusedTracks(
       store,
       group.rows.map((row) => row.id),
@@ -555,7 +563,10 @@ function buildWorkSummary(
     let { state, label } = taskState({
       live: threads
         .filter((worker) => ACTIVE_WORKER.has(worker.status))
-        .map((worker) => worker.status),
+        .map((worker) => worker.status)
+        .concat(
+          research.filter((child) => ACTIVE_WORKER.has(child.status)).map((child) => child.status),
+        ),
       questions: pendingInputs.some(
         (request) => request.status === "pending" && threadIds.has(request.threadId),
       ),
@@ -575,9 +586,33 @@ function buildWorkSummary(
     const blockedPart = (goal?.parts ?? []).find(
       (part: { state: string }) => part.state === "blocked",
     );
-    if (!workers.length && !["held", "needs-input"].includes(state)) {
+    if (!workers.length && !research.length && !["held", "needs-input"].includes(state)) {
       state = "queued";
       label = "Queued";
+    }
+    if (!workers.length && research.length && !["held", "needs-input"].includes(state)) {
+      if (research.some((child) => ACTIVE_WORKER.has(child.status))) {
+        state = "working";
+        label = "Researching";
+      } else if (research.every((child) => child.request?.status === "addressed")) {
+        state = "done";
+        label = "Done";
+      } else if (research.every((child) => child.request?.status === "cancelled")) {
+        state = "held";
+        label = "Stopped";
+      } else if (
+        research.some(
+          (child) =>
+            child.request?.status === "blocked" ||
+            ["failed", "interrupted", "cancelled"].includes(child.status),
+        )
+      ) {
+        state = "blocked";
+        label = "Research needs attention";
+      } else {
+        state = "checking";
+        label = "Preparing result";
+      }
     }
     const directActivity = taskActivity(store, group.id) ?? taskControlActivity(store, group.id);
     const pausedChange = holds.length ? taskChangeActivity(store, group.id) : null;
@@ -592,7 +627,7 @@ function buildWorkSummary(
     const isWorking =
       state !== "held" &&
       (Boolean(directActivity || pausedChange) ||
-        threads.some((worker) => ACTIVE_WORKER.has(worker.status)));
+        [...threads, ...research].some((worker) => ACTIVE_WORKER.has(worker.status)));
     const blocker = FINISHED.has(state)
       ? null
       : (cleanup?.reason ??
@@ -663,7 +698,9 @@ function buildWorkSummary(
                     ? brief(humanText(blockedPart.next), 140)
                     : goal?.next?.[0] && !FINISHED.has(state)
                       ? brief(humanText(goal.next[0]), 140)
-                      : null;
+                      : research.length && state === "checking"
+                        ? "Report the research result in chat"
+                        : null;
     const finishedAt = FINISHED.has(state)
       ? (lifecycle?.recordedAt ??
         shipped[0]?.shippedAt ??
@@ -673,7 +710,7 @@ function buildWorkSummary(
           .sort()
           .at(-1) ??
         latestReport?.at ??
-        null)
+        (research.length ? owner.updated_at : null))
       : null;
     const updatedAt = group.rows.reduce(
       (latest, row) => (row.updated_at > latest ? row.updated_at : latest),
@@ -682,7 +719,9 @@ function buildWorkSummary(
     const age = now - Date.parse(updatedAt),
       openScope =
         !FINISHED.has(state) &&
-        (bound.some((entry: { gate: string }) => entry.gate !== "deferred") || cleanup);
+        (bound.some((entry: { gate: string }) => entry.gate !== "deferred") ||
+          cleanup ||
+          research.length > 0);
     if (
       !includeHistory &&
       !ALWAYS.has(state) &&
@@ -730,7 +769,7 @@ function buildWorkSummary(
           : (latestReport?.summary ?? (goal?.summary ? brief(humanText(goal.summary), 180) : null)),
       asked: brief(owner.request, 140),
       updatedAt,
-      threadId: threads.at(-1)?.threadId ?? null,
+      threadId: threads.at(-1)?.threadId ?? research.at(-1)?.threadId ?? null,
       workIds: [...workIds],
       chatRuns: [...chatRuns],
       ...(chatMessages.length ? { chatMessages } : {}),
@@ -775,17 +814,28 @@ function buildWorkSummary(
             commit: entry.commit,
           })),
       })),
-      threads: associatedThreads.map((worker) => ({
-        threadId: worker.threadId,
-        environmentId: worker.environmentId,
-        projectId: worker.projectId,
-        title: plain(worker.title ?? taskTitle(goal, workers, owner.request))
-          .replace(/\s*\[tot:[^\]]*\]/g, "")
-          .replace(VERSION_PREFIX, ""),
-        status: worker.status,
-        link: `t3-thread://v1/${worker.threadId}`,
-        ...workerIdentity(worker, selections, providers),
-      })),
+      threads: [
+        ...associatedThreads.map((worker) => ({
+          threadId: worker.threadId,
+          environmentId: worker.environmentId,
+          projectId: worker.projectId,
+          title: plain(worker.title ?? taskTitle(goal, workers, owner.request))
+            .replace(/\s*\[tot:[^\]]*\]/g, "")
+            .replace(VERSION_PREFIX, ""),
+          status: worker.status,
+          link: `t3-thread://v1/${worker.threadId}`,
+          ...workerIdentity(worker, selections, providers),
+        })),
+        ...research.map((child) => ({
+          threadId: child.threadId,
+          environmentId: child.environmentId,
+          title: plain(taskTitle(goal, [], owner.request)),
+          status: child.status,
+          link: `t3-thread://v1/${child.threadId}`,
+          provider: null,
+          model: null,
+        })),
+      ],
       // Linked only by T3's own registration: the PR's owning request or its registered thread.
       pullRequests: cards
         .filter((card) =>

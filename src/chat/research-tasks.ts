@@ -1,0 +1,57 @@
+import type { ReadStore } from "../store.ts";
+import type { RetainedRequest } from "./requests.ts";
+
+/** Project workers and private research retain separate execution/authority records. */
+export function researchTasks(store: ReadStore) {
+  const byWork = new Map<
+    string,
+    {
+      threadId: string;
+      environmentId: string;
+      status: string;
+      request?: RetainedRequest;
+    }[]
+  >();
+  for (const row of store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.accepted')=1",
+    )
+    .all()) {
+    const receipt = JSON.parse(String(row.value));
+    const session = store.get(`chat-session:${receipt.sessionId}`);
+    if (
+      !session ||
+      session.environmentId !== receipt.environmentId ||
+      session.threadId !== receipt.threadId
+    )
+      continue;
+    const child = store.get<{
+      id: string;
+      environmentId: string;
+      threadId: string;
+      status: string;
+    }>(`chat-native-child:${receipt.sessionId}:${receipt.taskId}`);
+    if (
+      child &&
+      (child.id !== receipt.taskId ||
+        child.environmentId !== receipt.environmentId ||
+        child.threadId !== receipt.threadId)
+    )
+      continue;
+    const request = store.get(`chat-retained-request:${receipt.sourceWorkId}`);
+    const items = byWork.get(receipt.sourceWorkId) ?? [];
+    items.push({
+      threadId: receipt.childThreadId,
+      environmentId: receipt.environmentId,
+      status:
+        child?.status ??
+        receipt.result?.structuredContent?.status ??
+        (receipt.projectionResult === undefined ? "queued" : "completed"),
+      ...(request?.sessionId === receipt.sessionId && request.threadId === receipt.threadId
+        ? { request }
+        : {}),
+    });
+    byWork.set(receipt.sourceWorkId, items);
+  }
+  return byWork;
+}

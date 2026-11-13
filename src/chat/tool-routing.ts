@@ -31,7 +31,7 @@ export function coordinatorTool(tool: McpTool): McpTool {
     return {
       ...tool,
       description:
-        "Continue this request's accepted private research child by exact threadId. New review rounds use delegate_task. Project follow-ups use worker_t3_thread_send.",
+        "Continue this request's accepted private research child by exact threadId. If a new message is a related correction, first select the child's original retained owner with tot_requests read/focus; do not launch a replacement. A rejected follow-up does not stop the existing child: report the send outcome separately from its running state. New review rounds use delegate_task. Project follow-ups use worker_t3_thread_send.",
     };
   return tool;
 }
