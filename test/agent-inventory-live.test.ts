@@ -34,12 +34,11 @@ function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-inventory-"));
   const store = new Store(directory);
   t.after(() => {
+    stream.close();
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const worker = {
-    connection: () => ({ environmentId: "env", endpoint: "http://t3.test" }),
-  } as unknown as T3;
+  const worker = { connection: () => ({ environmentId: "env", endpoint: "http://t3.test" }) } as unknown as T3;
   const stream = new WorkerStream(store, worker, undefined, () => {});
   store.set(stream.authKey, {
     environmentId: "env",
@@ -49,17 +48,20 @@ function fixture(t: test.TestContext) {
     grantId: "grant",
   });
   const sockets: FakeSocket[] = [];
-  t.mock.method(
-    stream as unknown as { publicSocket: () => Promise<FakeSocket> },
-    "publicSocket",
-    async () => {
-      const socket = new FakeSocket();
-      sockets.push(socket);
-      setImmediate(() => socket.open());
-      return socket;
-    },
-  );
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  t.mock.method(stream as unknown as { publicSocket: () => Promise<FakeSocket> }, "publicSocket", async () => {
+    const socket = new FakeSocket();
+    sockets.push(socket);
+    setImmediate(() => socket.open());
+    return socket;
+  });
+  // Waits for the subscription to reach the expected socket count and send its request, not a fixed delay.
+  const settle = async (count = sockets.length || 1) => {
+    const deadline = Date.now() + 5000;
+    while (!(sockets.length >= count && sockets[count - 1]!.sent.length)) {
+      if (Date.now() > deadline) throw new Error(`No subscription request on socket ${count}.`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
   return { store, stream, sockets, settle };
 }
 
@@ -73,17 +75,9 @@ test("the worker list follows one live thread-list subscription instead of a sna
   ]);
   sockets[0]!.chunk({
     kind: "snapshot",
-    snapshot: {
-      snapshotSequence: 1,
-      projects: [],
-      threads: [thread("a"), thread("b")],
-      archivedThreads: [],
-    },
+    snapshot: { snapshotSequence: 1, projects: [], threads: [thread("a"), thread("b")], archivedThreads: [] },
   });
-  assert.deepEqual(
-    (await first).threads.map((item) => item.id),
-    ["a", "b"],
-  );
+  assert.deepEqual((await first).threads.map((item) => item.id), ["a", "b"]);
 
   // Later reads come from the live list; the backend builds no new snapshot.
   sockets[0]!.chunk(
@@ -92,37 +86,22 @@ test("the worker list follows one live thread-list subscription instead of a sna
     { kind: "thread.updated", sequence: 4, location: "archive", thread: thread("b") },
   );
   const updated = await stream.agentInventory();
-  assert.deepEqual(
-    updated.threads.map((item) => [item.id, item.title]),
-    [
-      ["a", "renamed"],
-      ["c", "c"],
-    ],
-  );
-  assert.deepEqual(
-    updated.archivedThreads.map((item) => item.id),
-    ["b"],
-  );
+  assert.deepEqual(updated.threads.map((item) => [item.id, item.title]), [["a", "renamed"], ["c", "c"]]);
+  assert.deepEqual(updated.archivedThreads.map((item) => item.id), ["b"]);
   sockets[0]!.chunk({ kind: "thread.removed", sequence: 5, location: "active", threadId: "c" });
-  assert.deepEqual(
-    (await stream.agentInventory()).threads.map((item) => item.id),
-    ["a"],
-  );
+  assert.deepEqual((await stream.agentInventory()).threads.map((item) => item.id), ["a"]);
   assert.equal(sockets.length, 1);
 
   // A closed subscription is followed again on the next read.
   sockets[0]!.close();
   const again = stream.agentInventory();
-  await settle();
+  await settle(2);
   assert.equal(sockets.length, 2);
   sockets[1]!.chunk({
     kind: "snapshot",
     snapshot: { snapshotSequence: 9, projects: [], threads: [thread("d")], archivedThreads: [] },
   });
-  assert.deepEqual(
-    (await again).threads.map((item) => item.id),
-    ["d"],
-  );
+  assert.deepEqual((await again).threads.map((item) => item.id), ["d"]);
 });
 
 test("a new read grant or stream shutdown ends the live thread list", async (t) => {
@@ -136,7 +115,7 @@ test("a new read grant or stream shutdown ends the live thread list", async (t) 
   await first;
   store.set(stream.authKey, { ...store.get(stream.authKey)!, grantId: "renewed" });
   const renewed = stream.agentInventory();
-  await settle();
+  await settle(2);
   assert.equal(sockets[0]!.closed, true);
   assert.equal(sockets.length, 2);
   stream.close();

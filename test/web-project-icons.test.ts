@@ -250,3 +250,32 @@ test("versioned logos coalesce across consumers and partition browser reuse by h
     else Reflect.deleteProperty(globalThis, "localStorage");
   }
 });
+
+test("an icon the host could not serve yet is fetched again later, and a shown icon survives a 404", async (t) => {
+  let available = false;
+  const calls: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    calls.push(String(input));
+    return available
+      ? new Response(png, { headers: { "content-type": "image/png" } })
+      : new Response("{}", { status: 404 });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const project = { id: "restarting", title: "R", faviconPath: "/r/favicon.png", faviconVersion: "v1" };
+
+  prefetchProjectIcons([project]);
+  await settle();
+  assert.equal(peekProjectIcon(project).status, "missing", "a starting host's 404 shows the folder for now");
+  prefetchProjectIcons([project]);
+  await settle();
+  assert.equal(calls.length, 1, "no refetch before the retry time");
+
+  available = true;
+  t.mock.timers.tick(61_000);
+  prefetchProjectIcons([project]);
+  await settle();
+  assert.equal(calls.length, 2);
+  assert.equal(peekProjectIcon(project).status, "ready", "the 404 did not settle the icon for the session");
+});

@@ -10,6 +10,7 @@ export type ProjectIconEntry =
 const LOADING: ProjectIconEntry = { status: "loading" };
 const NONE: ProjectIconEntry = { status: "missing", retryAt: Infinity };
 const RETRY_MS = 15000;
+const MISSING_RETRY_MS = 60000;
 const TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
 const PERSIST_KEY = "tot:project-icons:v1";
@@ -115,6 +116,14 @@ async function displayable(blob: Blob) {
   }
 }
 
+/** Keeps a shown icon; otherwise shows the folder until a scheduled retry fetches it again. */
+function retryLater(key: string, project: Project, delay: number) {
+  if (entries.get(key)?.status === "ready") return;
+  set(key, { status: "missing", retryAt: Date.now() + delay });
+  const timer: unknown = setTimeout(() => requestProjectIcon(project), delay + 50);
+  (timer as { unref?: () => void }).unref?.();
+}
+
 async function load(key: string, project: Project) {
   try {
     if (key !== iconKey(project)) return;
@@ -130,12 +139,13 @@ async function load(key: string, project: Project) {
     const response = currentMachine()
       ? await apiFetch(path, { signal, cache })
       : await fetch(path, { signal, cache });
-    settled.add(key);
     if (!response.ok) {
-      writePersisted(key, null);
-      set(key, NONE);
+      // A host that is starting or reconnecting answers 404 until it knows its projects again.
+      // Keep a shown icon and ask again later instead of settling on the folder for the session.
+      retryLater(key, project, MISSING_RETRY_MS);
       return;
     }
+    settled.add(key);
     const { url, persistable } = await displayable(await response.blob());
     const current = entries.get(key);
     if (current?.status === "ready" && current.url === url) return;
@@ -143,8 +153,7 @@ async function load(key: string, project: Project) {
     set(key, { status: "ready", url });
   } catch {
     settled.delete(key);
-    if (entries.get(key)?.status !== "ready")
-      set(key, { status: "missing", retryAt: Date.now() + RETRY_MS });
+    retryLater(key, project, RETRY_MS);
   } finally {
     inflight.delete(key);
   }

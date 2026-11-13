@@ -1,5 +1,8 @@
 [
   "test/host-install-linux.test.ts",
+  "test/agent-inventory-live.test.ts",
+  "test/web-project-icons.test.ts",
+  "test/store-retired-keys.test.ts",
   "test/settings-update.test.ts",
   "test/coordinator-policy.test.ts",
   "test/project-routing.test.ts",

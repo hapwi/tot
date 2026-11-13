@@ -7,76 +7,29 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { CoordinatorBase } from "../src/provider/coordinator-base.ts";
-import {
-  cleanupManagedWorktree,
-  cleanupManagedRemoteBranch,
-} from "../src/managed-worktree-cleanup.ts";
-import {
-  MergedWorktreeCleanup,
-  inspectCheckout,
-  recheckAfterMs,
-} from "../src/merged-worktree-cleanup.ts";
+import { cleanupManagedWorktree, cleanupManagedRemoteBranch } from "../src/managed-worktree-cleanup.ts";
+import { MergedWorktreeCleanup, inspectCheckout, recheckAfterMs } from "../src/merged-worktree-cleanup.ts";
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-managed-closeout-"));
   const store = new Store(dir);
-  t.after(() => {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   store.set("chat-t3-runtime", { environmentId: "owned" } as never);
   store.set("connection", { owner: "tot", environmentId: "owned" } as never);
-  store.put("work", {
-    id: "implementation",
-    project_id: "project",
-    coordinator_id: "chat",
-    request: "Implement the change",
-    prompt: "",
-    status: "completed",
-    created_at: "2026-10-30",
-    updated_at: "2026-10-30",
-  });
-  store.set("workers:implementation", [
-    {
-      environmentId: "owned",
-      projectId: "project",
-      threadId: "thread",
-      runId: "run",
-      status: "completed",
-    },
-  ]);
-  const target = {
-    projectId: "project",
-    path: "/managed/feature",
-    branch: "feature",
-    expectedHead: "a".repeat(40),
-    deliveredCommit: "b".repeat(40),
-    threadIds: ["thread"],
-  };
-  const result = {
-    entries: [{ path: target.path, outcome: "removed", reason: "Delivered checkout closed out" }],
-  };
+  store.put("work", { id: "implementation", project_id: "project", coordinator_id: "chat",
+    request: "Implement the change", prompt: "", status: "completed", created_at: "2026-10-30", updated_at: "2026-10-30" });
+  store.set("workers:implementation", [{ environmentId: "owned", projectId: "project", threadId: "thread", runId: "run", status: "completed" }]);
+  const target = { projectId: "project", path: "/managed/feature", branch: "feature",
+    expectedHead: "a".repeat(40), deliveredCommit: "b".repeat(40), threadIds: ["thread"] };
+  const result = { entries: [{ path: target.path, outcome: "removed", reason: "Delivered checkout closed out" }] };
   const calls: unknown[] = [];
   let supported = true;
-  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({
-    capabilities: { totManagedWorktreeCleanup: supported, totManagedWorktreeDiscard: supported },
-  }));
-  t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => {
-    calls.push(args);
-    return result;
-  });
-  return {
-    store,
-    target,
-    result,
-    calls,
-    unsupported: () => {
-      supported = false;
-    },
-  };
+  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({ capabilities: { totManagedWorktreeCleanup: supported, totManagedWorktreeDiscard: supported } }));
+  t.mock.method(T3ChatClient.prototype, "request", async (...args: unknown[]) => { calls.push(args); return result; });
+  return { store, target, result, calls, unsupported: () => { supported = false; } };
 }
 
-test("automatic remote closeout retries after restart without repeating successful local removal", async (t) => {
+test("automatic remote closeout retries after restart without repeating successful local removal", async t => {
   const f = fixture(t);
   f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
   const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
@@ -85,14 +38,10 @@ test("automatic remote closeout retries after restart without repeating successf
     assert.deepEqual(target, f.target);
     if (++attempts === 1) throw new Error("GitHub unavailable");
   };
-  const create = () =>
-    new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, remove);
+  const create = () => new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, remove);
   await create().reconcile();
   assert.equal(f.calls.length, 1);
-  assert.match(
-    f.store.get<{ reason: string }>("managed-closeout-worker-status:owned:thread")!.reason,
-    /remote branch retained: GitHub unavailable/,
-  );
+  assert.match(f.store.get<{ reason: string }>("managed-closeout-worker-status:owned:thread")!.reason, /remote branch retained: GitHub unavailable/);
   assert.equal(f.store.get<any[]>("managed-closeout-pending")?.length, 1);
   await create().reconcile();
   assert.equal(attempts, 1, "failed network calls have a bounded retry");
@@ -104,43 +53,23 @@ test("automatic remote closeout retries after restart without repeating successf
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
 });
 
-test("remote closeout rechecks native bindings and holds before deleting", async (t) => {
+test("remote closeout rechecks native bindings and holds before deleting", async t => {
   const f = fixture(t);
-  const snapshot = {
-    threads: [] as any[],
-    archivedThreads: [] as any[],
-    projects: [{ id: "project", workspaceRoot: "/repo" }],
-  };
+  const snapshot = { threads: [] as any[], archivedThreads: [] as any[], projects: [{ id: "project", workspaceRoot: "/repo" }] };
   const rpc = { shellSnapshot: async () => snapshot };
   let removed = 0;
-  const remove = async (
-    _root: string,
-    _branch: string,
-    _head: string,
-    assertCurrent: () => void,
-  ) => {
+  const remove = async (_root: string, _branch: string, _head: string, assertCurrent: () => void) => {
     assertCurrent();
     removed++;
-    return {
-      status: "removed",
-      branch: "feature",
-      expectedHead: f.target.expectedHead,
-      repository: "fixture/repo",
-    };
+    return { status: "removed", branch: "feature", expectedHead: f.target.expectedHead, repository: "fixture/repo" };
   };
   snapshot.archivedThreads.push({ projectId: "project", branch: "feature" });
-  await assert.rejects(
-    cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove),
-    /native thread still uses/,
-  );
+  await assert.rejects(cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove), /native thread still uses/);
   snapshot.archivedThreads = [];
   await cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove);
   assert.equal(removed, 1);
   f.store.set("stop:implementation", true as never);
-  await assert.rejects(
-    cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove),
-    /Explicitly stopped/,
-  );
+  await assert.rejects(cleanupManagedRemoteBranch(f.store, rpc as never, f.target, undefined, remove), /Explicitly stopped/);
   assert.equal(removed, 1);
 });
 
@@ -154,27 +83,16 @@ test("managed cleanup never calls an older backend's global sweep", async (t) =>
 test("managed cleanup sends one exact native target, without raw removal or a global sweep", async (t) => {
   const f = fixture(t);
   assert.deepEqual(await cleanupManagedWorktree(f.store, f.target), f.result);
-  assert.deepEqual(f.calls, [
-    ["server.runStorageCleanup", { worktree: f.target }, { mutation: true, timeoutMs: 300000 }],
-  ]);
+  assert.deepEqual(f.calls, [["server.runStorageCleanup", { worktree: f.target }, { mutation: true, timeoutMs: 300000 }]]);
 });
 
 test("managed cleanup preserves an explicitly stopped owner", async (t) => {
   const f = fixture(t);
-  const work = {
-    id: "work",
-    project_id: "project",
-    coordinator_id: "chat",
-    request: "Delivered work",
-    prompt: "",
-    status: "completed",
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  };
+  const work = { id: "work", project_id: "project", coordinator_id: "chat", request: "Delivered work",
+    prompt: "", status: "completed", created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
   f.store.put("work", work as never);
-  f.store.set(`workers:${work.id}`, [
-    { environmentId: "owned", projectId: f.target.projectId, threadId: "thread", runId: "run" },
-  ] as never);
+  f.store.set(`workers:${work.id}`, [{ environmentId: "owned", projectId: f.target.projectId,
+    threadId: "thread", runId: "run" }] as never);
   f.store.set(`stop:${work.id}`, true as never);
   await assert.rejects(cleanupManagedWorktree(f.store, f.target), /Explicitly stopped/);
   assert.deepEqual(f.calls, []);
@@ -185,23 +103,10 @@ test("routine cleanup retains scope across a follow-up without repeating exact a
   const work = { id: "user", run_id: "run", request: "Are you sure?" };
   f.store.set("provider-input:input", { workId: work.id } as never);
   let verified = 0;
-  const context = {
-    store: f.store,
-    session: () => ({ activeInputId: "input" }),
-    work: () => work,
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }), work: () => work,
     worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
-    source: () => ({
-      assertCurrent() {},
-      verify: async () => {
-        verified++;
-      },
-    }),
-  };
-  const invoke = (evidence: string) =>
-    CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", {
-      target: f.target,
-      evidence,
-    });
+    source: () => ({ assertCurrent() {}, verify: async () => { verified++; } }) };
+  const invoke = (evidence: string) => CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", { target: f.target, evidence });
   assert.deepEqual(await invoke("Remove the clean, merged worktrees from this project."), f.result);
   assert.equal(verified, 1);
   assert.equal(f.calls.length, 1);
@@ -213,20 +118,15 @@ test("routine cleanup retains scope across a follow-up without repeating exact a
 
 test("routine cleanup refuses an unrecorded owner", async (t) => {
   const f = fixture(t);
-  await assert.rejects(
-    cleanupManagedWorktree(f.store, { ...f.target, threadIds: ["unknown"] }),
-    /owner is unknown/,
-  );
+  await assert.rejects(cleanupManagedWorktree(f.store, { ...f.target, threadIds: ["unknown"] }), /owner is unknown/);
   assert.equal(f.calls.length, 0);
 });
 
-test("cleanup follows current handoff delivery instead of its initial report copy", async (t) => {
+test("cleanup follows current handoff delivery instead of its initial report copy", async t => {
   const f = fixture(t);
   const key = "worker-wake:report-handoff";
   f.store.set("worker-report:handoff", {
-    key,
-    phase: "pending",
-    event: { workId: "implementation", update: { kind: "worker-handoff" } },
+    key, phase: "pending", event: { workId: "implementation", update: { kind: "worker-handoff" } },
   });
   f.store.set(key, { phase: "retry-blocked" } as never);
   await assert.rejects(cleanupManagedWorktree(f.store, f.target), /unresolved result delivery/);
@@ -234,199 +134,74 @@ test("cleanup follows current handoff delivery instead of its initial report cop
   assert.deepEqual(await cleanupManagedWorktree(f.store, f.target), f.result);
 });
 
-for (const scenario of [
-  "merged",
-  "open",
-  "no-own-pr",
-  "idle",
-  "failed",
-  "interrupted",
-  "cancelled",
-  "rolled_back",
-  "failed-stopped",
-  "failed-held",
-  "running",
-  "held",
-  "external",
-  "changed-head",
-  "private-files",
-  "shared-unknown",
-] as const) {
+for (const scenario of ["merged", "open", "no-own-pr", "idle", "failed", "interrupted", "cancelled", "rolled_back", "failed-stopped", "failed-held", "running", "held", "external", "changed-head", "private-files", "shared-unknown"] as const) {
   test(`automatic merged worktree closeout (${scenario})`, async (t) => {
     const f = fixture(t);
-    const card = {
-      id: "pr",
-      workId: "implementation",
-      host: "github.com",
-      repository: "fixture/repo",
-      number: 1,
-      url: "https://github.com/fixture/repo/pull/1",
-      state: scenario === "open" ? "open" : "merged",
-      headBranch: "feature",
-      headCommit: f.target.expectedHead,
-      mergeCommit: f.target.deliveredCommit,
-      source: "github_live",
-      checkedAt: new Date().toISOString(),
-    };
+    const card = { id: "pr", workId: "implementation", host: "github.com", repository: "fixture/repo", number: 1,
+      url: "https://github.com/fixture/repo/pull/1", state: scenario === "open" ? "open" : "merged",
+      headBranch: "feature", headCommit: f.target.expectedHead, mergeCommit: f.target.deliveredCommit,
+      source: "github_live", checkedAt: new Date().toISOString() };
     f.store.set("pull-request-cards", [card] as never);
     if (scenario === "no-own-pr") f.store.set("pull-request-cards", []);
-    if (scenario === "held")
-      f.store.set("ordered-work", {
-        version: 1,
-        items: [{ workId: "implementation", gate: "check" }],
-      } as never);
+    if (scenario === "held") f.store.set("ordered-work", { version: 1, items: [{ workId: "implementation", gate: "check" }] } as never);
     if (scenario === "failed-stopped") f.store.set("stop:implementation", true as never);
-    if (scenario === "failed-held")
-      f.store.set("ordered-work", {
-        version: 1,
-        items: [{ workId: "implementation", gate: "check" }],
-      } as never);
-    if (scenario === "external")
-      f.store.set("connection", { owner: "external", environmentId: "owned" } as never);
-    const thread = {
-      id: "thread",
-      projectId: "project",
-      branch: "feature",
-      worktreePath: f.target.path,
-      status: scenario.startsWith("failed-")
-        ? "failed"
-        : ["idle", "failed", "interrupted", "cancelled", "rolled_back", "running"].includes(
-              scenario,
-            )
-          ? scenario
-          : "completed",
-      activeRunId: null,
-      pendingRuntimeRequest: null,
-      pendingBackgroundTasks: [],
-    };
-    const threads =
-      scenario === "shared-unknown" ? [thread, { ...thread, id: "unknown" }] : [thread];
-    const rpc = {
-      shellSnapshot: async () => ({
-        threads,
-        archivedThreads: [],
-        projects: [{ id: "project", workspaceRoot: "/repo" }],
-      }),
-    };
-    const inspect = async () => ({
-      expectedHead: f.target.expectedHead,
-      deliveredCommit: f.target.deliveredCommit,
-    });
+    if (scenario === "failed-held") f.store.set("ordered-work", { version: 1, items: [{ workId: "implementation", gate: "check" }] } as never);
+    if (scenario === "external") f.store.set("connection", { owner: "external", environmentId: "owned" } as never);
+    const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
+      status: scenario.startsWith("failed-") ? "failed" : ["idle", "failed", "interrupted", "cancelled", "rolled_back", "running"].includes(scenario) ? scenario : "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+    const threads = scenario === "shared-unknown" ? [thread, { ...thread, id: "unknown" }] : [thread];
+    const rpc = { shellSnapshot: async () => ({ threads, archivedThreads: [], projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
+    const inspect = async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit });
     if (scenario === "private-files" || scenario === "changed-head" || scenario === "open")
       f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: scenario } as never;
-    const service = new MergedWorktreeCleanup(
-      f.store,
-      rpc as never,
-      () => {},
-      inspect,
-      async () => {},
-    );
+    const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {});
     await Promise.all([service.reconcile(), service.reconcile()]);
-    const shouldCall = [
-      "merged",
-      "no-own-pr",
-      "idle",
-      "failed",
-      "interrupted",
-      "cancelled",
-      "rolled_back",
-      "open",
-      "changed-head",
-      "private-files",
-    ].includes(scenario);
+    const shouldCall = ["merged", "no-own-pr", "idle", "failed", "interrupted", "cancelled", "rolled_back", "open", "changed-head", "private-files"].includes(scenario);
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
-    const restarted = new MergedWorktreeCleanup(
-      f.store,
-      rpc as never,
-      () => {},
-      inspect,
-      async () => {},
-    );
+    const restarted = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {});
     await restarted.reconcile();
     assert.equal(f.calls.length, shouldCall ? 1 : 0);
-    if (shouldCall)
-      assert.deepEqual(f.calls[0], [
-        "server.runStorageCleanup",
-        { worktree: f.target },
-        { mutation: true, timeoutMs: 300000 },
-      ]);
+    if (shouldCall) assert.deepEqual(f.calls[0], ["server.runStorageCleanup", { worktree: f.target }, { mutation: true, timeoutMs: 300000 }]);
   });
 }
 
-test("advancing main does not bypass the bounded retry for unchanged blocked worktrees", async (t) => {
+test("advancing main does not bypass the bounded retry for unchanged blocked worktrees", async t => {
   const f = fixture(t);
   f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "unique files" } as never;
-  const thread = {
-    id: "thread",
-    projectId: "project",
-    branch: "feature",
-    worktreePath: f.target.path,
-    status: "completed",
-    activeRunId: null,
-    pendingRuntimeRequest: null,
-    pendingBackgroundTasks: [],
-  };
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
+    status: "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
   let delivery = f.target.deliveredCommit;
-  const service = new MergedWorktreeCleanup(
-    f.store,
-    {
-      shellSnapshot: async () => ({
-        threads: [thread],
-        archivedThreads: [],
-        projects: [{ id: "project", workspaceRoot: "/repo" }],
-      }),
-    } as never,
-    () => {},
-    async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: delivery }),
-  );
+  const service = new MergedWorktreeCleanup(f.store, { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) } as never, () => {},
+    async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: delivery }));
   await service.reconcile();
   delivery = "c".repeat(40);
   await service.reconcile();
   assert.equal(f.calls.length, 1);
 });
 
-test("a checkout kept again for the same reason is rechecked less often, up to an hour", async (t) => {
+test("a checkout kept again for the same reason is rechecked less often, up to an hour", async t => {
   const f = fixture(t);
-  f.result.entries[0] = {
-    path: f.target.path,
-    outcome: "kept",
-    reason: "Has uncommitted changes (3 files)",
-  } as never;
-  const thread = {
-    id: "thread",
-    projectId: "project",
-    branch: "feature",
-    worktreePath: f.target.path,
-    status: "completed",
-    activeRunId: null,
-    pendingRuntimeRequest: null,
-    pendingBackgroundTasks: [],
-  };
-  const service = new MergedWorktreeCleanup(
-    f.store,
-    {
-      shellSnapshot: async () => ({
-        threads: [thread],
-        archivedThreads: [],
-        projects: [{ id: "project", workspaceRoot: "/repo" }],
-      }),
-    } as never,
-    () => {},
-    async () => ({
-      expectedHead: f.target.expectedHead,
-      deliveredCommit: f.target.deliveredCommit,
-    }),
-  );
-  const receipt = () =>
-    f.store.db
-      .prepare("SELECT key, value FROM settings WHERE key GLOB 'merged-worktree-cleanup:*'")
-      .get() as { key: string; value: string };
+  f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "Has uncommitted changes (3 files)" } as never;
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
+    status: "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  let inspections = 0;
+  const service = new MergedWorktreeCleanup(f.store, { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) } as never, () => {},
+    async () => (inspections++, { expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit }));
+  const receipt = () => f.store.db.prepare("SELECT key, value FROM settings WHERE key GLOB 'merged-worktree-cleanup:*'")
+    .get() as { key: string; value: string };
+  // The receipt and the checkout's status are written together, so they age together.
   const age = (ms: number) => {
-    const { key, value } = receipt();
-    f.store.set(key as never, { ...JSON.parse(value), checkedAt: Date.now() - ms } as never);
+    for (const { key, value } of f.store.db.prepare(
+      "SELECT key, value FROM settings WHERE key GLOB 'merged-worktree-cleanup:*' OR key GLOB 'managed-closeout-status:*'",
+    ).all() as { key: string; value: string }[])
+      f.store.set(key as never, { ...JSON.parse(value), checkedAt: Date.now() - ms } as never);
   };
   await service.reconcile();
   assert.equal(f.calls.length, 1);
+  await service.reconcile();
+  assert.equal(inspections, 1, "Git is not asked again while the checkout waits out its recheck");
   assert.equal(recheckAfterMs(JSON.parse(receipt().value)), 300_000);
   age(300_001);
   await service.reconcile();
@@ -440,11 +215,7 @@ test("a checkout kept again for the same reason is rechecked less often, up to a
   assert.equal(f.calls.length, 3);
   assert.equal(recheckAfterMs({ repeats: 9 }), 3_600_000);
   // A different reason starts the cadence again.
-  f.result.entries[0] = {
-    path: f.target.path,
-    outcome: "kept",
-    reason: "Has uncommitted changes (4 files)",
-  } as never;
+  f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "Has uncommitted changes (4 files)" } as never;
   age(3_600_001);
   await service.reconcile();
   assert.equal(JSON.parse(receipt().value).repeats, undefined);
@@ -454,13 +225,7 @@ test("automatic closeout retries a retained target after checkout and bindings d
   const f = fixture(t);
   f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
   const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
-  const service = new MergedWorktreeCleanup(
-    f.store,
-    rpc as never,
-    () => {},
-    inspectCheckout,
-    async () => {},
-  );
+  const service = new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, async () => {});
   await service.reconcile();
   assert.equal(f.calls.length, 1);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
@@ -476,13 +241,7 @@ test("partial cleanup retains exact target and concrete obstruction across resta
     reason: "Worktree removed; main checkout has unmerged local commits",
   } as never;
   const rpc = { shellSnapshot: async () => ({ threads: [], archivedThreads: [], projects: [] }) };
-  await new MergedWorktreeCleanup(
-    f.store,
-    rpc as never,
-    () => {},
-    inspectCheckout,
-    async () => {},
-  ).reconcile();
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, async () => {}).reconcile();
   assert.equal(f.calls.length, 1);
   assert.equal(f.store.get<any[]>("managed-closeout-pending")?.length, 1);
   assert.match(
@@ -493,13 +252,7 @@ test("partial cleanup retains exact target and concrete obstruction across resta
   const clock = Date.now();
   t.mock.method(Date, "now", () => clock + 300001);
   f.result.entries[0] = { path: f.target.path, outcome: "removed", reason: "Closed out" };
-  await new MergedWorktreeCleanup(
-    f.store,
-    rpc as never,
-    () => {},
-    inspectCheckout,
-    async () => {},
-  ).reconcile();
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, async () => {}).reconcile();
   assert.equal(f.calls.length, 2);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
 });
@@ -516,11 +269,9 @@ for (const obstruction of ["review", "input", "shipment", "delivery"] as const) 
       f.store.set("release-events", [{ id: "release", workId: "implementation" }] as never);
       f.store.set("shipment-cleanup:release", { required: true, status: "blocked" });
     }
-    if (obstruction === "delivery")
-      f.store.set("worker-report:pending-handoff", {
-        phase: "uncertain",
-        event: { workId: "implementation", update: { kind: "worker-handoff" } },
-      });
+    if (obstruction === "delivery") f.store.set("worker-report:pending-handoff", {
+      phase: "uncertain", event: { workId: "implementation", update: { kind: "worker-handoff" } },
+    });
     await assert.rejects(
       cleanupManagedWorktree(f.store, f.target),
       /requires task review|unresolved/,
@@ -529,25 +280,13 @@ for (const obstruction of ["review", "input", "shipment", "delivery"] as const) 
   });
 }
 
-test("delivery inspection discovers an uncached remote default and fetches its current tip", async (t) => {
+
+test("delivery inspection discovers an uncached remote default and fetches its current tip", async t => {
   const root = mkdtempSync(join(tmpdir(), "tot-closeout-inspect-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-C", root, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("init", "-b", "main");
-  git(
-    "-c",
-    "user.name=Fixture",
-    "-c",
-    "user.email=fixture@example.test",
-    "commit",
-    "--allow-empty",
-    "-m",
-    "initial",
-  );
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "initial");
   git("remote", "add", "origin", root);
   const head = git("rev-parse", "HEAD");
   const inspected = await inspectCheckout(root, root);
@@ -555,48 +294,30 @@ test("delivery inspection discovers an uncached remote default and fetches its c
   assert.equal(git("rev-parse", "refs/remotes/origin/main"), head);
 });
 
-test("discard requires user evidence and keeps authorization scoped to the exact target", async (t) => {
+test("discard requires user evidence and keeps authorization scoped to the exact target", async t => {
   const f = fixture(t);
-  const work = {
-    id: "user",
-    run_id: "run",
-    request: "Delete old merged work including local files",
-  };
+  const work = { id: "user", run_id: "run", request: "Delete old merged work including local files" };
   f.store.set("provider-input:input", { workId: work.id } as never);
-  const context = {
-    store: f.store,
-    session: () => ({ activeInputId: "input" }),
-    work: () => work,
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }), work: () => work,
     worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
-    source: () => ({ assertCurrent() {}, verify: async () => {} }),
-  };
+    source: () => ({ assertCurrent() {}, verify: async () => {} }) };
   const target = { ...f.target, discardLocalChanges: true };
-  const invoke = (evidence?: string, selected = target) =>
-    CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", {
-      target: selected,
-      evidence,
-    });
+  const invoke = (evidence?: string, selected = target) => CoordinatorBase.prototype.tool.call(
+    context as never, "session", "tot_cleanup", { target: selected, evidence });
   await assert.rejects(invoke(), /explicit user cleanup authorization/);
   assert.equal(f.calls.length, 0);
   assert.deepEqual(await invoke(work.request), f.result);
   assert.deepEqual(await invoke(), f.result);
-  await assert.rejects(
-    invoke(undefined, { ...target, expectedHead: "c".repeat(40) }),
-    /authorization/,
-  );
+  await assert.rejects(invoke(undefined, { ...target, expectedHead: "c".repeat(40) }), /authorization/);
 });
 
-test("user-directed discard bypasses legacy review and delivery receipts but preserves task holds", async (t) => {
+test("user-directed discard bypasses legacy review and delivery receipts but preserves task holds", async t => {
   const f = fixture(t);
   const target = { ...f.target, discardLocalChanges: true };
-  f.store.set("provider-outcome:implementation", {
-    status: "completed",
-    review: { status: "required" },
-  } as never);
+  f.store.set("provider-outcome:implementation", { status: "completed", review: { status: "required" } } as never);
   await assert.rejects(cleanupManagedWorktree(f.store, f.target), /requires task review/);
   f.store.set("worker-report:pending-handoff", {
-    phase: "uncertain",
-    event: { workId: "implementation", update: { kind: "worker-handoff" } },
+    phase: "uncertain", event: { workId: "implementation", update: { kind: "worker-handoff" } },
   });
   assert.deepEqual(await cleanupManagedWorktree(f.store, target), f.result);
   f.store.set("task-review:implementation", { status: "required" });
@@ -605,10 +326,7 @@ test("user-directed discard bypasses legacy review and delivery receipts but pre
   f.store.set("work-goal:implementation", "parent");
   f.store.set("task-review:parent", { status: "required" });
   assert.deepEqual(await cleanupManagedWorktree(f.store, target), f.result);
-  f.store.set("ordered-work", {
-    version: 1,
-    items: [{ workId: "parent", gate: "check" }],
-  } as never);
+  f.store.set("ordered-work", { version: 1, items: [{ workId: "parent", gate: "check" }] } as never);
   await assert.rejects(cleanupManagedWorktree(f.store, target), /waiting for a user decision/i);
   f.store.set("ordered-work", { version: 1, items: [] } as never);
   f.store.set("task-review:parent", { status: "completed" } as never);
@@ -616,150 +334,73 @@ test("user-directed discard bypasses legacy review and delivery receipts but pre
   await assert.rejects(cleanupManagedWorktree(f.store, target), /Explicitly stopped/);
 });
 
-test("explicit discard refuses a backend that only supports conservative cleanup", async (t) => {
+test("explicit discard refuses a backend that only supports conservative cleanup", async t => {
   const f = fixture(t);
-  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({
-    capabilities: { totManagedWorktreeCleanup: true },
-  }));
-  await assert.rejects(
-    cleanupManagedWorktree(f.store, { ...f.target, discardLocalChanges: true }),
-    /explicit-discard cleanup support/,
-  );
+  t.mock.method(T3ChatClient.prototype, "descriptor", async () => ({ capabilities: { totManagedWorktreeCleanup: true } }));
+  await assert.rejects(cleanupManagedWorktree(f.store, { ...f.target, discardLocalChanges: true }), /explicit-discard cleanup support/);
   assert.deepEqual(f.calls, []);
 });
 
-test("explicit discard survives a running worker and resumes with its exact authority after restart", async (t) => {
+
+test("explicit discard survives a running worker and resumes with its exact authority after restart", async t => {
   const f = fixture(t);
   const target = { ...f.target, discardLocalChanges: true };
   f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
   f.result.entries[0] = { path: target.path, outcome: "kept", reason: "owner is running" } as never;
   await cleanupManagedWorktree(f.store, target);
   assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target }]);
-  const thread = {
-    id: "thread",
-    projectId: "project",
-    branch: "feature",
-    worktreePath: target.path,
-    status: "running",
-    activeRunId: "run",
-    pendingRuntimeRequest: null,
-    pendingBackgroundTasks: [],
-  };
-  const rpc = {
-    shellSnapshot: async () => ({
-      threads: [thread],
-      archivedThreads: [],
-      projects: [{ id: "project", workspaceRoot: "/repo" }],
-    }),
-  };
-  const inspect = async () => ({
-    expectedHead: target.expectedHead,
-    deliveredCommit: "c".repeat(40),
-  });
-  await new MergedWorktreeCleanup(
-    f.store,
-    rpc as never,
-    () => {},
-    inspect,
-    async () => {},
-  ).reconcile();
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: target.path,
+    status: "running", activeRunId: "run", pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  const rpc = { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) };
+  const inspect = async () => ({ expectedHead: target.expectedHead, deliveredCommit: "c".repeat(40) });
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {}).reconcile();
   assert.equal(f.calls.length, 1);
   thread.status = "completed";
   thread.activeRunId = null as never;
-  f.result.entries[0] = {
-    path: target.path,
-    outcome: "removed",
-    reason: "Closed out; main synchronized",
-  };
-  await new MergedWorktreeCleanup(
-    f.store,
-    rpc as never,
-    () => {},
-    inspect,
-    async () => {},
-  ).reconcile();
+  f.result.entries[0] = { path: target.path, outcome: "removed", reason: "Closed out; main synchronized" };
+  await new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspect, async () => {}).reconcile();
   assert.equal(f.calls.length, 2);
-  assert.deepEqual(f.calls[1], [
-    "server.runStorageCleanup",
-    { worktree: target },
-    { mutation: true, timeoutMs: 300000 },
-  ]);
+  assert.deepEqual(f.calls[1], ["server.runStorageCleanup", { worktree: target }, { mutation: true, timeoutMs: 300000 }]);
   assert.deepEqual(f.store.get("managed-closeout-pending"), []);
 });
 
-test("explicit cleanup journals its target before an uncertain native response", async (t) => {
+test("explicit cleanup journals its target before an uncertain native response", async t => {
   const f = fixture(t);
-  t.mock.method(T3ChatClient.prototype, "request", async () => {
-    throw new Error("connection lost");
-  });
+  t.mock.method(T3ChatClient.prototype, "request", async () => { throw new Error("connection lost"); });
   await assert.rejects(cleanupManagedWorktree(f.store, f.target), /connection lost/);
-  assert.deepEqual(f.store.get("managed-closeout-pending"), [
-    { environmentId: "owned", target: f.target },
-  ]);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), [{ environmentId: "owned", target: f.target }]);
 });
 
-test("discard recognizes exact evidence from the accepted original request after a follow-up", async (t) => {
+
+test("discard recognizes exact evidence from the accepted original request after a follow-up", async t => {
   const f = fixture(t);
   const current = { id: "follow-up", run_id: "run", request: "so its safe to cleanup" };
-  const original = {
-    id: "cleanup-request",
-    run_id: "earlier-run",
-    request: "Remove the merged worktrees including their local files",
-  };
-  f.store.set("provider-input:input", {
-    workId: current.id,
-    assignmentWorkId: original.id,
-  } as never);
+  const original = { id: "cleanup-request", run_id: "earlier-run", request: "Remove the merged worktrees including their local files" };
+  f.store.set("provider-input:input", { workId: current.id, assignmentWorkId: original.id } as never);
   const verified: string[] = [];
-  const context = {
-    store: f.store,
-    session: () => ({ activeInputId: "input" }),
-    work: (id: string) => (id === original.id ? original : current),
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }),
+    work: (id: string) => id === original.id ? original : current,
     worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
-    source: (binding: { workId: string }) => ({
-      assertCurrent() {},
-      verify: async () => {
-        verified.push(binding.workId);
-      },
-    }),
-  };
+    source: (binding: { workId: string }) => ({ assertCurrent() {}, verify: async () => { verified.push(binding.workId); } }) };
   const target = { ...f.target, discardLocalChanges: true };
-  const invoke = (workId?: string) =>
-    CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", {
-      target,
-      workId,
-      evidence: original.request,
-    });
+  const invoke = (workId?: string) => CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", { target, workId, evidence: original.request });
   assert.deepEqual(await invoke(), f.result);
   assert.deepEqual(verified, [original.id]);
 });
 
-test("discard cannot borrow evidence from an unrelated or stopped request", async (t) => {
+test("discard cannot borrow evidence from an unrelated or stopped request", async t => {
   const f = fixture(t);
   const current = { id: "current", run_id: "run", request: "continue" };
   const unrelated = { id: "unrelated", request: "Discard files in a different project" };
   f.store.set("provider-input:input", { workId: current.id } as never);
-  const context = {
-    store: f.store,
-    session: () => ({ activeInputId: "input" }),
-    work: (id: string) => (id === unrelated.id ? unrelated : current),
+  const context = { store: f.store, session: () => ({ activeInputId: "input" }),
+    work: (id: string) => id === unrelated.id ? unrelated : current,
     worker: { connection: () => ({ owner: "tot", environmentId: "owned" }) },
-    source: (binding: { workId: string }) => ({
-      assertCurrent() {
-        if (binding.workId !== current.id) throw new Error("source is outside accepted scope");
-      },
-      verify: async () => {
-        if (binding.workId !== current.id) throw new Error("source is outside accepted scope");
-      },
-    }),
-  };
-  await assert.rejects(
-    CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", {
-      target: { ...f.target, discardLocalChanges: true },
-      workId: unrelated.id,
-      evidence: unrelated.request,
-    }),
-    /outside accepted scope/,
-  );
+    source: (binding: { workId: string }) => ({ assertCurrent() { if (binding.workId !== current.id) throw new Error("source is outside accepted scope"); },
+      verify: async () => { if (binding.workId !== current.id) throw new Error("source is outside accepted scope"); } }) };
+  await assert.rejects(CoordinatorBase.prototype.tool.call(context as never, "session", "tot_cleanup", {
+    target: { ...f.target, discardLocalChanges: true }, workId: unrelated.id, evidence: unrelated.request,
+  }), /outside accepted scope/);
   assert.equal(f.calls.length, 0);
 });
