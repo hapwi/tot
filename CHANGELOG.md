@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot's bundled backend no longer sends usage analytics to T3 Code's analytics service. It inherited T3 Code's default, which reported events to T3 Code's PostHog project; your installed backend sent a batch every few seconds. Setting `T3CODE_TELEMETRY_ENABLED=true` turns it back on.
+
 - Tasks no longer stay "waiting for workers" forever. A task whose worker runs were all interrupted or cancelled takes the last run's status once an hour has passed with no restart picking it up, and a restart that does continue one reopens the task. Results from before worker reports existed count as told after a day. On one install's data this closes all 155 stuck tasks.
 
 - Opening Tot, reconnecting and refreshing the thread list no longer cost the backend most of a second. The thread list scanned every run in the database once per thread, looking for a pending secret request; it now reads only active runs, as T3 Code does. On an install with 188 threads the query went from about 650 ms to 52 ms, with identical results, and other database work no longer waits behind it.
