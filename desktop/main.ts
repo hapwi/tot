@@ -36,7 +36,12 @@ import { promisify } from "node:util";
 import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
-import { ReleaseDownloads, createDirectLinuxUpdater } from "./release-download.ts";
+import {
+  ReleaseDownloads,
+  createDirectLinuxUpdater,
+  createDirectMacUpdater,
+  macDeveloperIdSigned,
+} from "./release-download.ts";
 import { downloadMacDelta } from "./mac-differential.ts";
 import {
   consumeMacUpdateResult,
@@ -836,6 +841,10 @@ async function start() {
       : null;
   const macUpdates = join(userData, "updates");
   const macUnavailable = macApp ? await macUpdateSupport(macApp) : null;
+  // A Developer ID build updates through Squirrel.Mac like T3 Code; older ad-hoc builds keep the
+  // verified swap helper, which is also how they move onto the first signed release.
+  const macSigned =
+    macApp && !macUnavailable ? await macDeveloperIdSigned(macApp, promisify(execFile)) : false;
   if (macApp) {
     const failure = await consumeMacUpdateResult(macUpdates);
     // A failed update can leave the only good copy in a backup, so keep backups until one succeeds.
@@ -900,46 +909,52 @@ async function start() {
     origin,
     fetch: hostFetch,
     automatic:
-      app.isPackaged &&
-      process.platform === "linux" &&
-      process.arch === "x64" &&
-      Boolean(process.env.APPIMAGE),
+      macSigned ||
+      (app.isPackaged &&
+        process.platform === "linux" &&
+        process.arch === "x64" &&
+        Boolean(process.env.APPIMAGE)),
+    differential: !macSigned,
     emit: (state) => {
       if (window && !window.isDestroyed()) window.webContents.send("tot:updates", state);
     },
-    mac: macApp
-      ? {
-          unavailable: macUnavailable,
-          create: (version, fetchAsset) => {
-            let staged: StagedMacUpdate | null = null;
-            return {
-              download: async (onProgress) => {
-                staged = await stageMacUpdate({
-                  version,
-                  appPath: macApp,
-                  workDirectory: macUpdates,
-                  fetchAsset,
-                  onProgress,
-                  downloadDelta: (input) =>
-                    downloadMacDelta(input, new ReleaseDownloads(version, origin, hostFetch)),
-                });
-              },
-              install: async () => {
-                if (!staged) throw new Error("Download the Tot update before restarting.");
-                await startMacUpdateHelper({
-                  staged,
-                  appPath: macApp,
-                  workDirectory: macUpdates,
-                  pid: process.pid,
-                });
-                app.quit();
-              },
-            };
-          },
-        }
-      : undefined,
+    mac:
+      macApp && !macSigned
+        ? {
+            unavailable: macUnavailable,
+            create: (version, fetchAsset) => {
+              let staged: StagedMacUpdate | null = null;
+              return {
+                download: async (onProgress) => {
+                  staged = await stageMacUpdate({
+                    version,
+                    appPath: macApp,
+                    workDirectory: macUpdates,
+                    fetchAsset,
+                    onProgress,
+                    downloadDelta: (input) =>
+                      downloadMacDelta(input, new ReleaseDownloads(version, origin, hostFetch)),
+                  });
+                },
+                install: async () => {
+                  if (!staged) throw new Error("Download the Tot update before restarting.");
+                  await startMacUpdateHelper({
+                    staged,
+                    appPath: macApp,
+                    workDirectory: macUpdates,
+                    pid: process.pid,
+                  });
+                  app.quit();
+                },
+              };
+            },
+          }
+        : undefined,
     createUpdater: (version) =>
-      createDirectLinuxUpdater(new ReleaseDownloads(version, origin, hostFetch), version),
+      (macSigned ? createDirectMacUpdater : createDirectLinuxUpdater)(
+        new ReleaseDownloads(version, origin, hostFetch),
+        version,
+      ),
   });
   const checkUpdates = async () => {
     const state = await updates.check();

@@ -197,3 +197,84 @@ export async function createDirectLinuxUpdater(
   result.logger = { info() {}, warn() {}, error() {}, debug() {} };
   return result;
 }
+
+/**
+ * Exact-version Mac feed built from the release manifest, which carries the archive's SHA-512 and
+ * size, resolved to a fresh direct download URL. Squirrel.Mac then checks the new app's signature.
+ */
+export async function macUpdateInfo(downloads: ReleaseDownloads, version: string) {
+  const archive = `Tot-${version}-darwin-arm64.zip`;
+  const manifest = JSON.parse(await downloads.text(`Tot-${version}-darwin-arm64.manifest.json`));
+  if (
+    manifest?.product !== "Tot" ||
+    manifest.version !== version ||
+    manifest.platform !== "darwin" ||
+    manifest.arch !== "arm64" ||
+    manifest.bundleId !== "com.hapwi.tot" ||
+    manifest.archive !== archive ||
+    !/^[A-Za-z0-9+/]{86}==$/.test(manifest.archiveSha512) ||
+    !Number.isSafeInteger(manifest.archiveSize) ||
+    manifest.archiveSize < 1 ||
+    !/^Developer ID Application\b/.test(manifest.signing ?? "")
+  )
+    throw new Error("The Mac release manifest does not match the selected signed release.");
+  const ticket = await downloads.resolve(archive);
+  if (ticket.size !== manifest.archiveSize)
+    throw new Error("The Mac update asset size does not match its manifest.");
+  const file = { url: archive, sha512: manifest.archiveSha512 as string, size: ticket.size };
+  return {
+    info: {
+      version,
+      files: [file],
+      path: archive,
+      sha512: file.sha512,
+      releaseDate: new Date().toISOString(),
+    },
+    file: { url: releaseDownloadUrl(ticket.url), info: file },
+  };
+}
+
+export async function createDirectMacUpdater(
+  downloads: ReleaseDownloads,
+  version: string,
+  app?: AppAdapter,
+) {
+  const [{ default: updater }, { Provider }] = await Promise.all([
+    import("electron-updater"),
+    import("electron-updater/out/providers/Provider.js"),
+  ]);
+  class DirectProvider extends Provider<Awaited<ReturnType<typeof macUpdateInfo>>["info"]> {
+    private file: Awaited<ReturnType<typeof macUpdateInfo>>["file"] | undefined;
+    constructor(_configuration: unknown, _updater: unknown, runtime: ProviderRuntimeOptions) {
+      super({ ...runtime, isUseMultipleRangeRequest: false });
+    }
+    async getLatestVersion() {
+      const result = await macUpdateInfo(downloads, version);
+      this.file = result.file;
+      return result.info;
+    }
+    resolveFiles() {
+      if (!this.file) throw new Error("Check the direct update feed first.");
+      return [this.file];
+    }
+  }
+  const result = new updater.MacUpdater(
+    { provider: "custom", updateProvider: DirectProvider },
+    app,
+  );
+  result.logger = { info() {}, warn() {}, error() {}, debug() {} };
+  return result;
+}
+
+/** Whether this app carries a Developer ID signature, which Squirrel.Mac needs to update it. */
+export async function macDeveloperIdSigned(
+  appPath: string,
+  run: (file: string, args: string[]) => Promise<{ stdout: string; stderr: string }>,
+) {
+  try {
+    const { stderr } = await run("/usr/bin/codesign", ["-dv", "--verbose=2", appPath]);
+    return /^Authority=Developer ID Application: /m.test(stderr);
+  } catch {
+    return false;
+  }
+}

@@ -139,6 +139,8 @@ export class DesktopUpdates {
     version: string;
     origin: string;
     automatic: boolean;
+    /** Off where the block map is a separate file a signed download URL cannot reach. */
+    differential?: boolean;
     emit: (state: UpdateState) => void;
     createUpdater: (version: string) => Promise<Updater>;
     mac?: {
@@ -242,7 +244,7 @@ export class DesktopUpdates {
         updater.allowPrerelease = true;
         updater.allowDowngrade = stableTransition(release.version, this.options.version);
         updater.channel = alphaVersion(release.version) ? "alpha" : "latest";
-        updater.disableDifferentialDownload = false;
+        updater.disableDifferentialDownload = this.options.differential === false;
         updater.on("download-progress", (info) => {
           if (this.updater === updater)
             this.set({

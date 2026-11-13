@@ -104,6 +104,26 @@ if (platform === "darwin") {
   await writeFile(icon, Buffer.concat([header, png]));
 }
 const bundleId = platform === "darwin" ? "com.hapwi.tot" : undefined;
+// Releases are signed with the Developer ID and notarized, so Squirrel.Mac can update them as
+// T3 Code's app is updated. Local and development builds keep an ad-hoc signature.
+const macIdentity = platform === "darwin" ? process.env.TOT_MAC_SIGN_IDENTITY : undefined;
+const notary =
+  macIdentity &&
+  process.env.TOT_NOTARY_KEY &&
+  process.env.TOT_NOTARY_KEY_ID &&
+  process.env.TOT_NOTARY_ISSUER
+    ? {
+        appleApiKey: process.env.TOT_NOTARY_KEY,
+        appleApiKeyId: process.env.TOT_NOTARY_KEY_ID,
+        appleApiIssuer: process.env.TOT_NOTARY_ISSUER,
+      }
+    : undefined;
+if (platform === "darwin" && release && !(macIdentity && notary))
+  throw new Error(
+    "Mac releases need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
+  );
+if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
+  throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
 const stageRoot = join(root, "out/desktop-source");
 await mkdir(stageRoot, { recursive: true });
 const desktopSource = await mkdtemp(join(stageRoot, `${target}-`));
@@ -181,10 +201,31 @@ if (platform === "darwin") {
   await cp(join(directory, "LICENSE"), join(resources, "Electron-LICENSE.txt"));
   await cp(join(directory, "LICENSES.chromium.html"), join(resources, "LICENSES.chromium.html"));
 }
-if (platform === "darwin")
+if (platform === "darwin" && !macIdentity)
   execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
     stdio: "inherit",
   });
+if (macIdentity) {
+  // Sign last: every file written into the bundle above is part of the sealed signature.
+  const { sign } = await import("@electron/osx-sign");
+  await sign({
+    app: bundle,
+    identity: macIdentity,
+    optionsForFile: () => ({
+      hardenedRuntime: true,
+      entitlements: join(root, "desktop/entitlements.mac.plist"),
+    }),
+  });
+  if (notary) {
+    const { notarize } = await import("@electron/notarize");
+    // Submits through notarytool, waits for Apple's answer and staples the ticket to the app.
+    await notarize({ appPath: bundle, ...notary });
+  }
+  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
+    stdio: "inherit",
+  });
+  if (notary) execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
+}
 const archiveName = `Tot-${version}-${target}.zip`;
 const archive = join(artifacts, archiveName);
 await rm(archive, { force: true });
@@ -218,8 +259,8 @@ const manifest = {
         archiveSize: differential.size,
       }
     : {}),
-  signing: "No application signing performed",
-  notarization: "Not performed",
+  signing: macIdentity ?? "No application signing performed",
+  notarization: notary ? "Notarized and stapled" : "Not performed",
   execution: "Not validated on target platform by packaging",
   hostSourceDigest: sourceIdentity().sourceDigest,
   serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
