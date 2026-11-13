@@ -2,14 +2,18 @@
 
 ## Unreleased
 
+Candidate: 0.17.3
+
 - Inspect the same browser tab after a failed agent action or wait, including a screenshot unless explicitly disabled. Keep the original action outcome and forbid automatic replay, so a blocked click can reveal a dialog instead of being treated as a broken browser. Retain Playwright's blocking-element reason in timeout errors, following T3's browser implementation. Shared agent guidance now calls out stale refs and controls behind overlays.
 
 - Show the local connection screen and installation progress while Tot's backend updates. Automatic update checks wait for the workbench to connect and retry temporary failures instead of leaving a startup error until Try again is clicked.
 - Hide idle saved persona chats from the live activity menu; show only conversations working or waiting for a response.
 
-- Tot answers quick questions directly instead of announcing "I'll check…" before every lookup, reuses what the conversation already established, and fetches only what is missing. It still says what it is starting before longer work such as project threads.
+## 0.17.2 - 2026-11-13
 
-Candidate: 0.17.2
+Published as [`v0.17.2`](https://github.com/hapwi/tot/releases/tag/v0.17.2) from `ae6bf0c2670f5695c9560c059ee11b53f838fbb2` using native local builds. GitHub release ID `444751628` was published on 2026-11-13 with twelve assets, including both native build receipts. Publication did not install or restart either machine.
+
+- Tot answers quick questions directly instead of announcing "I'll check…" before every lookup, reuses what the conversation already established, and fetches only what is missing. It still says what it is starting before longer work such as project threads.
 
 - Name persona threads by their engine titles, as T3 Code's sidebar does, instead of the raw text of the latest message or "Independent thread". Idle threads say Idle instead of "Previous work".
 - Fix agents and personas failing to open browser pages since 0.16. Tabs Tot opens for an agent are marked as Tot-requested, which requires a request identity the agent path never supplied, so every opening failed with "A stable Tot preview request identity is required."
