@@ -1,6 +1,7 @@
 import type { WorkRow } from "./shared/records.ts";
 import type { CoordinatorBinding } from "./provider/coordinator-base.ts";
 import type { T3 } from "./t3.ts";
+import { toldTaskStatus } from "./task-settlement.ts";
 const active = new Set([
   "saved",
   "sending",
@@ -29,7 +30,9 @@ export function retainUnassessedAssignment(store: Store, work: WorkRow) {
     !store.get(`stop:${work.id}`) &&
     !store.get(`provider-outcome:${work.id}`) &&
     !store.get(`assessment-source:${work.id}`) &&
-    store.get(`workers:${work.id}`, []).length
+    store.get(`workers:${work.id}`, []).length &&
+    // Workers that finished and were told settle the task; reopening it would undo that forever.
+    !toldTaskStatus(store, work.id)
   ) {
     work = { ...work, status: "waiting_for_workers" };
     store.put("work", work);

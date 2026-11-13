@@ -106,5 +106,6 @@
   "test/visual-viewport-hook.test.ts",
   "test/main-chat-delivery.test.ts",
   "test/work-summary.test.ts",
-  "test/background-visibility.test.ts"
+  "test/background-visibility.test.ts",
+  "test/task-settlement.test.ts"
 ]

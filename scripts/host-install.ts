@@ -461,8 +461,12 @@ export async function installHost(
       if (remaining > 0)
         await new Promise((resolve) => setTimeout(resolve, Math.min(500, remaining)));
     }
+    // A host that never answers (a stalled start) is a different failure from a wrong identity.
+    if (!state)
+      throw new Error(
+        "The released host started but did not answer within a minute. The previous host is being restored.",
+      );
     if (
-      !state ||
       !state.host ||
       typeof state.host !== "object" ||
       !("version" in state.host) ||
