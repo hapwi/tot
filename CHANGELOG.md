@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix a host crash loop after 0.17.0. A pull request change on a cancelled or stopped task that belonged to the main conversation threw while scheduling a wake, which stopped the host on every tick; such changes are now skipped, and a failure in scheduled task events no longer stops the host.
+- Fix the first launch of 0.17.0 on a host still running its systemd or launchd services: the move under the app failed before starting because it read the app's service spec before creating it.
+
 ## 0.17.0 - 2026-11-13
 
 Published as [`v0.17.0`](https://github.com/hapwi/tot/releases/tag/v0.17.0) from `09abbf10fdeb133038c607a97c25f5cd9c87b8d5` using native local builds. GitHub release ID `444688819` is Latest stable with twelve verified assets, including both native build receipts. The Mac app is signed with Developer ID Application (team `6GM9XG5F45`), notarized and stapled; both platforms started their packaged host and native backend with isolated state. Publication did not install or restart either machine.

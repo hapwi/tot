@@ -814,6 +814,15 @@ export class AutonomousCoordination {
         if (owner) {
           if (!["completed", "failed"].includes(owner.status)) continue;
         } else {
+          // A cancelled or stopped task takes no conversation wake; schedule() refuses one, and an
+          // uncaught refusal here stopped the whole host on every tick.
+          const work = this.store.all("work", "id=?", link.workId)[0];
+          if (
+            !work ||
+            ["cancelled", "interrupted", "rolled_back"].includes(work.status) ||
+            this.store.get(`stop:${link.workId}`)
+          )
+            continue;
           // The shared conversation needs an explicit task link and its exact live session.
           if (!isExplicitLink(this.store, card.id, link.workId)) continue;
           try {

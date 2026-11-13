@@ -34,7 +34,17 @@ async function installedOwner() {
       return null;
     throw error;
   }
-  return appHostOwner(receipt, await readFile(serviceFile("tot-local.service"), "utf8"));
+  let unit: string;
+  try {
+    unit = await readFile(serviceFile("tot-local.service"), "utf8");
+  } catch (error) {
+    // A host still on its systemd or launchd unit has no supervisor spec until the install that
+    // moves it under the app runs; the installer verifies that legacy unit itself.
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT")
+      return null;
+    throw error;
+  }
+  return appHostOwner(receipt, unit);
 }
 async function ownInstalledHost() {
   const installed = await installedOwner();
