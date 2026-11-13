@@ -845,16 +845,11 @@ async function start() {
   // verified swap helper, which is also how they move onto the first signed release.
   const macSigned =
     macApp && !macUnavailable ? await macDeveloperIdSigned(macApp, promisify(execFile)) : false;
+  let lastUpdateFailure: string | null = null;
   if (macApp) {
-    const failure = await consumeMacUpdateResult(macUpdates);
+    lastUpdateFailure = await consumeMacUpdateResult(macUpdates);
     // A failed update can leave the only good copy in a backup, so keep backups until one succeeds.
-    void removeStaleMacUpdates(macApp, { backups: !failure });
-    if (failure)
-      void dialog.showMessageBox({
-        type: "warning",
-        message: "The last Tot update did not finish",
-        detail: `${failure} Your connection and pairing settings were kept.`,
-      });
+    void removeStaleMacUpdates(macApp, { backups: !lastUpdateFailure });
   }
   const hostUpdateTransportForConnection = hostUpdateTransport(origin, hostFetch);
   const updateRemote = async (version: string) => {
@@ -956,46 +951,17 @@ async function start() {
         version,
       ),
   });
+  if (lastUpdateFailure)
+    updates.report(
+      `The last Tot update did not finish. ${lastUpdateFailure} Your connection and pairing settings were kept.`,
+    );
+  // Like T3 Code, the menu check reports in the header's update control instead of a dialog. A
+  // found update starts downloading, since asking was the user's request for it.
   const checkUpdates = async () => {
     const state = await updates.check();
-    if (!window || window.isDestroyed()) return;
-    if (state.phase === "available") {
-      const result = await dialog.showMessageBox(window, {
-        type: "info",
-        message: `Tot ${state.version} is available`,
-        detail:
-          state.mode === "automatic"
-            ? "Download the update, then restart Tot when you are ready. The hosting app and backend update together and resume eligible working threads."
-            : `${state.manualReason ?? "This build is installed manually."} Download this release to update your app. Remote Tot hosts update separately.`,
-        buttons: [state.mode === "automatic" ? "Download update" : "Open release", "Later"],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      if (result.response === 0) {
-        if (state.mode === "automatic") await updates.download();
-        else if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
-      }
-    } else if (state.phase === "ready") {
-      const result = await dialog.showMessageBox(window, {
-        type: "info",
-        message: `Tot ${state.version} is ready`,
-        detail:
-          "Restart Tot to finish updating its app and backend. Tot saves eligible working threads and verifies both versions before completing the update.",
-        buttons: ["Restart to update", "Later"],
-        cancelId: 1,
-      });
-      if (result.response === 0) void updates.install();
-    } else
-      await dialog.showMessageBox(window, {
-        type: state.phase === "error" ? "error" : "info",
-        message:
-          state.error ??
-          (state.phase === "downloading"
-            ? `Downloading Tot ${state.version} · ${state.progress ?? 0}%`
-            : state.phase === "checking"
-              ? "Checking for a Tot update…"
-              : `Tot ${app.getVersion()} is up to date.`),
-      });
+    if (state.phase !== "available") return;
+    if (state.mode === "automatic") await updates.download();
+    else if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
   };
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
   let bundledClientReady = developmentOrigin
@@ -1029,23 +995,13 @@ async function start() {
       const intent = await readUpdateIntent(updateIntentFile);
       const authorized =
         owned && intent && matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId);
-      if (!resume && !authorized) {
-        const choice = await dialog.showMessageBox(window!, {
-          type: "info",
-          message: `Update Tot to ${app.getVersion()}?`,
-          detail:
-            "Tot will save and resume eligible threads, update this computer, then reconnect. Threads with automatic continuation disabled must finish first.",
-          buttons: ["Update Tot", "Later"],
-          defaultId: 1,
-          cancelId: 1,
-        });
-        if (choice.response !== 0) return updates.state;
+      // The server runs inside this app, so it follows the app's version without asking again.
+      if (!resume && !authorized)
         await writeUpdateIntent(updateIntentFile, {
           version: app.getVersion(),
           origin,
           instanceId: owned.instanceId,
         });
-      }
       updates.setHostUpdate({
         phase: "waiting",
         version: app.getVersion(),
@@ -1377,11 +1333,11 @@ async function start() {
     annotationQueue.clear();
     window = null;
   });
-  // Background checks never download or install; they reuse any answer newer than ten minutes.
+  // As T3 Code does: one check shortly after launch, then every four hours. Background checks never
+  // download or install.
   const backgroundCheck = () => void updates.check({ background: true });
   const updateStartup = setTimeout(backgroundCheck, 15000);
-  const updatePoll = setInterval(backgroundCheck, 30 * 60 * 1000);
-  window.on("focus", backgroundCheck);
+  const updatePoll = setInterval(backgroundCheck, 4 * 60 * 60 * 1000);
   window.once("closed", () => {
     clearTimeout(updateStartup);
     clearInterval(updatePoll);
@@ -1528,11 +1484,7 @@ async function start() {
       installed &&
       hostUpdateAvailable(installed.version, app.getVersion())
     )
-      updates.setHostUpdate({
-        phase: "available",
-        version: app.getVersion(),
-        reason: "The previous Tot update is incomplete. Retry it to finish updating this computer.",
-      });
+      void updateLocalHost();
   }
   let hostControllerBusy = false;
   const controllerId = randomUUID();

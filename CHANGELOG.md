@@ -10,6 +10,8 @@
 
 - Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
 
+- Replace update dialogs with the header's update control, as T3 Code does. Check for Updates starts the download when one is found or briefly says Tot is up to date; a failed earlier update shows there instead of in a dialog; and the server inside the app moves to the app's version on its own, without a second "Update Tot" question. Background checks run shortly after launch and every four hours instead of every 30 minutes and on each window focus.
+
 - Sign and notarize Mac releases with a Developer ID and update signed Macs through Electron's updater, as T3 Code does, instead of Tot's own swap script. A Mac release build requires the signing identity and an App Store Connect API key. Macs on an earlier unsigned build move to the first signed release through their existing updater.
 
 - Run Tot's server and engine inside the app, as T3 Code runs its backend, instead of as separate systemd or launchd services. Closing the window while this computer hosts Tot keeps it running in the tray, so other devices stay connected and work continues; Quit stops everything. The first launch moves an existing host off its services with the same data, port and identity, and puts the services back if the move fails. Service logs are written beside the app's supervisor in `tot-host/supervisor`.
