@@ -422,7 +422,26 @@ export function DirectTimeline({
       ).catch(() => onError("The original message could not be shown."));
     };
     window.addEventListener(REPLY_JUMP_EVENT, jump);
-    return () => window.removeEventListener(REPLY_JUMP_EVENT, jump);
+    const proof = (event: Event) => {
+      const messageId = (event as CustomEvent<unknown>).detail;
+      if (typeof messageId !== "string") return;
+      jump(
+        new CustomEvent(REPLY_JUMP_EVENT, {
+          detail: replyRecord({
+            environmentId: session.environmentId,
+            threadId: session.thread.threadId,
+            messageId,
+            runId: null,
+            text: "Review evidence",
+          }),
+        }),
+      );
+    };
+    window.addEventListener("tot-show-proof", proof);
+    return () => {
+      window.removeEventListener(REPLY_JUMP_EVENT, jump);
+      window.removeEventListener("tot-show-proof", proof);
+    };
   }, [session, rows, listRef, pauseFollow, onError]);
   async function older() {
     const cursor = state.history.cursor;

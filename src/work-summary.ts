@@ -810,6 +810,8 @@ function buildWorkSummary(
           mergeCommit: card.mergeCommit ?? null,
           checkedAt: card.checkedAt ?? null,
           checks: card.checks ?? null,
+          review: card.review ?? null,
+          mergeState: card.mergeState ?? null,
           live: card.source === "github_live",
           associations: card.associations ?? [],
           versions: store

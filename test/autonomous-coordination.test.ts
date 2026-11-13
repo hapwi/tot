@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
+import { configureTaskEvents, taskEventSettings } from "../src/task-events.ts";
 import {
   AutonomousCoordination,
   continuationGate,
@@ -19,6 +20,52 @@ import type {
 } from "../src/autonomous-coordination.ts";
 
 const instant = Date.parse("2026-10-20T15:00:00Z");
+
+test("PR event controls keep review context, recognize a new head and bound repeated automatic wakes", (t) => {
+  const f = fixture(t);
+  configureTaskEvents(f.store, "task", {
+    responses: { checks: "react", review: "context", conflict: "ignore", state: "context" },
+    maxReactionsPerDay: 1,
+  });
+  const card = {
+    id: "github.com/owner/repo#1",
+    url: "https://github.com/owner/repo/pull/1",
+    repository: "owner/repo",
+    workId: "task",
+    linkedThreadId: "thread-task",
+    linkedEnvironmentId: "regular",
+    state: "open",
+    checks: { total: 1, passed: 0, failed: 1, pending: 0 },
+    headCommit: "a".repeat(40),
+    review: null,
+  };
+  f.store.set("pull-request-cards", [card] as never);
+  f.service.pump();
+  const wakes = () => f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes").get()!.n;
+  assert.equal(wakes(), 1);
+  f.store.set("pull-request-cards", [{ ...card, review: "APPROVED" }] as never);
+  f.service.pump();
+  assert.equal(wakes(), 1, "review kept as context must not wake the task");
+  f.store.set("pull-request-cards", [
+    { ...card, headCommit: "b".repeat(40), review: "APPROVED" },
+  ] as never);
+  f.service.pump();
+  assert.equal(wakes(), 1, "the daily ceiling bounds a new-head CI retry");
+  assert.equal(taskEventSettings(f.store, "task").observations[0].limited, true);
+  new AutonomousCoordination(
+    f.store,
+    () => "regular",
+    () => instant,
+  ).pump();
+  assert.equal(wakes(), 1, "a restart must not react to the same capped observation again");
+  f.store.set("pull-request-cards", [{ ...card, headCommit: "c".repeat(40) }] as never);
+  new AutonomousCoordination(
+    f.store,
+    () => "regular",
+    () => instant + 86400000,
+  ).pump();
+  assert.equal(wakes(), 2);
+});
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-autonomy-"));
   const store = new Store(directory);

@@ -18,10 +18,10 @@ import {
   relativeTime,
   type Project,
   type Routine,
-  type RoutineSchedule,
   type RoutinesResponse,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { cadence } from "@/lib/routine-presentation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { SettingsEmpty, SettingsSectionHeader } from "@/components/settings-layout";
@@ -38,61 +38,6 @@ function RunsAs({ id }: { id: string }) {
       Runs as <span className="font-medium text-foreground/80">{persona?.name ?? `/${id}`}</span>
     </span>
   );
-}
-
-const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-function every(ms: number) {
-  const minutes = Math.round(ms / 60000);
-  if (minutes < 1) return `Every ${Math.round(ms / 1000)} seconds`;
-  if (minutes < 60) return minutes === 1 ? "Every minute" : `Every ${minutes} minutes`;
-  const hours = minutes / 60;
-  if (hours < 24)
-    return Number.isInteger(hours)
-      ? hours === 1
-        ? "Every hour"
-        : `Every ${hours} hours`
-      : `Every ${minutes} minutes`;
-  const days = hours / 24;
-  return Number.isInteger(days)
-    ? days === 1
-      ? "Every day"
-      : `Every ${days} days`
-    : `Every ${hours} hours`;
-}
-
-function days(weekdays?: number[]) {
-  if (!weekdays?.length || weekdays.length === 7) return "Daily";
-  const set = new Set(weekdays.map((day) => day % 7));
-  if (set.size === 5 && [1, 2, 3, 4, 5].every((day) => set.has(day))) return "Weekdays";
-  if (set.size === 2 && set.has(0) && set.has(6)) return "Weekends";
-  return [1, 2, 3, 4, 5, 6, 0]
-    .filter((day) => set.has(day))
-    .map((day) => DAY_NAMES[day])
-    .join(", ");
-}
-
-/** "09:00" reads as "9:00 AM". */
-function clock(timeOfDay: string) {
-  const [hour = 0, minute = 0] = timeOfDay.split(":").map(Number);
-  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
-
-function cadence(schedule: RoutineSchedule, timeZone: string) {
-  if (schedule.type === "once")
-    return `Once · ${new Date(schedule.runAt).toLocaleString([], {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      timeZone,
-    })}`;
-  if (schedule.type === "interval") return every(schedule.everyMs);
-  return `${days(schedule.weekdays)} · ${clock(schedule.timeOfDay)}`;
 }
 
 /** "in 12 min", "Today 9:00 AM", "Tomorrow 9:00 AM", or a date. */

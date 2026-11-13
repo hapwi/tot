@@ -431,6 +431,8 @@ export type TaskPullRequest = {
   mergeCommit?: string | null;
   checkedAt?: string | null;
   live: boolean;
+  review?: string | null;
+  mergeState?: string | null;
 };
 export type WorkSummaryItem = {
   id: string;
@@ -479,7 +481,8 @@ export type WorkSummaryItem = {
   /** Older hosts return cleanup reasons as plain strings. */
   remaining: ({ title: string; gate: string } | string)[];
   /** The verified result's open review: a device check, decision or user test. */
-  review?: { kind: string; needs: string } | null;
+  review?: { kind: string; needs: string; recommendation?: string } | null;
+  reviewEvidence?: ReturnType<typeof import("../../../src/task-review.ts").taskReviewEvidence>;
 };
 /** The task the user picked for their next message. Exact ids travel hidden; only the title is shown. */
 export type TaskReference = {
