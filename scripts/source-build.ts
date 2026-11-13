@@ -25,7 +25,8 @@ export async function stageDesktopSource(source: string, output: string): Promis
         (await readFile(join(source, name), "utf8"))
           .replaceAll("../src/shared/browser-transport.ts", "./browser-transport.ts")
           .replaceAll("../src/shared/browser-duplex.ts", "./browser-duplex.ts")
-          .replaceAll("../src/shared/host-update.ts", "./host-update.ts"),
+          .replaceAll("../src/shared/host-update.ts", "./host-update.ts")
+          .replaceAll("../src/update-download.ts", "./update-download.ts"),
       ),
     );
   }
@@ -43,6 +44,12 @@ export async function stageDesktopSource(source: string, output: string): Promis
     await writeFile(
       join(output, "host-update.js"),
       runtimeSource(await readFile(join(source, "../src/shared/host-update.ts"), "utf8")),
+    );
+  }
+  if ((await readdir(source)).includes("mac-update.ts")) {
+    await writeFile(
+      join(output, "update-download.js"),
+      runtimeSource(await readFile(join(source, "../src/update-download.ts"), "utf8")),
     );
   }
   execFileSync(

@@ -4,6 +4,7 @@
 
 Candidate: 0.16.0
 
+- Desktop releases include the shared download helper used to verify Mac updates.
 - Tot waits until a Codex conversation is idle before changing its provider. Older databases preserve saved model options when upgrading on Node 26, and unreadable provider settings no longer prevent a provider refresh.
 - Worktree cleanup preserves checkouts with broken Git links. Fleet requests require the host to have an environment identity, and the backend command help uses Tot's name.
 
