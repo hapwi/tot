@@ -66,6 +66,44 @@ test("PR event controls keep review context, recognize a new head and bound repe
   ).pump();
   assert.equal(wakes(), 2);
 });
+for (const [name, finish] of [
+  [
+    "cancelled",
+    (store: Store) => store.db.prepare("UPDATE work SET status='cancelled' WHERE id='task'").run(),
+  ],
+  [
+    "interrupted",
+    (store: Store) =>
+      store.db.prepare("UPDATE work SET status='interrupted' WHERE id='task'").run(),
+  ],
+  ["stopped", (store: Store) => store.set("stop:task", { completed: true } as never)],
+] as const)
+  test(`a PR change on a ${name} task is skipped instead of stopping the host`, (t) => {
+    const f = fixture(t);
+    configureTaskEvents(f.store, "task", {
+      responses: { checks: "react", review: "react", conflict: "react", state: "react" },
+      maxReactionsPerDay: 5,
+    });
+    // No worker: an explicitly linked change wakes the shared conversation, which refuses
+    // finished work.
+    f.store.set("workers:task", [] as never);
+    totSession(f.store);
+    f.store.set("task-pr-links", [{ prId: "github.com/owner/repo#2", taskId: "task" }] as never);
+    finish(f.store);
+    f.store.set("pull-request-cards", [
+      {
+        id: "github.com/owner/repo#2",
+        repository: "owner/repo",
+        workId: "task",
+        linkedThreadId: "tot-thread",
+        linkedEnvironmentId: "tot-env",
+        state: "merged",
+        headCommit: "d".repeat(40),
+      },
+    ] as never);
+    assert.doesNotThrow(() => f.service.pump());
+    assert.equal(f.store.db.prepare("SELECT count(*) AS n FROM worker_wakes").get()!.n, 0);
+  });
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-autonomy-"));
   const store = new Store(directory);

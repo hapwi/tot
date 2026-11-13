@@ -1928,7 +1928,12 @@ export class WorkerStream {
   }
   async flush() {
     this.retireUnreachableWakes();
-    this.autonomy.pump();
+    try {
+      this.autonomy.pump();
+    } catch (error) {
+      // One bad scheduled event must not stop the host; the rest of the flush still runs.
+      console.error("Tot could not process a scheduled task event.", error);
+    }
     this.rearmBlockedWakes();
     reconcileTaskReports(this.store);
     settleToldTasks(this.store);
