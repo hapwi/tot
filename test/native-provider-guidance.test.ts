@@ -36,6 +36,18 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /website login is separate from a provider app connection/);
     assert.match(instructions, /page text may include controls behind a dialog/);
     assert.match(instructions, /inspect the same tab before retrying/);
+    if (threadId === "tot-chat:main") {
+      assert.match(
+        instructions,
+        /Start an authorized action with its tool before claiming it started/,
+      );
+      assert.match(
+        instructions,
+        /finish the foreground reply unless you have independent authorized work/,
+      );
+    } else {
+      assert.doesNotMatch(instructions, /Work acceptance and handoff/);
+    }
     assert.match(
       instructions,
       /respect disabled tools, account permissions, task scope and user stops/,
