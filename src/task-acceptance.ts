@@ -26,7 +26,7 @@ const root = (store: ReadStore, id: string) => store.get(`work-goal:${id}`) ?? i
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const taskGroups = generationCache<Map<string, WorkRow[]>>();
 /** The task's work rows, in the store's order. One grouping per store generation, not one scan of every row per task. */
-function taskRows(store: ReadStore, taskId: string) {
+export function taskRows(store: ReadStore, taskId: string) {
   return taskGroups(store, () => {
     const value = new Map<string, WorkRow[]>();
     for (const row of store.all("work")) {

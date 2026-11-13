@@ -2,7 +2,8 @@ import type { ReadStore } from "../store.ts";
 import type { Store } from "../store.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { userTaskAcceptance } from "../task-acceptance.ts";
+import { taskHasLiveWorker, taskRows, userTaskAcceptance, userTaskDismissal } from "../task-acceptance.ts";
+import { toldTaskStatus } from "../task-settlement.ts";
 
 export interface RetainedRequest {
   workId: string;
@@ -256,6 +257,42 @@ export function settleRequests(
       workIds: pending.map((row) => row.workId),
       phase: "pending",
     });
+}
+
+/**
+ * A request kept open for its task closes once that task has finished: the user dismissed or
+ * accepted it, or every worker run ended and the conversation was told each result. Without this,
+ * a task that finished after its request's own turn left the request pending forever, and every
+ * later request check carried all of them. Requests with no workers stay with the conversation.
+ */
+export function settleFinishedTaskRequests(store: Store) {
+  const pending = store.db
+    .prepare(
+      "SELECT value FROM settings WHERE key GLOB 'chat-retained-request:*' AND json_extract(value,'$.status')='pending' AND json_extract(value,'$.retained')",
+    )
+    .all()
+    .map((row) => JSON.parse(String(row.value)) as RetainedRequest);
+  // Decide from one read generation, then write once: interleaved writes would rebuild task reads per request.
+  const finished = pending.flatMap((row) => {
+    const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
+    const receipt = userTaskDismissal(store, taskId) ?? userTaskAcceptance(store, taskId);
+    if (receipt) return [{ row, reason: `Task closed by the user: ${receipt.reason}` }];
+    const ran = taskRows(store, taskId).filter((work) => store.get(`workers:${work.id}`, []).length);
+    return ran.length && !taskHasLiveWorker(store, taskId) && ran.every((work) => toldTaskStatus(store, work.id))
+      ? [{ row, reason: "Its task finished and the conversation was told every worker result." }]
+      : [];
+  });
+  if (finished.length)
+    store.transaction(() => {
+      for (const { row, reason } of finished) {
+        store.set(`chat-retained-request:${row.workId}`, {
+          ...row, status: "addressed", reason: reason.slice(0, 2000), revision: row.revision + 1,
+        });
+        const work = store.all("work", "id=?", row.workId)[0];
+        if (work?.status === "awaiting_request_review") store.put("work", { ...work, status: "completed" });
+      }
+    });
+  return finished.length;
 }
 
 export function retainedStatus(store: Store, workId: string, runStatus: string) {

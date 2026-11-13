@@ -1,4 +1,5 @@
 import { settleToldTasks } from "../task-settlement.ts";
+import { settleFinishedTaskRequests } from "../chat/requests.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
 import { traceHandoff } from "../handoff-timing.ts";
 import { adoptRestartedRun, pendingUpdateRun } from "../chat/restart-ownership.ts";
@@ -1880,6 +1881,7 @@ export class WorkerStream {
     this.rearmBlockedWakes();
     reconcileTaskReports(this.store);
     settleToldTasks(this.store);
+    settleFinishedTaskRequests(this.store);
     const coordinator = this.coordinator;
     if (coordinator?.active()) await this.settleResults(coordinator);
     const session = coordinator?.session();

@@ -128,3 +128,46 @@ test("an unassessed conversation task that settled is not reopened, so the two w
   }
   assert.equal(writes, 1, "one settlement write, then no further writes");
 });
+
+test("a request kept open for its task closes once the task is finished, and only then", async (t) => {
+  const { settleFinishedTaskRequests } = await import("../src/chat/requests.ts");
+  const { taskAcceptanceScope } = await import("../src/task-acceptance.ts");
+  const f = fixture(t);
+  f.store.put("work", { ...f.store.all("work", "id=?", "task")[0], status: "awaiting_request_review" });
+  const request = { workId: "task", sessionId: "s", epoch: "e", threadId: "tot-chat:s", runId: "tot-run",
+    retained: true, retention: "task" as const, status: "pending" as const, reason: null, revision: 3 };
+  f.store.set("chat-retained-request:task", request);
+  const state = () => f.store.get("chat-retained-request:task")!.status;
+
+  f.store.set("workers:task", [f.worker("run", "running", "")]);
+  f.report("run", "completed", true);
+  assert.equal(settleFinishedTaskRequests(f.store), 0, "a running worker keeps the request open");
+
+  f.store.set("workers:task", [f.worker("run", "completed", "2026-11-12T09:00:00Z")]);
+  f.report("run", "completed", false);
+  assert.equal(settleFinishedTaskRequests(f.store), 0, "an untold result keeps the request open");
+
+  f.report("run", "completed", true);
+  assert.equal(settleFinishedTaskRequests(f.store), 1);
+  assert.equal(state(), "addressed");
+  assert.equal(f.store.get("chat-retained-request:task")!.revision, 4);
+  assert.equal(f.status(), "completed");
+  assert.equal(settleFinishedTaskRequests(f.store), 0, "an addressed request is left alone");
+
+  // A task the user dismissed closes its request even before its results were told.
+  f.store.set("chat-retained-request:task", request);
+  f.report("run", "completed", false);
+  f.store.set("task-dismissal:task", { scopeBasis: taskAcceptanceScope(f.store, "task"), source: "host-user",
+    sourceWorkId: null, runId: null, evidence: "Clear", reason: "Done here", recordedAt: "2026-11-12T10:00:00Z" });
+  assert.equal(settleFinishedTaskRequests(f.store), 1);
+  assert.match(f.store.get("chat-retained-request:task")!.reason ?? "", /closed by the user: Done here/);
+});
+
+test("a request with no workers stays with the conversation", async (t) => {
+  const { settleFinishedTaskRequests } = await import("../src/chat/requests.ts");
+  const f = fixture(t);
+  f.store.set("chat-retained-request:task", { workId: "task", sessionId: "s", epoch: "e", threadId: "tot-chat:s",
+    runId: "tot-run", retained: true, retention: "delegated", status: "pending", reason: null, revision: 0 });
+  assert.equal(settleFinishedTaskRequests(f.store), 0);
+  assert.equal(f.store.get("chat-retained-request:task")!.status, "pending");
+});
