@@ -28,6 +28,7 @@ const MAX_METADATA = 64 * 1024;
 const MAX_UNPACKED = 3 * 1024 ** 3;
 const MAX_ENTRIES = 50000;
 const STAGE_PREFIX = ".Tot-update-";
+const BACKUP_PREFIXES = [".update-backup-", ".backup-"];
 
 export type MacRun = (command: string, args: string[]) => Promise<string>;
 export type MacUpdateOptions = {
@@ -366,6 +367,8 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
     report(100, "unpacking");
     // Same folder as the app so the later swap is one atomic rename on one volume.
     const parent = dirname(options.appPath);
+    // Only the newest download is ever installed, so an earlier unpacked copy is just disk.
+    await removeStaleMacUpdates(options.appPath, { backups: false });
     stage = await mkdtemp(join(parent, STAGE_PREFIX));
     // ditto keeps the archive's own extended attributes; nothing here adds or removes quarantine.
     await (
@@ -402,7 +405,7 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
 
 // Arguments: pid app staged-app stage-dir backup result-file, then the relaunch command.
 // Waits for that exact process to exit, swaps the bundles with same-volume renames, and puts the
-// previous app back if any step fails. Previous update backups are retained.
+// previous app back if any step fails. The backup is deleted once the new app has opened.
 export const MAC_UPDATE_SCRIPT = `#!/bin/sh
 pid=$1; app=$2; staged=$3; stagedir=$4; backup=$5; result=$6; shift 6
 note() { printf '%s\\n' "$1" > "$result"; }
@@ -428,7 +431,7 @@ if ! "$@"; then
   fi
   exit 1
 fi
-rm -rf -- "$stagedir"
+rm -rf -- "$stagedir" "$backup"
 note "ok"
 `;
 
@@ -469,6 +472,23 @@ export async function startMacUpdateHelper(options: {
     child.once("error", fail);
   });
   child.unref();
+}
+
+/**
+ * Deletes unpacked update downloads beside the app and, with `backups`, earlier copies of the app
+ * that updates and installs moved aside. Only the installed app is kept.
+ */
+export async function removeStaleMacUpdates(appPath: string, options: { backups: boolean }) {
+  const parent = dirname(appPath);
+  const name = basename(appPath);
+  const entries = await readdir(parent, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const stale =
+      entry.name.startsWith(STAGE_PREFIX) ||
+      (options.backups && BACKUP_PREFIXES.some((prefix) => entry.name.startsWith(name + prefix)));
+    if (stale) await rm(join(parent, entry.name), { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /** The outcome the helper left for the relaunched app: a failure message, or null. */
