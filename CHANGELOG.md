@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.17.1
+## 0.17.1 - 2026-11-13
+
+Published as [`v0.17.1`](https://github.com/hapwi/tot/releases/tag/v0.17.1) from `17b371d082c31202bd4b3699ea1b0eed68dd8b95` using native local builds. GitHub release ID `444733297` is Latest stable with twelve verified assets, including both native build receipts. The Mac app is signed with Developer ID Application (team `6GM9XG5F45`), notarized and stapled; both platforms started their packaged host and native backend with isolated state. Publication did not install or restart either machine.
 
 - Fix the Tasks panel growing past the window instead of scrolling. The task list's flex sizing overrode its height limit, so a long Active or Up next list could not be scrolled.
 - Fix a host crash loop after 0.17.0. A pull request change on a cancelled or stopped task that belonged to the main conversation threw while scheduling a wake, which stopped the host on every tick; such changes are now skipped, and a failure in scheduled task events no longer stops the host.
