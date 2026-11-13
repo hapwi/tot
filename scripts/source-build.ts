@@ -26,7 +26,9 @@ export async function stageDesktopSource(source: string, output: string): Promis
           .replaceAll("../src/shared/browser-transport.ts", "./browser-transport.ts")
           .replaceAll("../src/shared/browser-duplex.ts", "./browser-duplex.ts")
           .replaceAll("../src/shared/host-update.ts", "./host-update.ts")
-          .replaceAll("../src/update-download.ts", "./update-download.ts"),
+          .replaceAll("../src/update-download.ts", "./update-download.ts")
+          .replaceAll("../src/update-timing.ts", "./update-timing.ts")
+          .replaceAll("../src/shared/json.ts", "./json.ts"),
       ),
     );
   }
@@ -51,6 +53,16 @@ export async function stageDesktopSource(source: string, output: string): Promis
       join(output, "update-download.js"),
       runtimeSource(await readFile(join(source, "../src/update-download.ts"), "utf8")),
     );
+  }
+  for (const [entry, shared, target] of [
+    ["host-update-client.ts", "update-timing.ts", "update-timing.js"],
+    ["verify-workbench.ts", "shared/json.ts", "json.js"],
+  ]) {
+    if ((await readdir(source)).includes(entry))
+      await writeFile(
+        join(output, target),
+        runtimeSource(await readFile(join(source, "../src", shared), "utf8")),
+      );
   }
   execFileSync(
     process.execPath,

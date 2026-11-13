@@ -151,3 +151,21 @@ test("desktop packages retain host update stage progress without the source chec
   installerProgress((line: string) => progress.push(line))("tot-host-stage:backend\n");
   assert.deepEqual(progress, ["Installing and waiting for the matching Tot backend to become ready."]);
 });
+
+test("desktop packages retain shared update timing and workbench JSON helpers", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "tot-update-timing-package-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const source = join(directory, "desktop"), output = join(directory, "output");
+  await mkdir(source);
+  await mkdir(join(directory, "src/shared"), { recursive: true });
+  await writeFile(join(source, "package.json"), '{"type":"module","main":"host-update-client.js"}');
+  await writeFile(join(source, "host-update-client.ts"),
+    'export { hostReconnectWaitMs } from "../src/update-timing.ts"; export { parseJson } from "./verify-workbench.ts";');
+  await writeFile(join(source, "verify-workbench.ts"), 'export { parseJson } from "../src/shared/json.ts";');
+  for (const file of ["update-timing.ts", "shared/json.ts"])
+    await writeFile(join(directory, "src", file), await readFile(new URL(`../src/${file}`, import.meta.url), "utf8"));
+  await stageDesktopSource(source, output);
+  const { hostReconnectWaitMs, parseJson } = await import(pathToFileURL(join(output, "host-update-client.js")).href);
+  assert.equal(hostReconnectWaitMs, 500);
+  assert.deepEqual(parseJson('{"ready":true}'), { ready: true });
+});
