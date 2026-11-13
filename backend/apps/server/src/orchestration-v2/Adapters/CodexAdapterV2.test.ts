@@ -2172,6 +2172,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         scenario: "image-terminal-state", entries: [
           ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
           { type: "emit_inbound", label: "image-start", frame: { method: "item/started", params: {
+            // @effect-diagnostics-next-line globalDateInEffect:off
             threadId: nativeThreadId, turnId: nativeTurnId, startedAtMs: Date.now(), item: { ...item, status: "inProgress" },
           } } },
           { type: "emit_inbound", label: "image-end", frame: { method: "item/completed", params: {
@@ -2257,6 +2258,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               type: "emit_inbound" as const,
               label: "image-started",
               frame: { method: "item/started", params: {
+                // @effect-diagnostics-next-line globalDateInEffect:off
                 threadId: nativeThreadId, turnId: nativeTurnId, startedAtMs: Date.now(),
                 item: { type: "imageGeneration", id: "public-image-tool", status: "inProgress", result: "" },
               } },
@@ -3498,7 +3500,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       })));
       assert.equal(resumed.id, harness.providerThread.id);
       assert.equal(resumed.nativeThreadRef?.nativeId, "native-tot-http-fork");
-      assert.equal(harness.events.filter(event => event.type === "turn.started").length, 0);
+      assert.equal(harness.events.filter(event => event.type === "provider_turn.updated").length, 0, "the fork copies history without running a turn");
     }).pipe(Effect.provide(Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer)))),
   );
 

@@ -955,12 +955,16 @@ it.effect("registers annotated tools and preserves authenticated request context
             Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
             Effect.provideService(McpSchema.McpServerClient, client),
           );
+        // The icon comes only from page metadata the action returned; press returns none.
+        const expected = request.name === "preview_press" ? {} : { toolIcon };
         expect(result.isError).toBe(false);
-        expect(result.structuredContent).toEqual({ toolIcon });
+        expect(result.structuredContent).toEqual(expected);
         expect(routedRequests).toHaveLength(previousRequests + 1);
-        expect(routedRequests.at(-1)?.operation).toBe(request.name.replace("preview_", ""));
+        expect(routedRequests.at(-1)?.operation).toBe(
+          request.name.replace("preview_", "").replace(/_(\w)/g, (_, letter: string) => letter.toUpperCase()),
+        );
         const text = result.content[0];
-        expect(text?.type === "text" ? decodeJsonText(text.text) : null).toEqual({ toolIcon });
+        expect(text?.type === "text" ? decodeJsonText(text.text) : null).toEqual(expected);
       }
     }),
   ).pipe(Effect.provide(layerTest)),

@@ -51,7 +51,7 @@ appHostSession(
     },
     finish: (failed) => {
       process.exitCode = failed ? 1 : 0;
-      if (process.connected) process.disconnect();
+      if (process.connected) process.disconnect?.();
     },
   },
   {

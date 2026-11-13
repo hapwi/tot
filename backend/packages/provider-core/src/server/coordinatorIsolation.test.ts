@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -30,7 +31,7 @@ describe("Tot coordinator isolation", () => {
       ["tot-persona:fantasy", path.join(root, "workspace")],
       ["project-thread", "/some/project"],
     ]) {
-      const instructions = buildRuntimeInstructions({ harness: "Codex", threadId, workspace });
+      const instructions = buildRuntimeInstructions({ harness: "Codex", threadId: threadId!, workspace: workspace! });
       assert.include(instructions, "You are running in Tot through the Codex harness");
       assert.notInclude(instructions, "you are running in T3 Code");
       assert.notInclude(instructions, "<pull_request_linking>");

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fixed bugs found while repairing the backend test suite and type checks:
+  - Tot no longer forks a running Codex conversation to change its provider; it waits until the thread is idle. The check compared against a status Codex never reports.
+  - Upgrading an older database on Node 26 no longer stores saved model options as a JSON string instead of a list.
+  - Worktree cleanup keeps a checkout whose Git link is broken instead of reporting a failure on Git 2.56 and newer.
+  - Refreshing providers no longer fails with an untyped error when settings can't be read; it skips only the manual update check.
+  - Sending to a thread and refreshing plugins now get tracing spans, and `tot-chat help` reports its own name.
+  - A fleet request can no longer pass the environment check when the host has no environment ID.
+- All backend server tests, all host tests and both type checks pass.
+
 - Tot's bundled backend no longer sends usage analytics to T3 Code's analytics service. It inherited T3 Code's default, which reported events to T3 Code's PostHog project; your installed backend sent a batch every few seconds. Setting `T3CODE_TELEMETRY_ENABLED=true` turns it back on.
 
 - Tasks no longer stay "waiting for workers" forever. A task whose worker runs were all interrupted or cancelled takes the last run's status once an hour has passed with no restart picking it up, and a restart that does continue one reopens the task. Results from before worker reports existed count as told after a day. On one install's data this closes all 155 stuck tasks.

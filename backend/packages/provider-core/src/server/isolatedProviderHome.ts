@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - provider homes are prepared synchronously before the provider process starts.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";

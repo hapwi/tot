@@ -3,13 +3,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  // json() keeps each converted list a JSON array. Newer SQLite passes a subquery's
+  // json_group_array result to json_set as text, which would store it as a string.
 
   yield* sql`
     UPDATE projection_threads
     SET model_selection_json = json_set(
       model_selection_json,
       '$.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -24,7 +26,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(model_selection_json, '$.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE model_selection_json IS NOT NULL
       AND json_type(model_selection_json, '$.options') = 'object'
@@ -35,7 +37,7 @@ export default Effect.gen(function* () {
     SET default_model_selection_json = json_set(
       default_model_selection_json,
       '$.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -50,7 +52,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(default_model_selection_json, '$.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE default_model_selection_json IS NOT NULL
       AND json_type(default_model_selection_json, '$.options') = 'object'
@@ -61,7 +63,7 @@ export default Effect.gen(function* () {
     SET payload_json = json_set(
       payload_json,
       '$.modelSelection.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -76,7 +78,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(payload_json, '$.modelSelection.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE event_type IN (
       'thread.created',
@@ -91,7 +93,7 @@ export default Effect.gen(function* () {
     SET payload_json = json_set(
       payload_json,
       '$.defaultModelSelection.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -106,7 +108,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(payload_json, '$.defaultModelSelection.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE event_type IN ('project.created', 'project.meta-updated')
       AND json_type(payload_json, '$.defaultModelSelection.options') = 'object'

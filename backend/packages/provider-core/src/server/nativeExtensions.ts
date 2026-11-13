@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - native extension settings are read and atomically rewritten synchronously while building provider launch settings.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";

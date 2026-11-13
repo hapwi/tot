@@ -284,7 +284,7 @@ export class ProviderMaintenance {
           refreshModels: true,
         });
         if (!automatic && config.settings?.enableProviderUpdateChecks === false) {
-          for (const provider of checked.providers) this.manualChecks.set(provider.instanceId, {
+          for (const provider of checked.providers) if (provider) this.manualChecks.set(provider.instanceId, {
             driver: provider.driver, version: provider.version, versionAdvisory: provider.versionAdvisory,
           });
         }

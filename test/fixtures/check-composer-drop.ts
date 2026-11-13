@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-const { chromium } = createRequire(process.env.TOT_PLAYWRIGHT_PACKAGE ?? new URL("../../backend/apps/server/package.json", import.meta.url))("playwright-core");
+const { chromium } = createRequire(process.env.TOT_PLAYWRIGHT_PACKAGE ?? new URL("../../backend/apps/server/package.json", import.meta.url))("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
 const server = await createServer({
   configFile: false, root: process.cwd(), cacheDir: resolve(".tot/composer-drop-vite"),
   optimizeDeps: { entries: ["test/fixtures/composer-drop-browser.tsx"] },
@@ -30,7 +30,7 @@ try {
   const files = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.items.add(new File(["notes"], "notes.txt", { type: "text/plain" })); return transfer; });
   const text = await page.evaluateHandle(() => { const transfer = new DataTransfer(); transfer.setData("text/plain", "dragged text"); return transfer; });
   const visible = () => page.locator(".tot-composer-drop-target").count();
-  const drag = async (target, type, dataTransfer = files) => target.dispatchEvent(type, { dataTransfer });
+  const drag = async (target: typeof form, type: string, dataTransfer = files) => target.dispatchEvent(type, { dataTransfer });
   await drag(form, "dragenter", text);
   assert.equal(await visible(), 0, "text drags do not advertise attachments");
   assert.equal(await form.evaluate(element => {

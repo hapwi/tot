@@ -1434,7 +1434,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return;
     }
     const inputId = this.store.get(`chat-message-input:${session.id}:${run.userMessageId}`);
-    let input = inputId && this.store.get(`provider-input:${inputId}`);
+    let input = inputId ? this.store.get(`provider-input:${inputId}`) : null;
     if (input && input.restartSources?.some(source => source.runId === run.id)) return;
     if (input && input.messageId !== run.userMessageId) return;
     if (input?.runId && input.runId !== run.id && input.nativeClient &&

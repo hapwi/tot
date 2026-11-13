@@ -5555,7 +5555,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             return undefined;
           }
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
-            serverName: mcpContext.serverName,
+            ...(mcpContext.serverName === undefined ? {} : { serverName: mcpContext.serverName }),
             endpoint: mcpContext.endpoint,
             authorization: mcpContext.authorization,
             allocateConnectionId: crypto.randomUUIDv4().pipe(Effect.orDie),

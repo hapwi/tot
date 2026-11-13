@@ -375,9 +375,10 @@ test("persona feed publishes preparation, reported start and completion without 
   const projector = new StateProjector({ store } as never);
   const feed = new StateFeed({ store, read: () => projector.read(["personas"]) } as never, () => {});
   t.after(() => { feed.close(); threads.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
-  const initial = feed.snapshot().personasRevision;
+  const personasRevision = () => (feed.snapshot() as { personasRevision?: number }).personasRevision;
+  const initial = personasRevision();
   const send = threads.send("fantasy", "Review roster");
-  assert.notEqual(feed.snapshot().personasRevision, initial);
+  assert.notEqual(personasRevision(), initial);
   assert.equal(threads.activity("fantasy").working, true);
   assert.equal(threads.activity("fantasy").startedAt, null);
   await send;
@@ -386,14 +387,14 @@ test("persona feed publishes preparation, reported start and completion without 
   await check();
   assert.equal(threads.activity("fantasy").working, true);
   assert.equal(threads.activity("fantasy").startedAt, run.startedAt);
-  const started = feed.snapshot().personasRevision;
+  const started = personasRevision();
   await check();
-  assert.equal(feed.snapshot().personasRevision, started);
+  assert.equal(personasRevision(), started);
   run = { ...run, status: "completed" };
   await check();
   assert.equal(threads.activity("fantasy").working, false);
   assert.equal(threads.activity("fantasy").startedAt, null);
-  assert.notEqual(feed.snapshot().personasRevision, started);
+  assert.notEqual(personasRevision(), started);
 });
 
 test("persona progress arrives during work and final delivery excludes the opening acknowledgement", async t => {
@@ -538,6 +539,7 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
   await assert.rejects(async () => actAs.command({ action: "send", id: "fantasy", message: "Wrong owner", threadId: "not-owned" }), /does not belong/);
   await assert.rejects(async () => actAs.command({ action: "send", id: "fantasy", message: "Ambiguous", threadId: first.threadId, newThread: true }), /existing thread or start/);
   const read = await threads.read("fantasy", 20, second.threadId);
+  if (!("threads" in read)) assert.fail("The persona's threads were not read.");
   assert.equal(read.threadId, second.threadId);
   assert.equal(read.threads.length, 2);
 });

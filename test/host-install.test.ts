@@ -161,13 +161,13 @@ test("failed Mac host activation restores both databases and services, including
   let wrongInstance = true;
   let wrongVersion = false;
   let slowReadiness = false;
-  t.mock.method(globalThis, "fetch", async (_url, options) => {
+  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], options?: RequestInit) => {
     if (++fetches === 1)
       throw new TypeError("fetch failed", {
         cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
       });
     if (slowReadiness)
-      await delay(1100, undefined, { signal: options?.signal });
+      await delay(1100, undefined, { signal: options?.signal ?? undefined });
     return Response.json({
       ...identity,
       instanceId: wrongInstance ? "wrong-instance" : identity.instanceId,

@@ -81,7 +81,7 @@ const shell = {
   ...store.getState(),
   meta: { selection: null, discovery: null, workSummary: { items: [] } },
 };
-store.getState = () => shell as ReturnType<TotStore["getState"]>;
+store.getState = () => shell as unknown as ReturnType<TotStore["getState"]>;
 createRoot(document.getElementById("root")!).render(
   <TotStoreContext.Provider value={store}>
     <PreferencesProvider saved={{ theme: "dark" }}>

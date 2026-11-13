@@ -528,6 +528,9 @@ export function applyMemoryCandidates(
             (typeof candidate.category !== "string" || typeof candidate.value !== "string"))
         )
           throw Error("Invalid memory candidate.");
+        // Both are strings unless the candidate only forgets a key.
+        const category = typeof candidate.category === "string" ? candidate.category : "";
+        const value = typeof candidate.value === "string" ? candidate.value : "";
         const quote = candidate.evidence;
         if (typeof quote !== "string" || quote.length < 4 || quote.length > 2000)
           throw Error("Missing source quote.");
@@ -551,7 +554,7 @@ export function applyMemoryCandidates(
         if (
           !userSource &&
           // eslint-disable-next-line react-doctor/js-set-map-lookups -- visible is the reply text, so this is a substring check
-          (!coordinatorCategories.has(candidate.category) || !visible.includes(quote))
+          (!coordinatorCategories.has(category) || !visible.includes(quote))
         )
           throw Error("Ungrounded candidate.");
         const projectId = candidate.projectId ?? work.project_id;
@@ -577,8 +580,8 @@ export function applyMemoryCandidates(
           journalEntry(store, {
             id: hash(work.id + candidate.key + candidate.value),
             projectId,
-            kind: candidate.category,
-            text: candidate.value,
+            kind: category,
+            text: value,
             source,
           });
         }

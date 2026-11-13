@@ -41,7 +41,7 @@ test("automatic remote closeout retries after restart without repeating successf
   const create = () => new MergedWorktreeCleanup(f.store, rpc as never, () => {}, inspectCheckout, remove);
   await create().reconcile();
   assert.equal(f.calls.length, 1);
-  assert.match(f.store.get<any>("managed-closeout-worker-status:owned:thread").reason, /remote branch retained: GitHub unavailable/);
+  assert.match(f.store.get<{ reason: string }>("managed-closeout-worker-status:owned:thread")!.reason, /remote branch retained: GitHub unavailable/);
   assert.equal(f.store.get<any[]>("managed-closeout-pending")?.length, 1);
   await create().reconcile();
   assert.equal(attempts, 1, "failed network calls have a bounded retry");
@@ -239,7 +239,7 @@ test("partial cleanup retains exact target and concrete obstruction across resta
   assert.equal(f.calls.length, 1);
   assert.equal(f.store.get<any[]>("managed-closeout-pending")?.length, 1);
   assert.match(
-    f.store.get<any>("managed-closeout-worker-status:owned:thread").reason,
+    f.store.get<{ reason: string }>("managed-closeout-worker-status:owned:thread")!.reason,
     /unmerged local commits/,
   );
   assert.ok(f.store.get("merged-worker-closeout:owned:thread"));

@@ -1771,7 +1771,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           settings:
             coordinatorHome === undefined
               ? sessionSettings
-              : { ...sessionSettings, homePath: coordinatorHome.home, launchArgs },
+              : { ...sessionSettings, homePath: coordinatorHome.home, launchArgs: launchArgs ?? sessionSettings.launchArgs },
           environment:
             coordinatorHome === undefined
               ? sessionEnvironment
@@ -3833,7 +3833,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               id: item.id,
               namespace: "image_gen",
               tool: "imagegen",
-              status: completed ? (failed ? "failed" : "completed") : "inProgress",
+              status: completed ? (failed ? "failed" as const : "completed" as const) : "inProgress" as const,
               arguments: {},
             };
             if (completed) yield* clearRunningDynamicTool(context.nativeTurnId, item.id);
@@ -6687,7 +6687,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               let nativeMethod = "thread/resume";
               if (transport.modelProvider) {
                 const saved = yield* client.request("thread/read", { threadId: nativeThreadId, includeTurns: false });
-                if (saved.thread.modelProvider === "openai" && saved.thread.status.type !== "inProgress" &&
+                if (saved.thread.modelProvider === "openai" && saved.thread.status.type !== "active" &&
                   !(yield* threadHasPendingBackgroundWork(threadInput.providerThread))) {
                   // Codex rejects changing a saved provider on resume after a restart. Its native
                   // fork copies history without running a turn, and persists the new provider.

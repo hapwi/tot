@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - the update hold is a synchronous file check shared with the Tot host.
 import { existsSync } from "node:fs";
 import * as Effect from "effect/Effect";
 

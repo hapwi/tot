@@ -16,7 +16,7 @@ test("host-only private node setup publishes its address and keeps remote pairin
   const address = portServer.address(); assert.ok(address && typeof address === "object");
   const port = address.port; portServer.close(); await once(portServer, "close");
   const env = { ...process.env, TOT_DATA_DIR: dir, TOT_PORT: String(port), TOT_ALLOWED_ORIGINS: "", TOT_TAILNET_BINARY: helper };
-  delete env.TOT_PUBLIC_ORIGIN;
+  delete (env as Record<string, string | undefined>).TOT_PUBLIC_ORIGIN;
   let child = spawn(process.execPath, ["--no-warnings", "src/server.ts"], { env, stdio: ["ignore", "pipe", "pipe"] });
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) { const done = once(child, "exit"); child.kill(); await done; } rmSync(dir, { recursive: true, force: true }); });
   const ready = () => new Promise<void>((resolve, reject) => {

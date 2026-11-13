@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-const { chromium } = createRequire(process.env.TOT_PLAYWRIGHT_PACKAGE ?? new URL("../../backend/apps/server/package.json", import.meta.url))("playwright-core");
+const { chromium } = createRequire(process.env.TOT_PLAYWRIGHT_PACKAGE ?? new URL("../../backend/apps/server/package.json", import.meta.url))("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
 const server = await createServer({
   configFile: false, root: process.cwd(), cacheDir: resolve(".tot/mobile-dialogs-vite"),
   optimizeDeps: { entries: ["test/fixtures/mobile-dialogs-browser.tsx"] },

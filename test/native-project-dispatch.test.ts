@@ -122,8 +122,8 @@ test("native project launch records exact identities before dispatch and returns
   const input = f.calls[0].input;
   assert.deepEqual(input.workspaceStrategy, f.args.workspaceStrategy);
   assert.equal(input.initialMessage.text, "Prepared contract");
-  assert.equal(result.structuredContent.threadId, f.store.get(f.key)?.threadId);
-  assert.equal(result.structuredContent.runId, "worker-run");
+  assert.equal((result.structuredContent as { threadId?: string }).threadId, f.store.get(f.key)?.threadId);
+  assert.equal((result.structuredContent as { runId?: string }).runId, "worker-run");
   assert.equal(
     f.store.get(f.key)?.phase,
     "uncertain",
@@ -161,7 +161,7 @@ test("native worker delivery retains queue, steer, restart and exact resume sema
     assert.equal(call.tag, "orchestration.sendToThread");
     assert.equal(call.input.mode, mode);
     assert.equal(call.input.resumeRunId, "original-run");
-    assert.equal(result.structuredContent.runId, "next-run");
+    assert.equal((result.structuredContent as { runId?: string }).runId, "next-run");
   }
 });
 

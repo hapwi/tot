@@ -10,10 +10,10 @@ import * as Effect from "effect/Effect";
 type Projection = Pick<OrchestrationV2ThreadProjection, "thread" | "providerThreads">;
 type Runtime = Pick<ProviderAdapterV2SessionRuntime, "instanceId" | "refreshPlugins">;
 
-export function refreshProviderPlugins(
+export function refreshProviderPlugins<LookupError>(
   input: ProviderRefreshPluginsInput,
   projection: Projection,
-  lookup: (id: ProviderSessionId) => Effect.Effect<Runtime | null, unknown>,
+  lookup: (id: ProviderSessionId) => Effect.Effect<Runtime | null, LookupError>,
 ): Effect.Effect<ProviderRefreshPluginsResult> {
   return Effect.gen(function* () {
     const providerThread = projection.providerThreads.find(

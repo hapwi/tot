@@ -49,6 +49,7 @@ export function resultHttpsUrl(value: unknown): value is string {
 const instant = (value: unknown): value is string => text(value, 40) &&
   /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value));
 const day = (value: unknown): value is string => text(value, 10) && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  // @effect-diagnostics-next-line globalDate:off -- a pure calendar-day check shared with the browser.
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const zone = (value: unknown): value is string => {
   if (!text(value, 80)) return false;
@@ -100,7 +101,7 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
     const incompleteTimed = value.allDay === false && (!instant(value.start) || (value.end !== undefined && !instant(value.end)));
     if (value.allDay == null || incompleteTimed) {
       if ([value.start, value.end].some(v => v !== undefined && v !== null && v !== "" && !reportedDate(v))) return null;
-      const event = { ...value, allDay: null };
+      const event: Record<string, unknown> = { ...value, allDay: null };
       if (!event.start) delete event.start;
       if (!event.end) delete event.end;
       return event as TotResultCard;
@@ -191,7 +192,7 @@ export function scoreTeamLogo(team: ScoreTeam, league: string): string | undefin
   const definition = LEAGUE_LOGOS[name];
   const code = name === "NBA" ? NBA_CODES[abbreviation]
     : definition && /^[A-Z]{2,5}$/.test(abbreviation) ? definition.aliases?.[abbreviation] ?? abbreviation.toLowerCase() : undefined;
-  return code ? `https://a.espncdn.com/i/teamlogos/${name === "NBA" ? "nba" : definition.path}/500/${code}.png` : undefined;
+  return code ? `https://a.espncdn.com/i/teamlogos/${name === "NBA" ? "nba" : definition?.path}/500/${code}.png` : undefined;
 }
 
 export const TOT_RESULT_CARD_GUIDANCE = `Native result cards. Present factual sports answers with a compact native card, including routine and persona results. Use score for a two-team score or matchup; facts for concise sports news details and other simple sourced results. Calendar/day-schedule answers MUST use agenda (or event for one event), never generic facts/table rows: structured dates enable the calendar dateplate, all-day section and timed schedule. Use the dedicated weather, flight, delivery, email, quote and work layouts below for those domains. Use table for standings and player/team statistics. These are native read-only displays, not HTML or action approvals. In your final reply include a fenced tot-result block containing valid JSON with one of these shapes:

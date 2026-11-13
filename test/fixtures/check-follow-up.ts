@@ -18,7 +18,7 @@ declare global {
 const { chromium } = createRequire(
   process.env.TOT_PLAYWRIGHT_PACKAGE ??
     new URL("../../backend/apps/server/package.json", import.meta.url),
-)("playwright-core");
+)("playwright-core") as typeof import("../../backend/apps/server/node_modules/playwright-core");
 const server = await createServer({
   configFile: false,
   root: process.cwd(),

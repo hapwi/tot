@@ -87,7 +87,7 @@ function fixture(t: test.TestContext) {
     thread: nativeThread("thread", { runtimeMode: "full-access" }),
     runs: [run],
   });
-  t.mock.method(chat.rpc, "request", async (method) => {
+  t.mock.method(chat.rpc, "request", async (method: string) => {
     assert.equal(method, "orchestration.getThreadProjection");
     return projection;
   });

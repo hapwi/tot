@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "@effect/vitest";
 import type { OrchestrationV2ConversationMessage } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { withTotConversationOutcomes } from "./totConversationContext.ts";
@@ -8,7 +8,7 @@ const fact = (id: string, text: string, offset = 0) => ({
   id, threadId: "tot-chat:fixture", role: "assistant", creationSource: "server", createdBy: "agent",
   runId: null, nodeId: null, streaming: false, attachments: [], text,
   createdAt: DateTime.makeUnsafe(1700000000000 + offset), updatedAt: DateTime.makeUnsafe(1700000000000 + offset),
-}) as OrchestrationV2ConversationMessage;
+}) as unknown as OrchestrationV2ConversationMessage;
 
 describe("Tot conversation context", () => {
   it("provides delivered worker and persona outcomes, not progress, as dated reports", () => {

@@ -20,7 +20,7 @@ const session = new ChatSession(
   "fixture",
   "thread",
   {
-    request: (_tag, command) => {
+    request: (_tag: string, command: unknown) => {
       commands.push(command);
       return new Promise((resolve, fail) => {
         accept = () => resolve({ sequence: 2 });
@@ -57,7 +57,7 @@ const shellState = {
   ...store.getState(),
   meta: { selection: null, discovery: null, workSummary: { items: [] } },
 };
-store.getState = () => shellState as ReturnType<TotStore["getState"]>;
+store.getState = () => shellState as unknown as ReturnType<TotStore["getState"]>;
 function Fixture() {
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);

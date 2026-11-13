@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import {
   chromium,
   type Browser,
@@ -17,7 +19,15 @@ describe("server browser element refs", () => {
   let cdp: CDPSession;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    // Use Playwright's bundled Chromium when installed, otherwise a system Chromium.
+    const bundled = chromium.executablePath();
+    const system = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"].find(
+      (path) => NodeFS.existsSync(path),
+    );
+    browser = await chromium.launch({
+      headless: true,
+      ...(!NodeFS.existsSync(bundled) && system ? { executablePath: system } : {}),
+    });
   });
   afterAll(async () => {
     await browser?.close();

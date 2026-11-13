@@ -1985,7 +1985,7 @@ it.effect.each(["discard-dirty", "discard-untracked", "discard-generated", "disc
     const report = yield* f.service.runWorktree({ projectId: root.projectId,
       path: scenario === "other-path" ? `${f.worktree}-unrelated` : f.worktree,
       branch: "feature", expectedHead: scenario === "changed-head" ? "b".repeat(40) : expectedHead,
-      deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) : [root.id],
+      deliveredCommit: scenario === "undelivered" ? expectedHead : head, threadIds: scenario === "shared-idle" ? owners.map(owner => owner.id) as [ThreadId, ...ThreadId[]] : [root.id],
       ...(scenario.startsWith("discard-") ? { discardLocalChanges: true } : {}) });
     const removed = ["discard-dirty", "discard-untracked", "discard-generated", "discard-ignored", "archived-handoff", "ignored-default", "ignored-generated", "clean", "completed-unsettled", "idle-owner", "failed-owner", "interrupted-owner", "cancelled-owner", "rolled-back-owner", "idle-session", "shared-idle", "unrelated", "squash", "squash-main-advanced"].includes(scenario);
     expect(yield* f.fs.exists(f.worktree)).toBe(!removed && scenario !== "late-ref");
@@ -2081,7 +2081,7 @@ it.effect.each([
         branch: "feature",
         expectedHead: scenario === "main-ignored-collision" ? published : head,
         deliveredCommit: scenario === "main-ignored-collision" ? published : head,
-        threadIds: [owner.id],
+        threadIds: [owner.id] as [ThreadId, ...ThreadId[]],
       };
       if (scenario === "different-repository") {
         yield* f.fs.remove(`${f.worktree}/.git`);

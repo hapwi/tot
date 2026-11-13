@@ -509,7 +509,7 @@ test("workers claim and release individual local tabs without navigating, creati
     closePage: async () => { throw Error("Claim must not close a page"); }, changed() {} });
   t.after(() => device.stop());
   let events = Promise.resolve();
-  t.mock.method(device, "send", event => {
+  t.mock.method(device, "send", (event: Parameters<typeof device.send>[0]) => {
     events = events.then(() => browsers.event(mac.clientId, mac.auth, event));
   });
   device.attach(page, { threadId: original.threadId, tabId: original.tabId });
@@ -560,7 +560,7 @@ test("workers claim and release individual local tabs without navigating, creati
   t.mock.timers.tick(2000);
   const send = device.send.bind(device);
   let dropClaimReply = true;
-  t.mock.method(device, "send", event => {
+  t.mock.method(device, "send", (event: Parameters<typeof device.send>[0]) => {
     if (dropClaimReply && (["attached", "detached"].includes(String(event.type)) ||
       (event.type === "managed-tabs" && (event.result as { status?: string })?.status === "claimed"))) return;
     send(event);

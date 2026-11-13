@@ -566,9 +566,10 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       ...mcpSessionFor(ThreadId.make("tot-persona:test")),
       serverName: "tot" as const,
     };
+    const { serverName: _native, ...externalSession } = session;
     for (const readOnlySandbox of [true, false]) {
       const external = ClaudeAdapterV2.claudeMcpQueryOverrides({
-        mcpSession: { ...session, serverName: undefined }, readOnlySandbox,
+        mcpSession: externalSession, readOnlySandbox,
       });
       const native = ClaudeAdapterV2.claudeMcpQueryOverrides({ mcpSession: session, readOnlySandbox });
       assert.deepEqual(native.allowedTools, external.allowedTools?.map((name) =>

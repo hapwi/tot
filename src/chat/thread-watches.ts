@@ -207,7 +207,7 @@ export class ThreadWatches<T extends WatchThread = WatchedThread> {
     if (!snapshot || !["watch", "watch_all"].includes(action))
       throw new Error("Read a current Tot thread snapshot before adding a watch.");
     if (!state.all && !Object.keys(state.threads).length) state.cursor = snapshot.snapshotSequence;
-    state.since ??= Object.create(null);
+    const since: Record<string, number> = (state.since ??= Object.create(null));
     const candidates = snapshot.threads.filter((thread) => this.visible(thread));
     if (action === "watch") {
       const thread = candidates.find((thread) => thread.id === threadId);
@@ -216,7 +216,7 @@ export class ThreadWatches<T extends WatchThread = WatchedThread> {
       // Repeating watch must not advance the baseline past an unseen result.
       if (!(thread.id in state.threads)) {
         state.threads[thread.id] = observed(thread);
-        state.since[thread.id] = snapshot.snapshotSequence;
+        since[thread.id] = snapshot.snapshotSequence;
       }
     } else {
       state.all = true;
@@ -224,7 +224,7 @@ export class ThreadWatches<T extends WatchThread = WatchedThread> {
       for (const thread of candidates)
         if (!(thread.id in state.threads)) {
           state.threads[thread.id] = observed(thread);
-          state.since[thread.id] = snapshot.snapshotSequence;
+          since[thread.id] = snapshot.snapshotSequence;
         }
     }
     state.initialized = true;

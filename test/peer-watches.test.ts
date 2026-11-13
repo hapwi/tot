@@ -78,7 +78,7 @@ function fixture(t: test.TestContext) {
       closed: boolean;
     }
   >();
-  t.mock.method(chat.hostLinks, "subscribe", (id, cursor, item, end) => {
+  t.mock.method(chat.hostLinks, "subscribe", (...[id, cursor, item, end]: Parameters<typeof chat.hostLinks.subscribe>) => {
     const stream = { item, end, cursor, closed: false };
     streams.set(id, stream);
     return {
@@ -88,7 +88,7 @@ function fixture(t: test.TestContext) {
     };
   });
   const commands: ChatCommand[] = [];
-  t.mock.method(chat, "command", async (command) => {
+  t.mock.method(chat, "command", async (command: Parameters<typeof chat.command>[0]) => {
     commands.push(command);
     return { sequence: 30 };
   });
@@ -176,7 +176,7 @@ test("partial peer snapshots retain the saved cursor and reconnect without a his
 
 test("uncertain cross-host reports retain their exact command through service recreation", async (t) => {
   const { chat, streams, commands, snapshot } = fixture(t);
-  t.mock.method(chat, "command", async (command) => {
+  t.mock.method(chat, "command", async (command: Parameters<typeof chat.command>[0]) => {
     commands.push(command);
     if (commands.length === 1) throw new Error("uncertain acceptance");
     return { sequence: 30 };

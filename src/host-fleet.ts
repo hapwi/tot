@@ -38,7 +38,7 @@ export class TotHostFleet {
       throw new Error("Choose a supported Tot host operation.");
     const request = input as unknown as FleetRequest;
     const environmentId = this.descriptor().environmentId;
-    if (request.environmentId !== environmentId)
+    if (!environmentId || request.environmentId !== environmentId)
       throw new Error("The requested Tot environment changed. No other host was used.");
     this.assertHost(environmentId, assertCurrent);
     const mutation = fleetChangesState(request.operation);
@@ -283,7 +283,7 @@ export class TotHostFleet {
       check();
       return { ...result, environmentId, threadId };
     }
-    let question: Awaited<ReturnType<typeof this.question>> | undefined;
+    let question: Awaited<ReturnType<TotHostFleet["question"]>> | undefined;
     if (["question", "answer"].includes(request.operation)) {
       question = await this.question(threadId, text(request.requestId, "requestId"));
       check();

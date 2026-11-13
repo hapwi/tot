@@ -19,7 +19,7 @@ export class ThreadSync {
   private waiting = false;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private syncTimer: ReturnType<typeof setTimeout> | undefined;
-  private stream: { cancel: () => void } | undefined;
+  private stream: { cancel: () => void; done: Promise<unknown> } | undefined;
   private checking: Promise<void> | undefined;
 
   private readonly rpc: ChatRpc;

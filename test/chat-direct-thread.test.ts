@@ -699,8 +699,9 @@ test("a loaded conversation can send independently of replay and socket reconnec
   assert.equal(canSendChatMessage(store.getState()), true);
   const command = { type: "message.dispatch", commandId: "new-command", messageId: "new-message",
     threadId: "thread", text: "Continue", attachments: [], createdBy: "user", creationSource: "web",
-    deliveryIntent: "auto", dispatchMode: { type: "start_immediately" } } as const;
-  const sent = store.dispatch(command);
+    deliveryIntent: "auto", dispatchMode: { type: "start_immediately" } } as const satisfies object;
+  const mutable = { ...command, attachments: [] };
+  const sent = store.dispatch(mutable);
   await tick();
   const request = sockets[0].sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
   assert.equal((request.payload as typeof command).deliveryIntent, "auto");
@@ -710,7 +711,7 @@ test("a loaded conversation can send independently of replay and socket reconnec
   await assert.rejects(store.dispatch({ type: "thread.archive", commandId: "archive", threadId: "thread" }), /reconnect/);
   sockets[0].close();
   assert.equal(canSendChatMessage(store.getState()), true);
-  const followup = store.dispatch({ ...command, commandId: "reconnect-command", messageId: "reconnect-message" });
+  const followup = store.dispatch({ ...mutable, commandId: "reconnect-command", messageId: "reconnect-message" });
   await tick();
   const reconnectRequest = sockets[1].sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
   assert.ok(reconnectRequest, "send reconnects itself without a focus or reload event");

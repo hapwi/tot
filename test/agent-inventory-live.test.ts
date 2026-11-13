@@ -47,7 +47,7 @@ function fixture(t: test.TestContext) {
     grantId: "grant",
   });
   const sockets: FakeSocket[] = [];
-  t.mock.method(stream as never, "publicSocket", async () => {
+  t.mock.method(stream as unknown as { publicSocket: () => Promise<FakeSocket> }, "publicSocket", async () => {
     const socket = new FakeSocket();
     sockets.push(socket);
     setImmediate(() => socket.open());
