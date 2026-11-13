@@ -111,6 +111,7 @@ export const layer = HttpApiBuilder.group(
           const urls = yield* requestUrls;
           const session = yield* oauth.approvingBrowserSession(request, resolved);
           yield* noStore;
+          const allowedScopes = new Set(session?.scopes);
           return {
             clientName: resolved.client.name,
             redirectHost: new URL(resolved.redirectUri).host,
@@ -121,7 +122,7 @@ export const layer = HttpApiBuilder.group(
                   csrfToken: session.csrfToken,
                   oneClickAccess: AuthMcpClientAccess.literals.filter((access) =>
                     EnvironmentAuth.mcpClientScopes(access).every((scope) =>
-                      session.scopes.includes(scope),
+                      allowedScopes.has(scope),
                     ),
                   ),
                 }),

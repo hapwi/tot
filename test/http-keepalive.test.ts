@@ -19,7 +19,10 @@ test("a tool call after a pause reuses its open connection instead of hitting a 
   const server = keepIdleConnections(createServer((_req, res) => res.end("ok")));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const agent = new Agent({ keepAlive: true, maxSockets: 1 });
-  t.after(() => { agent.destroy(); server.close(); });
+  t.after(() => {
+    agent.destroy();
+    server.close();
+  });
   const { port } = server.address() as AddressInfo;
   assert.deepEqual(await get(port, agent), { reused: false, body: "ok" });
   // Longer than Node's default (5 seconds plus a 1 second buffer), after which the host used to close it.

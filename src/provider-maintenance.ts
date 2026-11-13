@@ -87,9 +87,10 @@ function updateState(provider: Native): ProviderUpdateState | null {
         status: state.status,
         startedAt: state.startedAt,
         finishedAt: state.finishedAt,
-        message: state.status === "unchanged" && provider.versionAdvisory?.status === "current"
-          ? "Already up to date for this provider's update channel."
-          : state.message?.replaceAll("T3 Code", "Tot") ?? null,
+        message:
+          state.status === "unchanged" && provider.versionAdvisory?.status === "current"
+            ? "Already up to date for this provider's update channel."
+            : (state.message?.replaceAll("T3 Code", "Tot") ?? null),
         output: state.output,
       }
     : null;
@@ -148,10 +149,18 @@ export class ProviderMaintenance {
       if (this.now() - this.readAt >= MANUAL_CHECK_MS) {
         this.readAt = this.now();
         this.snapshotError = undefined;
-        this.refreshingSnapshot ??= this.host.rpc.request("server.refreshProviders", { fresh: false })
-          .then(() => { this.host.notify(["providers"]); })
-          .catch(() => { this.snapshotError = "Provider status could not be refreshed. Saved status is shown. Retry from Providers."; })
-          .finally(() => { this.refreshingSnapshot = null; });
+        this.refreshingSnapshot ??= this.host.rpc
+          .request("server.refreshProviders", { fresh: false })
+          .then(() => {
+            this.host.notify(["providers"]);
+          })
+          .catch(() => {
+            this.snapshotError =
+              "Provider status could not be refreshed. Saved status is shown. Retry from Providers.";
+          })
+          .finally(() => {
+            this.refreshingSnapshot = null;
+          });
       }
       return config;
     })().finally(() => {
@@ -170,9 +179,12 @@ export class ProviderMaintenance {
     const configured = instances[provider.instanceId] as Instance | undefined;
     const settings = record(configured?.config);
     const manual = this.manualChecks.get(provider.instanceId);
-    const advisory = config.settings?.enableProviderUpdateChecks === false &&
-      manual?.driver === provider.driver && manual.version === provider.version
-      ? manual.versionAdvisory : provider.versionAdvisory;
+    const advisory =
+      config.settings?.enableProviderUpdateChecks === false &&
+      manual?.driver === provider.driver &&
+      manual.version === provider.version
+        ? manual.versionAdvisory
+        : provider.versionAdvisory;
     const compatibility = provider.compatibilityAdvisory;
     const repair = ["graceful", "unsupported", "broken"].includes(compatibility?.status ?? "");
     const recommended = repair ? compatibility?.recommendedVersion : null;
@@ -270,23 +282,37 @@ export class ProviderMaintenance {
   /** Asks the native server to re-resolve versions. Never installs anything. */
   async check(automatic: boolean) {
     const config = await this.host.rpc.config();
-    if (automatic && config.settings?.enableProviderUpdateChecks === false) return this.view(config);
+    if (automatic && config.settings?.enableProviderUpdateChecks === false)
+      return this.view(config);
     const last = Date.parse(this.host.store.get("provider-update-check")?.checkedAt ?? "");
     const interval = automatic ? AUTOMATIC_CHECK_MS : MANUAL_CHECK_MS;
-    const needsManualResult = !automatic && config.settings?.enableProviderUpdateChecks === false &&
-      config.providers.some(provider => provider.enabled && provider.installed &&
-        (this.manualChecks.get(provider.instanceId)?.driver !== provider.driver ||
-          this.manualChecks.get(provider.instanceId)?.version !== provider.version));
-    if (!this.checking && (needsManualResult || !(Number.isFinite(last) && this.now() - last < interval))) {
+    const needsManualResult =
+      !automatic &&
+      config.settings?.enableProviderUpdateChecks === false &&
+      config.providers.some(
+        (provider) =>
+          provider.enabled &&
+          provider.installed &&
+          (this.manualChecks.get(provider.instanceId)?.driver !== provider.driver ||
+            this.manualChecks.get(provider.instanceId)?.version !== provider.version),
+      );
+    if (
+      !this.checking &&
+      (needsManualResult || !(Number.isFinite(last) && this.now() - last < interval))
+    ) {
       this.checking = (async () => {
         const checked = await this.host.rpc.request("server.refreshProviders", {
           fresh: true,
           refreshModels: true,
         });
         if (!automatic && config.settings?.enableProviderUpdateChecks === false) {
-          for (const provider of checked.providers) if (provider) this.manualChecks.set(provider.instanceId, {
-            driver: provider.driver, version: provider.version, versionAdvisory: provider.versionAdvisory,
-          });
+          for (const provider of checked.providers)
+            if (provider)
+              this.manualChecks.set(provider.instanceId, {
+                driver: provider.driver,
+                version: provider.version,
+                versionAdvisory: provider.versionAdvisory,
+              });
         }
         this.readAt = this.now();
         this.host.store.set("provider-update-check", {

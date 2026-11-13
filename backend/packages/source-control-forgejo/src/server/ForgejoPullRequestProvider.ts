@@ -565,7 +565,8 @@ export const make = Effect.gen(function* () {
     ),
     setLabels: Effect.fn("ForgejoPullRequestProvider.setLabels")(function* (input) {
       const labels = yield* page({ ...input, path: `${repoPath(input)}/labels` }, ForgejoLabel);
-      const selected = labels.items.filter((label) => input.labels.includes(label.name));
+      const requestedLabels = new Set(input.labels);
+      const selected = labels.items.filter((label) => requestedLabels.has(label.name));
       if (selected.length !== input.labels.length)
         return yield* failure("setLabels", "One or more requested labels could not be found.");
       if (input.applied)

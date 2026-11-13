@@ -58,73 +58,116 @@ export function prepareDeveloperBrief(
   )
     throw new Error("Provide concise intended behavior, context and 1–10 acceptance criteria.");
   const questions = input.questions ?? [];
-  if (!Array.isArray(questions) || questions.length > 8 || questions.some((item) => !bounded(item, 400)))
+  if (
+    !Array.isArray(questions) ||
+    questions.length > 8 ||
+    questions.some((item) => !bounded(item, 400))
+  )
     throw new Error("Provide at most 8 concise user questions.");
   if (!source.run_id) throw new Error("Prepare a brief only from the exact accepted source turn.");
   const ordered = store.get(`ordered-control:${source.id}`);
   if (ordered) assertOrderedContinuation(store, source.id);
-  const notification = store.get(`work-kind:${source.id}`) === "provider-control"
-    ? store.get(`worker-control:${source.id}`) : null;
+  const notification =
+    store.get(`work-kind:${source.id}`) === "provider-control"
+      ? store.get(`worker-control:${source.id}`)
+      : null;
   const continuation = notification && acceptedRun(store, notification.workId, notification);
-  if (notification && (!continuation || store.get(`stop:${notification.workId}`) ||
-    store.get(`stopped-run:${notification.runId}`) ||
-    store.get(`work-source:${source.id}`)?.assignmentWorkId !== notification.workId ||
-    workerEnvironment(store, notification.workId) !== notification.environmentId ||
-    (input.projectId && input.projectId !== continuation.projectId) ||
-    (input.environmentId && input.environmentId !== continuation.environmentId)))
+  if (
+    notification &&
+    (!continuation ||
+      store.get(`stop:${notification.workId}`) ||
+      store.get(`stopped-run:${notification.runId}`) ||
+      store.get(`work-source:${source.id}`)?.assignmentWorkId !== notification.workId ||
+      workerEnvironment(store, notification.workId) !== notification.environmentId ||
+      (input.projectId && input.projectId !== continuation.projectId) ||
+      (input.environmentId && input.environmentId !== continuation.environmentId))
+  )
     throw new Error("Prepare only the exact accepted, unstopped worker continuation.");
-  const savedFocus = !ordered && !continuation ? store.get(`chat-request-focus:${source.id}`) : null;
+  const savedFocus =
+    !ordered && !continuation ? store.get(`chat-request-focus:${source.id}`) : null;
   // Explicit current-turn feedback can select independent work after a prior focus.
-  const focus = savedFocus && (!input.feedbackIds?.length || input.feedbackIds.includes(savedFocus.workId))
-    ? savedFocus : null;
+  const focus =
+    savedFocus && (!input.feedbackIds?.length || input.feedbackIds.includes(savedFocus.workId))
+      ? savedFocus
+      : null;
   const retained = focus && store.get(`chat-retained-request:${focus.workId}`);
   const focusedWork = focus && store.all("work", "id=?", focus.workId)[0];
   const origin = store.get(`work-source:${source.id}`);
   const routine = projectRoutineScope(store, source.id);
   const routineIntake = routine?.occurrenceId === source.id;
   if (routineIntake) {
-    if (routine.occurrenceId !== source.id || store.get(`work-kind:${source.id}`) !== "routine-control" ||
-        origin?.backend !== "tot-t3" || origin.runId !== source.run_id ||
-        !input.projectId || !input.environmentId)
-      throw new Error("A project routine brief needs its exact accepted occurrence, project and environment.");
-    assertProjectRoutineTarget(store, source.id, { projectId: input.projectId, environmentId: input.environmentId, owned: true });
+    if (
+      routine.occurrenceId !== source.id ||
+      store.get(`work-kind:${source.id}`) !== "routine-control" ||
+      origin?.backend !== "tot-t3" ||
+      origin.runId !== source.run_id ||
+      !input.projectId ||
+      !input.environmentId
+    )
+      throw new Error(
+        "A project routine brief needs its exact accepted occurrence, project and environment.",
+      );
+    assertProjectRoutineTarget(store, source.id, {
+      projectId: input.projectId,
+      environmentId: input.environmentId,
+      owned: true,
+    });
   }
   const session = origin && store.get(`chat-session:${origin.sessionId}`);
   const focusedInput = focus && store.get(`provider-input:${focus.workId}`);
-  const sameTurnFocus = retained?.runId === source.run_id &&
-    focusedInput?.kind === "user" && focusedInput.phase === "accepted" &&
+  const sameTurnFocus =
+    retained?.runId === source.run_id &&
+    focusedInput?.kind === "user" &&
+    focusedInput.phase === "accepted" &&
     focusedInput.runId === source.run_id;
-  if (focus && (!retained || !focusedWork || !session || (!retained.retained && !sameTurnFocus) ||
-    retained.status !== "pending" || retained.revision !== focus.revision ||
-    origin?.assignmentWorkId !== focus.workId || requestGate(store, session, retained)))
-    throw new Error("The selected retained request changed, stopped or needs a decision before continuing.");
-  const feedback = routineIntake ? [source] : focusedWork && !ordered && !continuation
-    ? [focusedWork]
-    : ordered || continuation
+  if (
+    focus &&
+    (!retained ||
+      !focusedWork ||
+      !session ||
+      (!retained.retained && !sameTurnFocus) ||
+      retained.status !== "pending" ||
+      retained.revision !== focus.revision ||
+      origin?.assignmentWorkId !== focus.workId ||
+      requestGate(store, session, retained))
+  )
+    throw new Error(
+      "The selected retained request changed, stopped or needs a decision before continuing.",
+    );
+  const feedback = routineIntake
     ? [source]
-    : store
-        .all("work", "thread_id=? AND run_id=?", source.thread_id, source.run_id)
-        .filter(
-          (work) => {
-            const receipt = store.get(`provider-input:${work.id}`);
-            const provenance = store.get(`work-source:${work.id}`);
-            // Mobile sends use the same accepted native provenance without nativeClient.
-            // Keep them in this exact turn; notifications and other sessions grant no feedback.
-            const nativeUser = receipt?.kind === "user" && provenance?.backend === "tot-t3" &&
-              origin?.backend === "tot-t3" && provenance.sessionId === origin.sessionId &&
-              provenance.epoch === origin.epoch && provenance.environmentId === origin.environmentId &&
-              provenance.threadId === origin.threadId && provenance.runId === source.run_id &&
-              receipt.runId === source.run_id;
-            return (receipt?.nativeClient || nativeUser) && !store.get(`stop:${work.id}`);
-          },
-        )
-        .sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
+    : focusedWork && !ordered && !continuation
+      ? [focusedWork]
+      : ordered || continuation
+        ? [source]
+        : store
+            .all("work", "thread_id=? AND run_id=?", source.thread_id, source.run_id)
+            .filter((work) => {
+              const receipt = store.get(`provider-input:${work.id}`);
+              const provenance = store.get(`work-source:${work.id}`);
+              // Mobile sends use the same accepted native provenance without nativeClient.
+              // Keep them in this exact turn; notifications and other sessions grant no feedback.
+              const nativeUser =
+                receipt?.kind === "user" &&
+                provenance?.backend === "tot-t3" &&
+                origin?.backend === "tot-t3" &&
+                provenance.sessionId === origin.sessionId &&
+                provenance.epoch === origin.epoch &&
+                provenance.environmentId === origin.environmentId &&
+                provenance.threadId === origin.threadId &&
+                provenance.runId === source.run_id &&
+                receipt.runId === source.run_id;
+              return (receipt?.nativeClient || nativeUser) && !store.get(`stop:${work.id}`);
+            })
+            .sort((a: { created_at: string }, b) => a.created_at.localeCompare(b.created_at));
   // A message sent while Tot was replying binds this turn's tools to itself, so an assignment for
   // an earlier message in the same turn would land on the newest one. Offer those messages too.
   const ownTurn = !routineIntake && !focusedWork && !ordered && !continuation;
   if (ownTurn)
     for (const id of absorbedRequests(store, source.id)) {
-      const work = feedback.some((item) => item.id === id) ? null : store.all("work", "id=?", id)[0];
+      const work = feedback.some((item) => item.id === id)
+        ? null
+        : store.all("work", "id=?", id)[0];
       if (work) feedback.unshift(work);
     }
   // An empty list means the same as none: the turn's message this brief is about.
@@ -132,7 +175,11 @@ export function prepareDeveloperBrief(
     focusedWork && !ordered && !continuation
       ? focusedWork.id
       : ownTurn
-        ? assignmentRequest(store, source, [input.intendedBehavior, ...input.acceptanceCriteria].join("\n"))
+        ? assignmentRequest(
+            store,
+            source,
+            [input.intendedBehavior, ...input.acceptanceCriteria].join("\n"),
+          )
         : source.id,
   ];
   if (
@@ -168,8 +215,9 @@ export function prepareDeveloperBrief(
         receipt.accepted.runId === peerHandoff.anchorRunId
       );
     });
+    const scopeIds = new Set(ids);
     const scopeRequests = feedback
-      .filter((work) => ids.includes(work.id))
+      .filter((work) => scopeIds.has(work.id))
       .map((work) => work.request);
     if (acceptedOriginal && original) scopeRequests.push(original.request);
     if (
@@ -206,16 +254,23 @@ export function prepareDeveloperBrief(
       connection: store.get(`connection:${entry.slot}` as `connection:env-${string}`),
     })),
   ];
-  const matches = catalogs.filter(({ connection }) => input.environmentId || store.get("connection")?.owner !== "tot" || connection?.owner === "tot").flatMap(
-    ({ catalog, connection }) =>
-      catalog?.projects
-        .filter(
-          (project) =>
-            project.id === projectId &&
-            (!input.environmentId || connection?.environmentId === input.environmentId),
-        )
-        .map((project) => ({ project, connection })) ?? [],
-  );
+  const matches = catalogs
+    .filter(
+      ({ connection }) =>
+        input.environmentId ||
+        store.get("connection")?.owner !== "tot" ||
+        connection?.owner === "tot",
+    )
+    .flatMap(
+      ({ catalog, connection }) =>
+        catalog?.projects
+          .filter(
+            (project) =>
+              project.id === projectId &&
+              (!input.environmentId || connection?.environmentId === input.environmentId),
+          )
+          .map((project) => ({ project, connection })) ?? [],
+    );
   if (matches.length > 1)
     throw new Error(
       "This brief's project exists on more than one computer. Name its environmentId.",
@@ -244,7 +299,9 @@ export function prepareDeveloperBrief(
         scope: coordination?.files ?? ["*"],
         constraints: [
           ...(input.readOnly
-            ? ["Read only: inspect and report. Do not modify, create or delete files, commit or push."]
+            ? [
+                "Read only: inspect and report. Do not modify, create or delete files, commit or push.",
+              ]
             : []),
           ...(input.constraints ?? [
             "Preserve accepted user scope, repository rules, stops and action-specific authority.",
@@ -309,7 +366,7 @@ export function prepareDeveloperBrief(
   const questionContent = questions.length
     ? `User questions to answer\n${questions.map((item: string) => `- ${item.trim()}`).join("\n")}\nAnswer each from the project's current behavior before changing it, with the file or check that shows it. ${mcp || reportUrl ? 'Send the answers in a "progress" report as soon as you have them' : "Answer in this native thread as soon as you have the findings"}, then continue the implementation. In your final report, repeat each answer and say what your changes altered.\n\n`
     : "";
-  const taskContent = `${questionContent}Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map(item => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes."}` : ""}${reporting}`;
+  const taskContent = `${questionContent}Intended behavior\n${input.intendedBehavior.trim()}\n\nRelevant context\n${input.context.trim()}${target ? `\n\nRelease target\n${target.version}` : ""}\n\nAcceptance criteria\n${input.acceptanceCriteria.map((item: string) => `- ${item.trim()}`).join("\n")}${contract ? `\n\nConstraints\n${contract.constraints.map((item) => `- ${item}`).join("\n")}\n\nChecks\n${contract.requiredEvidence.checks === "not-applicable" ? contract.requiredEvidence.reason : (contract.requiredEvidence.commands?.join("\n") ?? "Run only checks required by the request and repository policy; report exact commands and outcomes.")}` : ""}${reporting}`;
   const change = taskChangeCurrent(store, assignmentWorkId);
   const scopedContent = change
     ? `${taskContent}\n\nPaused-task change\nTask ${change.taskId} remains paused. Apply only this requested change: ${change.scope}. Stop after this change and hand off its exact result; do not continue the broader task or resume an old stopped worker.`
@@ -321,7 +378,9 @@ export function prepareDeveloperBrief(
   const message = content;
   const record = {
     scopeBasis: preparedBriefScope(
-      store, assignmentWorkId, ordered ? [orderedWork(store).source?.workId ?? source.id] : ids,
+      store,
+      assignmentWorkId,
+      ordered ? [orderedWork(store).source?.workId ?? source.id] : ids,
     ),
     ...(contract ? { contract } : {}),
     ...(peerHandoff ? { peerHandoff } : {}),
@@ -362,8 +421,13 @@ export function prepareDeveloperBrief(
   for (const id of ids) {
     const row = store.get(`chat-retained-request:${id}`);
     if (!row || row.retained || row.status !== "pending") continue;
-    const next = { ...row, retained: true, retention: "task" as const,
-      revision: row.revision + 1, reason: "Prepared assignment awaiting dispatch and result." };
+    const next = {
+      ...row,
+      retained: true,
+      retention: "task" as const,
+      revision: row.revision + 1,
+      reason: "Prepared assignment awaiting dispatch and result.",
+    };
     store.set(`chat-retained-request:${id}`, next);
     if (focus?.workId === id)
       store.set(`chat-request-focus:${source.id}`, { ...focus, revision: next.revision });
@@ -396,8 +460,10 @@ export function preparedBriefScope(
     .digest("hex");
 }
 
-export const preparedBriefId = (brief: DeveloperBrief) => createHash("sha256")
-  .update(JSON.stringify([brief.sourceWorkId, brief.runId, brief.fingerprint])).digest("hex");
+export const preparedBriefId = (brief: DeveloperBrief) =>
+  createHash("sha256")
+    .update(JSON.stringify([brief.sourceWorkId, brief.runId, brief.fingerprint]))
+    .digest("hex");
 
 /** A reference is scoped to the saved source and run; dispatch rechecks authority. */
 export function preparedBriefForId(store: Store, id: unknown): DeveloperBrief {
@@ -428,10 +494,11 @@ export function preparedBriefForMessage(store: Store, message: string): Develope
   // recorded a worker) saves a second copy that differs only in scopeBasis. That is one brief:
   // use the copy prepared against the current scope.
   const briefs = [...matches.values()];
-  const identity = ({ scopeBasis: _, ...rest }: DeveloperBrief) => JSON.stringify(rest);
+  const identity = ({ scopeBasis: _scopeBasis, ...rest }: DeveloperBrief) => JSON.stringify(rest);
   if (briefs.length > 1 && briefs.every((brief) => identity(brief) === identity(briefs[0]!))) {
     const current = briefs.find(
-      (brief) => brief.scopeBasis === preparedBriefScope(store, brief.assignmentWorkId, brief.feedbackIds),
+      (brief) =>
+        brief.scopeBasis === preparedBriefScope(store, brief.assignmentWorkId, brief.feedbackIds),
     );
     if (current) return current;
   }
@@ -448,7 +515,9 @@ export function pendingThen(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const tasks = new Set<string>();
   for (const event of eventBatch)
     if (
-      event && typeof event === "object" && typeof (event as { workId?: unknown }).workId === "string" &&
+      event &&
+      typeof event === "object" &&
+      typeof (event as { workId?: unknown }).workId === "string" &&
       ((event as { update?: { kind?: unknown } }).update?.kind === "completed" ||
         ["completed", "failed"].includes(String((event as { status?: unknown }).status)))
     ) {
@@ -480,15 +549,23 @@ export function completePromisedSteps(store: Store, input: InputReceipt, status:
   if (status !== "completed") return;
   for (const { taskId, receipt } of input.promisedSteps ?? []) {
     const current = store.get(`task-then:${taskId}`);
-    if (current?.then === receipt.then && current.sourceWorkId === receipt.sourceWorkId &&
-        current.recordedAt === receipt.recordedAt && !continuationGate(store, taskId))
+    if (
+      current?.then === receipt.then &&
+      current.sourceWorkId === receipt.sourceWorkId &&
+      current.recordedAt === receipt.recordedAt &&
+      !continuationGate(store, taskId)
+    )
       store.set(`task-then:${taskId}`, null);
   }
 }
 export function trackedQuestionText(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const tasks = new Set<string>();
   for (const event of eventBatch)
-    if (event && typeof event === "object" && typeof (event as { workId?: unknown }).workId === "string") {
+    if (
+      event &&
+      typeof event === "object" &&
+      typeof (event as { workId?: unknown }).workId === "string"
+    ) {
       const workId = (event as { workId: string }).workId;
       tasks.add(store.get(`work-goal:${workId}`) ?? workId);
     }

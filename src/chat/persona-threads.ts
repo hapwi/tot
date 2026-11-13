@@ -16,30 +16,91 @@ import { personaConsultationResults } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
 
-type PersonaSendResult = { delivered: boolean; status?: "queued" | "reply_pending" | "already_replied"; replyMessageId?: string; runId?: string; duplicate?: boolean; messageId?: string; threadId?: string; persona?: string; note?: string };
-type ThreadOptions = { threadId?: string; newThread?: boolean; jobKey?: string; context?: NonNullable<ChatMessage["context"]> };
-type Pending = { threadId: string; messageId: string; runId?: string; sourceMessageId?: string; at: string; startedAt?: string | null; progressIds?: string[]; attachmentIds?: string[]; title?: string };
-type Item = { id?: string; messageId?: string; type: string; runId?: string | null; streaming?: boolean; text?: unknown; toolName?: unknown; status?: unknown };
-type Run = { id: string; status: string; userMessageId?: string | null; startedAt?: string | null; restartContinuationOfRunId?: string | null };
+type PersonaSendResult = {
+  delivered: boolean;
+  status?: "queued" | "reply_pending" | "already_replied";
+  replyMessageId?: string;
+  runId?: string;
+  duplicate?: boolean;
+  messageId?: string;
+  threadId?: string;
+  persona?: string;
+  note?: string;
+};
+type ThreadOptions = {
+  threadId?: string;
+  newThread?: boolean;
+  jobKey?: string;
+  context?: NonNullable<ChatMessage["context"]>;
+};
+type Pending = {
+  threadId: string;
+  messageId: string;
+  runId?: string;
+  sourceMessageId?: string;
+  at: string;
+  startedAt?: string | null;
+  progressIds?: string[];
+  attachmentIds?: string[];
+  title?: string;
+};
+type Item = {
+  id?: string;
+  messageId?: string;
+  type: string;
+  runId?: string | null;
+  streaming?: boolean;
+  text?: unknown;
+  toolName?: unknown;
+  status?: unknown;
+};
+type Run = {
+  id: string;
+  status: string;
+  userMessageId?: string | null;
+  startedAt?: string | null;
+  restartContinuationOfRunId?: string | null;
+};
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
 const FINISHED = ["completed", "failed", "interrupted", "cancelled"];
 
-function publicReplies(projection: { messages?: readonly ChatMessage[] }, items: Item[], runId: string) {
-  const messages = (projection.messages ?? []).filter(message => message.role === "assistant" && message.runId === runId && !message.streaming);
-  const byId = new Map(messages.map(message => [String(message.id), message]));
-  const attachments = (message?: ChatMessage): FactAttachment[] => (message?.attachments ?? [])
-    .filter(attachment => attachment.type === "image")
-    .map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes }));
-  const replies = items.filter(item => item.type === "assistant_message" && !item.streaming).map(item => {
-    const message = item.messageId ? byId.get(item.messageId) : undefined;
-    return { ...item, text: typeof item.text === "string" ? item.text : message?.text ?? "", attachments: attachments(message) };
-  });
+function publicReplies(
+  projection: { messages?: readonly ChatMessage[] },
+  items: Item[],
+  runId: string,
+) {
+  const messages = (projection.messages ?? []).filter(
+    (message) => message.role === "assistant" && message.runId === runId && !message.streaming,
+  );
+  const byId = new Map(messages.map((message) => [String(message.id), message]));
+  const attachments = (message?: ChatMessage): FactAttachment[] =>
+    (message?.attachments ?? [])
+      .filter((attachment) => attachment.type === "image")
+      .map(({ type, id, name, mimeType, sizeBytes }) => ({ type, id, name, mimeType, sizeBytes }));
+  const replies = items
+    .filter((item) => item.type === "assistant_message" && !item.streaming)
+    .map((item) => {
+      const message = item.messageId ? byId.get(item.messageId) : undefined;
+      return {
+        ...item,
+        text: typeof item.text === "string" ? item.text : (message?.text ?? ""),
+        attachments: attachments(message),
+      };
+    });
   // A public attachment-only message may reach the projection before its turn-item echo.
-  for (const message of messages) if (!items.some(item => item.messageId === message.id))
-    replies.push({ id: String(message.id), messageId: String(message.id), type: "assistant_message", runId, text: message.text, attachments: attachments(message) });
-  return replies.filter(reply => reply.text.trim() || reply.attachments.length);
+  for (const message of messages)
+    if (!items.some((item) => item.messageId === message.id))
+      replies.push({
+        id: String(message.id),
+        messageId: String(message.id),
+        type: "assistant_message",
+        runId,
+        text: message.text,
+        attachments: attachments(message),
+      });
+  return replies.filter((reply) => reply.text.trim() || reply.attachments.length);
 }
 
 /**
@@ -92,16 +153,33 @@ export class PersonaThreads {
 
   activity(id: string) {
     const pending = this.pending(id);
-    const threads = this.actAs.threadIdsOf(id).map(threadId => ({
-      threadId, title: pending.find(item => item.threadId === threadId)?.title ?? (threadId === this.actAs.threadOf(id) ? "Main thread" : "Independent thread"), working: pending.some(item => item.threadId === threadId),
-      startedAt: pending.find(item => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
-      ...(this.attention.get(`${id}:${threadId}`) ? { attention: this.attention.get(`${id}:${threadId}`) } : {}),
+    const threads = this.actAs.threadIdsOf(id).map((threadId) => ({
+      threadId,
+      title:
+        pending.find((item) => item.threadId === threadId)?.title ??
+        (threadId === this.actAs.threadOf(id) ? "Main thread" : "Independent thread"),
+      working: pending.some((item) => item.threadId === threadId),
+      startedAt:
+        pending.find((item) => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
+      ...(this.attention.get(`${id}:${threadId}`)
+        ? { attention: this.attention.get(`${id}:${threadId}`) }
+        : {}),
     }));
-    const attention = threads.some(thread => thread.attention === "approval") ? "approval" as const
-      : threads.some(thread => thread.attention === "question") ? "question" as const : undefined;
-    return { working: this.working(id), startedAt: pending.find(item => item.startedAt)?.startedAt ?? null,
-      imageGenerations: pending.flatMap(item => this.imageGenerations.get(`${id}:${item.messageId}`) ?? []),
-      threads, threadIds: threads.map(thread => thread.threadId), ...(attention ? { attention } : {}) };
+    const attention = threads.some((thread) => thread.attention === "approval")
+      ? ("approval" as const)
+      : threads.some((thread) => thread.attention === "question")
+        ? ("question" as const)
+        : undefined;
+    return {
+      working: this.working(id),
+      startedAt: pending.find((item) => item.startedAt)?.startedAt ?? null,
+      imageGenerations: pending.flatMap(
+        (item) => this.imageGenerations.get(`${id}:${item.messageId}`) ?? [],
+      ),
+      threads,
+      threadIds: threads.map((thread) => thread.threadId),
+      ...(attention ? { attention } : {}),
+    };
   }
 
   /** Persona-bound routines run in the persona's thread; their status follows its reply. */
@@ -114,42 +192,58 @@ export class PersonaThreads {
           `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}):\n${run.prompt}`,
           `routine:${run.id}`,
           run.sourceWorkId,
-          [], { jobKey: run.routineId },
+          [],
+          { jobKey: run.routineId },
         );
-        if ("messageId" in sent && sent.messageId) this.main.store.set(`act-as-routine:${run.id}`, sent.messageId);
+        if ("messageId" in sent && sent.messageId)
+          this.main.store.set(`act-as-routine:${run.id}`, sent.messageId);
       },
       inspect: (run) => {
         const messageId = this.main.store.get<string>(`act-as-routine:${run.id}`);
         if (!messageId) return { status: "pending", error: null };
-        const result = this.main.store.get<NonNullable<RoutineRun["outcome"]>>(`act-as-result:${messageId}`);
-        if (result && !result.delivered) return {
-          status: "unconfirmed", error: "The persona finished, but its outcome has not reached Tot chat. Delivery will retry.", outcome: result,
-        };
+        const result = this.main.store.get<NonNullable<RoutineRun["outcome"]>>(
+          `act-as-result:${messageId}`,
+        );
+        if (result && !result.delivered)
+          return {
+            status: "unconfirmed",
+            error:
+              "The persona finished, but its outcome has not reached Tot chat. Delivery will retry.",
+            outcome: result,
+          };
         const outcome = this.main.store.get<string>(`act-as-outcome:${messageId}`);
         if (!outcome) return { status: "running", error: null };
         return outcome === "completed"
           ? { status: "succeeded", error: null, ...(result ? { outcome: result } : {}) }
-          : { status: "failed", error: `The persona's run ended ${outcome}.`, ...(result ? { outcome: result } : {}) };
+          : {
+              status: "failed",
+              error: `The persona's run ended ${outcome}.`,
+              ...(result ? { outcome: result } : {}),
+            };
       },
     };
   }
 
   private async thread(id: string, options: ThreadOptions = {}, sourceMessageId?: string) {
     if (options.threadId) {
-      if (!this.actAs.threadIdsOf(id).includes(options.threadId)) throw new Error("That thread does not belong to this persona.");
+      if (!this.actAs.threadIdsOf(id).includes(options.threadId))
+        throw new Error("That thread does not belong to this persona.");
       return options.threadId;
     }
-    if (options.newThread) return this.createThread(id, sourceMessageId ? `request:${sourceMessageId}` : undefined);
+    if (options.newThread)
+      return this.createThread(id, sourceMessageId ? `request:${sourceMessageId}` : undefined);
     const key = options.jobKey ? `act-as-job-thread:${id}:${options.jobKey}` : null;
     const existing = key ? this.main.store.get<string>(key) : this.actAs.threadOf(id);
     if (existing && this.actAs.threadIdsOf(id).includes(existing)) return existing;
     const creationKey = JSON.stringify([id, options.jobKey ?? null]);
     let pending = this.creating.get(creationKey);
     if (!pending) {
-      pending = this.createThread(id, options.jobKey ? `job:${options.jobKey}` : "main").then(threadId => {
-        if (key) this.main.store.set(key, threadId);
-        return threadId;
-      }).finally(() => this.creating.delete(creationKey));
+      pending = this.createThread(id, options.jobKey ? `job:${options.jobKey}` : "main")
+        .then((threadId) => {
+          if (key) this.main.store.set(key, threadId);
+          return threadId;
+        })
+        .finally(() => this.creating.delete(creationKey));
       this.creating.set(creationKey, pending);
     }
     return pending;
@@ -159,7 +253,9 @@ export class PersonaThreads {
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
     const key = creationKey ? `act-as-thread-create:${id}:${creationKey}` : null;
-    const threadId = (key ? this.main.store.get<string>(key) : null) ?? `tot-persona:${randomBytes(16).toString("hex")}`;
+    const threadId =
+      (key ? this.main.store.get<string>(key) : null) ??
+      `tot-persona:${randomBytes(16).toString("hex")}`;
     if (key) this.main.store.set(key, threadId);
     const mode = session.selection.runtimeMode ?? "approval-required";
     await this.main.command({
@@ -181,7 +277,11 @@ export class PersonaThreads {
   }
 
   private receipt(base: PersonaSendResult): PersonaSendResult {
-    const result = base.messageId ? this.main.store.get<{ delivered: boolean; messageId?: string; runId?: string }>(`act-as-result:${base.messageId}`) : null;
+    const result = base.messageId
+      ? this.main.store.get<{ delivered: boolean; messageId?: string; runId?: string }>(
+          `act-as-result:${base.messageId}`,
+        )
+      : null;
     return {
       ...base,
       status: result?.delivered ? "already_replied" : result ? "reply_pending" : "queued",
@@ -193,20 +293,42 @@ export class PersonaThreads {
   }
 
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
-  async send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = [], options: ThreadOptions = {}): Promise<PersonaSendResult> {
+  async send(
+    id: string,
+    text: string,
+    sourceMessageId?: string,
+    sourceWorkId?: string,
+    attachments: ChatMessage["attachments"] = [],
+    options: ThreadOptions = {},
+  ): Promise<PersonaSendResult> {
     const key = sourceMessageId ? JSON.stringify([id, sourceMessageId]) : null;
     if (key && this.sending.has(key)) return this.sending.get(key)!;
     const delivery = this.deliver(id, text, sourceMessageId, sourceWorkId, attachments, options);
     if (key) this.sending.set(key, delivery);
-    try { return await delivery; } finally { if (key && this.sending.get(key) === delivery) this.sending.delete(key); }
+    try {
+      return await delivery;
+    } finally {
+      if (key && this.sending.get(key) === delivery) this.sending.delete(key);
+    }
   }
 
-  private async deliver(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments: ChatMessage["attachments"] = [], options: ThreadOptions = {}): Promise<PersonaSendResult> {
+  private async deliver(
+    id: string,
+    text: string,
+    sourceMessageId?: string,
+    sourceWorkId?: string,
+    attachments: ChatMessage["attachments"] = [],
+    options: ThreadOptions = {},
+  ): Promise<PersonaSendResult> {
     if (sourceMessageId) {
       const key = `act-as-delivered:${sourceMessageId}`;
       const delivered = this.main.store.get<{ messageId?: string } | boolean>(key);
-      if (delivered) return this.receipt({ delivered: true, duplicate: true,
-        ...(typeof delivered === "object" ? delivered : {}) });
+      if (delivered)
+        return this.receipt({
+          delivered: true,
+          duplicate: true,
+          ...(typeof delivered === "object" ? delivered : {}),
+        });
     }
     const persona = this.actAs.get(id);
     const session = this.main.requireSession();
@@ -215,21 +337,31 @@ export class PersonaThreads {
     try {
       const threadId = await this.thread(id, options, sourceMessageId);
       const skillKey = `act-as-thread-skill:${id}:${threadId}`;
-      const briefed = this.main.store.get<string>(skillKey) ??
-        (threadId === this.actAs.threadOf(id) ? this.main.store.get<string>(`act-as-skill:${id}`) : undefined);
+      const briefed =
+        this.main.store.get<string>(skillKey) ??
+        (threadId === this.actAs.threadOf(id)
+          ? this.main.store.get<string>(`act-as-skill:${id}`)
+          : undefined);
       const skill = this.actAs.brief(persona);
       const skillVersion = createHash("sha256").update(skill).digest("hex");
       const brief =
         briefed === skillVersion
           ? ""
           : `${briefed ? "Your skill was updated. Follow this version from now on.\n\n" : ""}${skill}`;
-      const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
+      const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
+        threadId,
+      });
       const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
       const messageId = sourceMessageId
-        ? `persona:${createHash("sha256").update(JSON.stringify([id, sourceMessageId])).digest("hex")}`
+        ? `persona:${createHash("sha256")
+            .update(JSON.stringify([id, sourceMessageId]))
+            .digest("hex")}`
         : randomUUID();
       this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
-      this.main.store.set(`persona-request-kind:${threadId}:${messageId}`, options.jobKey ? "routine" : "user");
+      this.main.store.set(
+        `persona-request-kind:${threadId}:${messageId}`,
+        options.jobKey ? "routine" : "user",
+      );
       await this.main.command({
         type: "message.dispatch",
         commandId: `act-as:${messageId}`,
@@ -249,10 +381,25 @@ export class PersonaThreads {
       this.main.store.set(skillKey, skillVersion);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
       this.main.store.set(`act-as-pending:${id}`, [
-        ...this.pending(id).filter(item => item.messageId !== messageId),
-        ...(!result?.delivered ? [{ threadId, messageId, ...(sourceMessageId ? { sourceMessageId } : {}), at: new Date().toISOString(), title: text.replace(/\s+/g, " ").slice(0, 120) } satisfies Pending] : []),
+        ...this.pending(id).filter((item) => item.messageId !== messageId),
+        ...(!result?.delivered
+          ? [
+              {
+                threadId,
+                messageId,
+                ...(sourceMessageId ? { sourceMessageId } : {}),
+                at: new Date().toISOString(),
+                title: text.replace(/\s+/g, " ").slice(0, 120),
+              } satisfies Pending,
+            ]
+          : []),
       ]);
-      if (sourceMessageId) this.main.store.set(`act-as-delivered:${sourceMessageId}`, { messageId, threadId, persona: persona.name });
+      if (sourceMessageId)
+        this.main.store.set(`act-as-delivered:${sourceMessageId}`, {
+          messageId,
+          threadId,
+          persona: persona.name,
+        });
       this.actAs.changed();
       this.watch();
       return this.receipt({ delivered: true, persona: persona.name, threadId, messageId });
@@ -268,11 +415,18 @@ export class PersonaThreads {
   async read(id: string, limit = 20, selectedThreadId?: string) {
     const persona = this.actAs.get(id);
     const threadId = selectedThreadId ?? this.actAs.threadOf(id) ?? this.actAs.threadIdsOf(id)[0];
-    if (threadId && !this.actAs.threadIdsOf(id).includes(threadId)) throw new Error("That thread does not belong to this persona.");
+    if (threadId && !this.actAs.threadIdsOf(id).includes(threadId))
+      throw new Error("That thread does not belong to this persona.");
     if (!threadId) return { persona: persona.name, started: false, messages: [] };
-    const projection = await this.main.rpc.request("orchestration.getThreadProjection", { threadId });
+    const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
+      threadId,
+    });
     const messages = itemsOf(projection)
-      .filter((item) => (item.type === "user_message" || item.type === "assistant_message") && typeof item.text === "string")
+      .filter(
+        (item) =>
+          (item.type === "user_message" || item.type === "assistant_message") &&
+          typeof item.text === "string",
+      )
       .slice(-Math.min(Math.max(limit, 1), 50))
       .map((item) => {
         const text = String(item.text);
@@ -281,8 +435,13 @@ export class PersonaThreads {
           text: text.length > 2000 ? `${text.slice(0, 2000)}…` : text,
         };
       });
-    return { persona: persona.name, threadId, ...this.activity(id), messages,
-      consultations: personaConsultationResults(this.main, threadId, projection) };
+    return {
+      persona: persona.name,
+      threadId,
+      ...this.activity(id),
+      messages,
+      consultations: personaConsultationResults(this.main, threadId, projection),
+    };
   }
 
   private watch() {
@@ -292,7 +451,9 @@ export class PersonaThreads {
   }
 
   private pendingThreads() {
-    return new Set(this.pendingIds().flatMap((id) => this.pending(id).map((item) => item.threadId)));
+    return new Set(
+      this.pendingIds().flatMap((id) => this.pending(id).map((item) => item.threadId)),
+    );
   }
 
   /** Follows the backend's live thread list while any persona reply is pending. */
@@ -307,11 +468,16 @@ export class PersonaThreads {
     const live = { client, closed: false };
     this.live = live;
     void live.client
-      .request("orchestration.subscribeShell", {}, {
-        onItem: (item) => {
-          if (item.kind === "thread.updated" && this.pendingThreads().has(item.thread.id)) this.checkSoon();
+      .request(
+        "orchestration.subscribeShell",
+        {},
+        {
+          onItem: (item) => {
+            if (item.kind === "thread.updated" && this.pendingThreads().has(item.thread.id))
+              this.checkSoon();
+          },
         },
-      })
+      )
       .catch(() => {})
       .finally(() => {
         live.client.close();
@@ -354,52 +520,86 @@ export class PersonaThreads {
         for (const pending of this.pending(id)) {
           let reading = projections.get(pending.threadId);
           if (!reading) {
-            reading = this.main.rpc.request("orchestration.getThreadProjection", { threadId: pending.threadId }).catch(() => null);
+            reading = this.main.rpc
+              .request("orchestration.getThreadProjection", { threadId: pending.threadId })
+              .catch(() => null);
             projections.set(pending.threadId, reading);
           }
           const projection = await reading;
           if (!projection) continue;
           const runs = runsOf(projection);
-          const messageRunId = projection.messages?.find(message => message.id === pending.messageId && message.role === "user")?.runId;
-          let run = runs.find((item) => item.userMessageId === pending.messageId) ??
-            runs.find(item => item.id === (messageRunId ?? pending.runId));
+          const messageRunId = projection.messages?.find(
+            (message) => message.id === pending.messageId && message.role === "user",
+          )?.runId;
+          let run =
+            runs.find((item) => item.userMessageId === pending.messageId) ??
+            runs.find((item) => item.id === (messageRunId ?? pending.runId));
           if (!run) continue;
           if (pending.runId !== run.id) {
             pending.runId = run.id;
-            this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(saved =>
-              saved.messageId === pending.messageId ? { ...saved, runId: run!.id } : saved));
+            this.main.store.set(
+              `act-as-pending:${id}`,
+              this.pending(id).map((saved) =>
+                saved.messageId === pending.messageId ? { ...saved, runId: run!.id } : saved,
+              ),
+            );
           }
           const visited = new Set<string>();
           while (!visited.has(run.id)) {
             visited.add(run.id);
-            const continued = runs.find(candidate => candidate.restartContinuationOfRunId === run!.id);
+            const continued = runs.find(
+              (candidate) => candidate.restartContinuationOfRunId === run!.id,
+            );
             if (!continued) break;
             run = continued;
           }
-          const waiting = (projection.runtimeRequests ?? []).find(request =>
-            request.status === "pending" && request.responseCapability.type !== "message" &&
-            projection.nodes?.some(node => node.id === request.nodeId && runs.some(owner => owner.id === node.runId && ACTIVE.includes(owner.status))));
-          const attention = waiting ? (waiting.kind === "user_input" ? "question" : "approval") : undefined;
+          const waiting = (projection.runtimeRequests ?? []).find(
+            (request) =>
+              request.status === "pending" &&
+              request.responseCapability.type !== "message" &&
+              projection.nodes?.some(
+                (node) =>
+                  node.id === request.nodeId &&
+                  runs.some((owner) => owner.id === node.runId && ACTIVE.includes(owner.status)),
+              ),
+          );
+          const attention = waiting
+            ? waiting.kind === "user_input"
+              ? "question"
+              : "approval"
+            : undefined;
           const attentionKey = `${id}:${pending.threadId}`;
           if (attention !== this.attention.get(attentionKey)) {
             if (attention) this.attention.set(attentionKey, attention);
             else this.attention.delete(attentionKey);
             this.actAs.changed();
           }
-          const items = itemsOf(projection).filter(item => item.runId === run.id);
+          const items = itemsOf(projection).filter((item) => item.runId === run.id);
           const imageKey = `${id}:${pending.messageId}`;
-          const images = ACTIVE.includes(run.status) ? activeImageGenerations(items, pending.threadId, pending.sourceMessageId) : [];
-          if (JSON.stringify(images) !== JSON.stringify(this.imageGenerations.get(imageKey) ?? [])) {
+          const images = ACTIVE.includes(run.status)
+            ? activeImageGenerations(items, pending.threadId, pending.sourceMessageId)
+            : [];
+          if (
+            JSON.stringify(images) !== JSON.stringify(this.imageGenerations.get(imageKey) ?? [])
+          ) {
             if (images.length) this.imageGenerations.set(imageKey, images);
             else this.imageGenerations.delete(imageKey);
             this.actAs.changed();
           }
           const pause = this.main.store.get("chat-update-pause");
-          if (run.status === "cancelled" && pause &&
-              pendingUpdateRun(this.main.store, pause.environmentId, pending.threadId, run.id)) continue;
+          if (
+            run.status === "cancelled" &&
+            pause &&
+            pendingUpdateRun(this.main.store, pause.environmentId, pending.threadId, run.id)
+          )
+            continue;
           if (run.startedAt && run.startedAt !== pending.startedAt) {
-            this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(item =>
-              item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item));
+            this.main.store.set(
+              `act-as-pending:${id}`,
+              this.pending(id).map((item) =>
+                item.messageId === pending.messageId ? { ...item, startedAt: run.startedAt } : item,
+              ),
+            );
             this.actAs.changed();
           }
           const replies = publicReplies(projection, items, run.id);
@@ -408,40 +608,98 @@ export class PersonaThreads {
             // the final answer whose run-completed event has not arrived yet. Already-public
             // images can be relayed immediately, without parsing private tool output.
             for (const item of replies) {
-              const attachments = item.attachments.filter(attachment => !pending.attachmentIds?.includes(attachment.id));
+              const attachments = item.attachments.filter(
+                (attachment) => !pending.attachmentIds?.includes(attachment.id),
+              );
               const alreadyRelayed = item.id && pending.progressIds?.includes(item.id);
-              if (!item.id || (!attachments.length && (items.at(-1)?.id === item.id || alreadyRelayed))) continue;
-              const attachmentSuffix = alreadyRelayed ? `:images:${createHash("sha256").update(attachments.map(attachment => attachment.id).sort().join("\n")).digest("hex").slice(0, 16)}` : "";
-              const relayed = await this.main.recordFact({
-                messageId: `act-as-progress:${run.id}:${item.id}${attachmentSuffix}`,
-                text: `[[act-as:${id}]]\n\n${alreadyRelayed ? "" : item.text.trim()}`, attempt: 1,
-                ...(attachments.length ? { attachments } : {}),
-              }).catch(() => null);
+              if (
+                !item.id ||
+                (!attachments.length && (items.at(-1)?.id === item.id || alreadyRelayed))
+              )
+                continue;
+              const attachmentSuffix = alreadyRelayed
+                ? `:images:${createHash("sha256")
+                    .update(
+                      attachments
+                        .map((attachment) => attachment.id)
+                        .sort()
+                        .join("\n"),
+                    )
+                    .digest("hex")
+                    .slice(0, 16)}`
+                : "";
+              const relayed = await this.main
+                .recordFact({
+                  messageId: `act-as-progress:${run.id}:${item.id}${attachmentSuffix}`,
+                  text: `[[act-as:${id}]]\n\n${alreadyRelayed ? "" : item.text.trim()}`,
+                  attempt: 1,
+                  ...(attachments.length ? { attachments } : {}),
+                })
+                .catch(() => null);
               if (!relayed) break;
               pending.progressIds = [...(pending.progressIds ?? []), item.id];
-              pending.attachmentIds = [...new Set([...(pending.attachmentIds ?? []), ...attachments.map(attachment => attachment.id)])];
-              this.main.store.set(`act-as-pending:${id}`, this.pending(id).map(saved =>
-                saved.messageId === pending.messageId ? { ...saved, progressIds: pending.progressIds, attachmentIds: pending.attachmentIds } : saved));
+              pending.attachmentIds = [
+                ...new Set([
+                  ...(pending.attachmentIds ?? []),
+                  ...attachments.map((attachment) => attachment.id),
+                ]),
+              ];
+              this.main.store.set(
+                `act-as-pending:${id}`,
+                this.pending(id).map((saved) =>
+                  saved.messageId === pending.messageId
+                    ? {
+                        ...saved,
+                        progressIds: pending.progressIds,
+                        attachmentIds: pending.attachmentIds,
+                      }
+                    : saved,
+                ),
+              );
             }
             continue;
           }
           // Earlier commentary is progress, not part of the completed outcome.
           const reply = String(replies.at(-1)?.text ?? "").trim();
-          const publicImages = new Map(replies.flatMap(item => item.attachments.map(attachment => [attachment.id, attachment] as const)));
-          const attachments = [...publicImages.values()].filter(attachment => !pending.attachmentIds?.includes(attachment.id));
+          const publicImages = new Map(
+            replies.flatMap((item) =>
+              item.attachments.map((attachment) => [attachment.id, attachment] as const),
+            ),
+          );
+          const attachments = [...publicImages.values()].filter(
+            (attachment) => !pending.attachmentIds?.includes(attachment.id),
+          );
           const text =
             run.status === "completed"
               ? reply || (publicImages.size ? "" : `${name} finished without a reply.`)
               : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
-          const result = { text, runId: run.id, messageId: `act-as-reply:${run.id}`, delivered: false };
+          const result = {
+            text,
+            runId: run.id,
+            messageId: `act-as-reply:${run.id}`,
+            delivered: false,
+          };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
           const relayed = await this.main
-            .recordFact({ messageId: `act-as-reply:${run.id}`, text: `[[act-as:${id}]]\n\n${text}`, attempt: 1, ...(attachments.length ? { attachments } : {}) })
+            .recordFact({
+              messageId: `act-as-reply:${run.id}`,
+              text: `[[act-as:${id}]]\n\n${text}`,
+              attempt: 1,
+              ...(attachments.length ? { attachments } : {}),
+            })
             .catch(() => null);
           if (!relayed) continue;
           this.main.store.transaction(() => {
-            this.main.store.set(`act-as-result:${pending.messageId}`, { ...result, delivered: true });
-            this.main.store.set(`act-as-outcome:${pending.messageId}`, run.status === "completed" && !reply && !publicImages.size ? "empty-reply" : run.status);
+            this.main.store.set(`act-as-result:${pending.messageId}`, {
+              ...result,
+              delivered: true,
+            });
+            this.main.store.set(
+              `act-as-outcome:${pending.messageId}`,
+              run.status === "completed" && !reply && !publicImages.size
+                ? "empty-reply"
+                : run.status,
+            );
             this.main.store.set(
               `act-as-pending:${id}`,
               this.pending(id).filter((item) => item.messageId !== pending.messageId),

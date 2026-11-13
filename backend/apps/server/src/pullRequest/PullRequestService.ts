@@ -705,10 +705,11 @@ export const make = Effect.gen(function* () {
           { kind: SourceControlProviderKind; projectCount: number }
         >();
         const viewerRoots = new Map<string, string[]>();
+        const selectedProjectIds = filter.projectIds && new Set(filter.projectIds);
         const seen = new Set<string>();
         for (const project of projects) {
           if (filter.projectId !== undefined && project.id !== filter.projectId) continue;
-          if (filter.projectIds !== undefined && !filter.projectIds.includes(project.id)) continue;
+          if (selectedProjectIds !== undefined && !selectedProjectIds.has(project.id)) continue;
           const identity = project.repositoryIdentity;
           let kind = identity?.provider as SourceControlProviderKind | undefined;
           const repository = sourceControlRepositorySelector(project.repositoryIdentity);
@@ -914,6 +915,8 @@ export const make = Effect.gen(function* () {
   const viewersByHost = new Map<string, { readonly at: number; readonly result: ResolvedViewer }>();
   const viewerFlights = yield* Cache.makeWith(
     (key: string): Effect.Effect<ResolvedViewer> => {
+      // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       const [host, kind, roots] = JSON.parse(key) as [
         string,
         SourceControlProviderKind,
@@ -1185,13 +1188,14 @@ export const make = Effect.gen(function* () {
                 // The boundary instant was asked for inclusively, so the rows already sent at it
                 // come back with the slice. Dropping them here rather than asking for strictly
                 // older is what keeps their neighbours at the same instant from being skipped.
+                const seenNumbers = new Set(cursor?.seenAt);
                 const items =
                   cursor === undefined
                     ? page.items
                     : page.items.filter(
                         (item) =>
                           item.updatedAt !== cursor.updatedBefore ||
-                          !cursor.seenAt.includes(item.number),
+                          !seenNumbers.has(item.number),
                       );
                 return {
                   key,
@@ -1292,13 +1296,14 @@ export const make = Effect.gen(function* () {
                     return readRepository(project);
                   }
                   const cursorHere = cursorOf(project);
+                  const seenNumbers = new Set(cursorHere?.seenAt);
                   const items =
                     cursorHere === undefined
                       ? fetched
                       : fetched.filter(
                           (item) =>
                             item.updatedAt !== cursorHere.updatedBefore ||
-                            !cursorHere.seenAt.includes(item.number),
+                            !seenNumbers.has(item.number),
                         );
                   return Effect.succeed({
                     key: project.cursorKey,
@@ -1825,6 +1830,8 @@ export const make = Effect.gen(function* () {
         }
         if (
           input.updateMethod !== undefined &&
+          // This validates one requested capability for the current project, not a repeated invariant lookup.
+          // react-doctor-disable-next-line react-doctor/js-set-map-lookups
           !(project.api.capabilities.updateMethods ?? []).includes(input.updateMethod)
         ) {
           return Effect.fail(
@@ -1855,6 +1862,8 @@ export const make = Effect.gen(function* () {
             if (
               !stackRebase &&
               input.updateMethod !== undefined &&
+              // Each viewer has its own capability list; this validates one requested update method.
+              // react-doctor-disable-next-line react-doctor/js-set-map-lookups
               !(viewer.updateMethods ?? []).includes(input.updateMethod)
             ) {
               return Effect.fail(
@@ -2559,6 +2568,8 @@ export const make = Effect.gen(function* () {
       ref[credentialNamespace] ?? null,
     ]);
   const refOfCacheKey = (key: string): PullRequestRef => {
+    // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+    // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
     const [, projectId, host, repository, number, expectedAccountId, fingerprint] = JSON.parse(
       key,
     ) as [number, string, string | null, string, number, string | null, string | null];
@@ -2705,6 +2716,8 @@ export const make = Effect.gen(function* () {
         limit,
         query,
         cursorEntries,
+      // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       ] = JSON.parse(key) as [
         number,
         string,
@@ -2987,6 +3000,8 @@ export const make = Effect.gen(function* () {
 
   const diffCache = yield* Cache.makeWith(
     (key: string) => {
+      // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       const [reference, cursor, commit] = JSON.parse(key) as [string, string | null, string | null];
       return diffUncached({
         ...refOfCacheKey(reference),
@@ -2998,6 +3013,8 @@ export const make = Effect.gen(function* () {
       capacity: DIFF_CACHE_CAPACITY,
       timeToLive: (exit, key) => {
         if (!Exit.isSuccess(exit)) return Duration.zero;
+        // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+        // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
         const commit = (JSON.parse(key) as ReadonlyArray<unknown>)[2];
         return commit === null ? DIFF_CACHE_TTL : COMMIT_DIFF_CACHE_TTL;
       },
@@ -3058,6 +3075,8 @@ export const make = Effect.gen(function* () {
 
   const filesViewedCache = yield* Cache.makeWith(
     (key: string) => {
+      // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       const [referenceKey] = JSON.parse(key) as [string, number];
       return viewedFiles.filesViewed(refOfCacheKey(referenceKey));
     },
@@ -3077,6 +3096,8 @@ export const make = Effect.gen(function* () {
 
   const listStatsCache = yield* Cache.makeWith(
     (key: string) => {
+      // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       const [, refs] = JSON.parse(key) as [number, ReadonlyArray<[string, string, number, number]>];
       return listStatsUncached({
         refs: refs.map(([projectId, repository, number]) => ({ projectId, repository, number })),

@@ -138,11 +138,12 @@ export function sessionGrantsScope(
 
 export function sessionHasLegacyPermissions(session: SessionGrantInput): boolean {
   const permissions = session.permissions;
+  const grantedPermissions = new Set(permissions);
   return (
     session.authenticated &&
     permissions !== undefined &&
     permissions.every((scope) => legacyScopes.has(scope)) &&
-    Object.values(legacyParents).some((parent) => permissions.includes(parent))
+    Object.values(legacyParents).some((parent) => grantedPermissions.has(parent))
   );
 }
 

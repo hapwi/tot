@@ -75,9 +75,10 @@ export class DesktopHostSession {
       child.send!(
         action === "stop" ? { id, action, instanceId: this.instanceId } : { id, action },
         (error) => {
-        if (!error || !this.pending.delete(id)) return;
-        reject(error);
-      });
+          if (!error || !this.pending.delete(id)) return;
+          reject(error);
+        },
+      );
     });
   }
   private remember(value: unknown) {

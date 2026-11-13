@@ -154,7 +154,10 @@ export async function appConnectionGateway(
       ]);
       result = {
         ...listing,
-        tools: [...totBrowserTools(listing.tools ?? []), ...(compatible ? apps.tools(identity) : [])],
+        tools: [
+          ...totBrowserTools(listing.tools ?? []),
+          ...(compatible ? apps.tools(identity) : []),
+        ],
       };
     } else if (
       body.method === "tools/call" &&
@@ -167,23 +170,44 @@ export async function appConnectionGateway(
       if (name === BROWSER_ACT || browserOperation(name)) {
         browserRequest = true;
         const { projection, source } = await currentSession();
-        const run = projection.runs.find(value => value.providerThreadId === source.id &&
-          ["preparing", "starting", "running", "waiting"].includes(value.status));
-        if (!run || chat.store.get(`stopped-run:${run.id}`)) throw new Error("This worker run ended or stopped.");
+        const run = projection.runs.find(
+          (value) =>
+            value.providerThreadId === source.id &&
+            ["preparing", "starting", "running", "waiting"].includes(value.status),
+        );
+        if (!run || chat.store.get(`stopped-run:${run.id}`))
+          throw new Error("This worker run ended or stopped.");
         const runtimeIdentity = JSON.stringify(chat.rpc.runtime());
         const current = () => {
-          if (JSON.stringify(chat.rpc.runtime()) !== runtimeIdentity || chat.store.get(`stopped-run:${run.id}`))
+          if (
+            JSON.stringify(chat.rpc.runtime()) !== runtimeIdentity ||
+            chat.store.get(`stopped-run:${run.id}`)
+          )
             throw new Error("The worker browser session changed or stopped.");
         };
         const verify = async () => {
           current();
           const [, latest] = await Promise.all([native.rpc("ping", {}), currentSession()]);
-          if (latest.source.id !== source.id || !latest.projection.runs.some(value => value.id === run.id &&
-            value.providerThreadId === source.id && ["preparing", "starting", "running", "waiting"].includes(value.status)))
+          if (
+            latest.source.id !== source.id ||
+            !latest.projection.runs.some(
+              (value) =>
+                value.id === run.id &&
+                value.providerThreadId === source.id &&
+                ["preparing", "starting", "running", "waiting"].includes(value.status),
+            )
+          )
             throw new Error("This worker browser run ended or was replaced.");
           current();
         };
-        result = await chat.nativeMcp.projectBrowserCall(claims, projection, name, args, current, verify);
+        result = await chat.nativeMcp.projectBrowserCall(
+          claims,
+          projection,
+          name,
+          args,
+          current,
+          verify,
+        );
       } else if (name.startsWith("app_")) {
         const { projection, source, compatible } = await currentSession();
         if (!compatible) throw new Error("This provider does not support shared connections.");
@@ -233,7 +257,10 @@ export async function appConnectionGateway(
         content: [
           {
             type: "text",
-            text: browserRequest && error instanceof Error ? error.message.slice(0, 1200) : "This agent connection is unavailable or its service call failed. Check Apps & connections before retrying.",
+            text:
+              browserRequest && error instanceof Error
+                ? error.message.slice(0, 1200)
+                : "This agent connection is unavailable or its service call failed. Check Apps & connections before retrying.",
           },
         ],
       },

@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { activityCaption, activityWorking, coordinatorActivityCaption, activityTitle, backgroundActivity, groupBackgroundActivity, personaThreadAgents } from "../web/src/lib/chat/background-activity.ts";
+import {
+  activityCaption,
+  activityWorking,
+  coordinatorActivityCaption,
+  activityTitle,
+  backgroundActivity,
+  groupBackgroundActivity,
+  personaThreadAgents,
+} from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
 
@@ -57,36 +65,60 @@ test("persona work does not display Tot as working unless Tot has independent ac
   const personas = [{ working: true, threads: [{ threadId: "persona", working: true }] }];
   const idle = { foregroundWorking: false, rows: [], personas };
   assert.deepEqual(activityWorking(idle), { tot: false, personas: true });
-  assert.deepEqual(activityWorking({ ...idle, foregroundWorking: true }), { tot: true, personas: true });
+  assert.deepEqual(activityWorking({ ...idle, foregroundWorking: true }), {
+    tot: true,
+    personas: true,
+  });
   const rows = backgroundActivity({ ...input, children: [], agents: [agent()] });
   assert.deepEqual(activityWorking({ ...idle, rows }), { tot: true, personas: true });
-  assert.deepEqual(activityWorking({ ...idle, rows, personas: [] }), { tot: true, personas: false });
+  assert.deepEqual(activityWorking({ ...idle, rows, personas: [] }), {
+    tot: true,
+    personas: false,
+  });
 });
 
 test("persona attention does not animate work or hide independent Tot activity", () => {
   for (const persona of [
     { working: true, attention: "question" as const },
-    { working: true, threads: [{ threadId: "persona", working: true, attention: "approval" as const }] },
+    {
+      working: true,
+      threads: [{ threadId: "persona", working: true, attention: "approval" as const }],
+    },
   ]) {
     const waiting = { foregroundWorking: false, rows: [], personas: [persona] };
     assert.deepEqual(activityWorking(waiting), { tot: false, personas: false });
-    assert.deepEqual(activityWorking({ ...waiting, foregroundWorking: true }), { tot: true, personas: false });
+    assert.deepEqual(activityWorking({ ...waiting, foregroundWorking: true }), {
+      tot: true,
+      personas: false,
+    });
   }
-  assert.deepEqual(activityWorking({
-    foregroundWorking: false,
-    rows: [],
-    personas: [{ working: true }],
-  }), { tot: false, personas: true }, "legacy persona summaries keep their own working status");
+  assert.deepEqual(
+    activityWorking({
+      foregroundWorking: false,
+      rows: [],
+      personas: [{ working: true }],
+    }),
+    { tot: false, personas: true },
+    "legacy persona summaries keep their own working status",
+  );
 });
 
 test("persona thread links follow exact native descendants without crossing environments", () => {
   const root = agent({ threadId: "persona", parentThreadId: "child" });
   const child = agent({ threadId: "child", parentThreadId: "persona" });
   const grandchild = agent({ threadId: "grandchild", parentThreadId: "child" });
-  const foreign = agent({ threadId: "foreign", parentThreadId: "persona", environmentId: "elsewhere" });
+  const foreign = agent({
+    threadId: "foreign",
+    parentThreadId: "persona",
+    environmentId: "elsewhere",
+  });
   const unrelated = agent({ threadId: "unrelated", parentThreadId: "other" });
-  assert.deepEqual(personaThreadAgents([grandchild, foreign, unrelated, child, root], "persona", "worker-env")
-    .map(value => value.threadId).sort(), ["child", "grandchild"]);
+  assert.deepEqual(
+    personaThreadAgents([grandchild, foreign, unrelated, child, root], "persona", "worker-env")
+      .map((value) => value.threadId)
+      .sort(),
+    ["child", "grandchild"],
+  );
 });
 
 test("project activity distinguishes pausing from stopping while retaining resume identity", () => {
@@ -106,7 +138,12 @@ test("project activity distinguishes pausing from stopping while retaining resum
   assert.equal(running.agent, worker);
   assert.equal(running.startedAt, worker.startedAt);
   assert.equal(worker.title, "Nicolette: local pay-in-person fee demo");
-  const paused = { ...worker, status: "interrupted", resumable: true, completedAt: "2026-10-26T11:03:00Z" };
+  const paused = {
+    ...worker,
+    status: "interrupted",
+    resumable: true,
+    completedAt: "2026-10-26T11:03:00Z",
+  };
   const pausedRows = backgroundActivity({
     ...input,
     children: [],
@@ -119,9 +156,21 @@ test("project activity distinguishes pausing from stopping while retaining resum
   assert.equal(paused.resumable, true, "the task can still be resumed from Tasks");
   assert.equal(paused.runId, worker.runId);
   for (const status of ["interrupted", "cancelled", "completed", "failed"]) {
-    assert.deepEqual(backgroundActivity({ ...input, children: [], agents: [{ ...paused, status, stopMode: "stop" }] }), []);
+    assert.deepEqual(
+      backgroundActivity({
+        ...input,
+        children: [],
+        agents: [{ ...paused, status, stopMode: "stop" }],
+      }),
+      [],
+    );
   }
-  const resumed = backgroundActivity({ ...input, children: [], projects: [project], agents: [{ ...paused, status: "running" }] });
+  const resumed = backgroundActivity({
+    ...input,
+    children: [],
+    projects: [project],
+    agents: [{ ...paused, status: "running" }],
+  });
   assert.equal(resumed[0]?.label, "Working in nicolette-0002");
   assert.equal(
     backgroundActivity({
@@ -137,16 +186,28 @@ test("project activity distinguishes pausing from stopping while retaining resum
 
 test("workers on one project share a card, keep every thread, and surface any pending question", () => {
   const project = { id: "nicolette", title: "Nicolette", environmentId: "worker-env" };
-  const rows = backgroundActivity({ ...input, projects: [project], agents: [
-    agent({ projectId: project.id }),
-    agent({ threadId: "second-thread", projectId: project.id, attention: "question" }),
-    agent({ threadId: "other-computer", environmentId: "another-env", projectId: project.id, projectTitle: project.title }),
-  ] });
+  const rows = backgroundActivity({
+    ...input,
+    projects: [project],
+    agents: [
+      agent({ projectId: project.id }),
+      agent({ threadId: "second-thread", projectId: project.id, attention: "question" }),
+      agent({
+        threadId: "other-computer",
+        environmentId: "another-env",
+        projectId: project.id,
+        projectTitle: project.title,
+      }),
+    ],
+  });
   const groups = groupBackgroundActivity(rows);
   assert.equal(groups.length, 3);
   assert.equal(groups[0]!.members.length, 1);
   assert.equal(groups[1]!.members.length, 2);
-  assert.deepEqual(groups[1]!.members.map((row) => row.id), ["agent:worker-env:worker-thread", "agent:worker-env:second-thread"]);
+  assert.deepEqual(
+    groups[1]!.members.map((row) => row.id),
+    ["agent:worker-env:worker-thread", "agent:worker-env:second-thread"],
+  );
   assert.equal(groups[1]!.row.attention, true);
   assert.equal(groups[2]!.members.length, 1);
   assert.equal(groupBackgroundActivity([rows[1]!])[0]!.id, groups[1]!.id);
@@ -166,19 +227,45 @@ test("native research and owned T3 work remain visible after the parent finishes
 });
 
 test("T3 workers show their exact project while Tot's own children keep provider identity", () => {
-  const project = { id: "nicolette", title: "Nicolette", environmentId: "worker-env", faviconPath: "favicon.svg" };
-  const rows = backgroundActivity({ ...input, projects: [project], agents: [agent({ projectId: project.id, projectTitle: project.title })] });
+  const project = {
+    id: "nicolette",
+    title: "Nicolette",
+    environmentId: "worker-env",
+    faviconPath: "favicon.svg",
+  };
+  const rows = backgroundActivity({
+    ...input,
+    projects: [project],
+    agents: [agent({ projectId: project.id, projectTitle: project.title })],
+  });
   assert.equal(rows[0]!.project, undefined);
   assert.equal(rows[0]!.driver, "grok");
   assert.equal(rows[1]!.project, project);
   assert.equal(rows[1]!.label, "Working in Nicolette");
-  const waiting = backgroundActivity({ ...input, children: [], projects: [project], agents: [agent({ projectId: project.id, attention: "question" })] });
+  const waiting = backgroundActivity({
+    ...input,
+    children: [],
+    projects: [project],
+    agents: [agent({ projectId: project.id, attention: "question" })],
+  });
   assert.equal(waiting[0]!.label, "Nicolette · Needs your answer");
 });
 
 test("project cards use reported project names before discovery and never borrow another environment's favicon", () => {
   const worker = agent({ projectId: "shared-id", projectTitle: "Worker project" });
-  const rows = backgroundActivity({ ...input, children: [], projects: [{ id: "shared-id", title: "Other project", environmentId: "other-env", faviconPath: "wrong.svg" }], agents: [worker] });
+  const rows = backgroundActivity({
+    ...input,
+    children: [],
+    projects: [
+      {
+        id: "shared-id",
+        title: "Other project",
+        environmentId: "other-env",
+        faviconPath: "wrong.svg",
+      },
+    ],
+    agents: [worker],
+  });
   assert.equal(rows[0]!.label, "Working in Worker project");
   assert.equal(rows[0]!.project?.faviconPath, undefined);
   const missing = backgroundActivity({ ...input, children: [], agents: [worker] });
@@ -287,12 +374,14 @@ test("the main conversation and each background job keep independent activity ca
     [["coordinator:parent-run", "Dev Tot is working"]],
     "an interim reply keeps the run's working row",
   );
-  assert.deepEqual(backgroundActivity({ ...input, coordinator }).map((row) => row.id), [
-    "coordinator:parent-run",
-    "child:child",
-    "agent:worker-env:worker-thread",
-  ]);
-  assert.equal(backgroundActivity({ ...input, coordinator: { ...coordinator, status: "completed" } }).length, 2);
+  assert.deepEqual(
+    backgroundActivity({ ...input, coordinator }).map((row) => row.id),
+    ["coordinator:parent-run", "child:child", "agent:worker-env:worker-thread"],
+  );
+  assert.equal(
+    backgroundActivity({ ...input, coordinator: { ...coordinator, status: "completed" } }).length,
+    2,
+  );
   assert.deepEqual(
     backgroundActivity({
       ...input,
@@ -305,7 +394,10 @@ test("the main conversation and each background job keep independent activity ca
 });
 
 test("captions keep job intent through tools, streaming and synthesis without artificial phase changes", () => {
-  assert.equal(activityCaption({ request: "hey" }), activityCaption({ request: "hey", latest: { type: "assistant_message", status: "completed" } }));
+  assert.equal(
+    activityCaption({ request: "hey" }),
+    activityCaption({ request: "hey", latest: { type: "assistant_message", status: "completed" } }),
+  );
   assert.equal(activityCaption({ request: "Who are you?" }), "Introducing myself");
   assert.equal(
     activityCaption({ latest: { type: "web_search", status: "running" } }),
@@ -359,42 +451,71 @@ test("activity phrases stay short enough for compact cards without cutting off w
 });
 
 test("compaction preserves the user's activity caption without claiming saved memory is refreshing", () => {
-  assert.equal(activityCaption({ request: "hey", latest: { type: "compaction", status: "running" } }), "Working through it");
-  assert.equal(activityCaption({ request: "hey", latest: { type: "compaction", status: "completed" } }), "Working through it");
-  assert.equal(activityCaption({ request: "hey", latest: { type: "reasoning", status: "running" } }), "Working through it");
+  assert.equal(
+    activityCaption({ request: "hey", latest: { type: "compaction", status: "running" } }),
+    "Working through it",
+  );
+  assert.equal(
+    activityCaption({ request: "hey", latest: { type: "compaction", status: "completed" } }),
+    "Working through it",
+  );
+  assert.equal(
+    activityCaption({ request: "hey", latest: { type: "reasoning", status: "running" } }),
+    "Working through it",
+  );
 });
-
 
 test("foreground activity reports observed provider work instead of guessing from the request", () => {
   assert.equal(coordinatorActivityCaption(), "Tot is working");
   assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "running" }), "Thinking");
-  assert.equal(coordinatorActivityCaption({ type: "reasoning", status: "completed" }), "Tot is working");
-  assert.equal(coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }), "Tot is working");
-  assert.equal(coordinatorActivityCaption({ type: "compaction", status: "running" }), "Tot is working");
-  assert.equal(coordinatorActivityCaption({ type: "assistant_message", status: "running" }), "Tot is working");
+  assert.equal(
+    coordinatorActivityCaption({ type: "reasoning", status: "completed" }),
+    "Tot is working",
+  );
+  assert.equal(
+    coordinatorActivityCaption({ type: "dynamic_tool", status: "running" }),
+    "Tot is working",
+  );
+  assert.equal(
+    coordinatorActivityCaption({ type: "compaction", status: "running" }),
+    "Tot is working",
+  );
+  assert.equal(
+    coordinatorActivityCaption({ type: "assistant_message", status: "running" }),
+    "Tot is working",
+  );
 });
 
 for (const chatStatus of ["connecting", "synchronizing", "disconnected"] as const) {
   test(`conversation activity distinguishes ${chatStatus} from transport loss`, () => {
-    const rows = backgroundActivity({ ...input, agents: [], chatStatus,
-      coordinator: { id: "main", title: "Tot", driver: null, model: "test", status: "running" } });
+    const rows = backgroundActivity({
+      ...input,
+      agents: [],
+      chatStatus,
+      coordinator: { id: "main", title: "Tot", driver: null, model: "test", status: "running" },
+    });
     if (chatStatus === "synchronizing") {
       // The composer owns the sync announcement; rows keep their last known working state.
       assert.equal(rows.length, 2);
-      assert.ok(rows.every(row => !row.attention && !/sync/i.test(row.label)));
+      assert.ok(rows.every((row) => !row.attention && !/sync/i.test(row.label)));
       return;
     }
     assert.equal(rows.length, 2);
-    const expected = chatStatus === "connecting" ? "Connecting conversation"
-      : "Connection lost";
-    assert.deepEqual(rows.map(row => row.label), [expected, expected]);
-    assert.ok(rows.every(row => row.attention === (chatStatus === "disconnected")));
+    const expected = chatStatus === "connecting" ? "Connecting conversation" : "Connection lost";
+    assert.deepEqual(
+      rows.map((row) => row.label),
+      [expected, expected],
+    );
+    assert.ok(rows.every((row) => row.attention === (chatStatus === "disconnected")));
   });
 }
 
 test("subagents and project work stay visible while the conversation synchronizes", () => {
   const rows = backgroundActivity({ ...input, chatStatus: "synchronizing" });
-  assert.deepEqual(rows.map((row) => row.id), ["child:child", "agent:worker-env:worker-thread"]);
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    ["child:child", "agent:worker-env:worker-thread"],
+  );
   assert.equal(rows[1].label, "Working on details");
   assert.ok(rows.every((row) => !row.attention));
 });

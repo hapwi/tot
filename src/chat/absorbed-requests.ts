@@ -15,7 +15,9 @@ export function absorbedRequests(store: ReadStore, sourceWorkId: string): string
   if (current?.kind !== "user" || current.phase !== "accepted" || source?.backend !== "tot-t3")
     return [];
   const arrived = current.createdAt;
-  return (store.all("work", "created_at<? ORDER BY created_at ASC, rowid ASC", arrived) as WorkRow[])
+  return (
+    store.all("work", "created_at<? ORDER BY created_at ASC, rowid ASC", arrived) as WorkRow[]
+  )
     .filter((work) => {
       const input = store.get(`provider-input:${work.id}`);
       const origin = store.get(`work-source:${work.id}`);
@@ -46,19 +48,30 @@ export function absorbedRequests(store: ReadStore, sourceWorkId: string): string
     .map((work) => work.id);
 }
 
-const ignored = new Set(["the", "and", "for", "with", "this", "that", "from", "into", "then", "also", "please", "separately"]);
+const ignored = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "this",
+  "that",
+  "from",
+  "into",
+  "then",
+  "also",
+  "please",
+  "separately",
+]);
 const words = (text: string) =>
-  new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((word) => !ignored.has(word)));
+  new Set(
+    (text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((word) => !ignored.has(word)),
+  );
 
 /**
  * The request a new assignment is for: of the turn's messages that have no worker yet, the one
  * whose words best match the brief. Ties keep the turn's own message, then the earliest.
  */
-export function assignmentRequest(
-  store: ReadStore,
-  source: WorkRow,
-  brief: string,
-): string {
+export function assignmentRequest(store: ReadStore, source: WorkRow, brief: string): string {
   const free = (id: string) => !store.get(`workers:${id}`, []).length;
   const earlier = absorbedRequests(store, source.id).filter(free);
   if (!earlier.length) return source.id;

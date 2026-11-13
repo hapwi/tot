@@ -15,8 +15,18 @@ function fixture(t: test.TestContext) {
   });
   const control = (id: string, updatedAt: string, fields = {}) =>
     store.put("work", {
-      id, project_id: "p", coordinator_id: "tot-t3:main", request: "", prompt: "", status: "queued",
-      thread_id: "main", run_id: null, error: null, created_at: updatedAt, updated_at: updatedAt, ...fields,
+      id,
+      project_id: "p",
+      coordinator_id: "tot-t3:main",
+      request: "",
+      prompt: "",
+      status: "queued",
+      thread_id: "main",
+      run_id: null,
+      error: null,
+      created_at: updatedAt,
+      updated_at: updatedAt,
+      ...fields,
     });
   return { store, control };
 }
@@ -41,13 +51,28 @@ test("recent, sent, still-wanted and ordinary rows are left alone", (t) => {
   const { store, control } = fixture(t);
   control("control-recent", "2026-11-12T11:30:00.000Z");
   control("control-sent", old);
-  store.set("provider-input:control-sent" as never, { id: "control-sent", phase: "accepted" } as never);
+  store.set(
+    "provider-input:control-sent" as never,
+    { id: "control-sent", phase: "accepted" } as never,
+  );
   control("control-retrying", old);
-  store.set("worker-control:control-retrying", { workId: "task", eventKey: "worker-wake:a" } as never);
-  store.set("worker-wake:a" as never, { key: "worker-wake:a", phase: "pending", event: { key: "worker-wake:a" } } as never);
+  store.set("worker-control:control-retrying", {
+    workId: "task",
+    eventKey: "worker-wake:a",
+  } as never);
+  store.set(
+    "worker-wake:a" as never,
+    { key: "worker-wake:a", phase: "pending", event: { key: "worker-wake:a" } } as never,
+  );
   control("control-started", old, { run_id: "run" });
   control("user-request", old);
   assert.equal(retireUnsentControls(store, now), 0);
-  for (const id of ["control-recent", "control-sent", "control-retrying", "control-started", "user-request"])
+  for (const id of [
+    "control-recent",
+    "control-sent",
+    "control-retrying",
+    "control-started",
+    "user-request",
+  ])
     assert.equal(store.all("work", "id=?", id)[0].status, "queued", id);
 });

@@ -27,7 +27,9 @@ function useChatActivity() {
   const read = () => {
     const state = session?.getState();
     const local = Boolean(state && chatWorking(state));
-    const incoming = local ? state?.pending?.command.messageId ?? state?.accepted?.messageId : undefined;
+    const incoming = local
+      ? (state?.pending?.command.messageId ?? state?.accepted?.messageId)
+      : undefined;
     return (chatNeedsInput(state?.projection, incoming) ? 1 : 0) | (local ? 2 : 0);
   };
   return useSyncExternalStore(session?.subscribe ?? subscribeNothing, read, read);
@@ -87,7 +89,11 @@ export function useCompanionMood(working: boolean): CompanionMood {
   const [settling, setSettling] = useState(false);
   useEffect(() => {
     if (due === null || raw === "working") return;
+    // Consume a pending completion pulse once work ends; this is timed transition state.
+    // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
     setDue(null);
+    // Start the bounded pulse only if the completion is still recent.
+    // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
     if (Date.now() - due <= SETTLE_WINDOW_MS) setSettling(true);
   }, [due, raw]);
   useEffect(() => {

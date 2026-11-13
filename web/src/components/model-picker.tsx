@@ -1,6 +1,14 @@
 import { useModelEffort } from "@/components/model-effort";
 import { ComposerSettings } from "@/components/composer-settings";
-import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
 import { compactModelLabel } from "@/lib/model-label";
 
@@ -115,9 +123,10 @@ function modelPickerSources(
     known,
     shownProviderId,
     shownProvider,
-    label: state.harnessPending && selection
-      ? selection.modelTitle
-      : modelPickerLabel(known, activeModel, selection, ready.length),
+    label:
+      state.harnessPending && selection
+        ? selection.modelTitle
+        : modelPickerLabel(known, activeModel, selection, ready.length),
   };
 }
 
@@ -285,6 +294,34 @@ function LegacyModelPicker({
   className,
   id,
 }: ModelPickerProps) {
+  return (
+    <LegacyModelPickerContent
+      {...useLegacyModelPickerController({
+        onError,
+        onChanged,
+        composer,
+        locked,
+        settingsLocked,
+        canReconcile,
+        size,
+        className,
+        id,
+      })}
+    />
+  );
+}
+
+function useLegacyModelPickerController({
+  onError,
+  onChanged,
+  composer = false,
+  locked,
+  settingsLocked,
+  canReconcile = false,
+  size = "sm",
+  className,
+  id,
+}: ModelPickerProps) {
   const { saved } = usePreferences();
   const state = useChatModelMeta();
   const [open, setOpen] = useState(false);
@@ -306,40 +343,41 @@ function LegacyModelPicker({
   if (pending && pending.from !== storedKey) setPending(null);
   const choice = pending?.from === storedKey ? pending : null;
   const modelSaving = Boolean(choice?.posting);
-  const {
+  const { selection, ready, activeProvider, known, shownProviderId, shownProvider, label } =
+    modelPickerSources(
+      {
+        discovery: state.discovery,
+        harnessPending: state.harnessPending,
+        selection: choice
+          ? {
+              ...state.selection,
+              providerId: choice.entry.provider.providerInstanceId,
+              providerTitle: providerName(choice.entry.provider),
+              modelId: choice.entry.id,
+              modelTitle: choice.entry.name,
+              options: undefined,
+            }
+          : state.selection,
+      },
+      railProvider,
+    );
+  const selectedModel = activeProvider?.models.find((model) => model.id === selection?.modelId);
+  const effort = useModelEffort(
     selection,
-    ready,
-    activeProvider,
-    known,
-    shownProviderId,
-    shownProvider,
-    label,
-  } = modelPickerSources(
-    {
-      discovery: state.discovery,
-      harnessPending: state.harnessPending,
-      selection: choice
-        ? {
-            ...state.selection,
-            providerId: choice.entry.provider.providerInstanceId,
-            providerTitle: providerName(choice.entry.provider),
-            modelId: choice.entry.id,
-            modelTitle: choice.entry.name,
-            options: undefined,
-          }
-        : state.selection,
-    },
-    railProvider,
+    selectedModel?.options ?? [],
+    state.coordinator?.backend === "tot-t3",
+    onChanged,
+    onError,
   );
-  const selectedModel = activeProvider?.models.find(model => model.id === selection?.modelId);
-  const effort = useModelEffort(selection, selectedModel?.options ?? [], state.coordinator?.backend === "tot-t3", onChanged, onError);
   const saving = modelSaving || effort.pending;
   const effortRef = useRef<HTMLDivElement>(null);
-  const focusEffort = () => requestAnimationFrame(() => {
-    const input = effortRef.current?.querySelector<HTMLElement>('[role="combobox"]:not(:disabled)')
-      ?? effortRef.current?.querySelector<HTMLElement>('button:not(:disabled)');
-    input?.focus();
-  });
+  const focusEffort = () =>
+    requestAnimationFrame(() => {
+      const input =
+        effortRef.current?.querySelector<HTMLElement>('[role="combobox"]:not(:disabled)') ??
+        effortRef.current?.querySelector<HTMLElement>("button:not(:disabled)");
+      input?.focus();
+    });
   const stored = savedFavorites(saved.favoriteModels);
   const storedFavoritesKey = favoritesKey(stored);
   if (pendingFavorites && pendingFavorites.from !== storedFavoritesKey) setPendingFavorites(null);
@@ -435,7 +473,9 @@ function LegacyModelPicker({
   const popup = useRef<{ release: () => void } | null>(null);
   const opening = useRef(0);
   const lockedNow = useRef(locked);
-  lockedNow.current = locked;
+  useLayoutEffect(() => {
+    lockedNow.current = locked;
+  }, [locked]);
   const listOpen = open && !locked;
   useEffect(() => {
     if (!listOpen) return;
@@ -449,10 +489,13 @@ function LegacyModelPicker({
       popup.current = null;
     };
   }, [listOpen]);
-  useEffect(() => () => {
-    opening.current += 1;
-    popup.current?.release();
-  }, []);
+  useEffect(
+    () => () => {
+      opening.current += 1;
+      popup.current?.release();
+    },
+    [],
+  );
 
   function onOpenChange(next: boolean) {
     if (!next) {
@@ -470,18 +513,23 @@ function LegacyModelPicker({
       openList();
       return;
     }
-    void hold.ready.then(() => {
-      if (opening.current !== request) { hold.release(); return; }
-      if (lockedNow.current) {
+    void hold.ready
+      .then(() => {
+        if (opening.current !== request) {
+          hold.release();
+          return;
+        }
+        if (lockedNow.current) {
+          hold.release();
+          popup.current = null;
+        } else openList();
+      })
+      .catch(() => {
         hold.release();
+        if (opening.current !== request) return;
         popup.current = null;
-      } else openList();
-    }).catch(() => {
-      hold.release();
-      if (opening.current !== request) return;
-      popup.current = null;
-      if (!lockedNow.current) openList();
-    });
+        if (!lockedNow.current) openList();
+      });
   }
 
   const disabled = modelPickerDisabled(saving, locked, ready.length);
@@ -535,7 +583,10 @@ function LegacyModelPicker({
           type="button"
           aria-label={`${favorite ? "Unfavorite" : "Favorite"} ${entry.name}`}
           aria-pressed={favorite}
-          className={cn("transition-opacity group-hover/model-row:opacity-100 group-focus-within/model-row:opacity-100 pointer-coarse:opacity-100", !favorite && "opacity-0")}
+          className={cn(
+            "transition-opacity group-hover/model-row:opacity-100 group-focus-within/model-row:opacity-100 pointer-coarse:opacity-100",
+            !favorite && "opacity-0",
+          )}
           onPointerDown={(event) => event.stopPropagation()}
           // Keeps focus, and so arrow keys, in the search field.
           onMouseDown={(event) => event.preventDefault()}
@@ -553,6 +604,56 @@ function LegacyModelPicker({
     );
   };
 
+  return {
+    canReconcile,
+    composer,
+    effortRef,
+    favoriteEntries,
+    focusEffort,
+    inputRef,
+    listOpen,
+    locked,
+    onChanged,
+    onError,
+    onOpenChange,
+    query,
+    ready,
+    results,
+    row,
+    selection,
+    setQuery,
+    setRailProvider,
+    settingsLocked,
+    shownProvider,
+    shownProviderId,
+    trigger,
+  };
+}
+
+function LegacyModelPickerContent({
+  canReconcile,
+  composer,
+  effortRef,
+  favoriteEntries,
+  focusEffort,
+  inputRef,
+  listOpen,
+  locked,
+  onChanged,
+  onError,
+  onOpenChange,
+  query,
+  ready,
+  results,
+  row,
+  selection,
+  setQuery,
+  setRailProvider,
+  settingsLocked,
+  shownProvider,
+  shownProviderId,
+  trigger,
+}: ReturnType<typeof useLegacyModelPickerController>) {
   return (
     // A turn that starts while the list is open locks the model, so the list closes with it.
     <Popover open={listOpen} onOpenChange={onOpenChange}>
@@ -561,13 +662,25 @@ function LegacyModelPicker({
         align="start"
         side="top"
         collisionPadding={8}
-        className={cn("flex h-[min(22rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0", composer ? "w-[min(34rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]")}
+        className={cn(
+          "flex h-[min(22rem,var(--radix-popover-content-available-height))] flex-row gap-0 overflow-hidden p-0",
+          composer ? "w-[min(34rem,calc(100vw-1rem))]" : "w-[min(23rem,calc(100vw-1rem))]",
+        )}
         onKeyDown={(event) => {
           if (!composer) return;
-          if (event.key === "ArrowRight" && inputRef.current === event.target && inputRef.current.selectionStart === query.length) {
-            event.preventDefault(); focusEffort();
-          } else if (event.key === "ArrowLeft" && effortRef.current?.contains(event.target as Node)) {
-            event.preventDefault(); inputRef.current?.focus();
+          if (
+            event.key === "ArrowRight" &&
+            inputRef.current === event.target &&
+            inputRef.current.selectionStart === query.length
+          ) {
+            event.preventDefault();
+            focusEffort();
+          } else if (
+            event.key === "ArrowLeft" &&
+            effortRef.current?.contains(event.target as Node)
+          ) {
+            event.preventDefault();
+            inputRef.current?.focus();
           }
         }}
         onOpenAutoFocus={(event) => {
@@ -652,11 +765,21 @@ function LegacyModelPicker({
             />
           </CommandList>
         </Command>
-        {composer && <section ref={effortRef} className="w-40 shrink-0 border-l sm:w-52" aria-label="Conversation controls">
-          <ComposerSettings inline locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
-            canReconcile={canReconcile} onError={onError} onChanged={onChanged} />
-        </section>}
-
+        {composer && (
+          <section
+            ref={effortRef}
+            className="w-40 shrink-0 border-l sm:w-52"
+            aria-label="Conversation controls"
+          >
+            <ComposerSettings
+              inline
+              locked={settingsLocked === undefined ? (locked ?? null) : settingsLocked}
+              canReconcile={canReconcile}
+              onError={onError}
+              onChanged={onChanged}
+            />
+          </section>
+        )}
       </PopoverContent>
     </Popover>
   );

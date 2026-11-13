@@ -24,7 +24,10 @@ const inputId = (run: RoutineRun) =>
 export class RoutineChatRunner implements RoutineRunner {
   readonly chat: T3ChatCoordinator;
   readonly resolveProject?: (id: string) => Promise<RoutineProjectTarget>;
-  constructor(chat: T3ChatCoordinator, resolveProject?: (id: string) => Promise<RoutineProjectTarget>) {
+  constructor(
+    chat: T3ChatCoordinator,
+    resolveProject?: (id: string) => Promise<RoutineProjectTarget>,
+  ) {
     this.chat = chat;
     this.resolveProject = resolveProject;
   }
@@ -68,12 +71,21 @@ export class RoutineChatRunner implements RoutineRunner {
         if (!this.resolveProject || !run.projectTarget || run.actAs)
           throw new Error("This project occurrence has no valid explicit project owner.");
         const current = await this.resolveProject(run.projectId);
-        if (current.projectId !== run.projectId || current.environmentId !== run.projectTarget.environmentId || current.workspaceRoot !== run.projectTarget.workspaceRoot)
-          throw new Error("The scheduled project environment or folder changed; choose the project again before scheduling new work.");
+        if (
+          current.projectId !== run.projectId ||
+          current.environmentId !== run.projectTarget.environmentId ||
+          current.workspaceRoot !== run.projectTarget.workspaceRoot
+        )
+          throw new Error(
+            "The scheduled project environment or folder changed; choose the project again before scheduling new work.",
+          );
         if (!this.ready()) return;
         this.chat.store.set(`project-routine-error:${run.id}`, null);
       } catch (error) {
-        this.chat.store.set(`project-routine-error:${run.id}`, error instanceof Error ? error.message : "The scheduled project is unavailable.");
+        this.chat.store.set(
+          `project-routine-error:${run.id}`,
+          error instanceof Error ? error.message : "The scheduled project is unavailable.",
+        );
         return;
       }
     }
@@ -112,7 +124,11 @@ export class RoutineChatRunner implements RoutineRunner {
       });
       this.chat.store.set(`work-environment:${run.id}`, session.environmentId);
       if (run.projectId && run.projectTarget)
-        this.chat.store.set(`project-routine:${run.id}`, { occurrenceId: run.id, routineId: run.routineId, target: run.projectTarget });
+        this.chat.store.set(`project-routine:${run.id}`, {
+          occurrenceId: run.id,
+          routineId: run.routineId,
+          target: run.projectTarget,
+        });
     });
     await this.chat.dispatch(this.chat.work(run.id)!, [eventFor(run)]);
   }

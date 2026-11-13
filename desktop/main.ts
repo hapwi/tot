@@ -43,7 +43,13 @@ import {
   startMacUpdateHelper,
   type StagedMacUpdate,
 } from "./mac-update.ts";
-import { setupLocalHost, startInstalledLocalHost, installedLocalHost, stopLocalHost, prepareLocalHostUpdate } from "./local-host.ts";
+import {
+  setupLocalHost,
+  startInstalledLocalHost,
+  installedLocalHost,
+  stopLocalHost,
+  prepareLocalHostUpdate,
+} from "./local-host.ts";
 import {
   writeUpdateIntent,
   readUpdateIntent,
@@ -64,7 +70,11 @@ import { downloadAllowed } from "./download-security.ts";
 import { desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
-import { initializeBrowserStorage, linuxPasswordStore, storageCapability } from "./linux-secret-storage.ts";
+import {
+  initializeBrowserStorage,
+  linuxPasswordStore,
+  storageCapability,
+} from "./linux-secret-storage.ts";
 import { discoverSources, publicSources, sourceRunning } from "./browser-import-sources.ts";
 import { readSourceCookies } from "./browser-cookie-readers.ts";
 import { BrowserCookieImport } from "./browser-import.ts";
@@ -80,7 +90,8 @@ if (process.platform === "linux") {
     const store = linuxPasswordStore(process.env, app.commandLine.getSwitchValue("password-store"));
     if (store) app.commandLine.appendSwitch("password-store", store);
   } catch {
-    earlyStorageError = "Invalid Linux password-store override. Choose gnome-libsecret, kwallet, kwallet5 or kwallet6 with TOT_LINUX_PASSWORD_STORE, then reopen Tot. Plaintext storage is disabled.";
+    earlyStorageError =
+      "Invalid Linux password-store override. Choose gnome-libsecret, kwallet, kwallet5 or kwallet6 with TOT_LINUX_PASSWORD_STORE, then reopen Tot. Plaintext storage is disabled.";
     app.commandLine.appendSwitch("password-store", "gnome-libsecret");
   }
 }
@@ -119,14 +130,22 @@ const browserLoginStatus = (): BrowserLoginStatus => ({
 async function browserLogin(input: BrowserLoginRequest) {
   if (!input || typeof input !== "object") throw new Error("Invalid browser login request.");
   switch (input.type) {
-    case "status": return browserLoginStatus();
-    case "sources": return publicSources(await discoverSources(homedir(), process.platform, process.env));
-    case "import": return cookieImport.start(input.sourceId, input.profileId, input.operationId);
-    case "cancel": return cookieImport.cancel(input.operationId);
+    case "status":
+      return browserLoginStatus();
+    case "sources":
+      return publicSources(await discoverSources(homedir(), process.platform, process.env));
+    case "import":
+      return cookieImport.start(input.sourceId, input.profileId, input.operationId);
+    case "cancel":
+      return cookieImport.cancel(input.operationId);
     case "safari-permission":
-      if (process.platform === "darwin") await shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles");
+      if (process.platform === "darwin")
+        await shell.openExternal(
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+        );
       return;
-    default: throw new Error("Invalid browser login request.");
+    default:
+      throw new Error("Invalid browser login request.");
   }
 }
 
@@ -134,9 +153,10 @@ const directory = dirname(fileURLToPath(import.meta.url));
 let origin: string;
 let hostingHere = false;
 let fetchHost: typeof fetch = fetch;
-const developmentOrigin = !app.isPackaged && process.env.TOT_DESKTOP_DEV_URL
-  ? serviceOrigin(process.env.TOT_DESKTOP_DEV_URL)
-  : null;
+const developmentOrigin =
+  !app.isPackaged && process.env.TOT_DESKTOP_DEV_URL
+    ? serviceOrigin(process.env.TOT_DESKTOP_DEV_URL)
+    : null;
 if (developmentOrigin) {
   if (!/^http:\/\/(?:127\.0\.0\.1|localhost):\d+$/.test(developmentOrigin))
     throw new Error("The development interface must use an explicit local HTTP port.");
@@ -144,25 +164,37 @@ if (developmentOrigin) {
 }
 app.setName(developmentOrigin ? "Dev Tot" : "Tot");
 if (process.platform === "linux") app.setDesktopName("tot-desktop.desktop");
-const userData = join(app.getPath("appData"), developmentOrigin ? "tot-desktop-development" : "tot-desktop");
+const userData = join(
+  app.getPath("appData"),
+  developmentOrigin ? "tot-desktop-development" : "tot-desktop",
+);
 mkdirSync(userData, { recursive: true, mode: 0o700 });
 app.setPath("userData", userData);
 const locked = app.requestSingleInstanceLock();
 const lifecycle = desktopLifecycle(app, {
   stop: stopLocalHost,
-  failed: error => dialog.showErrorBox("Tot could not finish shutting down",
-    `${error instanceof Error ? error.message : String(error)}\nTry quitting Tot again. Your conversation is saved.`),
+  failed: (error) =>
+    dialog.showErrorBox(
+      "Tot could not finish shutting down",
+      `${error instanceof Error ? error.message : String(error)}\nTry quitting Tot again. Your conversation is saved.`,
+    ),
 });
 let window: BrowserWindow | null;
 let composerView: WebContentsView | null = null;
 let connectionScreen: ReturnType<typeof createServiceScreen> | null = null;
 let composerRequested = false;
 let annotationPicking = false;
-let composerRect = {x:0,y:0,width:0,height:0};
+let composerRect = { x: 0, y: 0, width: 0, height: 0 };
 const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
 function interceptWorkbenchClose(event: Electron.Event, input: Electron.Input) {
-  if (input.type !== "keyDown" || input.alt || input.shift ||
-      !(input.meta || input.control) || input.key.toLowerCase() !== "w") return false;
+  if (
+    input.type !== "keyDown" ||
+    input.alt ||
+    input.shift ||
+    !(input.meta || input.control) ||
+    input.key.toLowerCase() !== "w"
+  )
+    return false;
   // Consume both the renderer key and the native window-close accelerator.
   event.preventDefault();
   if (window && !window.isDestroyed())
@@ -170,33 +202,63 @@ function interceptWorkbenchClose(event: Electron.Event, input: Electron.Input) {
   return true;
 }
 function syncComposerOverlay() {
-  if (!window || window.isDestroyed() || !composerView || composerView.webContents.isDestroyed()) return;
-  const visible=composerRequested && !annotationPicking && !connectionScreen?.visible;
+  if (!window || window.isDestroyed() || !composerView || composerView.webContents.isDestroyed())
+    return;
+  const visible = composerRequested && !annotationPicking && !connectionScreen?.visible;
   if (visible) {
-    const size=window.getContentSize();
-    composerView.setBounds(previewBounds(composerRect,size,window.webContents.getZoomFactor()));
+    const size = window.getContentSize();
+    composerView.setBounds(previewBounds(composerRect, size, window.webContents.getZoomFactor()));
     window.contentView.addChildView(composerView);
   }
   composerView.setVisible(visible);
   connectionScreen?.front();
 }
-async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:{x:number;y:number;width:number;height:number}}) {
+async function setComposerOverlay(input: {
+  visible: boolean;
+  focus?: boolean;
+  bounds: { x: number; y: number; width: number; height: number };
+}) {
   if (!window || window.isDestroyed()) return;
-  if (typeof input.visible !== "boolean" || !input.bounds || !Object.values(input.bounds).every(v=>typeof v==="number" && Number.isFinite(v)))
+  if (
+    typeof input.visible !== "boolean" ||
+    !input.bounds ||
+    !Object.values(input.bounds).every((v) => typeof v === "number" && Number.isFinite(v))
+  )
     throw new Error("Invalid composer position.");
-  composerRequested=input.visible;
-  composerRect=input.bounds;
+  composerRequested = input.visible;
+  composerRect = input.bounds;
   if (!composerView) {
     // The hidden overlay must paint and acknowledge its first composer before it is revealed.
-    const overlay=new WebContentsView({webPreferences:{preload:join(directory,"preload.cjs"),contextIsolation:true,sandbox:true,nodeIntegration:false,webSecurity:true,backgroundThrottling:false}});
-    composerView=overlay;overlay.setBackgroundColor("#00000000");overlay.setVisible(false);
-    const zoom=window.webContents.getZoomFactor(), size=window.getContentSize();
-    overlay.setBounds({x:0,y:0,width:Math.min(size[0],Math.round(760*zoom)),height:Math.min(size[1],Math.round(500*zoom))});
+    const overlay = new WebContentsView({
+      webPreferences: {
+        preload: join(directory, "preload.cjs"),
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        backgroundThrottling: false,
+      },
+    });
+    composerView = overlay;
+    overlay.setBackgroundColor("#00000000");
+    overlay.setVisible(false);
+    const zoom = window.webContents.getZoomFactor(),
+      size = window.getContentSize();
+    overlay.setBounds({
+      x: 0,
+      y: 0,
+      width: Math.min(size[0], Math.round(760 * zoom)),
+      height: Math.min(size[1], Math.round(500 * zoom)),
+    });
     window.contentView.addChildView(overlay);
-    overlay.webContents.setWindowOpenHandler(()=>({action:"deny"}));
-    overlay.webContents.on("will-navigate",(event,url)=>{if(new URL(url).origin!==origin)event.preventDefault();});
-    overlay.webContents.on("will-redirect",(event,url)=>{if(new URL(url).origin!==origin)event.preventDefault();});
-    overlay.webContents.on("will-attach-webview",event=>event.preventDefault());
+    overlay.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    overlay.webContents.on("will-navigate", (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+    overlay.webContents.on("will-redirect", (event, url) => {
+      if (new URL(url).origin !== origin) event.preventDefault();
+    });
+    overlay.webContents.on("will-attach-webview", (event) => event.preventDefault());
     overlay.webContents.on("before-input-event", (event, input) => {
       if (interceptWorkbenchClose(event, input)) return;
       if (input.type !== "keyDown" || input.alt || !(input.control || input.meta)) return;
@@ -210,14 +272,23 @@ async function setComposerOverlay(input: {visible:boolean;focus?:boolean;bounds:
         modifiers: [input.meta ? "meta" : "control", ...(input.shift ? ["shift" as const] : [])],
       });
     });
-    const overlayId=overlay.webContents.id;
-    overlay.webContents.once("destroyed",()=>{annotationQueue.delete(overlayId);if(composerView===overlay)composerView=null;});
+    const overlayId = overlay.webContents.id;
+    overlay.webContents.once("destroyed", () => {
+      annotationQueue.delete(overlayId);
+      if (composerView === overlay) composerView = null;
+    });
     await overlay.webContents.loadURL(`${origin}/?tot-composer-overlay=1`);
   }
   if (composerView && !composerView.webContents.isDestroyed())
     composerView.webContents.setZoomFactor(window.webContents.getZoomFactor());
   syncComposerOverlay();
-  if (input.focus && composerRequested && !annotationPicking && composerView && !composerView.webContents.isDestroyed())
+  if (
+    input.focus &&
+    composerRequested &&
+    !annotationPicking &&
+    composerView &&
+    !composerView.webContents.isDestroyed()
+  )
     composerView.webContents.focus();
 }
 
@@ -259,7 +330,8 @@ const emit = () => {
   connectionScreen?.front();
   revision++;
   if (window && !window.isDestroyed()) window.webContents.send("tot:desktop-state", snapshot());
-  if (composerView && !composerView.webContents.isDestroyed()) composerView.webContents.send("tot:desktop-state",snapshot());
+  if (composerView && !composerView.webContents.isDestroyed())
+    composerView.webContents.send("tot:desktop-state", snapshot());
 };
 const hide = (tab: NativePreview) => {
   tab.view.setVisible(Boolean(tab.painting));
@@ -443,9 +515,18 @@ async function createTab(
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   const wc = view.webContents;
   wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
-    if (wc.isDestroyed() || event.senderFrame !== wc.mainFrame || !input || typeof input!=="object" || !("direction" in input)) return;
-    if(input.direction==="back" && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack();
-    if(input.direction==="forward" && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward();
+    if (
+      wc.isDestroyed() ||
+      event.senderFrame !== wc.mainFrame ||
+      !input ||
+      typeof input !== "object" ||
+      !("direction" in input)
+    )
+      return;
+    if (input.direction === "back" && wc.navigationHistory.canGoBack())
+      wc.navigationHistory.goBack();
+    if (input.direction === "forward" && wc.navigationHistory.canGoForward())
+      wc.navigationHistory.goForward();
   });
   wc.on("before-input-event", (event, input) => {
     if (interceptWorkbenchClose(event, input)) return;
@@ -481,7 +562,10 @@ async function createTab(
   });
   wc.on("did-start-loading", () => sync(tab));
   wc.on("did-stop-loading", () => sync(tab));
-  wc.on("did-finish-load", () => { tab.viewportReady = true; applyViewport(tab); });
+  wc.on("did-finish-load", () => {
+    tab.viewportReady = true;
+    applyViewport(tab);
+  });
   wc.on("did-navigate", () => sync(tab));
   wc.on("did-navigate-in-page", () => sync(tab));
   wc.on("page-title-updated", () => sync(tab));
@@ -502,7 +586,12 @@ async function createTab(
   wc.setWindowOpenHandler(({ url: target }) => {
     try {
       const foreground = tab.attached && activeTabId === id;
-      void create({ url: target, projectId: tab.state.projectId, origin: foreground ? "popup" : "tot", activate: foreground }).catch(() => {});
+      void create({
+        url: target,
+        projectId: tab.state.projectId,
+        origin: foreground ? "popup" : "tot",
+        activate: foreground,
+      }).catch(() => {});
     } catch {}
     return { action: "deny" };
   });
@@ -657,7 +746,10 @@ function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed() || !tab.viewportReady) return;
   const viewport = tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null);
-  if (!viewport) { wc.disableDeviceEmulation(); return; }
+  if (!viewport) {
+    wc.disableDeviceEmulation();
+    return;
+  }
   const bounds = tab.view.getBounds();
   if (bounds.width < 1 || bounds.height < 1) return;
   wc.enableDeviceEmulation({
@@ -704,10 +796,14 @@ async function bounds(input: PreviewBounds) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        tab.view.webContents.executeJavaScriptInIsolatedWorld(1004, [{
-          code: "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))",
-        }]),
-        new Promise<void>((resolve) => { timer = setTimeout(resolve, 500); }),
+        tab.view.webContents.executeJavaScriptInIsolatedWorld(1004, [
+          {
+            code: "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(null))))",
+          },
+        ]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        }),
       ]);
     } catch {
       // A tab may close while the renderer is painting; do not strand the shell's snapshot.
@@ -772,17 +868,24 @@ async function start() {
       throw new Error("The owned Tot host could not be verified. The app was not updated.");
     await writeUpdateIntent(updateIntentFile, { version, origin, instanceId: owned.instanceId });
     preparingAppUpdate = true;
-    updates.setHostUpdate({ phase: "waiting", version,
-      reason: "Saving eligible threads before restarting Tot. Stops and pending decisions remain in place." });
+    updates.setHostUpdate({
+      phase: "waiting",
+      version,
+      reason:
+        "Saving eligible threads before restarting Tot. Stops and pending decisions remain in place.",
+    });
     await prepareLocalHostUpdate();
   };
   const updates = new DesktopUpdates({
     beforeInstall: authorizeHostUpdate,
     afterInstallFailure: async (version) => {
       if (!hostingHere) return;
-      const intent = await readUpdateIntent(updateIntentFile);
-      const owned = await installedLocalHost();
-      if (!intent || !owned || !matchesUpdateIntent(intent, version, origin, owned.instanceId)) return;
+      const [intent, owned] = await Promise.all([
+        readUpdateIntent(updateIntentFile),
+        installedLocalHost(),
+      ]);
+      if (!intent || !owned || !matchesUpdateIntent(intent, version, origin, owned.instanceId))
+        return;
       await startInstalledLocalHost();
       await clearUpdateIntent(updateIntentFile, intent);
       preparingAppUpdate = false;
@@ -875,12 +978,14 @@ async function start() {
       });
   };
   // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  let bundledClientReady = developmentOrigin ? true : await installBundledClient(
-    session.defaultSession,
-    join(directory, "client"),
-    origin,
-    hostFetch,
-  );
+  let bundledClientReady = developmentOrigin
+    ? true
+    : await installBundledClient(
+        session.defaultSession,
+        join(directory, "client"),
+        origin,
+        hostFetch,
+      );
   if (!bundledClientReady)
     console.info(
       "The installed Tot interface differs from the host. Using the host's matching interface; update this desktop app to use its bundled client.",
@@ -915,7 +1020,11 @@ async function start() {
           cancelId: 1,
         });
         if (choice.response !== 0) return updates.state;
-        await writeUpdateIntent(updateIntentFile, { version: app.getVersion(), origin, instanceId: owned.instanceId });
+        await writeUpdateIntent(updateIntentFile, {
+          version: app.getVersion(),
+          origin,
+          instanceId: owned.instanceId,
+        });
       }
       updates.setHostUpdate({
         phase: "waiting",
@@ -923,8 +1032,10 @@ async function start() {
         reason: "Updating Tot on this computer. It will reconnect automatically.",
       });
       const install = async () => {
-        const owned = await installedLocalHost();
-        const intent = await readUpdateIntent(updateIntentFile);
+        const [owned, intent] = await Promise.all([
+          installedLocalHost(),
+          readUpdateIntent(updateIntentFile),
+        ]);
         if (
           !owned ||
           !intent ||
@@ -1039,7 +1150,9 @@ async function start() {
   }
   const windowStateFile = join(userData, "window-state.json");
   const { maximized, fullscreen, ...initialBounds } = initialWindowState(
-    readWindowState(windowStateFile), screen.getAllDisplays().map(display => display.workArea), screen.getPrimaryDisplay().workArea,
+    readWindowState(windowStateFile),
+    screen.getAllDisplays().map((display) => display.workArea),
+    screen.getPrimaryDisplay().workArea,
   );
   window = new BrowserWindow({
     ...initialBounds,
@@ -1089,54 +1202,79 @@ async function start() {
   window.webContents.on("will-attach-webview", (event) => event.preventDefault());
   ipcMain.handle("tot:desktop", async (event, request: DesktopRequest) => {
     if (!window) throw new Error("The Tot window has closed.");
-    const caller=event.sender;
-    const overlayCaller=composerView && caller===composerView.webContents;
-    trustedSender(event,overlayCaller?composerView!.webContents:window.webContents,origin);
+    const caller = event.sender;
+    const overlayCaller = composerView && caller === composerView.webContents;
+    trustedSender(event, overlayCaller ? composerView!.webContents : window.webContents, origin);
     switch (request.action) {
       case "project-folder": {
         if (previewHost?.locality !== "service-host")
           throw new Error("Enter a folder path on the selected Tot host.");
-        const result = await dialog.showOpenDialog(window, { title: "Add a Tot project", properties: ["openDirectory"] });
-        return result.canceled ? null : result.filePaths[0] ?? null;
+        const result = await dialog.showOpenDialog(window, {
+          title: "Add a Tot project",
+          properties: ["openDirectory"],
+        });
+        return result.canceled ? null : (result.filePaths[0] ?? null);
       }
       case "browser-login":
         if (overlayCaller) throw new Error("Browser login settings require the main window.");
         return browserLogin(request.input);
       case "close-window":
         if (overlayCaller) throw new Error("Only the main window closes the app window.");
-        setImmediate(() => { if (window && !window.isDestroyed()) window.close(); });
+        setImmediate(() => {
+          if (window && !window.isDestroyed()) window.close();
+        });
         return;
       case "composer-overlay":
-        if(overlayCaller)throw new Error("Only the main window positions the composer.");
+        if (overlayCaller) throw new Error("Only the main window positions the composer.");
         return setComposerOverlay(request.input);
       case "composer-overlay-size":
-        if(!overlayCaller)throw new Error("Only the composer view reports its size.");
-        if(!Number.isFinite(request.input.height)||request.input.height<0||request.input.height>4000)throw new Error("Invalid composer size.");
-        window.webContents.send("tot:composer-overlay-size",request.input.height);
+        if (!overlayCaller) throw new Error("Only the composer view reports its size.");
+        if (
+          !Number.isFinite(request.input.height) ||
+          request.input.height < 0 ||
+          request.input.height > 4000
+        )
+          throw new Error("Invalid composer size.");
+        window.webContents.send("tot:composer-overlay-size", request.input.height);
         return;
       case "annotations": {
-        const pending=annotationQueue.get(caller.id)??[];
-        annotationQueue.delete(caller.id);return pending;
+        const pending = annotationQueue.get(caller.id) ?? [];
+        annotationQueue.delete(caller.id);
+        return pending;
       }
       case "cancel-pick":
         cancelBrowserAnnotation(current(request.input.tabId).view.webContents);
         return;
       case "pick": {
-        const tab=current(request.input.tabId);
-        annotationPicking=true;syncComposerOverlay();
+        const tab = current(request.input.tabId);
+        annotationPicking = true;
+        syncComposerOverlay();
         try {
           const viewport = tab.state.viewport;
           const bounds = tab.view.getBounds();
-          const scale = viewport ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height) : 1;
-          const annotation=await pickBrowserAnnotation(tab.view.webContents,request.input.theme, scale);
-          if(annotation && window && !window.isDestroyed()) {
-            const target=composerRequested && composerView && !composerView.webContents.isDestroyed()?composerView.webContents:window.webContents;
-            const rows=annotationQueue.get(target.id)??[];
-            annotationQueue.set(target.id,[...rows.slice(-15),annotation]);
-            target.send("tot:browser-annotation");target.focus();
+          const scale = viewport
+            ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height)
+            : 1;
+          const annotation = await pickBrowserAnnotation(
+            tab.view.webContents,
+            request.input.theme,
+            scale,
+          );
+          if (annotation && window && !window.isDestroyed()) {
+            const target =
+              composerRequested && composerView && !composerView.webContents.isDestroyed()
+                ? composerView.webContents
+                : window.webContents;
+            const rows = annotationQueue.get(target.id) ?? [];
+            annotationQueue.set(target.id, [...rows.slice(-15), annotation]);
+            target.send("tot:browser-annotation");
+            target.focus();
           }
           return annotation;
-        } finally {annotationPicking=false;syncComposerOverlay();}
+        } finally {
+          annotationPicking = false;
+          syncComposerOverlay();
+        }
       }
       case "updates":
         switch (request.input) {
@@ -1202,7 +1340,7 @@ async function start() {
     syncComposerOverlay();
     emit();
   });
-  window.on("close", event => {
+  window.on("close", (event) => {
     if (hostingHere && !lifecycle.canCloseMainWindow()) {
       event.preventDefault();
       app.quit();
@@ -1211,8 +1349,9 @@ async function start() {
   window.on("closed", () => {
     for (const tab of tabs.values()) tab.view.webContents.close();
     tabs.clear();
-    composerRequested=false;
-    composerView?.webContents.close();composerView=null;
+    composerRequested = false;
+    composerView?.webContents.close();
+    composerView = null;
     annotationQueue.clear();
     window = null;
   });
@@ -1273,16 +1412,26 @@ async function start() {
       await page.ready();
       if (!desktopWindow.isDestroyed()) watchService();
     },
-    show: (state) => { connectionScreen?.show(state); syncComposerOverlay(); },
+    show: (state) => {
+      connectionScreen?.show(state);
+      syncComposerOverlay();
+    },
     hide: () => connectionScreen?.hide(),
     closed: () => desktopWindow.isDestroyed(),
   });
   const serviceScreen = createServiceScreen(desktopWindow, {
     origin,
-    retry: () => { clearTimeout(monitor); void recovery.retry(); },
+    retry: () => {
+      clearTimeout(monitor);
+      void recovery.retry();
+    },
     change: changeConnection,
     ...(process.platform === "darwin" && new URL(origin).hostname.endsWith(".ts.net")
-      ? { openTailscale: async () => { await promisify(execFile)("/usr/bin/open", ["-a", "Tailscale"], { timeout: 5000 }); } }
+      ? {
+          openTailscale: async () => {
+            await promisify(execFile)("/usr/bin/open", ["-a", "Tailscale"], { timeout: 5000 });
+          },
+        }
       : {}),
     hidden: syncComposerOverlay,
   });
@@ -1382,7 +1531,11 @@ async function start() {
     if (desktopWindow.isDestroyed() || hostReportPending) return;
     // Keep reporting progress during a long download/install and after app replacement.
     hostReportPending = true;
-    const host = await reportHostUpdate().catch(() => null).finally(() => { hostReportPending = false; });
+    const host = await reportHostUpdate()
+      .catch(() => null)
+      .finally(() => {
+        hostReportPending = false;
+      });
     if (!host || hostControllerBusy || host.request?.phase !== "queued") return;
     hostControllerBusy = true;
     const request = host.request;
@@ -1393,8 +1546,16 @@ async function start() {
         const owned = await installedLocalHost();
         if (!owned || owned.origin !== origin || !owned.instanceId)
           throw new Error("The owned Tot host could not be verified.");
-        await writeUpdateIntent(updateIntentFile, { version: request.version, origin, instanceId: owned.instanceId });
-        await reportHostUpdate({ requestId, phase: "installing", detail: "Saving work and installing the matching Tot backend." });
+        await writeUpdateIntent(updateIntentFile, {
+          version: request.version,
+          origin,
+          instanceId: owned.instanceId,
+        });
+        await reportHostUpdate({
+          requestId,
+          phase: "installing",
+          detail: "Saving work and installing the matching Tot backend.",
+        });
         await updateLocalHost(true);
         if (updates.state.hostUpdate?.phase === "error")
           throw new Error(updates.state.hostUpdate.reason);
@@ -1407,7 +1568,11 @@ async function start() {
         if (!updates.installable) await updates.download();
         if (!updates.installable)
           throw new Error(updates.state.error ?? "The host app download did not complete.");
-        await reportHostUpdate({ requestId, phase: "installing", detail: "Saving eligible threads before restarting the hosting app." });
+        await reportHostUpdate({
+          requestId,
+          phase: "installing",
+          detail: "Saving eligible threads before restarting the hosting app.",
+        });
         const result = await updates.install();
         if (result.phase === "error") throw new Error(result.error);
       }
@@ -1460,8 +1625,8 @@ else {
     .then(async () => {
       try {
         browserStorage = earlyStorageError
-        ? { status: "unavailable", backend: "invalid-override", message: earlyStorageError }
-        : await initializeBrowserStorage(process.platform, safeStorage);
+          ? { status: "unavailable", backend: "invalid-override", message: earlyStorageError }
+          : await initializeBrowserStorage(process.platform, safeStorage);
       } catch {
         browserStorage = storageCapability(process.platform, "unavailable", false);
       }

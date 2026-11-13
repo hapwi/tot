@@ -26,7 +26,13 @@ await build({
     directories: { output, buildResources: join(root, "desktop") },
     artifactName: "Tot-${version}-linux-x64.${ext}",
     linux: { category: "Development", icon: join(root, "desktop/icon.png") },
-    publish: [{ provider: "generic", url: "https://tot.invalid/", channel: artifact.version.includes("-alpha.") ? "alpha" : "latest" }],
+    publish: [
+      {
+        provider: "generic",
+        url: "https://tot.invalid/",
+        channel: artifact.version.includes("-alpha.") ? "alpha" : "latest",
+      },
+    ],
   },
 });
 const appImage = join(output, `Tot-${artifact.version}-linux-x64.AppImage`);

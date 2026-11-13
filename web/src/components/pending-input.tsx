@@ -70,7 +70,10 @@ export function PendingInputPanel({
   };
   useEffect(() => {
     if (notice?.kind !== "success") return;
-    const timer = window.setTimeout(() => setNotice((current) => current === notice ? null : current), 3000);
+    const timer = window.setTimeout(
+      () => setNotice((current) => (current === notice ? null : current)),
+      3000,
+    );
     return () => window.clearTimeout(timer);
   }, [notice]);
   const acknowledged = useRef(new Set<string>());
@@ -84,7 +87,9 @@ export function PendingInputPanel({
     setSeen({ signature, requests });
     if (message) showNotice({ kind: "warning", message });
   }
-  const open = requests.filter((request) => request.requestId && !acknowledged.current.has(request.key));
+  const open = requests.filter(
+    (request) => request.requestId && !acknowledged.current.has(request.key),
+  );
   const current = open.find((request) => request.key === selected) ?? open[0];
   const position = current ? open.findIndex((request) => request.key === current.key) : -1;
 
@@ -166,9 +171,10 @@ export function PendingInputPanel({
             acknowledged.current.add(current.key);
             const confirmation: AnswerNotice = {
               kind: status === "answered" ? "success" : "warning",
-              message: status === "answered"
-                ? "Answer sent."
-                : "This question has already been resolved. Your draft is saved on this device.",
+              message:
+                status === "answered"
+                  ? "Answer sent."
+                  : "This question has already been resolved. Your draft is saved on this device.",
             };
             showNotice(confirmation);
             void onChanged().catch(() => {
@@ -176,9 +182,10 @@ export function PendingInputPanel({
               if (noticeOwner.current !== confirmation) return;
               showNotice({
                 kind: "warning",
-                message: status === "answered"
-                  ? "Answer sent. Could not refresh other questions."
-                  : "This question was resolved. Could not refresh other questions. Your draft is saved.",
+                message:
+                  status === "answered"
+                    ? "Answer sent. Could not refresh other questions."
+                    : "This question was resolved. Could not refresh other questions. Your draft is saved.",
               });
             });
           }}
@@ -244,11 +251,13 @@ export function QuestionCard({
     setSubmitting(true);
     setError(null);
     try {
-      const result = sendAnswer ? await sendAnswer(answers) : await post<{ status: string }>("/api/pending-input/answer", {
-        key: request.key,
-        schemaHash: request.schemaHash,
-        answers,
-      });
+      const result = sendAnswer
+        ? await sendAnswer(answers)
+        : await post<{ status: string }>("/api/pending-input/answer", {
+            key: request.key,
+            schemaHash: request.schemaHash,
+            answers,
+          });
       if (result.status !== "answered" && result.status !== "resolved")
         throw new Error("Answer not confirmed. Your draft is kept.");
       onAnswered(result.status);
@@ -331,7 +340,7 @@ function QuestionHeader({
         )}
         {request.projectTitle && " · "}
         <span title={collapsed ? request.questions[index]?.question : request.title}>
-          {collapsed ? request.questions[index]?.question ?? request.title : request.title}
+          {collapsed ? (request.questions[index]?.question ?? request.title) : request.title}
         </span>
       </p>
       {request.questions.length > 1 && (
@@ -470,7 +479,7 @@ function QuestionForm({
   onAdvance: () => void;
 }) {
   const last = index >= request.questions.length - 1;
-  const showSubmit = question.multiSelect || !question.options.length || Boolean(answer?.customAnswer?.trim()) || question.initialAnswer != null || retry;
+  const showSubmit = deriveQuestionFormShowSubmit(question, answer, retry);
   const body = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLLegendElement>(null);
   const previousIndex = useRef(index);
@@ -506,7 +515,16 @@ function QuestionForm({
       onKeyDown={(event) => {
         // Number keys pick an option, as in a command palette; typing in the note is left alone.
         const target = event.target as HTMLElement;
-        if (blocked || event.metaKey || event.ctrlKey || event.altKey || /^(TEXTAREA|INPUT)$/.test(target.tagName) && (target as HTMLInputElement).type !== "radio" && (target as HTMLInputElement).type !== "checkbox") return;
+        if (
+          blocked ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          (/^(TEXTAREA|INPUT)$/.test(target.tagName) &&
+            (target as HTMLInputElement).type !== "radio" &&
+            (target as HTMLInputElement).type !== "checkbox")
+        )
+          return;
         const option = question.options[Number(event.key) - 1];
         if (!/^[1-9]$/.test(event.key) || !option) return;
         event.preventDefault();
@@ -543,7 +561,9 @@ function QuestionForm({
             {question.question}
           </legend>
           {question.multiSelect && (
-            <p className="mb-1 text-xs text-muted-foreground">Select all that apply, then {last ? "send" : "continue"}.</p>
+            <p className="mb-1 text-xs text-muted-foreground">
+              Select all that apply, then {last ? "send" : "continue"}.
+            </p>
           )}
           <QuestionOptions
             request={request}
@@ -568,25 +588,28 @@ function QuestionForm({
           </Button>
         )}
         {question.allowCustomAnswer !== false ? (
-          <CustomAnswer question={question} answer={answer} disabled={blocked} onChange={onChange} />
+          <CustomAnswer
+            question={question}
+            answer={answer}
+            disabled={blocked}
+            onChange={onChange}
+          />
         ) : (
           <span className="flex-1" />
         )}
-        {showSubmit ? <Button
-          type="submit"
-          size="sm"
-          className="min-h-11 shrink-0 rounded-full px-4 md:min-h-9"
-          disabled={
-            last
-              ? blocked || !complete
-              : blocked || (resolveAnswer(question, answer) === null && question.required !== false)
-          }
-        >
-          {submitting && <LoaderCircleIcon className="animate-spin" />}
-          {last ? (submitting ? "Sending…" : retry ? "Retry" : "Send") : "Continue"}
-        </Button> : <span role="status" className="self-center text-xs text-muted-foreground">
-          {submitting ? "Sending…" : last ? "Choose an option to send." : "Choose an option to continue."}
-        </span>}
+        {showSubmit ? (
+          <QuestionFormButton
+            sectionState={{ last, blocked, complete, question, answer, submitting, retry }}
+          />
+        ) : (
+          <span role="status" className="self-center text-xs text-muted-foreground">
+            {submitting
+              ? "Sending…"
+              : last
+                ? "Choose an option to send."
+                : "Choose an option to continue."}
+          </span>
+        )}
       </div>
     </form>
   );
@@ -599,11 +622,7 @@ function pickOption(
   value: string,
 ) {
   const note = question.initialAnswer === undefined && Boolean(answer?.customAnswer?.trim());
-  return selectOption(
-    question,
-    note ? { ...answer, combineWithSelection: true } : answer,
-    value,
-  );
+  return selectOption(question, note ? { ...answer, combineWithSelection: true } : answer, value);
 }
 
 function CustomAnswer({
@@ -619,12 +638,17 @@ function CustomAnswer({
 }) {
   const selected = answer?.selectedOptionValues ?? [];
   // With a choice made, typed text is a note sent with it; with none, it is the answer itself.
-  const note = question.options.length > 0 && selected.length > 0 && question.initialAnswer === undefined;
+  const note =
+    question.options.length > 0 && selected.length > 0 && question.initialAnswer === undefined;
   const customLimit = Math.max(
     0,
     24000 - (note ? [...new Set(selected)].join("\n").length + 2 : 0),
   );
-  const label = note ? "Add a note (optional)" : question.options.length ? "Type your own answer" : "Your answer";
+  const label = note
+    ? "Add a note (optional)"
+    : question.options.length
+      ? "Type your own answer"
+      : "Your answer";
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
       {(answer?.customAnswer?.length ?? 0) > customLimit && (
@@ -707,10 +731,62 @@ function QuestionOptions({
                 </span>
               )}
             </span>
-            {optionIndex < 9 && <span aria-hidden className="mt-px shrink-0 text-xs text-muted-foreground tabular-nums">{optionIndex + 1}</span>}
+            {optionIndex < 9 && (
+              <span
+                aria-hidden
+                className="mt-px shrink-0 text-xs text-muted-foreground tabular-nums"
+              >
+                {optionIndex + 1}
+              </span>
+            )}
           </label>
         );
       })}
     </>
+  );
+}
+
+function deriveQuestionFormShowSubmit(
+  question: import("@/lib/api").InputQuestion,
+  answer: import("@/lib/pending-input").QuestionDraft | undefined,
+  retry: boolean,
+): boolean {
+  return (
+    question.multiSelect ||
+    !question.options.length ||
+    Boolean(answer?.customAnswer?.trim()) ||
+    question.initialAnswer != null ||
+    retry
+  );
+}
+
+function QuestionFormButton({
+  sectionState,
+}: {
+  sectionState: {
+    last: boolean;
+    blocked: Parameters<typeof QuestionForm>[0]["blocked"];
+    complete: Parameters<typeof QuestionForm>[0]["complete"];
+    question: Parameters<typeof QuestionForm>[0]["question"];
+    answer: Parameters<typeof QuestionForm>[0]["answer"];
+    submitting: Parameters<typeof QuestionForm>[0]["submitting"];
+    retry: Parameters<typeof QuestionForm>[0]["retry"];
+  };
+}) {
+  const { last, blocked, complete, question, answer, submitting, retry } = sectionState;
+  return (
+    <Button
+      type="submit"
+      size="sm"
+      className="min-h-11 shrink-0 rounded-full px-4 md:min-h-9"
+      disabled={
+        last
+          ? blocked || !complete
+          : blocked || (resolveAnswer(question, answer) === null && question.required !== false)
+      }
+    >
+      {submitting && <LoaderCircleIcon className="animate-spin" />}
+      {last ? (submitting ? "Sending…" : retry ? "Retry" : "Send") : "Continue"}
+    </Button>
   );
 }

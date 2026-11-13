@@ -63,14 +63,32 @@ test("the saved conversation keeps its native composer, queue and input controls
 test("the authenticated browser can answer existing persona and worker requests without editing their conversations", () => {
   for (const threadId of ["tot-chat:existing", "tot-persona:day-planner", "project-worker"]) {
     for (const type of ["runtime-request.respond", "thread.user-input.dismiss"]) {
-      assert.equal(persistentConversationError("orchestration.dispatchCommand", { type, threadId }), null);
+      assert.equal(
+        persistentConversationError("orchestration.dispatchCommand", { type, threadId }),
+        null,
+      );
     }
     if (!threadId.startsWith("tot-chat:")) {
-      assert.ok(persistentConversationError("orchestration.dispatchCommand", { type: "message.dispatch", threadId }));
-      assert.ok(persistentConversationError("orchestration.dispatchCommand", { type: "thread.runtime-mode.set", threadId }));
+      assert.ok(
+        persistentConversationError("orchestration.dispatchCommand", {
+          type: "message.dispatch",
+          threadId,
+        }),
+      );
+      assert.ok(
+        persistentConversationError("orchestration.dispatchCommand", {
+          type: "thread.runtime-mode.set",
+          threadId,
+        }),
+      );
     }
   }
-  assert.ok(persistentConversationError("orchestration.dispatchCommand", { type: "runtime-request.respond", threadId: "" }));
+  assert.ok(
+    persistentConversationError("orchestration.dispatchCommand", {
+      type: "runtime-request.respond",
+      threadId: "",
+    }),
+  );
 });
 
 test("inspection, attachments, provider settings and previews remain available", () => {

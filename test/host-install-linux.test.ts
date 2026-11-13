@@ -85,7 +85,8 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   let boundaryStatus = 200;
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
-    serviceStatus: async (unit: string) => (unit === "tot-local.service" ? hostState : controlled ? "active" : "inactive"),
+    serviceStatus: async (unit: string) =>
+      unit === "tot-local.service" ? hostState : controlled ? "active" : "inactive",
     serviceStart: async (unit: string) => {
       calls.push(`start:${unit}`);
     },
@@ -119,7 +120,11 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     }
     async install() {
       installAttempts++;
-      if (controlled) assert.equal(JSON.parse(await readFile(join(backend, "runtime/tot-update-hold.json"), "utf8")).version, "0.4.0-alpha.10");
+      if (controlled)
+        assert.equal(
+          JSON.parse(await readFile(join(backend, "runtime/tot-update-hold.json"), "utf8")).version,
+          "0.4.0-alpha.10",
+        );
       assert.ok(calls.includes("stop:tot-local.service"), "inactive launchd job must be unloaded");
       owner?.close();
       owner = null;
@@ -170,7 +175,8 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     fetched.push(target);
     if (hostState === "active") {
       const path = new URL(target).pathname;
-      if (path === "/api/machines") return Response.json({ ...identity, ...(controlled ? { projectExecution: "tot" } : {}) });
+      if (path === "/api/machines")
+        return Response.json({ ...identity, ...(controlled ? { projectExecution: "tot" } : {}) });
       if (path === "/api/host-update-boundary" && boundaryStatus !== 200)
         return Response.json({ error: "Boundary unavailable" }, { status: boundaryStatus });
       return Response.json({
@@ -193,7 +199,10 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   const busy = await installHost(bundle);
   assert.ok(fetched.some((url) => url.includes("/api/machines?identity=1")));
   assert.ok(fetched.some((url) => url.endsWith("/api/host-update-boundary")));
-  assert.equal(fetched.some((url) => url.includes("/api/state")), false);
+  assert.equal(
+    fetched.some((url) => url.includes("/api/state")),
+    false,
+  );
   assert.deepEqual(busy.deferred, {
     version: "0.4.0-alpha.10",
     reason: "Waiting for Tot to finish its current turn.",
@@ -214,8 +223,11 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     boundaryStatus = status;
     await assert.rejects(installHost(bundle), /could not confirm its chat update boundary/);
   }
-  assert.equal(fetched.filter((url) => url.includes("/api/state")).length, legacyFetches,
-    "authorization and server errors must not use the legacy fallback");
+  assert.equal(
+    fetched.filter((url) => url.includes("/api/state")).length,
+    legacyFetches,
+    "authorization and server errors must not use the legacy fallback",
+  );
   assert.equal(calls.length, 0);
   boundaryStatus = 200;
   statusInstance = "other-host";
@@ -269,11 +281,18 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   refuseBoundary = false;
   await assert.rejects(installHost(bundle), /Native install failed/);
   const paused = new Store(dataDir);
-  assert.equal(paused.get("retained-fixture"), "pause-sealed", "rollback must retain the sealed pause rather than pre-pause state");
+  assert.equal(
+    paused.get("retained-fixture"),
+    "pause-sealed",
+    "rollback must retain the sealed pause rather than pre-pause state",
+  );
   paused.close();
   const pausedNative = new DatabaseSync(nativePath);
   assert.equal(pausedNative.prepare("SELECT value FROM fixture").get()?.value, "paused");
   pausedNative.close();
   await assert.rejects(lstat(join(backend, "runtime/tot-update-hold.json")), { code: "ENOENT" });
-  assert.ok(calls.includes("start:tot-chat.service"), "rollback resumes the source backend after releasing its hold");
+  assert.ok(
+    calls.includes("start:tot-chat.service"),
+    "rollback resumes the source backend after releasing its hold",
+  );
 });

@@ -99,6 +99,8 @@ async function verifyRelease(
             changes: input.changes,
             checks: input.checks,
             shippedAt: "",
+            // Owner/repository and commit are validated above before recording the receipt.
+            // react-doctor-disable-next-line react-doctor/git-provider-url-injection-risk
             repositoryUrl: `https://github.com/${input.repository}`,
             commitUrl: `https://github.com/${input.repository}/commit/${input.commit}`,
           },

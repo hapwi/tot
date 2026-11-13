@@ -285,7 +285,8 @@ export class HapstackUpdates {
     };
   }
   private usage() {
-    const receipts = this.store.db.prepare(`
+    const receipts = this.store.db
+      .prepare(`
       SELECT json_extract(value, '$.environmentId') AS environmentId,
         json_extract(value, '$.accepted.threadId') AS threadId,
         json_extract(value, '$.createdAt') AS suppliedAt,
@@ -296,9 +297,11 @@ export class HapstackUpdates {
         AND json_extract(value, '$.workflow.enabled') = 1
         AND json_extract(value, '$.accepted.threadId') IS NOT NULL
       ORDER BY json_extract(value, '$.createdAt') DESC
-    `).all();
+    `)
+      .all();
     return {
-      workerCount: new Set(receipts.map(row => JSON.stringify([row.environmentId, row.threadId]))).size,
+      workerCount: new Set(receipts.map((row) => JSON.stringify([row.environmentId, row.threadId])))
+        .size,
       lastSuppliedAt: typeof receipts[0]?.suppliedAt === "string" ? receipts[0].suppliedAt : null,
       lastVersion: typeof receipts[0]?.version === "string" ? receipts[0].version : null,
     };

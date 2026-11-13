@@ -417,8 +417,14 @@ test("failed recording still audits exact owned cleanup and can verify removal i
 test("cleanup enqueue persists exact scope without waiting and a recovery pass handles only one closeout", async (t) => {
   const f = fixture(t);
   const cleanup = f.service();
-  const saved = { releaseId: "release", required: true, status: "blocked", candidates: [],
-    scope: [{ workId: "assignment", threadId: "worker", runId: "run" }], checkedAt: new Date().toISOString() };
+  const saved = {
+    releaseId: "release",
+    required: true,
+    status: "blocked",
+    candidates: [],
+    scope: [{ workId: "assignment", threadId: "worker", runId: "run" }],
+    checkedAt: new Date().toISOString(),
+  };
   f.store.set("shipment-cleanup:release", saved);
   const queued = cleanup.enqueue("release");
   assert.equal(queued.status, "pending");

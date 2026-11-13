@@ -95,52 +95,56 @@ test("the client sends only ticket requests to the paired host and downloads byt
   );
 });
 
-test("a matching sha256 digest returns the hashed bytes without buffering the rest of the body first", { timeout: 5000 }, async () => {
-  const body = "direct bytes";
-  const bytes = new TextEncoder().encode(body);
-  const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
-  let release: (() => void) | undefined;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const downloads = new ReleaseDownloads(
-    version,
-    "https://host.invalid",
-    async () => Response.json({ name, url: cdn, size: bytes.length, digest }),
-    async () => {
-      let sent = 0;
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          async pull(controller) {
-            if (sent === 0) {
-              sent++;
-              controller.enqueue(bytes.subarray(0, 6));
-              return;
-            }
-            if (sent === 1) {
-              await gate;
-              sent++;
-              controller.enqueue(bytes.subarray(6));
-              return;
-            }
-            controller.close();
-          },
-        }),
-      );
-    },
-  );
-  const response = await downloads.asset(name);
-  const reader = response.body?.getReader();
-  assert.ok(reader);
-  const first = await reader.read();
-  assert.equal(new TextDecoder().decode(first.value), "direct");
-  release?.();
-  const second = await reader.read();
-  assert.equal(new TextDecoder().decode(second.value), " bytes");
-  assert.equal((await reader.read()).done, true);
-  assert.equal(await downloads.text(name), body);
-  assert.deepEqual(new Uint8Array(await (await downloads.asset(name)).arrayBuffer()), bytes);
-});
+test(
+  "a matching sha256 digest returns the hashed bytes without buffering the rest of the body first",
+  { timeout: 5000 },
+  async () => {
+    const body = "direct bytes";
+    const bytes = new TextEncoder().encode(body);
+    const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const downloads = new ReleaseDownloads(
+      version,
+      "https://host.invalid",
+      async () => Response.json({ name, url: cdn, size: bytes.length, digest }),
+      async () => {
+        let sent = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (sent === 0) {
+                sent++;
+                controller.enqueue(bytes.subarray(0, 6));
+                return;
+              }
+              if (sent === 1) {
+                await gate;
+                sent++;
+                controller.enqueue(bytes.subarray(6));
+                return;
+              }
+              controller.close();
+            },
+          }),
+        );
+      },
+    );
+    const response = await downloads.asset(name);
+    const reader = response.body?.getReader();
+    assert.ok(reader);
+    const first = await reader.read();
+    assert.equal(new TextDecoder().decode(first.value), "direct");
+    release?.();
+    const second = await reader.read();
+    assert.equal(new TextDecoder().decode(second.value), " bytes");
+    assert.equal((await reader.read()).done, true);
+    assert.equal(await downloads.text(name), body);
+    assert.deepEqual(new Uint8Array(await (await downloads.asset(name)).arrayBuffer()), bytes);
+  },
+);
 
 test("a direct download whose sha256 digest does not match is rejected before it is saved", async () => {
   const body = "tampered bytes";
@@ -252,40 +256,40 @@ test("old hosts fail clearly instead of silently relaying an archive", async () 
 
 test("Linux feed pins the exact version, architecture, digest and size before resolving a direct AppImage", async () => {
   for (const version of ["0.5.0-alpha.10", "0.1.0"]) {
-  const feed = version.includes("-alpha.") ? "alpha-linux.yml" : "latest-linux.yml";
-  const image = `Tot-${version}-linux-x64.AppImage`;
-  const sha512 = createHash("sha512").update("test").digest("base64");
-  let expected = version;
-  let size = 20;
-  let binary = 0;
-  const downloads = new ReleaseDownloads(
-    version,
-    "https://host.invalid",
-    async (url) => {
-      const file = decodeURIComponent(String(url).split("/").at(-1)!);
-      return Response.json({
-        name: file,
-        url: `${cdn}&file=${file}`,
-        size: file === image ? size : 200,
-      });
-    },
-    async (url) => {
-      if (!String(url).includes(`file=${feed}`)) binary++;
-      return new Response(
-        `version: ${expected}\nfiles:\n  - url: ${image}\n    sha512: ${sha512}\n    size: 20\n    blockMapSize: 3\n`,
-      );
-    },
-  );
-  const result = await linuxUpdateInfo(downloads, version);
-  assert.equal(result.file.info.blockMapSize, 3);
-  assert.equal(result.file.info.url, image);
-  assert.equal(result.file.url.hostname, "release-assets.githubusercontent.com");
-  assert.equal(binary, 0);
-  expected = "0.5.0-alpha.11";
-  await assert.rejects(linuxUpdateInfo(downloads, version), /selected release/);
-  expected = version;
-  size = 21;
-  await assert.rejects(linuxUpdateInfo(downloads, version), /size/);
+    const feed = version.includes("-alpha.") ? "alpha-linux.yml" : "latest-linux.yml";
+    const image = `Tot-${version}-linux-x64.AppImage`;
+    const sha512 = createHash("sha512").update("test").digest("base64");
+    let expected = version;
+    let size = 20;
+    let binary = 0;
+    const downloads = new ReleaseDownloads(
+      version,
+      "https://host.invalid",
+      async (url) => {
+        const file = decodeURIComponent(String(url).split("/").at(-1)!);
+        return Response.json({
+          name: file,
+          url: `${cdn}&file=${file}`,
+          size: file === image ? size : 200,
+        });
+      },
+      async (url) => {
+        if (!String(url).includes(`file=${feed}`)) binary++;
+        return new Response(
+          `version: ${expected}\nfiles:\n  - url: ${image}\n    sha512: ${sha512}\n    size: 20\n    blockMapSize: 3\n`,
+        );
+      },
+    );
+    const result = await linuxUpdateInfo(downloads, version);
+    assert.equal(result.file.info.blockMapSize, 3);
+    assert.equal(result.file.info.url, image);
+    assert.equal(result.file.url.hostname, "release-assets.githubusercontent.com");
+    assert.equal(binary, 0);
+    expected = "0.5.0-alpha.11";
+    await assert.rejects(linuxUpdateInfo(downloads, version), /selected release/);
+    expected = version;
+    size = 21;
+    await assert.rejects(linuxUpdateInfo(downloads, version), /size/);
   }
 });
 

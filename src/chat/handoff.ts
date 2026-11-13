@@ -827,6 +827,8 @@ export class TotChatHandoff {
           throw new Error("The former coordinator queue owner changed; its queue was not touched.");
         }
         if (retained.state === "held") continue;
+        // Queue holds share the handoff state; finish each acknowledged hold before proceeding.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await this.chat.command({
           type: "queue.hold",
           threadId: target.threadId,
@@ -970,6 +972,8 @@ export class TotChatHandoff {
         if (retained.state === "rejected")
           throw new Error("Repair the native queue error, then retry Resume Tot.");
         try {
+          // Resume commands share one recovery attempt and stop on its first uncertain result.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           await this.chat.command({
             type: "queue.resume",
             commandId: target.commandId,

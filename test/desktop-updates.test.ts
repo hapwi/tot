@@ -51,7 +51,13 @@ test("release selection ignores drafts and unrelated channels, and compares alph
     assert.throws(() => releaseAsset(r, invalid));
 });
 
-function fixture(automatic = true, beforeInstall?: (version: string) => Promise<void>, targetVersion = "0.4.0-alpha.11", currentVersion = "0.4.0-alpha.10", afterInstallFailure?: (version: string) => Promise<void>) {
+function fixture(
+  automatic = true,
+  beforeInstall?: (version: string) => Promise<void>,
+  targetVersion = "0.4.0-alpha.11",
+  currentVersion = "0.4.0-alpha.10",
+  afterInstallFailure?: (version: string) => Promise<void>,
+) {
   class Updater extends EventEmitter {
     autoDownload = true;
     autoInstallOnAppQuit = true;
@@ -381,13 +387,22 @@ test("stale host offer requires a fresh check and cannot retry the superseded in
 
 test("refused preparation does not replace the app and restores the host exactly once", async () => {
   const events: string[] = [];
-  const f = fixture(true, async () => {
-    events.push("pause");
-    throw Error("Automatic continuation is disabled for active work.");
-  }, undefined, undefined, async () => { events.push("restore"); });
+  const f = fixture(
+    true,
+    async () => {
+      events.push("pause");
+      throw Error("Automatic continuation is disabled for active work.");
+    },
+    undefined,
+    undefined,
+    async () => {
+      events.push("restore");
+    },
+  );
   await f.updates.check();
   await f.updates.download();
-  const first = f.updates.install(), second = f.updates.install();
+  const first = f.updates.install(),
+    second = f.updates.install();
   const state = await first;
   await second;
   assert.deepEqual(events, ["pause", "restore"]);
@@ -399,7 +414,8 @@ test("refused preparation does not replace the app and restores the host exactly
 test("a failed restart keeps the verified download; later checks do not discard it", async () => {
   let attempts = 0;
   const f = fixture(true, async () => {
-    if (++attempts === 1) throw Error("The current host could not confirm its chat update boundary.");
+    if (++attempts === 1)
+      throw Error("The current host could not confirm its chat update boundary.");
   });
   await f.updates.check();
   await f.updates.download();
@@ -419,10 +435,18 @@ test("a failed restart keeps the verified download; later checks do not discard 
 test("app replacement failure restores a paused host and retains both failures if recovery fails", async () => {
   for (const restoreFails of [false, true]) {
     const events: string[] = [];
-    const f = fixture(true, async () => { events.push("sealed"); }, undefined, undefined, async () => {
-      events.push("restore");
-      if (restoreFails) throw Error("Previous host did not start");
-    });
+    const f = fixture(
+      true,
+      async () => {
+        events.push("sealed");
+      },
+      undefined,
+      undefined,
+      async () => {
+        events.push("restore");
+        if (restoreFails) throw Error("Previous host did not start");
+      },
+    );
     f.updater.quitAndInstall = () => {
       assert.deepEqual(events, ["sealed"]);
       events.push("replace");
@@ -438,8 +462,19 @@ test("app replacement failure restores a paused host and retains both failures i
 });
 
 test("a committed app replacement is not repeated and a later updater error restores the host", async () => {
-  let prepares = 0, restores = 0;
-  const f = fixture(true, async () => { prepares++; }, undefined, undefined, async () => { restores++; });
+  let prepares = 0,
+    restores = 0;
+  const f = fixture(
+    true,
+    async () => {
+      prepares++;
+    },
+    undefined,
+    undefined,
+    async () => {
+      restores++;
+    },
+  );
   await f.updates.check();
   await f.updates.download();
   await f.updates.install();
@@ -452,16 +487,28 @@ test("a committed app replacement is not repeated and a later updater error rest
   assert.match(f.updates.state.error!, /Delayed install failure/);
 });
 
-
 test("stable releases supersede the historical alpha series without permitting stable downgrades", async () => {
   assert.equal(newerVersion("0.1.0", "0.6.0-alpha.37"), true);
   assert.equal(newerVersion("0.6.0-alpha.38", "0.1.0"), false);
   assert.equal(newerVersion("0.1.1", "0.1.0"), true);
   assert.equal(newerVersion("0.1.0", "0.1.1"), false);
-  const release = (version: string): DesktopRelease => ({ id: 1, tag_name: `v${version}`, draft: false, prerelease: false, published_at: "2026-11-02", assets: [] });
+  const release = (version: string): DesktopRelease => ({
+    id: 1,
+    tag_name: `v${version}`,
+    draft: false,
+    prerelease: false,
+    published_at: "2026-11-02",
+    assets: [],
+  });
   assert.equal(publishedRelease([release("0.6.0-alpha.37"), release("0.1.0")])?.tag_name, "v0.1.0");
-  assert.equal(publishedRelease([{ ...release("0.1.1"), draft: true }, release("0.1.0")])?.tag_name, "v0.1.0");
-  for (const [current, target, transition] of [["0.6.0-alpha.37", "0.1.0", true], ["0.1.0", "0.1.1", false]] as const) {
+  assert.equal(
+    publishedRelease([{ ...release("0.1.1"), draft: true }, release("0.1.0")])?.tag_name,
+    "v0.1.0",
+  );
+  for (const [current, target, transition] of [
+    ["0.6.0-alpha.37", "0.1.0", true],
+    ["0.1.0", "0.1.1", false],
+  ] as const) {
     const f = fixture(true, undefined, target, current);
     assert.equal((await f.updates.check()).phase, "available");
     assert.equal(f.updater.channel, "latest");

@@ -3,25 +3,43 @@ import assert from "node:assert/strict";
 import { splitWorkerTitle, workerFiles, workerUpdate } from "../web/src/lib/chat/worker-update.ts";
 
 const id = `tot-fact:${"a".repeat(40)}`;
-const text = "**Sol's update** · Run completed · Tot: Tot test thread\n\n> This test thread is ready.\n\n_Reported by the worker._";
+const text =
+  "**Sol's update** · Run completed · Tot: Tot test thread\n\n> This test thread is ready.\n\n_Reported by the worker._";
 
 test("only server fact identities with the generated report format become compact cards", () => {
   assert.equal(workerUpdate("ordinary-message", text), null);
   assert.equal(workerUpdate(id, "A regular reply"), null);
   assert.deepEqual(workerUpdate(id, text), {
-    title: "Tot: Tot test thread", failed: false, unreported: false, summary: "This test thread is ready.", result: "This test thread is ready.", body: "> This test thread is ready.",
+    title: "Tot: Tot test thread",
+    failed: false,
+    unreported: false,
+    summary: "This test thread is ready.",
+    result: "This test thread is ready.",
+    body: "> This test thread is ready.",
   });
 });
 
 test("a completed worker's short change summary is visible without expanding its evidence", () => {
-  const update = workerUpdate(id, text.replace('This test thread is ready.', 'Kept **Bookings** and **Recent bookings** on the same drawer.\n>\n> Checks and repository details remain in the report.'))!;
-  assert.equal(update.summary, 'Kept Bookings and Recent bookings on the same drawer.');
+  const update = workerUpdate(
+    id,
+    text.replace(
+      "This test thread is ready.",
+      "Kept **Bookings** and **Recent bookings** on the same drawer.\n>\n> Checks and repository details remain in the report.",
+    ),
+  )!;
+  assert.equal(update.summary, "Kept Bookings and Recent bookings on the same drawer.");
   assert.match(update.body, /Checks and repository details/);
   assert.equal(update.failed, false);
 });
 
 test("the final answer leads while internal handoff text stays in technical evidence", () => {
-  const update = workerUpdate(id, text.replace("\n\n_Reported", "\n\n**Handoff**\n> Unified the four booking drawers.\n- Checks: focused checks passed\n\n_Reported"))!;
+  const update = workerUpdate(
+    id,
+    text.replace(
+      "\n\n_Reported",
+      "\n\n**Handoff**\n> Unified the four booking drawers.\n- Checks: focused checks passed\n\n_Reported",
+    ),
+  )!;
   assert.equal(update.summary, "This test thread is ready.");
   assert.equal(update.result, "This test thread is ready.");
   assert.doesNotMatch(update.result, /Handoff|Unified the four|focused checks/);
@@ -36,17 +54,27 @@ test("collapsed worker results omit checkout, branch and base while details reta
   ]) {
     const update = workerUpdate(id, text.replace("This test thread is ready.", evidence))!;
     assert.match(update.summary!, /^Apps and Browser implemented/);
-    assert.doesNotMatch(update.summary!, /\/home|\/Users|feat\/|feature\/|8ec47097|checkout|branch|base HEAD/i);
+    assert.doesNotMatch(
+      update.summary!,
+      /\/home|\/Users|feat\/|feature\/|8ec47097|checkout|branch|base HEAD/i,
+    );
     assert.ok(update.body.includes(evidence));
   }
   const normal = "Updated the base styles. PR https://github.com/example/app/pull/1 is ready.";
-  assert.equal(workerUpdate(id, text.replace("This test thread is ready.", normal))!.summary, normal);
+  assert.equal(
+    workerUpdate(id, text.replace("This test thread is ready.", normal))!.summary,
+    normal,
+  );
 });
 
 test("failed reports, handoffs and truncation limitations survive compact presentation", () => {
-  const update = workerUpdate(id, text.replace("Run completed", "Run failed")
-    .replace("\n\n_Reported", "\n\n**Handoff**\n- Unfinished: review\n\n_Reported")
-    .replace("worker._", "worker. Report truncated._"));
+  const update = workerUpdate(
+    id,
+    text
+      .replace("Run completed", "Run failed")
+      .replace("\n\n_Reported", "\n\n**Handoff**\n- Unfinished: review\n\n_Reported")
+      .replace("worker._", "worker. Report truncated._"),
+  );
   assert.equal(update?.failed, true);
   assert.match(update!.body, /Unfinished: review/);
   assert.match(update!.body, /Report truncated/);
@@ -56,29 +84,52 @@ test("failed reports, handoffs and truncation limitations survive compact presen
 
 test("generated file reports drop packaging while retaining useful captions and PR links", () => {
   const files = [{ name: "handoff.md", sizeBytes: 7000 }];
-  const text = "**Proof** · Nicolette: Payments\n\nLocal payment check results\n\n- handoff.md (7 KB)\n\nPull request: https://github.com/example/app/pull/1";
-  assert.equal(workerFiles(`tot-proof:${"b".repeat(40)}`, text, files), "Local payment check results\n\nPull request: https://github.com/example/app/pull/1");
-  assert.deepEqual(files, [{ name: "handoff.md", sizeBytes: 7000 }], "the actual attachment remains accessible");
+  const text =
+    "**Proof** · Nicolette: Payments\n\nLocal payment check results\n\n- handoff.md (7 KB)\n\nPull request: https://github.com/example/app/pull/1";
+  assert.equal(
+    workerFiles(`tot-proof:${"b".repeat(40)}`, text, files),
+    "Local payment check results\n\nPull request: https://github.com/example/app/pull/1",
+  );
+  assert.deepEqual(
+    files,
+    [{ name: "handoff.md", sizeBytes: 7000 }],
+    "the actual attachment remains accessible",
+  );
   assert.equal(workerFiles("ordinary-message", text, files), null);
   assert.equal(workerFiles(`tot-proof:${"b".repeat(40)}`, "A requested document", files), null);
   assert.equal(workerFiles(`tot-proof:${"b".repeat(40)}`, text, []), null);
 });
 
 test("worker titles split into project and task without losing either", () => {
-  assert.deepEqual(splitWorkerTitle("Tot: Fix delayed message sending"), { project: "Tot", task: "Fix delayed message sending" });
-  assert.deepEqual(splitWorkerTitle("Nicolette: Payments: retry"), { project: "Nicolette", task: "Payments: retry" });
+  assert.deepEqual(splitWorkerTitle("Tot: Fix delayed message sending"), {
+    project: "Tot",
+    task: "Fix delayed message sending",
+  });
+  assert.deepEqual(splitWorkerTitle("Nicolette: Payments: retry"), {
+    project: "Nicolette",
+    task: "Payments: retry",
+  });
   assert.deepEqual(splitWorkerTitle("Worker result"), { project: null, task: "Worker result" });
   assert.deepEqual(splitWorkerTitle("Fixed: "), { project: null, task: "Fixed:" });
 });
 
 test("a report that is only a handoff shows its text without the section heading", () => {
-  const update = workerUpdate(id, text.replace("This test thread is ready.", "**Handoff**\n> Implemented locally. Drafts now stage before upload."))!;
+  const update = workerUpdate(
+    id,
+    text.replace(
+      "This test thread is ready.",
+      "**Handoff**\n> Implemented locally. Drafts now stage before upload.",
+    ),
+  )!;
   assert.equal(update.summary, "Implemented locally. Drafts now stage before upload.");
   assert.doesNotMatch(update.result, /^\*\*Handoff\*\*/);
 });
 
 test("a completed run that only announced its next step is shown as unreported", () => {
-  const update = workerUpdate(id, text.replace("This test thread is ready.", "I’ll trace the indicator from the UI back"))!;
+  const update = workerUpdate(
+    id,
+    text.replace("This test thread is ready.", "I’ll trace the indicator from the UI back"),
+  )!;
   assert.equal(update.unreported, true);
   assert.equal(workerUpdate(id, text)!.unreported, false);
 });

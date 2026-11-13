@@ -65,12 +65,16 @@ export function applyShellEvent(live: LiveInventory, value: unknown) {
   } else if (!live.snapshot) return;
   else if (value.kind === "thread.updated") {
     const thread = value.thread as InventoryThread;
-    const [into, from] = value.location === "archive"
-      ? [live.archivedThreads, live.threads] : [live.threads, live.archivedThreads];
+    const [into, from] =
+      value.location === "archive"
+        ? [live.archivedThreads, live.threads]
+        : [live.threads, live.archivedThreads];
     from.delete(thread.id);
     into.set(thread.id, thread);
   } else if (value.kind === "thread.removed") {
-    (value.location === "archive" ? live.archivedThreads : live.threads).delete(String(value.threadId));
+    (value.location === "archive" ? live.archivedThreads : live.threads).delete(
+      String(value.threadId),
+    );
   } else if (value.kind === "project.updated") {
     const project = value.project as AgentInventory["projects"][number];
     live.projects = [...live.projects.filter((item) => item.id !== project.id), project];
@@ -279,17 +283,23 @@ export class WorkerStream {
     const connection = this.worker.connection();
     const runtime = this.store.get("chat-t3-runtime");
     if (connection?.owner === "tot") {
-      if (!runtime || runtime.environmentId !== connection.environmentId ||
-        runtime.endpoint !== connection.endpoint)
+      if (
+        !runtime ||
+        runtime.environmentId !== connection.environmentId ||
+        runtime.endpoint !== connection.endpoint
+      )
         throw new Error("The owned worker environment changed.");
       const client = new T3ChatClient(this.store);
       try {
         const projection = await client.request("orchestration.getThreadProjection", { threadId });
         const current = this.worker.connection();
-        if (current?.owner !== "tot" || current.environmentId !== connection.environmentId ||
+        if (
+          current?.owner !== "tot" ||
+          current.environmentId !== connection.environmentId ||
           current.endpoint !== connection.endpoint ||
           JSON.stringify(this.store.get("chat-t3-runtime")) !== JSON.stringify(runtime) ||
-          projection.thread.id !== threadId)
+          projection.thread.id !== threadId
+        )
           throw new Error("The owned worker environment changed during the read.");
         return projection;
       } finally {
@@ -358,7 +368,13 @@ export class WorkerStream {
         live.socket = socket;
         socket.addEventListener("open", () =>
           socket.send(
-            JSON.stringify({ _tag: "Request", id: "1", tag: "orchestration.subscribeShell", payload: {}, headers: [] }),
+            JSON.stringify({
+              _tag: "Request",
+              id: "1",
+              tag: "orchestration.subscribeShell",
+              payload: {},
+              headers: [],
+            }),
           ),
         );
         socket.addEventListener("message", (event) => {
@@ -371,7 +387,8 @@ export class WorkerStream {
             if (frame._tag === "Ping") return socket.send(JSON.stringify({ _tag: "Pong" }));
             if (frame._tag === "Exit" && frame.requestId === "1")
               return end(new Error("The public T3 thread list ended."));
-            if (frame._tag !== "Chunk" || frame.requestId !== "1" || !Array.isArray(frame.values)) return;
+            if (frame._tag !== "Chunk" || frame.requestId !== "1" || !Array.isArray(frame.values))
+              return;
             for (const value of frame.values) applyShellEvent(live, value);
             if (live.ready && live.snapshot) {
               if (this.worker.connection()?.environmentId !== live.environmentId)
@@ -628,7 +645,12 @@ export class WorkerStream {
       for (const owner of this.targets().get(target.key)?.runs ?? []) {
         const run = owner.runId ? runs.get(owner.runId) : undefined;
         if (!workerStatuses.has(run?.status ?? "")) continue;
-        if (run?.status === "cancelled" && target.environmentId && pendingUpdateRun(this.store, target.environmentId, target.threadId, owner.runId)) continue;
+        if (
+          run?.status === "cancelled" &&
+          target.environmentId &&
+          pendingUpdateRun(this.store, target.environmentId, target.threadId, owner.runId)
+        )
+          continue;
         const workers = this.store.get(`workers:${owner.workId}`, []);
         this.store.set(
           `workers:${owner.workId}`,
@@ -807,7 +829,12 @@ export class WorkerStream {
           if (run?.threadId === target.threadId && run.id === owner.runId) {
             const status = run.status;
             if (!workerStatuses.has(status)) continue;
-            if (status === "cancelled" && target.environmentId && pendingUpdateRun(this.store, target.environmentId, target.threadId, run.id)) continue;
+            if (
+              status === "cancelled" &&
+              target.environmentId &&
+              pendingUpdateRun(this.store, target.environmentId, target.threadId, run.id)
+            )
+              continue;
             const workers = this.store.get(`workers:${owner.workId}`, []);
             const previous = workers.find(
               (worker) =>
@@ -815,18 +842,27 @@ export class WorkerStream {
                 worker.threadId === target.threadId &&
                 worker.runId === owner.runId,
             );
-            if (previous?.status === status &&
+            if (
+              previous?.status === status &&
               (!run.startedAt || previous.startedAt === run.startedAt) &&
               (!run.requestedAt || previous.requestedAt === run.requestedAt) &&
-              (!run.completedAt || previous.completedAt === run.completedAt)) continue;
+              (!run.completedAt || previous.completedAt === run.completedAt)
+            )
+              continue;
             if (previous?.status === status) {
-              this.store.set(`workers:${owner.workId}`, workers.map(worker =>
-                worker === previous
-                  ? { ...worker,
-                      startedAt: run.startedAt ?? worker.startedAt,
-                      requestedAt: run.requestedAt ?? worker.requestedAt,
-                      completedAt: run.completedAt ?? worker.completedAt }
-                  : worker));
+              this.store.set(
+                `workers:${owner.workId}`,
+                workers.map((worker) =>
+                  worker === previous
+                    ? {
+                        ...worker,
+                        startedAt: run.startedAt ?? worker.startedAt,
+                        requestedAt: run.requestedAt ?? worker.requestedAt,
+                        completedAt: run.completedAt ?? worker.completedAt,
+                      }
+                    : worker,
+                ),
+              );
               continue;
             }
             if (["completed", "failed"].includes(status))
@@ -843,10 +879,13 @@ export class WorkerStream {
                 worker.environmentId === target.environmentId &&
                 worker.threadId === target.threadId &&
                 worker.runId === owner.runId
-                  ? { ...worker, status,
+                  ? {
+                      ...worker,
+                      status,
                       startedAt: run.startedAt ?? worker.startedAt,
                       requestedAt: run.requestedAt ?? worker.requestedAt,
-                      completedAt: run.completedAt ?? worker.completedAt }
+                      completedAt: run.completedAt ?? worker.completedAt,
+                    }
                   : worker,
               ),
             );
@@ -901,7 +940,9 @@ export class WorkerStream {
   }
   private pendingWakeCount() {
     const row = this.store.db
-      .prepare("SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='pending'")
+      .prepare(
+        "SELECT count(*) AS n FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND phase='pending'",
+      )
       .get() as { n: number } | undefined;
     return row?.n ?? 0;
   }
@@ -1207,7 +1248,9 @@ export class WorkerStream {
       const report = this.store.get(event.reportKey!);
       const source = this.store.get(`work-source:${event.workId}`);
       if (
-        !report || report.toldAt || ["delivered", "dismissed"].includes(report.phase) ||
+        !report ||
+        report.toldAt ||
+        ["delivered", "dismissed"].includes(report.phase) ||
         !coordinator.work(event.workId) ||
         this.store.get(`stop:${event.workId}`) ||
         this.store.get(`stopped-run:${event.runId}`) ||
@@ -1540,7 +1583,10 @@ export class WorkerStream {
         target.runs.map((owner) => `${target.threadId}:${owner.runId}`),
       ),
     );
-    const stale = new Map<string, { projectId: string; owners: { workId: string; runId: string }[] }>();
+    const stale = new Map<
+      string,
+      { projectId: string; owners: { workId: string; runId: string }[] }
+    >();
     for (const row of this.store.db
       .prepare("SELECT key FROM settings WHERE key GLOB 'workers:*'")
       .all()) {
@@ -1581,13 +1627,17 @@ export class WorkerStream {
     this.store.transaction(() => {
       batch.forEach(([threadId, entry], index) => {
         const page = pages[index];
-        if (page?.thread?.threadId !== threadId || page.thread.projectId !== entry.projectId) return;
+        if (page?.thread?.threadId !== threadId || page.thread.projectId !== entry.projectId)
+          return;
         const runs = firstBy(page.recentRuns ?? [], (run) => run.runId);
         for (const owner of entry.owners) {
           const status = runs.get(owner.runId)?.status;
           if (!status || !TERMINAL_WORKER.has(status)) continue;
           // A run cancelled by an update pause resumes later and keeps its record.
-          if (status === "cancelled" && pendingUpdateRun(this.store, environmentId, threadId, owner.runId))
+          if (
+            status === "cancelled" &&
+            pendingUpdateRun(this.store, environmentId, threadId, owner.runId)
+          )
             continue;
           const workers = this.store.get(`workers:${owner.workId}`, []) ?? [];
           this.store.set(
@@ -1815,7 +1865,8 @@ export class WorkerStream {
       "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:recovery-*' AND phase='retry-blocked' AND json_extract(value,'$.failure')='exhausted' LIMIT 64",
     ))
       this.store.transaction(() => {
-        if (value.event?.reportKey) markReportTold(this.store, value.event.reportKey, "retired:send-failed");
+        if (value.event?.reportKey)
+          markReportTold(this.store, value.event.reportKey, "retired:send-failed");
         this.store.set(key, { ...value, phase: "historical" });
       });
     const grant = this.grantFingerprint();
@@ -1953,7 +2004,12 @@ export class WorkerStream {
       "SELECT key,value FROM worker_wakes WHERE key GLOB 'worker-wake:*' AND key NOT GLOB 'worker-wake:ordered-*' AND phase='accepted'",
     )) {
       const wake = row.value;
-      if (!wake.inputId || !["accepted", "terminal"].includes(this.store.get(`provider-input:${wake.inputId}`)?.phase ?? ""))
+      if (
+        !wake.inputId ||
+        !["accepted", "terminal"].includes(
+          this.store.get(`provider-input:${wake.inputId}`)?.phase ?? "",
+        )
+      )
         continue;
       this.store.transaction(() => {
         if (wake.event?.reportKey) markReportTold(this.store, wake.event.reportKey, wake.inputId!);
@@ -1989,7 +2045,9 @@ export class WorkerStream {
       if (
         age > STALE_WAKE_MS ||
         // A bare progress ping goes stale fast; a wake carrying a saved report is a real result.
-        (age > STALE_PROGRESS_MS && ["activity", "running"].includes(saved.status) && !saved.event?.reportKey)
+        (age > STALE_PROGRESS_MS &&
+          ["activity", "running"].includes(saved.status) &&
+          !saved.event?.reportKey)
       ) {
         this.store.set(row.key, { ...saved, phase: "historical" });
         continue;
@@ -2080,11 +2138,16 @@ export class WorkerStream {
         if (event.update?.kind === "progress" && !saved.inputId) {
           const turnKey = `progress-turn:${event.workId}` as const;
           const last = Date.parse(this.store.get<string>(turnKey) ?? "");
-          if (this.store.get("preferences")?.progressUpdates === false || Date.now() - last < PROGRESS_TURN_MS) {
+          if (
+            this.store.get("preferences")?.progressUpdates === false ||
+            Date.now() - last < PROGRESS_TURN_MS
+          ) {
             this.store.set(row.key, { ...saved, event, phase: "coalesced" });
-            if (event.reportKey) this.store.set(event.reportKey, {
-              ...this.store.get(event.reportKey), phase: "dismissed",
-            });
+            if (event.reportKey)
+              this.store.set(event.reportKey, {
+                ...this.store.get(event.reportKey),
+                phase: "dismissed",
+              });
             continue;
           }
           this.store.set(turnKey, new Date().toISOString());
@@ -2107,7 +2170,8 @@ export class WorkerStream {
       const source = this.store.get(`work-source:${work.id}`);
       if (!source || source.sessionId !== session.id || source.epoch !== session.epoch) {
         // It belongs to a conversation session that has ended; no later session will deliver it.
-        if (!source || source.sessionId !== session.id) this.store.set(row.key, { ...saved, event, phase: "historical" });
+        if (!source || source.sessionId !== session.id)
+          this.store.set(row.key, { ...saved, event, phase: "historical" });
         continue;
       }
       if (
@@ -2179,18 +2243,23 @@ export class WorkerStream {
           if (event.reportKey) markReportTold(this.store, event.reportKey, inputId);
           this.store.set(row.key, { ...event, event, inputId, phase: "delivered" });
           for (const companion of companions) {
-            if (companion.event.reportKey) markReportTold(this.store, companion.event.reportKey, inputId);
+            if (companion.event.reportKey)
+              markReportTold(this.store, companion.event.reportKey, inputId);
             this.store.set(companion.key, { ...companion.wake, inputId, phase: "delivered" });
           }
         });
       } catch (error) {
-        const refused = (isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`);
+        const refused =
+          (isRecord(error) && error.nonAccepted) || !this.store.get(`provider-input:${inputId}`);
         // Companions follow the message: refused, they wait for the next send on their own;
         // uncertain, they wait for the same receipt as the first result.
         for (const companion of companions)
-          this.store.set(companion.key, refused
-            ? { ...companion.wake, phase: "pending" }
-            : { ...companion.wake, inputId, phase: "uncertain" });
+          this.store.set(
+            companion.key,
+            refused
+              ? { ...companion.wake, phase: "pending" }
+              : { ...companion.wake, inputId, phase: "uncertain" },
+          );
         if (refused) this.sendFailed(row.key, error, event);
         else
           this.store.set(row.key, {

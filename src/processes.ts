@@ -18,7 +18,8 @@ export type TotProcess = {
 };
 
 const MAX_WAIT_SECONDS = 30;
-const URL_PATTERN = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s"'<>)]*/g;
+const URL_PATTERN =
+  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s"'<>)]*/g;
 
 export const processTools = [
   {
@@ -34,7 +35,8 @@ export const processTools = [
         waitFor: {
           type: "string",
           maxLength: 200,
-          description: "Literal text that means the command is ready, such as 'ready'. Separate alternatives with |, as in 'ready|listening'. Not a regular expression. Defaults to the first local URL printed.",
+          description:
+            "Literal text that means the command is ready, such as 'ready'. Separate alternatives with |, as in 'ready|listening'. Not a regular expression. Defaults to the first local URL printed.",
         },
         waitSeconds: { type: "integer", minimum: 0, maximum: MAX_WAIT_SECONDS },
       },
@@ -110,9 +112,9 @@ export class Processes {
 
   private records() {
     return (
-      this.store.db
-        .prepare("SELECT value FROM settings WHERE key GLOB 'tot-process:*'")
-        .all() as { value: string }[]
+      this.store.db.prepare("SELECT value FROM settings WHERE key GLOB 'tot-process:*'").all() as {
+        value: string;
+      }[]
     )
       .map((row) => JSON.parse(row.value) as TotProcess)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
@@ -132,7 +134,13 @@ export class Processes {
     };
   }
 
-  async run(input: { projectId: string; cwd: string; command: string; waitFor?: string; waitSeconds?: number }) {
+  async run(input: {
+    projectId: string;
+    cwd: string;
+    command: string;
+    waitFor?: string;
+    waitSeconds?: number;
+  }) {
     if (!input.command.trim()) throw new Error("Give the command to run.");
     const id = randomUUID();
     const log = join(this.directory, `${id}.log`);

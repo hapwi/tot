@@ -12,13 +12,21 @@ export type NativeThreadSnapshotStore = {
  */
 export function nativeThreadSnapshotStore(): NativeThreadSnapshotStore {
   let database: Promise<IDBDatabase> | undefined;
-  const open = () => database ??= new Promise((resolve, reject) => {
-    const request = indexedDB.open("tot-worker-conversations-v1", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("threads", { keyPath: "key" });
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => { database = undefined; reject(request.error); };
-    request.onblocked = () => { database = undefined; reject(new Error("The conversation cache is busy.")); };
-  });
+  const open = () =>
+    (database ??= new Promise((resolve, reject) => {
+      const request = indexedDB.open("tot-worker-conversations-v1", 1);
+      request.onupgradeneeded = () =>
+        request.result.createObjectStore("threads", { keyPath: "key" });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => {
+        database = undefined;
+        reject(request.error);
+      };
+      request.onblocked = () => {
+        database = undefined;
+        reject(new Error("The conversation cache is busy."));
+      };
+    }));
   return {
     async load(key) {
       const db = await open();
@@ -33,7 +41,8 @@ export function nativeThreadSnapshotStore(): NativeThreadSnapshotStore {
       if (JSON.stringify(value).length > 512_000) return;
       const db = await open();
       await new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction("threads", "readwrite"), store = transaction.objectStore("threads");
+        const transaction = db.transaction("threads", "readwrite"),
+          store = transaction.objectStore("threads");
         store.put({ key, value, savedAt: Date.now() });
         const request = store.getAll();
         request.onsuccess = () => {

@@ -191,6 +191,8 @@ export function serveHostWatch(
       });
   };
   void (async () => {
+    // The initial snapshot establishes the sequence cursor before the live subscription starts.
+    // react-doctor-disable-next-line react-doctor/async-defer-await
     const initial = await chat.rpc.shellSnapshot();
     if (closed) return;
     await snapshot(initial);

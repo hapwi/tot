@@ -175,23 +175,41 @@ test("owned backend keeps bounded Tot instructions and native tool contracts", (
   t.diagnostic(`Tot orchestration and browser instructions: ${text.length} characters`);
 });
 
-test("warm project tool catalogs reuse presentation and refresh schemas and environment choices", async t => {
+test("warm project tool catalogs reuse presentation and refresh schemas and environment choices", async (t) => {
   const { WorkerMcp } = await import("../src/chat/worker-mcp.ts");
   let remotes: string[] = [];
   const bridge = new WorkerMcp({ worker: { roles: { registry: () => ({ remotes }) } } } as never);
   let schemaReads = 0;
   type Schema = { type: string; properties?: Record<string, unknown> };
-  let tools: { name: string; readonly inputSchema: Schema }[] = [{ name: "t3_thread_launch", get inputSchema(): Schema { schemaReads++; return { type: "object", properties: {} }; } }];
+  let tools: { name: string; readonly inputSchema: Schema }[] = [
+    {
+      name: "t3_thread_launch",
+      get inputSchema(): Schema {
+        schemaReads++;
+        return { type: "object", properties: {} };
+      },
+    },
+  ];
   t.mock.method(bridge, "rawTools", async () => tools);
-  const first = await bridge.tools(); const initialReads = schemaReads;
+  const first = await bridge.tools();
+  const initialReads = schemaReads;
   for (let index = 0; index < 10; index++) assert.equal(await bridge.tools(), first);
   assert.equal(schemaReads, initialReads, "warm reads do not rebuild provider schemas");
   assert.equal((first[0].inputSchema as Schema | undefined)?.properties?.environmentId, undefined);
   remotes = ["other-computer"];
   const remote = await bridge.tools();
-  assert.notEqual(remote, first);assert.ok((remote[0].inputSchema as Schema | undefined)?.properties?.environmentId);
-  tools = [{ name: "t3_project_read", inputSchema: { type: "object", properties: { projectId: { type: "string" } } } }];
+  assert.notEqual(remote, first);
+  assert.ok((remote[0].inputSchema as Schema | undefined)?.properties?.environmentId);
+  tools = [
+    {
+      name: "t3_project_read",
+      inputSchema: { type: "object", properties: { projectId: { type: "string" } } },
+    },
+  ];
   const refreshed = await bridge.tools();
-  assert.notEqual(refreshed, remote);assert.equal(refreshed[0].name, "t3_project_read");
-  assert.deepEqual((refreshed[0].inputSchema as Schema | undefined)?.properties?.projectId, { type: "string" });
+  assert.notEqual(refreshed, remote);
+  assert.equal(refreshed[0].name, "t3_project_read");
+  assert.deepEqual((refreshed[0].inputSchema as Schema | undefined)?.properties?.projectId, {
+    type: "string",
+  });
 });

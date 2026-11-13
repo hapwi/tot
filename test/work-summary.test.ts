@@ -10,19 +10,33 @@ import { workSummary } from "../src/work-summary.ts";
 import { taskVisible } from "../web/src/lib/task-presentation.ts";
 
 const now = Date.parse("2026-10-20T05:00:00Z");
-test("verified full shipment stays delivered while stale verification and closeout remain separate", t => {
+test("verified full shipment stays delivered while stale verification and closeout remain separate", (t) => {
   const { store } = fixture(t);
   store.set("provider-outcome:login", { status: "blocked", evidence: "Old verification failed" });
-  store.set("release-events", [{ id: "release", workId: "login", projectId: "app", status: "shipped", version: "1.2.0" }] as never);
-  store.set("release-source:release", { environmentId: "regular", threadId: "login-thread", runId: "r2",
-    verification: "github_default_branch_and_package_version" } as never);
-  store.set("shipment-cleanup:release", { releaseId: "release", required: true, status: "pending", reason: "Checkout still in use" } as never);
-  const item = workSummary(store, [], now).items.find(item => item.id === "login")!;
+  store.set("release-events", [
+    { id: "release", workId: "login", projectId: "app", status: "shipped", version: "1.2.0" },
+  ] as never);
+  store.set("release-source:release", {
+    environmentId: "regular",
+    threadId: "login-thread",
+    runId: "r2",
+    verification: "github_default_branch_and_package_version",
+  } as never);
+  store.set("shipment-cleanup:release", {
+    releaseId: "release",
+    required: true,
+    status: "pending",
+    reason: "Checkout still in use",
+  } as never);
+  const item = workSummary(store, [], now).items.find((item) => item.id === "login")!;
   assert.equal(item.state, "shipped");
   assert.equal(item.blocked, false);
   assert.equal(store.get("shipment-cleanup:release")?.status, "pending");
   store.set("stop:login", { requestedAt: "2026-10-20" } as never);
-  assert.equal(workSummary(store, [], now).items.find(item => item.id === "login")?.state, "held");
+  assert.equal(
+    workSummary(store, [], now).items.find((item) => item.id === "login")?.state,
+    "held",
+  );
 });
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-work-summary-")),
@@ -94,23 +108,44 @@ const task = (store: Store, id: string) => {
   return item;
 };
 
-test("only a delivered Tot summary accompanies its exact visible result card", t => {
+test("only a delivered Tot summary accompanies its exact visible result card", (t) => {
   const { store } = fixture(t);
-  const presented = (id: string) => workSummary(store, [], now, false, true).items.find(item => item.id === id)!;
+  const presented = (id: string) =>
+    workSummary(store, [], now, false, true).items.find((item) => item.id === id)!;
   const messageId = `tot-fact:${"c".repeat(40)}`;
   const report = {
-    key: "result", event: { workId: "login", threadId: "login-thread", runId: "r2", update: { kind: "completed" } },
-    phase: "prepared", status: "completed", summary: "You can sign in again. The login check passed.",
+    key: "result",
+    event: {
+      workId: "login",
+      threadId: "login-thread",
+      runId: "r2",
+      update: { kind: "completed" },
+    },
+    phase: "prepared",
+    status: "completed",
+    summary: "You can sign in again. The login check passed.",
     fact: { phase: "visible", messageId, visibleAt: "2026-10-20T04:30:00Z" },
   };
   store.set("worker-report:result", report as never);
-  assert.equal(presented("login").resultSummaries, undefined, "unacknowledged prose is not delivered");
+  assert.equal(
+    presented("login").resultSummaries,
+    undefined,
+    "unacknowledged prose is not delivered",
+  );
   store.set("worker-report:result", { ...report, phase: "delivered" } as never);
   assert.deepEqual(presented("login").resultSummaries, [{ messageId, summary: report.summary }]);
-  assert.equal(task(store, "login").resultSummaries, undefined, "UI prose is not repeated in the model's task inventory");
+  assert.equal(
+    task(store, "login").resultSummaries,
+    undefined,
+    "UI prose is not repeated in the model's task inventory",
+  );
   assert.equal(presented("fix").resultSummaries, undefined, "other tasks never borrow the summary");
   store.set("worker-report:result", { ...report, phase: "delivered", status: "blocked" } as never);
-  assert.equal(presented("login").resultSummaries, undefined, "a current task blocker does not rewrite a historical successful result");
+  assert.equal(
+    presented("login").resultSummaries,
+    undefined,
+    "a current task blocker does not rewrite a historical successful result",
+  );
 });
 
 test("a stale delivery retry cannot keep assessed finished work in the task list", (t) => {
@@ -142,16 +177,26 @@ test("a stale delivery retry cannot keep assessed finished work in the task list
 
 test("direct worker facts keep exact outcome hosts after delivery without marking unchecked work done", (t) => {
   const { store } = fixture(t);
-  const first = `tot-fact:${"a".repeat(40)}`, second = `tot-fact:${"b".repeat(40)}`;
+  const first = `tot-fact:${"a".repeat(40)}`,
+    second = `tot-fact:${"b".repeat(40)}`;
   for (const [key, workId, messageId, phase, factPhase] of [
     ["first", "login", first, "dismissed", "visible"],
     ["second", "login", second, "delivered", "visible"],
     ["duplicate", "login", second, "pending", "visible"],
     ["unsent", "login", `tot-fact:${"c".repeat(40)}`, "pending", "pending"],
     ["foreign", "fix", `tot-fact:${"d".repeat(40)}`, "dismissed", "visible"],
-  ]) store.set(`worker-report:${key}`, { event: { workId }, phase, fact: { phase: factPhase, messageId, visibleAt: "2026-10-20T04:59:00Z" } } as never);
+  ])
+    store.set(`worker-report:${key}`, {
+      event: { workId },
+      phase,
+      fact: { phase: factPhase, messageId, visibleAt: "2026-10-20T04:59:00Z" },
+    } as never);
   assert.deepEqual(new Set(task(store, "login").chatMessages), new Set([first, second]));
-  assert.equal(task(store, "login").state, "checking", "visible worker evidence does not assess completion");
+  assert.equal(
+    task(store, "login").state,
+    "checking",
+    "visible worker evidence does not assess completion",
+  );
 });
 
 test("the summary lists requested T3 work once per request with readable states", (t) => {
@@ -342,16 +387,24 @@ test("canonical title and hold survive thread rename and settlement", (t) => {
   );
 });
 
-test("a clipped legacy title uses its own outcome label through completion and preserves explicit renames", t => {
+test("a clipped legacy title uses its own outcome label through completion and preserves explicit renames", (t) => {
   const { store } = fixture(t);
   store.set("task-identity:fix", { ...store.get("task-identity:fix"), title: "Build a complete" });
-  store.set("task-current:fix", { label: "Redesign trainer app UI", threadId: "fix-thread", recordedAt: "today" });
+  store.set("task-current:fix", {
+    label: "Redesign trainer app UI",
+    threadId: "fix-thread",
+    recordedAt: "today",
+  });
   assert.equal(task(store, "fix").title, "Redesign trainer app UI");
   store.set("workers:fix", [{ ...store.get("workers:fix")![0], status: "completed" }]);
   assert.equal(task(store, "fix").title, "Redesign trainer app UI");
   store.set("task-title:fix", { title: "Build a complete" });
   assert.equal(task(store, "fix").title, "Build a complete");
-  assert.equal(store.get("task-identity:fix")?.title, "Build a complete", "display repair keeps historical evidence intact");
+  assert.equal(
+    store.get("task-identity:fix")?.title,
+    "Build a complete",
+    "display repair keeps historical evidence intact",
+  );
 });
 
 test("task lookup matches the label and blocker shown in the task bar", () => {
@@ -387,8 +440,15 @@ test("a completed run whose result is showing in chat is done without a separate
 test("a merged pull request marks its task done unless work is still live", (t) => {
   const { store } = fixture(t);
   const card = (workId: string, state: string, number: number) => ({
-    id: `github.com/acme/app#${number}`, url: `https://github.com/acme/app/pull/${number}`, host: "github.com",
-    repository: "acme/app", number, state, workId, linkedThreadId: `${workId}-thread`, source: "github_live",
+    id: `github.com/acme/app#${number}`,
+    url: `https://github.com/acme/app/pull/${number}`,
+    host: "github.com",
+    repository: "acme/app",
+    number,
+    state,
+    workId,
+    linkedThreadId: `${workId}-thread`,
+    source: "github_live",
   });
   assert.equal(task(store, "login").state, "checking");
   store.set("pull-request-cards", [card("login", "open", 1)] as never);
@@ -397,7 +457,11 @@ test("a merged pull request marks its task done unless work is still live", (t) 
   assert.deepEqual([task(store, "login").state, task(store, "login").label], ["done", "Merged"]);
   assert.equal(task(store, "fix").state, "working", "a running thread keeps its task working");
   store.set("pull-request-cards", [card("login", "merged", 1), card("login", "open", 3)] as never);
-  assert.equal(task(store, "login").state, "checking", "another open pull request keeps the task open");
+  assert.equal(
+    task(store, "login").state,
+    "checking",
+    "another open pull request keeps the task open",
+  );
 });
 
 test("a task whose worker run was stopped shows Stopped instead of waiting on a result", (t) => {
@@ -413,12 +477,16 @@ test("a task whose worker run was stopped shows Stopped instead of waiting on a 
   }
 });
 
-
-test("cleanup-pending tasks retain structured remaining scope", t => {
+test("cleanup-pending tasks retain structured remaining scope", (t) => {
   const { store } = fixture(t);
-  store.set("pull-request-cards", [{id: "merged", workId: "login", state: "merged", source: "github_live"}] as never);
-  store.set("managed-closeout-worker-status:regular:login-thread", {outcome: "retained", reason: "Repository or branch changed"} as never);
+  store.set("pull-request-cards", [
+    { id: "merged", workId: "login", state: "merged", source: "github_live" },
+  ] as never);
+  store.set("managed-closeout-worker-status:regular:login-thread", {
+    outcome: "retained",
+    reason: "Repository or branch changed",
+  } as never);
   const item = task(store, "login");
   assert.equal(item.label, "Merged; cleanup pending");
-  assert.deepEqual(item.remaining, [{title: "Repository or branch changed", gate: "cleanup"}]);
+  assert.deepEqual(item.remaining, [{ title: "Repository or branch changed", gate: "cleanup" }]);
 });

@@ -47,7 +47,10 @@ export function createPersonaCatalog<T>(read: () => Promise<T[]>) {
             emit();
           } catch (error) {
             if (generation !== started) return;
-            status = { ...status, error: error instanceof Error ? error.message : "Personas could not be loaded." };
+            status = {
+              ...status,
+              error: error instanceof Error ? error.message : "Personas could not be loaded.",
+            };
             emit();
           }
         } while (generation === started && request.again);

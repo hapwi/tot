@@ -318,6 +318,8 @@ export async function updateGoal(
         "A local-review part needs a successful terminal evidence reference from this update.",
       );
     if (part.state === "local-review") {
+      // Each verification updates the task evidence used by the following acceptance checks.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await checkVerifier?.verifyTask(ownerWorkId, [evidence!.evidence]);
       assertTaskEvidence(store, ownerWorkId, [evidence!.evidence]);
     }

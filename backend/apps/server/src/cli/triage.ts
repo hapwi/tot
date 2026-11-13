@@ -94,13 +94,14 @@ const pickAgent = (agents: ReadonlyArray<TriageAgent>) =>
       const menu = agents
         .map((agent, index) => `  [${String(index + 1)}] ${agent.label}`)
         .join("\n");
+      const agentsById = new Map<string, TriageAgent>([...agents].reverse().map(agent => [agent.id, agent]));
       for (;;) {
         const answer = (await readline.question(`Run triage with:\n${menu}\n> `)).trim();
         const byNumber = agents[Number.parseInt(answer, 10) - 1];
         if (byNumber !== undefined) {
           return byNumber;
         }
-        const byId = agents.find((agent) => agent.id === answer.toLowerCase());
+        const byId = agentsById.get(answer.toLowerCase());
         if (byId !== undefined) {
           return byId;
         }

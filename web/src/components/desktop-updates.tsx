@@ -1,3 +1,4 @@
+import { keyedEntries } from "@/lib/keyed-entries";
 import { useRef, useState } from "react";
 import { useUpdateEverythingRunner } from "@/hooks/use-update-everything";
 import {
@@ -29,7 +30,7 @@ import {
   type ProviderRow,
 } from "../../../src/shared/provider-maintenance.ts";
 
-export function updateTitle(state: UpdateState, step: UpdateStep) {
+function updateTitle(state: UpdateState, step: UpdateStep) {
   if (state.phase === "error" && step === "check") return "Check for updates";
   if (state.phase === "error") return step === "install" ? "Restart failed" : "Download failed";
   if (step === "downloading")
@@ -54,10 +55,7 @@ const tones = {
 function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
   const tone = state.phase === "error" ? "error" : step === "install" ? "done" : "info";
   return (
-    <span
-      aria-hidden
-      className={cn("tot-card-tile size-8", tones[tone])}
-    >
+    <span aria-hidden className={cn("tot-card-tile size-8", tones[tone])}>
       {state.phase === "error" ? (
         <TriangleAlertIcon className="size-4" />
       ) : step === "downloading" ? (
@@ -74,9 +72,7 @@ function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
 /** Plain text only: notes come from the release and are bounded and stripped before they reach here. */
 export function UpdateDetails({ state, step }: { state: UpdateState; step: UpdateStep }) {
   const progress = Math.round(state.progress ?? 0);
-  const releases = state.releases?.length
-    ? state.releases
-    : [{ version: state.version ?? "", notes: state.notes }];
+  const releases = deriveUpdateDetailsReleases(state);
   const transferring = ["downloading", "downloading-changes"].includes(
     state.downloadStage ?? "downloading",
   );
@@ -107,28 +103,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
         </div>
       </div>
       {step === "downloading" && (
-        <div className="flex flex-col gap-1.5" role="status">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>{updateTitle(state, step)}…</span>
-            {transferring && <span className="tabular-nums">{progress}%</span>}
-          </div>
-          <div
-            role={transferring ? "progressbar" : undefined}
-            aria-label={transferring ? updateTitle(state, step) : undefined}
-            aria-valuemin={transferring ? 0 : undefined}
-            aria-valuemax={transferring ? 100 : undefined}
-            aria-valuenow={transferring ? progress : undefined}
-            className="h-1.5 overflow-hidden rounded-full bg-muted"
-          >
-            <div
-              className={cn(
-                "h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
-                !transferring && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
-              )}
-              style={transferring ? { width: `${progress}%` } : undefined}
-            />
-          </div>
-        </div>
+        <UpdateDetailsDetails sectionState={{ state, step, transferring, progress }} />
       )}
       {state.phase === "error" && state.error && (
         <p className="rounded-lg border border-destructive/20 bg-destructive/8 px-2.5 py-2 text-xs leading-snug break-words text-destructive">
@@ -145,8 +120,8 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
               <p className="text-xs text-muted-foreground">Release notes unavailable.</p>
             )}
             <ul className="flex flex-col gap-1.5 text-xs leading-snug break-words text-foreground/85">
-              {release.notes?.items.map((item, index) => (
-                <li key={index} className="flex gap-2">
+              {keyedEntries(release.notes?.items ?? []).map(({ value: item, key }) => (
+                <li key={key} className="flex gap-2">
                   <span
                     aria-hidden
                     className="mt-[0.45em] size-1 shrink-0 rounded-full bg-muted-foreground/60"
@@ -168,7 +143,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
 }
 
 /** The footnote under the action, only when pressing it does something worth knowing first. */
-export function updateNote(state: UpdateState, step: UpdateStep) {
+function updateNote(state: UpdateState, step: UpdateStep) {
   if (state.mode !== "automatic") return state.manualReason ?? "This build is installed manually.";
   return step === "install" ? "Tot reopens after restarting." : null;
 }
@@ -273,9 +248,7 @@ export function DesktopUpdateButton({
   const view = snapshot.phase === "ready" ? snapshot.view : null;
   const busy = (row: ProviderRow) =>
     updateActive(row) || requested.some((item) => item.instanceId === row.instanceId);
-  const providers = view
-    ? view.providers.filter((row) => (outdated(row) && !row.incompatible) || busy(row))
-    : [];
+  const providers = deriveDesktopUpdateButtonProviders(view, busy);
   const providersBusy = providers.some(busy);
   const hostUpdate = state?.hostUpdate;
   if ((!state || !step) && !hostUpdate && providers.length === 0) return null;
@@ -293,85 +266,29 @@ export function DesktopUpdateButton({
     window.clearTimeout(closing.current);
     closing.current = window.setTimeout(() => setOpen(false), 150);
   };
-  const providerLabel = providersBusy
-    ? "Updating providers"
-    : providers.length === 1
-      ? `${providers[0]!.name} update available`
-      : "Provider updates available";
-  const appLabel =
-    step && state
-      ? `${step === "downloading" ? updateTitle(state, step) : labels[step]}${state.version ? ` ${state.version}` : ""}`
-      : "";
-  const hostLabel = hostUpdate
-    ? hostUpdate.phase === "available"
-      ? "Tot update available"
-      : hostUpdate.phase === "waiting"
-        ? "Updating Tot"
-        : "Tot update needs attention"
-    : "";
-  const label = [
-    step
-      ? providers.length
-        ? `${appLabel}; ${providerLabel}`
-        : appLabel
-      : providers.length
-        ? providerLabel
-        : "",
-    hostLabel,
-  ]
-    .filter(Boolean)
-    .join("; ");
+  const providerLabel = deriveDesktopUpdateButtonProviderLabel(providersBusy, providers);
+  const appLabel = deriveDesktopUpdateButtonAppLabel(step, state);
+  const hostLabel = deriveDesktopUpdateButtonHostLabel(hostUpdate);
+  const label = deriveDesktopUpdateButtonLabel(step, providers, appLabel, providerLabel, hostLabel);
   const hostBusy = hostUpdate?.phase === "waiting";
-  const working = step === "downloading" || (!step && providersBusy) || hostBusy;
+  const working = deriveDesktopUpdateButtonWorking(step, providersBusy, hostBusy);
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverAnchor asChild>
-        <Button
-          variant="floating"
-          size="floating"
-          aria-label={label}
-          aria-busy={working || undefined}
-          aria-disabled={step === "downloading" || undefined}
-          onPointerDown={(event) => {
-            touched.current = event.pointerType === "touch";
-          }}
-          onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") show();
-          }}
-          onPointerLeave={(event) => {
-            if (event.pointerType !== "touch") hide();
-          }}
-          onFocus={(event) => {
-            if (event.currentTarget.matches(":focus-visible")) show();
-          }}
-          onBlur={hide}
-          onClick={() => {
-            if (step && touched.current && !open) {
-              touched.current = false;
-              show();
-              return;
-            }
-            act();
-          }}
-          data-update-trigger
-        >
-          {step === "downloading" ? (
-            ["downloading", "downloading-changes"].includes(
-              state?.downloadStage ?? "downloading",
-            ) ? (
-              <ProgressRing percent={state?.progress ?? 0} />
-            ) : (
-              <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
-            )
-          ) : hostBusy || (!step && providersBusy) ? (
-            <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
-          ) : step === "install" ? (
-            <RotateCwIcon className="text-primary" />
-          ) : (
-            <ArrowDownIcon className="text-primary" />
-          )}
-        </Button>
-      </PopoverAnchor>
+      <DesktopUpdateButtonAnchor
+        sectionState={{
+          label,
+          working,
+          step,
+          touched,
+          show,
+          hide,
+          open,
+          act,
+          state,
+          hostBusy,
+          providersBusy,
+        }}
+      />
       <PopoverContent
         align="end"
         side="bottom"
@@ -387,64 +304,330 @@ export function DesktopUpdateButton({
         onPointerLeave={hide}
         onFocus={show}
       >
-        <div className="flex min-w-0 flex-col gap-3 divide-y divide-border/60 [&>*:not(:first-child)]:pt-3">
-          {state && step && (
-            <div className="flex min-w-0 flex-col gap-3">
-              <UpdateDetails state={state} step={step} />
-              {error && <p className="text-xs break-words text-destructive">{error}</p>}
-              {step !== "downloading" && (
-                <Button
-                  size="sm"
-                  variant={state.phase === "error" ? "outline" : "default"}
-                  className="w-full"
-                  onClick={act}
-                >
-                  {updateControl(state).label}
-                </Button>
-              )}
-              {updateNote(state, step) && (
-                <p className="-mt-1 text-center text-ui-2xs text-muted-foreground">
-                  {updateNote(state, step)}
-                </p>
-              )}
-            </div>
-          )}
-          {hostUpdate && (
-            <section
-              aria-label="Tot update"
-              aria-busy={hostUpdate.phase === "waiting" || undefined}
-              className="flex flex-col gap-1 text-left"
-              role="status"
-            >
-              <span className="text-sm font-medium">{hostLabel}</span>
-              <span className="text-xs text-muted-foreground">v{hostUpdate.version}</span>
-              <p
-                className={cn(
-                  "text-xs break-words",
-                  hostUpdate.phase === "error" ? "text-destructive" : "text-muted-foreground",
-                )}
-              >
-                {hostUpdate.reason}{" "}
-                {hostUpdate.phase === "waiting" &&
-                  "You can keep using Tot; it will retry automatically."}
-              </p>
-              {state && updateControl(state).action === "host" && (
-                <Button variant="outline" size="sm" onClick={() => void run("host")}>
-                  {updateControl(state).label}
-                </Button>
-              )}
-            </section>
-          )}
-          {view && providers.length > 0 && (
-            <ProviderUpdateSummary
-              rows={providers}
-              host={view.host.name}
-              busy={busy}
-              onOpenProviderSettings={onOpenProviderSettings}
-            />
-          )}
-        </div>
+        <DesktopUpdateButtonDetails
+          sectionState={{
+            state,
+            step,
+            error,
+            act,
+            hostUpdate,
+            view,
+            providers,
+            busy,
+            onOpenProviderSettings,
+            hostLabel,
+            run,
+          }}
+        />
       </PopoverContent>
     </Popover>
+  );
+}
+
+function deriveDesktopUpdateButtonWorking(
+  step: UpdateStep | null,
+  providersBusy: boolean,
+  hostBusy: boolean,
+): boolean {
+  return step === "downloading" || (!step && providersBusy) || hostBusy;
+}
+
+function deriveDesktopUpdateButtonLabel(
+  step: UpdateStep | null,
+  providers: ProviderRow[],
+  appLabel: string,
+  providerLabel: string,
+  hostLabel: "" | "Tot update available" | "Updating Tot" | "Tot update needs attention",
+): string {
+  return [
+    step
+      ? providers.length
+        ? `${appLabel}; ${providerLabel}`
+        : appLabel
+      : providers.length
+        ? providerLabel
+        : "",
+    hostLabel,
+  ]
+    .filter(Boolean)
+    .join("; ");
+}
+
+function deriveDesktopUpdateButtonHostLabel(
+  hostUpdate: import("../../../src/shared/host-update.ts").HostUpdateStatus | undefined,
+): "" | "Tot update available" | "Updating Tot" | "Tot update needs attention" {
+  return hostUpdate
+    ? hostUpdate.phase === "available"
+      ? "Tot update available"
+      : hostUpdate.phase === "waiting"
+        ? "Updating Tot"
+        : "Tot update needs attention"
+    : "";
+}
+
+function deriveDesktopUpdateButtonAppLabel(
+  step: UpdateStep | null,
+  state: UpdateState | null,
+): string {
+  return step && state
+    ? `${step === "downloading" ? updateTitle(state, step) : labels[step]}${state.version ? ` ${state.version}` : ""}`
+    : "";
+}
+
+function deriveDesktopUpdateButtonProviderLabel(
+  providersBusy: boolean,
+  providers: ProviderRow[],
+): string {
+  return providersBusy
+    ? "Updating providers"
+    : providers.length === 1
+      ? `${providers[0]!.name} update available`
+      : "Provider updates available";
+}
+
+function deriveDesktopUpdateButtonProviders(
+  view: {
+    available: true;
+    refreshing?: boolean;
+    refreshError?: string;
+    host: { name: string; environmentId: string };
+    updateChecks: boolean;
+    lastCheckedAt: string | null;
+    drivers: string[];
+    providers: ProviderRow[];
+  } | null,
+  busy: (row: ProviderRow) => boolean,
+): ProviderRow[] {
+  return view
+    ? view.providers.filter((row) => (outdated(row) && !row.incompatible) || busy(row))
+    : [];
+}
+
+function deriveUpdateDetailsReleases(
+  state: UpdateState,
+): { version: string; notes?: { items: string[]; more: number } }[] {
+  return state.releases?.length
+    ? state.releases
+    : [{ version: state.version ?? "", notes: state.notes }];
+}
+
+function DesktopUpdateButtonSection({
+  sectionState,
+}: {
+  sectionState: {
+    hostUpdate: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["hostUpdate"];
+    hostLabel: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["hostLabel"];
+    state: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["state"];
+    run: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["run"];
+  };
+}) {
+  const { hostUpdate, hostLabel, state, run } = sectionState;
+  if (!hostUpdate) return null;
+  return (
+    <section
+      aria-label="Tot update"
+      aria-busy={hostUpdate.phase === "waiting" || undefined}
+      className="flex flex-col gap-1 text-left"
+      role="status"
+    >
+      <span className="text-sm font-medium">{hostLabel}</span>
+      <span className="text-xs text-muted-foreground">v{hostUpdate.version}</span>
+      <p
+        className={cn(
+          "text-xs break-words",
+          hostUpdate.phase === "error" ? "text-destructive" : "text-muted-foreground",
+        )}
+      >
+        {hostUpdate.reason}{" "}
+        {hostUpdate.phase === "waiting" && "You can keep using Tot; it will retry automatically."}
+      </p>
+      {state && updateControl(state).action === "host" && (
+        <Button variant="outline" size="sm" onClick={() => void run("host")}>
+          {updateControl(state).label}
+        </Button>
+      )}
+    </section>
+  );
+}
+
+function UpdateDetailsDetails({
+  sectionState,
+}: {
+  sectionState: {
+    state: Parameters<typeof UpdateDetails>[0]["state"];
+    step: Parameters<typeof UpdateDetails>[0]["step"];
+    transferring: boolean;
+    progress: number;
+  };
+}) {
+  const { state, step, transferring, progress } = sectionState;
+  return (
+    <div className="flex flex-col gap-1.5" role="status">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>{updateTitle(state, step)}…</span>
+        {transferring && <span className="tabular-nums">{progress}%</span>}
+      </div>
+      <div
+        role={transferring ? "progressbar" : undefined}
+        aria-label={transferring ? updateTitle(state, step) : undefined}
+        aria-valuemin={transferring ? 0 : undefined}
+        aria-valuemax={transferring ? 100 : undefined}
+        aria-valuenow={transferring ? progress : undefined}
+        className="h-1.5 overflow-hidden rounded-full bg-muted"
+      >
+        <div
+          className={cn(
+            "h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
+            !transferring && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
+          )}
+          style={transferring ? { width: `${progress}%` } : undefined}
+        />
+      </div>
+    </div>
+  );
+}
+
+function DesktopUpdateButtonDetails({
+  sectionState,
+}: {
+  sectionState: {
+    state: ReturnType<typeof useDesktopUpdates>["state"];
+    step: UpdateStep | null;
+    error: ReturnType<typeof useDesktopUpdates>["error"];
+    act: () => void;
+    hostUpdate: NonNullable<ReturnType<typeof useDesktopUpdates>["state"]>["hostUpdate"];
+    view: {
+      available: true;
+      refreshing?: boolean;
+      refreshError?: string;
+      host: { name: string; environmentId: string };
+      updateChecks: boolean;
+      lastCheckedAt: string | null;
+      drivers: string[];
+      providers: ProviderRow[];
+    } | null;
+    providers: ReturnType<typeof deriveDesktopUpdateButtonProviders>;
+    busy: (row: ProviderRow) => boolean;
+    onOpenProviderSettings: Parameters<typeof DesktopUpdateButton>[0]["onOpenProviderSettings"];
+    hostLabel: ReturnType<typeof deriveDesktopUpdateButtonHostLabel>;
+    run: ReturnType<typeof useDesktopUpdates>["run"];
+  };
+}) {
+  const {
+    state,
+    step,
+    error,
+    act,
+    hostUpdate,
+    view,
+    providers,
+    busy,
+    onOpenProviderSettings,
+    hostLabel,
+    run,
+  } = sectionState;
+  return (
+    <div className="flex min-w-0 flex-col gap-3 divide-y divide-border/60 [&>*:not(:first-child)]:pt-3">
+      {state && step && (
+        <div className="flex min-w-0 flex-col gap-3">
+          <UpdateDetails state={state} step={step} />
+          {error && <p className="text-xs break-words text-destructive">{error}</p>}
+          {step !== "downloading" && (
+            <Button
+              size="sm"
+              variant={state.phase === "error" ? "outline" : "default"}
+              className="w-full"
+              onClick={act}
+            >
+              {updateControl(state).label}
+            </Button>
+          )}
+          {updateNote(state, step) && (
+            <p className="-mt-1 text-center text-ui-2xs text-muted-foreground">
+              {updateNote(state, step)}
+            </p>
+          )}
+        </div>
+      )}
+      {hostUpdate && (
+        <DesktopUpdateButtonSection sectionState={{ hostUpdate, hostLabel, state, run }} />
+      )}
+      {view && providers.length > 0 && (
+        <ProviderUpdateSummary
+          rows={providers}
+          host={view.host.name}
+          busy={busy}
+          onOpenProviderSettings={onOpenProviderSettings}
+        />
+      )}
+    </div>
+  );
+}
+
+function DesktopUpdateButtonAnchor({
+  sectionState,
+}: {
+  sectionState: {
+    label: ReturnType<typeof deriveDesktopUpdateButtonLabel>;
+    working: ReturnType<typeof deriveDesktopUpdateButtonWorking>;
+    step: UpdateStep | null;
+    touched: import("react").RefObject<boolean>;
+    show: () => void;
+    hide: () => void;
+    open: boolean;
+    act: () => void;
+    state: ReturnType<typeof useDesktopUpdates>["state"];
+    hostBusy: boolean;
+    providersBusy: boolean;
+  };
+}) {
+  const { label, working, step, touched, show, hide, open, act, state, hostBusy, providersBusy } =
+    sectionState;
+  return (
+    <PopoverAnchor asChild>
+      <Button
+        variant="floating"
+        size="floating"
+        aria-label={label}
+        aria-busy={working || undefined}
+        aria-disabled={step === "downloading" || undefined}
+        onPointerDown={(event) => {
+          touched.current = event.pointerType === "touch";
+        }}
+        onPointerEnter={(event) => {
+          if (event.pointerType !== "touch") show();
+        }}
+        onPointerLeave={(event) => {
+          if (event.pointerType !== "touch") hide();
+        }}
+        onFocus={(event) => {
+          if (event.currentTarget.matches(":focus-visible")) show();
+        }}
+        onBlur={hide}
+        onClick={() => {
+          if (step && touched.current && !open) {
+            touched.current = false;
+            show();
+            return;
+          }
+          act();
+        }}
+        data-update-trigger
+      >
+        {step === "downloading" ? (
+          ["downloading", "downloading-changes"].includes(state?.downloadStage ?? "downloading") ? (
+            <ProgressRing percent={state?.progress ?? 0} />
+          ) : (
+            <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
+          )
+        ) : hostBusy || (!step && providersBusy) ? (
+          <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
+        ) : step === "install" ? (
+          <RotateCwIcon className="text-primary" />
+        ) : (
+          <ArrowDownIcon className="text-primary" />
+        )}
+      </Button>
+    </PopoverAnchor>
   );
 }

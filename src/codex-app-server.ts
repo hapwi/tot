@@ -224,47 +224,73 @@ export async function codexInstalledApps(
   launch: Parameters<typeof withCodexAppServer>[0],
 ): Promise<CodexInstalledApp[]> {
   const started = Date.now();
-  return withCodexAppServer(launch, async (call) => {
-    const result = await call("app/installed", { forceRefresh: false }) as { apps?: unknown[] };
-    if (!Array.isArray(result?.apps)) throw new Error("Codex returned an unsupported installed-app snapshot.");
-    const apps: CodexInstalledApp[] = result.apps.map(value => {
-      const app = value as Partial<CodexInstalledApp> | null;
-      if (!app || typeof app.id !== "string" || !app.id ||
-        typeof app.enabled !== "boolean" || typeof app.callable !== "boolean" ||
-        (app.runtimeName !== null && typeof app.runtimeName !== "string"))
-        throw new Error("Codex returned an unsupported installed-app entry.");
-      return { id: app.id, runtimeName: app.runtimeName, enabled: app.enabled, callable: app.callable };
-    });
-    // Metadata decorates only observed installed apps. It never supplies runtime enablement.
-    const budget = Math.min(2000, 4500 - (Date.now() - started));
-    if (!apps.length || budget <= 0) return apps;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const metadata = await Promise.race([
-        call("app/read", { appIds: apps.slice(0, 100).map(app => app.id), includeTools: false }),
-        new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), budget); }),
-      ]) as { apps?: unknown[] } | null;
-      if (Array.isArray(metadata?.apps)) {
-        for (const item of metadata.apps) {
-          if (!item || typeof item !== "object") continue;
-          const value = item as Record<string, unknown>;
-          const app = apps.find(app => app.id === value.id);
-          if (!app) continue;
-          if (typeof value.name === "string" && value.name.trim()) app.name = value.name;
-          if (typeof value.description === "string" && value.description.trim()) app.description = value.description;
-          const icon = [value.iconUrl, value.iconUrlDark].find(value => {
-            if (typeof value !== "string") return false;
-            try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password; }
-            catch { return false; }
-          });
-          if (typeof icon === "string") app.icon = icon;
+  return withCodexAppServer(
+    launch,
+    async (call) => {
+      const result = (await call("app/installed", { forceRefresh: false })) as { apps?: unknown[] };
+      if (!Array.isArray(result?.apps))
+        throw new Error("Codex returned an unsupported installed-app snapshot.");
+      const apps: CodexInstalledApp[] = result.apps.map((value) => {
+        const app = value as Partial<CodexInstalledApp> | null;
+        if (
+          !app ||
+          typeof app.id !== "string" ||
+          !app.id ||
+          typeof app.enabled !== "boolean" ||
+          typeof app.callable !== "boolean" ||
+          (app.runtimeName !== null && typeof app.runtimeName !== "string")
+        )
+          throw new Error("Codex returned an unsupported installed-app entry.");
+        return {
+          id: app.id,
+          runtimeName: app.runtimeName,
+          enabled: app.enabled,
+          callable: app.callable,
+        };
+      });
+      // Metadata decorates only observed installed apps. It never supplies runtime enablement.
+      const budget = Math.min(2000, 4500 - (Date.now() - started));
+      if (!apps.length || budget <= 0) return apps;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const metadata = (await Promise.race([
+          call("app/read", {
+            appIds: apps.slice(0, 100).map((app) => app.id),
+            includeTools: false,
+          }),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), budget);
+          }),
+        ])) as { apps?: unknown[] } | null;
+        if (Array.isArray(metadata?.apps)) {
+          const appsById = new Map(apps.map((app) => [app.id, app]));
+          for (const item of metadata.apps) {
+            if (!item || typeof item !== "object") continue;
+            const value = item as Record<string, unknown>;
+            const app = typeof value.id === "string" ? appsById.get(value.id) : undefined;
+            if (!app) continue;
+            if (typeof value.name === "string" && value.name.trim()) app.name = value.name;
+            if (typeof value.description === "string" && value.description.trim())
+              app.description = value.description;
+            const icon = [value.iconUrl, value.iconUrlDark].find((value) => {
+              if (typeof value !== "string") return false;
+              try {
+                const url = new URL(value);
+                return url.protocol === "https:" && !url.username && !url.password;
+              } catch {
+                return false;
+              }
+            });
+            if (typeof icon === "string") app.icon = icon;
+          }
         }
+      } catch {
+        // Older providers and unavailable metadata still return their authoritative installed state.
+      } finally {
+        clearTimeout(timer);
       }
-    } catch {
-      // Older providers and unavailable metadata still return their authoritative installed state.
-    } finally {
-      clearTimeout(timer);
-    }
-    return apps;
-  }, 5000);
+      return apps;
+    },
+    5000,
+  );
 }

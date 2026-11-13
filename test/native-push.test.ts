@@ -33,7 +33,8 @@ function fixture(t: test.TestContext) {
   const pairing = {
     instanceId: "instance",
     devices: () => [device],
-    active: (value: PairedDevice | null | undefined): value is PairedDevice => active && value === device,
+    active: (value: PairedDevice | null | undefined): value is PairedDevice =>
+      active && value === device,
   };
   const push = new NativePush(
     store,

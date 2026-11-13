@@ -152,29 +152,55 @@ test("versioned logos coalesce across consumers and partition browser reuse by h
   const { selectMachine } = await import("../web/src/lib/machines.ts");
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const storage = new Map<string, string>();
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  } });
-  const icons = await import(new URL("../web/src/lib/project-icons.ts?versioned", import.meta.url).href);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+  });
+  const icons = await import(
+    new URL("../web/src/lib/project-icons.ts?versioned", import.meta.url).href
+  );
   const realFetch = globalThis.fetch;
   const calls: { url: URL; cache?: RequestCache }[] = [];
   const pending: (() => void)[] = [];
   globalThis.fetch = (async (input, init) => {
     const url = new URL(String(input));
     calls.push({ url, cache: init?.cache });
-    return new Promise<Response>(resolve => pending.push(() => resolve(new Response(
-      url.searchParams.get("version") === "v2" ? new Uint8Array([1, 2, 3]) : png,
-      { headers: { "content-type": "image/png", "x-tot-instance": url.hostname } },
-    ))));
+    return new Promise<Response>((resolve) =>
+      pending.push(() =>
+        resolve(
+          new Response(url.searchParams.get("version") === "v2" ? new Uint8Array([1, 2, 3]) : png, {
+            headers: { "content-type": "image/png", "x-tot-instance": url.hostname },
+          }),
+        ),
+      ),
+    );
   }) as typeof fetch;
   const machine = (host: string, deviceId: string) => ({
-    instanceId: host, endpoint: `https://${host}`, origin: "https://client.test", label: host,
-    deviceLabel: "Fixture", deviceId, accessToken: "fixture-only", scopes: [], expiresAt: Date.now() + 60000,
+    instanceId: host,
+    endpoint: `https://${host}`,
+    origin: "https://client.test",
+    label: host,
+    deviceLabel: "Fixture",
+    deviceId,
+    accessToken: "fixture-only",
+    scopes: [],
+    expiresAt: Date.now() + 60000,
   });
-  const a = { id: "versioned", title: "A", environmentId: "env-a", faviconPath: "/icon.png", faviconVersion: "v1" };
-  const finish = async () => { for (const done of pending.splice(0)) done(); await settle(); };
+  const a = {
+    id: "versioned",
+    title: "A",
+    environmentId: "env-a",
+    faviconPath: "/icon.png",
+    faviconVersion: "v1",
+  };
+  const finish = async () => {
+    for (const done of pending.splice(0)) done();
+    await settle();
+  };
   try {
     selectMachine(machine("host-a.test", "account-a"));
     icons.prefetchProjectIcons([a, { ...a }, a]);
@@ -193,9 +219,15 @@ test("versioned logos coalesce across consumers and partition browser reuse by h
     await finish();
     assert.notEqual(urlOf(icons.peekProjectIcon(changed)), first);
 
-    const refreshed = await import(new URL("../web/src/lib/project-icons.ts?versioned-reload", import.meta.url).href);
+    const refreshed = await import(
+      new URL("../web/src/lib/project-icons.ts?versioned-reload", import.meta.url).href
+    );
     refreshed.prefetchProjectIcons([a]);
-    assert.equal(calls.at(-1)?.url.href, calls[0].url.href, "reloads use the same browser-cache URL");
+    assert.equal(
+      calls.at(-1)?.url.href,
+      calls[0].url.href,
+      "reloads use the same browser-cache URL",
+    );
     await finish();
     icons.prefetchProjectIcons([{ ...a, environmentId: "env-b" }]);
     assert.equal(calls.at(-1)?.url.searchParams.get("environmentId"), "env-b");

@@ -41,8 +41,10 @@ if (development) {
   buildIdentity = identity;
   if (
     target !== "darwin-arm64" ||
-    !(identity.sourceBranch === "feat/tot-0.4.0-local-review" ||
-      (identity.sourceBranch === "main" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch")) ||
+    !(
+      identity.sourceBranch === "feat/tot-0.4.0-local-review" ||
+      (identity.sourceBranch === "main" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch")
+    ) ||
     process.env.GITHUB_REPOSITORY !== identity.sourceRepository ||
     process.env.GITHUB_SHA !== identity.sourceCommit ||
     !/^[1-9][0-9]*$/.test(identity.workflowRunId ?? "") ||

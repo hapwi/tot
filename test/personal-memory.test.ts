@@ -54,20 +54,35 @@ const fact = (key: string, value: string, extra = {}) => ({
   ...extra,
 });
 
-test("relevant durable decisions survive restart and a small budget crowded by newer preferences", t => {
+test("relevant durable decisions survive restart and a small budget crowded by newer preferences", (t) => {
   const f = fixture(t);
-  rememberFact(f.store, fact("testing.command", "Use pnpm check for the project tests.", { projectId: "p", category: "decision" }));
-  for (let i = 0; i < 45; i++) rememberFact(f.store, fact(`unrelated.${i}`, "Unrelated preference ".repeat(20)));
-  f.store.put("messages", { id: "testing-note", project_id: WORKSPACE_ID, role: "user",
-    text: "Our testing command is pnpm check.", created_at: "2026-10-20" });
+  rememberFact(
+    f.store,
+    fact("testing.command", "Use pnpm check for the project tests.", {
+      projectId: "p",
+      category: "decision",
+    }),
+  );
+  for (let i = 0; i < 45; i++)
+    rememberFact(f.store, fact(`unrelated.${i}`, "Unrelated preference ".repeat(20)));
+  f.store.put("messages", {
+    id: "testing-note",
+    project_id: WORKSPACE_ID,
+    role: "user",
+    text: "Our testing command is pnpm check.",
+    created_at: "2026-10-20",
+  });
   f.reopen();
   const query = "What did we decide about the testing command?";
   const profile = memoryProfile(f.store, { query, budget: 1000 });
   assert.ok(JSON.stringify(profile).length <= 1000);
-  assert.ok(profile.facts.some(row => row.key === "testing.command"));
+  assert.ok(profile.facts.some((row) => row.key === "testing.command"));
   assert.doesNotMatch(JSON.stringify(profile), /Unrelated preference/);
   const page = readMemory(f.store, { query, includeMatchedHistory: false, profileBudget: 1000 });
-  assert.deepEqual(page.results.map(row => row.id), ["testing-note"]);
+  assert.deepEqual(
+    page.results.map((row) => row.id),
+    ["testing-note"],
+  );
   assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_facts").get()?.n, 46);
 });
 test("runtime context reads verified shipment identity from its actual receipt and source", (t) => {
@@ -163,7 +178,10 @@ test("knowledge history ids differ when concatenated fields match", (t) => {
   assert.equal("p" + "ab" + "c", "p" + "a" + "bc");
   snapshot("p", "ab", "c");
   snapshot("p", "a", "bc");
-  const ids = f.store.db.prepare("SELECT id FROM knowledge_history").all().map((row) => row.id);
+  const ids = f.store.db
+    .prepare("SELECT id FROM knowledge_history")
+    .all()
+    .map((row) => row.id);
   assert.equal(ids.length, 4);
   assert.equal(new Set(ids).size, 4);
 });
@@ -180,18 +198,39 @@ test("knowledge history drops the oldest snapshot past 50 and export keeps the n
     .prepare("SELECT text FROM knowledge_history ORDER BY recorded_at ASC, rowid ASC")
     .all()
     .map((row) => row.text);
-  assert.deepEqual(kept, Array.from({ length: 50 }, (_, i) => `snapshot ${i + 1}`));
+  assert.deepEqual(
+    kept,
+    Array.from({ length: 50 }, (_, i) => `snapshot ${i + 1}`),
+  );
   const exported = exportPersonalMemory(f.store, { projectId: "p" });
-  const lines = (exported.split("# Legacy knowledge snapshots\n")[1] ?? "").split("\n").filter(Boolean);
+  const lines = (exported.split("# Legacy knowledge snapshots\n")[1] ?? "")
+    .split("\n")
+    .filter(Boolean);
   assert.equal(lines.length, 50);
-  assert.equal(lines.some((line) => line.includes("snapshot 0")), false);
-  assert.equal(lines.some((line) => line.includes("snapshot 50")), true);
+  assert.equal(
+    lines.some((line) => line.includes("snapshot 0")),
+    false,
+  );
+  assert.equal(
+    lines.some((line) => line.includes("snapshot 50")),
+    true,
+  );
 });
 test("the knowledge history cap applies to each project separately", (t) => {
   const f = fixture(t);
-  preserveKnowledge(f.store, { project_id: "quiet", text: "kept", details: "{}", updated_at: "2026-10-01" });
+  preserveKnowledge(f.store, {
+    project_id: "quiet",
+    text: "kept",
+    details: "{}",
+    updated_at: "2026-10-01",
+  });
   for (let i = 0; i <= 50; i++)
-    preserveKnowledge(f.store, { project_id: "busy", text: `busy ${i}`, details: "{}", updated_at: "2026-10-01" });
+    preserveKnowledge(f.store, {
+      project_id: "busy",
+      text: `busy ${i}`,
+      details: "{}",
+      updated_at: "2026-10-01",
+    });
   const count = (scope: string) =>
     f.store.db.prepare("SELECT count(*) n FROM knowledge_history WHERE scope=?").get(scope)?.n;
   assert.equal(count("quiet"), 1);
@@ -388,20 +427,57 @@ test("grounded same-call candidates deduplicate; examples, secrets, moods, unsup
 });
 test("the user's own words forget a fact, its journal line and its correction; Tot's reply cannot", (t) => {
   const f = fixture(t);
-  const work = { id: "request", project_id: "p", request: "We deploy from the release branch.", run_id: "run" };
-  const save = [{ key: "deploy.branch", category: "project", value: "Deploys come from the release branch", evidence: "We deploy from the release branch." }];
-  applyMemoryCandidates(f.store, work, `Noted. <tot-facts>${JSON.stringify(save)}</tot-facts>`, "a");
-  updateKnowledge(f.store, { projectId: "p", action: "correct", key: "deploy.branch", fact: "Deploys come from main" });
+  const work = {
+    id: "request",
+    project_id: "p",
+    request: "We deploy from the release branch.",
+    run_id: "run",
+  };
+  const save = [
+    {
+      key: "deploy.branch",
+      category: "project",
+      value: "Deploys come from the release branch",
+      evidence: "We deploy from the release branch.",
+    },
+  ];
+  applyMemoryCandidates(
+    f.store,
+    work,
+    `Noted. <tot-facts>${JSON.stringify(save)}</tot-facts>`,
+    "a",
+  );
+  updateKnowledge(f.store, {
+    projectId: "p",
+    action: "correct",
+    key: "deploy.branch",
+    fact: "Deploys come from main",
+  });
   const forget = [{ key: "deploy.branch", forget: true, evidence: "forget where we deploy from" }];
   const envelope = `I'll forget where we deploy from. <tot-facts>${JSON.stringify(forget)}</tot-facts>`;
-  assert.deepEqual(applyMemoryCandidates(f.store, work, envelope, "b"), { saved: 0, forgotten: 0, rejected: 1 });
+  assert.deepEqual(applyMemoryCandidates(f.store, work, envelope, "b"), {
+    saved: 0,
+    forgotten: 0,
+    rejected: 1,
+  });
   const asked = { ...work, id: "request-2", request: "Please forget where we deploy from." };
-  assert.deepEqual(applyMemoryCandidates(f.store, asked, envelope, "c"), { saved: 0, forgotten: 1, rejected: 0 });
+  assert.deepEqual(applyMemoryCandidates(f.store, asked, envelope, "c"), {
+    saved: 0,
+    forgotten: 1,
+    rejected: 0,
+  });
   assert.equal(applyMemoryCandidates(f.store, asked, envelope, "c").rejected, 1);
   const profile = memoryProfile(f.store, { projectId: "p", query: "deploy branch release" });
   assert.deepEqual([profile.facts, profile.journal, profile.retrieved], [[], [], []]);
-  assert.equal(readMemory(f.store, { projectId: "p" }).storedNotes[0]?.corrections?.["deploy.branch"], undefined);
-  assert.equal(f.store.db.prepare("SELECT count(*) n FROM memory_revisions WHERE key='deploy.branch'").get()?.n, 2);
+  assert.equal(
+    readMemory(f.store, { projectId: "p" }).storedNotes[0]?.corrections?.["deploy.branch"],
+    undefined,
+  );
+  assert.equal(
+    f.store.db.prepare("SELECT count(*) n FROM memory_revisions WHERE key='deploy.branch'").get()
+      ?.n,
+    2,
+  );
 });
 test("automatic retrieval finds workspace discussion and project facts without crossing unauthorized scopes", (t) => {
   const f = fixture(t);

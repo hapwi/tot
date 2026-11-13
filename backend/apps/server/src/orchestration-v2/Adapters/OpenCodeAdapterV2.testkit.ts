@@ -202,6 +202,8 @@ export class OpenCodeReplayController {
         const frame = frameRecord(entry.frame);
         if (frame?.type === "sdk.response" && frame.operation === operation) {
           if (entry.afterMs !== undefined && entry.afterMs > 0) {
+            // Transcript delay is part of replay timing, not independent work.
+            // react-doctor-disable-next-line react-doctor/async-await-in-loop
             await Effect.runPromise(Effect.sleep(Duration.millis(entry.afterMs)));
           }
           const data = materializeMessageIds(frame.data, this.messageIds);
@@ -228,6 +230,8 @@ export class OpenCodeReplayController {
       this.throwFailure();
       const entry = this.transcript.entries[this.cursor];
       if (entry?.type !== "emit_inbound" || frameRecord(entry.frame)?.type !== "sdk.event") return;
+      // Wait for the shared transcript cursor to change before checking the next frame.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await this.changed();
     }
   }
@@ -241,6 +245,8 @@ export class OpenCodeReplayController {
     while (true) {
       this.throwFailure();
       if (this.transcript.entries[this.cursor]?.type !== "emit_inbound") return;
+      // One replay cursor serializes inbound frames.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await this.changed();
     }
   }
@@ -256,6 +262,8 @@ export class OpenCodeReplayController {
       if (entry?.type === "emit_inbound") {
         const frame = frameRecord(entry.frame);
         if (frame?.type === "sdk.event") {
+          // The before-emit hook must finish before its frame becomes visible.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           if (beforeEmit !== undefined) await beforeEmit(entry.label);
           if (entry.afterMs !== undefined && entry.afterMs > 0) {
             await Effect.runPromise(Effect.sleep(Duration.millis(entry.afterMs)));

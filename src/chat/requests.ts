@@ -2,7 +2,12 @@ import type { ReadStore } from "../store.ts";
 import type { Store } from "../store.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
 import { continuationGate } from "../autonomous-coordination.ts";
-import { taskHasLiveWorker, taskRows, userTaskAcceptance, userTaskDismissal } from "../task-acceptance.ts";
+import {
+  taskHasLiveWorker,
+  taskRows,
+  userTaskAcceptance,
+  userTaskDismissal,
+} from "../task-acceptance.ts";
 import { toldTaskStatus } from "../task-settlement.ts";
 
 export interface RetainedRequest {
@@ -36,8 +41,16 @@ export const requestTool = {
       action: { enum: ["read", "retain", "focus", "addressed", "blocked", "cancelled", "resume"] },
       workId: { type: "string" },
       revision: { type: "integer", minimum: 0 },
-      reason: { type: "string", description: "Concrete delivered result or unfinished next step, 1–2000 characters. Required for state updates; addressed also accepts evidence." },
-      evidence: { type: "string", description: "Exact current user words for cancelled/resume. For addressed only, may supply the delivered result when reason is omitted." },
+      reason: {
+        type: "string",
+        description:
+          "Concrete delivered result or unfinished next step, 1–2000 characters. Required for state updates; addressed also accepts evidence.",
+      },
+      evidence: {
+        type: "string",
+        description:
+          "Exact current user words for cancelled/resume. For addressed only, may supply the delivered result when reason is omitted.",
+      },
       offset: { type: "integer", minimum: 0 },
     },
     required: ["action"],
@@ -121,25 +134,50 @@ export function requestGate(store: ReadStore, session: ChatProviderSession, row:
 }
 
 export function requestReconciliations(store: Store, workId: string) {
-  return store.db.prepare(
-    "SELECT key,value FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.authority.workId')=? ORDER BY rowid DESC LIMIT 21",
-  ).all(workId).map((row) => {
-    const { receipt } = JSON.parse(String(row.value));
-    return { requestId: String(row.key).slice("task-lifecycle-command:".length),
-      workId: receipt.workId, status: receipt.status, reason: receipt.reason };
-  });
+  return store.db
+    .prepare(
+      "SELECT key,value FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.authority.workId')=? ORDER BY rowid DESC LIMIT 21",
+    )
+    .all(workId)
+    .map((row) => {
+      // This row is JSON-encoded by the private store; malformed saved data must fail through the caller boundary.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
+      const { receipt } = JSON.parse(String(row.value));
+      return {
+        requestId: String(row.key).slice("task-lifecycle-command:".length),
+        workId: receipt.workId,
+        status: receipt.status,
+        reason: receipt.reason,
+      };
+    });
 }
 export function pendingReconciliation(store: Store, workId: string) {
-  return !!store.db.prepare(
-    "SELECT 1 FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.authority.workId')=? AND json_extract(value,'$.receipt.status') IN ('queued','running') LIMIT 1",
-  ).get(workId);
+  return !!store.db
+    .prepare(
+      "SELECT 1 FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.authority.workId')=? AND json_extract(value,'$.receipt.status') IN ('queued','running') LIMIT 1",
+    )
+    .get(workId);
 }
 function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
   if (pendingReconciliation(store, workId)) return true;
   const taskId = store.get(`work-goal:${workId}`) ?? workId;
-  if ([...store.get(`workers:${workId}`, []),
-    ...(taskId !== workId ? store.get(`workers:${taskId}`, []) : [])].some(worker =>
-    ["preparing", "queued", "starting", "running", "waiting", "unverified", "recovering"].includes(worker.status ?? ""))) return true;
+  if (
+    [
+      ...store.get(`workers:${workId}`, []),
+      ...(taskId !== workId ? store.get(`workers:${taskId}`, []) : []),
+    ].some((worker) =>
+      [
+        "preparing",
+        "queued",
+        "starting",
+        "running",
+        "waiting",
+        "unverified",
+        "recovering",
+      ].includes(worker.status ?? ""),
+    )
+  )
+    return true;
   const receipts = store.db
     .prepare(
       "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.sourceWorkId')=? AND json_extract(value, '$.sessionId')=? AND json_extract(value, '$.environmentId')=? AND json_extract(value, '$.threadId')=?",
@@ -162,19 +200,36 @@ function pendingChildren(store: Store, session: ChatProviderSession, workId: str
 function acceptedRequestWork(store: Store, session: ChatProviderSession, row: RetainedRequest) {
   if (row.retention || (row.retained && row.reason?.trim())) return true;
   const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
-  if (store.get(`workers:${row.workId}`, []).length || store.get(`workers:${taskId}`, []).length ||
-    store.get(`goal:${taskId}`) || store.get(`task-identity:${taskId}`) ||
-    pendingReconciliation(store, row.workId)) return true;
-  if (store.get("ordered-work")?.items.some(item => item.workId === row.workId || item.workId === taskId)) return true;
+  if (
+    store.get(`workers:${row.workId}`, []).length ||
+    store.get(`workers:${taskId}`, []).length ||
+    store.get(`goal:${taskId}`) ||
+    store.get(`task-identity:${taskId}`) ||
+    pendingReconciliation(store, row.workId)
+  )
+    return true;
+  if (
+    store
+      .get("ordered-work")
+      ?.items.some((item) => item.workId === row.workId || item.workId === taskId)
+  )
+    return true;
   // A terminal child still belongs to its parent until its result has been handled.
-  return Boolean(store.db.prepare(
-    "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.sourceWorkId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.threadId')=? LIMIT 1",
-  ).get(row.workId, session.id, session.environmentId, session.threadId));
+  return Boolean(
+    store.db
+      .prepare(
+        "SELECT 1 FROM settings WHERE key GLOB 'chat-child-receipt:*' AND json_extract(value,'$.sourceWorkId')=? AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.environmentId')=? AND json_extract(value,'$.threadId')=? LIMIT 1",
+      )
+      .get(row.workId, session.id, session.environmentId, session.threadId),
+  );
 }
 
 function finishConversationInput(store: Store, row: RetainedRequest) {
   store.set(`chat-retained-request:${row.workId}`, {
-    ...row, retained: false, status: "addressed", reason: "Conversation response ended.",
+    ...row,
+    retained: false,
+    status: "addressed",
+    reason: "Conversation response ended.",
     revision: row.revision + 1,
   });
   const work = store.all("work", "id=?", row.workId)[0];
@@ -199,10 +254,16 @@ export function settleRequests(
     }
     const workers = store.get(`workers:${row.workId}`, []),
       outcome = store.get(`provider-outcome:${row.workId}`);
-    const acceptance = userTaskAcceptance(store, store.get(`work-goal:${row.workId}`) ?? row.workId);
+    const acceptance = userTaskAcceptance(
+      store,
+      store.get(`work-goal:${row.workId}`) ?? row.workId,
+    );
     if (row.status === "pending" && acceptance) {
       store.set(`chat-retained-request:${row.workId}`, {
-        ...row, status: "addressed", reason: acceptance.reason, revision: row.revision + 1,
+        ...row,
+        status: "addressed",
+        reason: acceptance.reason,
+        revision: row.revision + 1,
       });
       continue;
     }
@@ -238,8 +299,10 @@ export function settleRequests(
     .filter((row) => {
       if (!row.retained || row.status !== "pending") return false;
       // A later chat turn must not re-arm implicit intake left behind by an older build.
-      if (!acceptedRequestWork(store, session, row) &&
-        store.get(`chat-run:${session.id}:${row.runId}`)?.status === "completed") {
+      if (
+        !acceptedRequestWork(store, session, row) &&
+        store.get(`chat-run:${session.id}:${row.runId}`)?.status === "completed"
+      ) {
         finishConversationInput(store, row);
         return false;
       }
@@ -277,8 +340,12 @@ export function settleFinishedTaskRequests(store: Store) {
     const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
     const receipt = userTaskDismissal(store, taskId) ?? userTaskAcceptance(store, taskId);
     if (receipt) return [{ row, reason: `Task closed by the user: ${receipt.reason}` }];
-    const ran = taskRows(store, taskId).filter((work) => store.get(`workers:${work.id}`, []).length);
-    return ran.length && !taskHasLiveWorker(store, taskId) && ran.every((work) => toldTaskStatus(store, work.id))
+    const ran = taskRows(store, taskId).filter(
+      (work) => store.get(`workers:${work.id}`, []).length,
+    );
+    return ran.length &&
+      !taskHasLiveWorker(store, taskId) &&
+      ran.every((work) => toldTaskStatus(store, work.id))
       ? [{ row, reason: "Its task finished and the conversation was told every worker result." }]
       : [];
   });
@@ -286,10 +353,14 @@ export function settleFinishedTaskRequests(store: Store) {
     store.transaction(() => {
       for (const { row, reason } of finished) {
         store.set(`chat-retained-request:${row.workId}`, {
-          ...row, status: "addressed", reason: reason.slice(0, 2000), revision: row.revision + 1,
+          ...row,
+          status: "addressed",
+          reason: reason.slice(0, 2000),
+          revision: row.revision + 1,
         });
         const work = store.all("work", "id=?", row.workId)[0];
-        if (work?.status === "awaiting_request_review") store.put("work", { ...work, status: "completed" });
+        if (work?.status === "awaiting_request_review")
+          store.put("work", { ...work, status: "completed" });
       }
     });
   return finished.length;

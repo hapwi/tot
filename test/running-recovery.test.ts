@@ -525,7 +525,9 @@ test("a send recovered after restart remains visibly unconfirmed during upstream
 test("legacy completion without a queue still requires exact-run check evidence", async (t) => {
   const f = fixture(t);
   f.store.set("queue", []);
-  seedTaskEvidence(f.store, f.work.id, f.store.get(`workers:${f.work.id}`)![0], [{ command: "focused check", result: "not-run" }]);
+  seedTaskEvidence(f.store, f.work.id, f.store.get(`workers:${f.work.id}`)![0], [
+    { command: "focused check", result: "not-run" },
+  ]);
   const engine = new Engine(f.store, f.t3);
   engine.stopped = true;
   assert.equal(await engine.readWork(engine.work(f.work.id)), "blocked");

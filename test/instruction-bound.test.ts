@@ -52,7 +52,10 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /After dispatch, avoid another acknowledgement/);
   assert.doesNotMatch(text, /Dispatch first, reply once|Reply once per turn, after tools/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
-  assert.match(text, /Tot automatically closes its recorded project worktrees after verified merge/);
+  assert.match(
+    text,
+    /Tot automatically closes its recorded project worktrees after verified merge/,
+  );
   assert.match(text, /A follow-up question does not revoke earlier scope/);
   assert.match(text, /Merged or settled threads are history/);
   assert.match(text, /A provider replacement retains the unfinished task through feedbackIds/);
@@ -61,12 +64,12 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(guidance, /Route authorized project shipping to its exact Tot project owner/);
   assert.match(text, /Workers implement and run focused checks/);
   assert.match(text, /Never route project execution to the separate T3 Code app/);
-  assert.match(text, /Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates/);
-  assert.match(guidance, /Preserve permissions, stops and dependencies/);
   assert.match(
     text,
-    /Project actions stay in their bound project thread/,
+    /Tot coordinates delivery under the user's exact authority, repository policy and existing approval gates/,
   );
+  assert.match(guidance, /Preserve permissions, stops and dependencies/);
+  assert.match(text, /Project actions stay in their bound project thread/);
   assert.doesNotMatch(text, /commits and shipping happen in those regular T3 workers/);
   assert.match(guidance, /Keep unknown targets Unreleased/);
   assert.doesNotMatch(text, /Do you want me to queue this for Claude/);
@@ -153,5 +156,8 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     entryPath: `/home/runner/.local/share/tot/hapstack/versions/${"a".repeat(40)}/skills/hap-mode/SKILL.md`,
   });
   const installedText = providerInstructions(store).text;
-  assert.ok(Buffer.byteLength(installedText) <= 8650, `${Buffer.byteLength(installedText)} bytes with an installed workflow path`);
+  assert.ok(
+    Buffer.byteLength(installedText) <= 8650,
+    `${Buffer.byteLength(installedText)} bytes with an installed workflow path`,
+  );
 });

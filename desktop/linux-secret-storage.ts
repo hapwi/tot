@@ -51,15 +51,23 @@ export function storageCapability(
 }
 
 /** macOS Chromium storage uses the async provider even when legacy OSCrypt is unavailable. */
-export async function initializeBrowserStorage(platform: NodeJS.Platform, storage: {
-  isEncryptionAvailable(): boolean;
-  isAsyncEncryptionAvailable(): Promise<boolean>;
-  getSelectedStorageBackend(): string;
-}): Promise<StorageCapability> {
-  const available = platform === "darwin"
-    ? await storage.isAsyncEncryptionAvailable()
-    : storage.isEncryptionAvailable();
-  const backend = platform === "linux" ? storage.getSelectedStorageBackend()
-    : platform === "darwin" ? "keychain" : "dpapi";
+export async function initializeBrowserStorage(
+  platform: NodeJS.Platform,
+  storage: {
+    isEncryptionAvailable(): boolean;
+    isAsyncEncryptionAvailable(): Promise<boolean>;
+    getSelectedStorageBackend(): string;
+  },
+): Promise<StorageCapability> {
+  const available =
+    platform === "darwin"
+      ? await storage.isAsyncEncryptionAvailable()
+      : storage.isEncryptionAvailable();
+  const backend =
+    platform === "linux"
+      ? storage.getSelectedStorageBackend()
+      : platform === "darwin"
+        ? "keychain"
+        : "dpapi";
   return storageCapability(platform, backend, available);
 }

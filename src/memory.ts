@@ -50,7 +50,9 @@ export function readMemory(
   const values: SQLInputValue[] = [...scopes];
   const terms = memorySearchTerms(query.slice(0, 500));
   if (query) {
-    conditions.push(terms.length ? `(${terms.map(() => "text LIKE ? ESCAPE '\\'").join(" OR ")})` : "0");
+    conditions.push(
+      terms.length ? `(${terms.map(() => "text LIKE ? ESCAPE '\\'").join(" OR ")})` : "0",
+    );
     for (const term of terms) {
       values.push(`%${term.replace(/[\\%_]/g, (c) => "\\" + c)}%`);
     }
@@ -78,7 +80,8 @@ export function readMemory(
     .filter(
       (note) =>
         scopeSet.has(note.project_id) &&
-        (!query || terms.some((term) => `${note.text} ${note.details ?? ""}`.toLowerCase().includes(term))),
+        (!query ||
+          terms.some((term) => `${note.text} ${note.details ?? ""}`.toLowerCase().includes(term))),
     )
     .map((note) => ({
       projectId: note.project_id,

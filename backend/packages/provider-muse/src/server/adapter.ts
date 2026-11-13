@@ -2199,7 +2199,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 const selected = values.filter((value) =>
                   question.options.some((option) => option.label === value),
                 );
-                const freeText = values.filter((value) => !selected.includes(value)).join("\n");
+                const selectedValues = new Set(selected);
+                const freeText = values.filter((value) => !selectedValues.has(value)).join("\n");
                 if (freeText.length > 500 || (!freeText && !selected.length))
                   return yield* protocolError(
                     "Muse needs a nonempty answer with at most 500 custom characters",

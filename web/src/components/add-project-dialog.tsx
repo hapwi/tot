@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { shortPath } from "@/lib/project-path";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   ArrowUpIcon,
   ChevronRightIcon,
@@ -31,8 +32,6 @@ type Listing = {
 
 const basename = (path: string) => path.replace(/\/+$/, "").split("/").pop() ?? "";
 /** `~/github/tot` reads better than the full home path. */
-export const shortPath = (path: string, home: string | null | undefined) =>
-  home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path;
 
 /**
  * Pick a project folder on the Tot host from any device, the way T3 Code does: the machine it
@@ -54,23 +53,35 @@ export function AddProjectDialog({
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState("");
 
+  const browsing = useRef<AbortController | null>(null);
   async function browse(path: string) {
+    browsing.current?.abort();
+    const controller = new AbortController();
+    browsing.current = controller;
     setLoading(true);
     setError("");
     try {
-      const next = await post<Listing>("/api/projects/browse", { path });
+      const next = await post<Listing>("/api/projects/browse", { path }, controller.signal);
+      if (controller.signal.aborted) return;
       setListing(next);
       setTyped(shortPath(next.path, next.home));
       setTitle(basename(next.path));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "That folder can't be opened.");
+      if (!controller.signal.aborted)
+        setError(cause instanceof Error ? cause.message : "That folder can't be opened.");
     } finally {
-      setLoading(false);
+      // This finally resets only the still-current request.
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
+  const initialBrowse = useEffectEvent(() => {
+    if (!listing) void browse("");
+  });
   useEffect(() => {
-    if (open && !listing) void browse("");
-  }, [open, listing]);
+    if (open) initialBrowse();
+    return () => browsing.current?.abort();
+  }, [open]);
 
   const resolveTyped = (value: string) =>
     listing && value.startsWith("~") ? `${listing.home}${value.slice(1)}` : value;
@@ -148,7 +159,10 @@ export function AddProjectDialog({
                         Git
                       </span>
                     )}
-                    <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
                   </button>
                 </li>
               ))}
@@ -181,10 +195,15 @@ export function AddProjectDialog({
               setAdding(true);
               setError("");
               try {
-                await onAdd({ workspaceRoot: listing.path, title: title.trim() || basename(listing.path) });
+                await onAdd({
+                  workspaceRoot: listing.path,
+                  title: title.trim() || basename(listing.path),
+                });
                 onOpenChange(false);
               } catch (cause) {
-                setError(cause instanceof Error ? cause.message : "Tot could not add this project.");
+                setError(
+                  cause instanceof Error ? cause.message : "Tot could not add this project.",
+                );
               } finally {
                 setAdding(false);
               }

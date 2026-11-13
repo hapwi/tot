@@ -89,15 +89,21 @@ export function ComposerImage({ item, removeDisabled, onRemove, onRetry }: Attac
         item.error && "border-destructive/50",
       )}
     >
-      {item.url ? <ImageView
-        url={item.url}
-        alt={item.name}
-        className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        imageClassName={cn(
-          "size-full object-contain transition-opacity",
-          (item.uploading || item.error || isQueued(item)) && "opacity-60",
-        )}
-      /> : <span className="flex size-full items-center justify-center px-1 text-center text-xs text-muted-foreground">Preview unavailable</span>}
+      {item.url ? (
+        <ImageView
+          url={item.url}
+          alt={item.name}
+          className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          imageClassName={cn(
+            "size-full object-contain transition-opacity",
+            (item.uploading || item.error || isQueued(item)) && "opacity-60",
+          )}
+        />
+      ) : (
+        <span className="flex size-full items-center justify-center px-1 text-center text-xs text-muted-foreground">
+          Preview unavailable
+        </span>
+      )}
       <UploadProgress item={item} />
       {item.error && (
         <>

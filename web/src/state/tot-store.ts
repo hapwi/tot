@@ -293,7 +293,9 @@ export class TotStore {
       this.stopChanges?.();
       let opened = false;
       this.stopChanges = subscribeChanges(
-        (event) => { if (generation === this.startupGeneration) this.onChange(event); },
+        (event) => {
+          if (generation === this.startupGeneration) this.onChange(event);
+        },
         (live) => {
           if (generation !== this.startupGeneration) return;
           if (this.state.live !== live) this.set({ live });
@@ -303,7 +305,9 @@ export class TotStore {
           }
           if (live) opened = true;
         },
-        (frame) => { if (generation === this.startupGeneration) this.onThread(frame); },
+        (frame) => {
+          if (generation === this.startupGeneration) this.onThread(frame);
+        },
         canUseNativeClient(),
       );
     };
@@ -321,9 +325,13 @@ export class TotStore {
         const current = this.state.meta;
         // Bootstrap is a minimal first-paint shell, not a refresh snapshot. Applying it
         // to the same loaded conversation clears projects/work and re-enters hydration.
-        if (!this.state.loaded || current?.instanceId !== shell.instanceId ||
-          current?.coordinator?.session?.environmentId !== shell.coordinator?.session?.environmentId ||
-          current?.coordinator?.session?.threadId !== shell.coordinator?.session?.threadId)
+        if (
+          !this.state.loaded ||
+          current?.instanceId !== shell.instanceId ||
+          current?.coordinator?.session?.environmentId !==
+            shell.coordinator?.session?.environmentId ||
+          current?.coordinator?.session?.threadId !== shell.coordinator?.session?.threadId
+        )
           this.applySnapshot(shell);
         // The conversation stream and shell metadata have independent identities/cursors.
         // Fetch metadata alongside the stream, rather than waiting for its round trip first.
@@ -430,7 +438,10 @@ export class TotStore {
   /** A delta when the service can give one for our revision, otherwise a full snapshot. */
   private async sync() {
     const generation = this.startupGeneration;
-    const signal = AbortSignal.any([AbortSignal.timeout(15000), ...(this.startupAbort ? [this.startupAbort.signal] : [])]);
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(15000),
+      ...(this.startupAbort ? [this.startupAbort.signal] : []),
+    ]);
     const since = this.state.rev;
     if (!this.needFull && since !== null && !this.deltaUnsupported) {
       try {
@@ -452,7 +463,10 @@ export class TotStore {
       }
     }
     this.needFull = false;
-    const snapshot = await getJson<Snapshot>(canUseNativeClient() ? "/api/state?native=1" : "/api/state", { signal });
+    const snapshot = await getJson<Snapshot>(
+      canUseNativeClient() ? "/api/state?native=1" : "/api/state",
+      { signal },
+    );
     if (generation === this.startupGeneration) this.applySnapshot(snapshot);
   }
 
@@ -782,7 +796,8 @@ export class TotStore {
     const requestedGeneration = this.startupGeneration;
     const requestedCursor = history.cursor;
     const stillCurrent = () =>
-      this.startupGeneration === requestedGeneration && this.state.history.cursor === requestedCursor;
+      this.startupGeneration === requestedGeneration &&
+      this.state.history.cursor === requestedCursor;
     const discardStalePage = () => {
       if (stillCurrent()) return false;
       this.set({ history: { ...this.state.history, loading: false } });
@@ -790,7 +805,10 @@ export class TotStore {
     };
     this.set({ history: { ...history, loading: true, error: null } });
     try {
-      const signal = AbortSignal.any([AbortSignal.timeout(15000), ...(this.startupAbort ? [this.startupAbort.signal] : [])]);
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(15000),
+        ...(this.startupAbort ? [this.startupAbort.signal] : []),
+      ]);
       const page = await getJson<Page>(
         `/api/messages?before=${encodeURIComponent(requestedCursor)}&limit=${PAGE_SIZE}`,
         { signal },
@@ -883,6 +901,8 @@ export class TotStore {
           this.agentsAgain = false;
           // eslint-disable-next-line react-doctor/async-await-in-loop -- one agents read runs at a time and repeats while newer requests arrived
           const resumeRevision = this.agentResumeRevision;
+          // One agents read runs at a time, repeating only when another refresh arrived during it.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           const data = await getJson<AgentsResponse>("/api/agents");
           this.applyAgents(data, resumeRevision);
         } while (this.agentsAgain);
@@ -896,28 +916,50 @@ export class TotStore {
     return this.agentsInflight;
   };
 
-  resumeAgent = (agent: Agent) => resumeProjectAgent(agent, {
-    send: input => post<ResumeReceipt>("/api/agent/resume", input),
-    accepted: (before, receipt) => {
-      const after = { ...before, runId: receipt.runId, status: receipt.status, resumable: false, stoppedByUser: false, startedAt: null, completedAt: null };
-      this.agentResumes.set(JSON.stringify([before.environmentId, agentKey(before)]), { before, after, revision: ++this.agentResumeRevision });
-      this.applyAgents({ ...(this.state.agents ?? { agents: [], paused: [], errors: [] }), checkedAt: "" }, -1);
-    },
-    refresh: () => Promise.all([this.loadAgents(), this.refresh()]),
-  });
+  resumeAgent = (agent: Agent) =>
+    resumeProjectAgent(agent, {
+      send: (input) => post<ResumeReceipt>("/api/agent/resume", input),
+      accepted: (before, receipt) => {
+        const after = {
+          ...before,
+          runId: receipt.runId,
+          status: receipt.status,
+          resumable: false,
+          stoppedByUser: false,
+          startedAt: null,
+          completedAt: null,
+        };
+        this.agentResumes.set(JSON.stringify([before.environmentId, agentKey(before)]), {
+          before,
+          after,
+          revision: ++this.agentResumeRevision,
+        });
+        this.applyAgents(
+          { ...(this.state.agents ?? { agents: [], paused: [], errors: [] }), checkedAt: "" },
+          -1,
+        );
+      },
+      refresh: () => Promise.all([this.loadAgents(), this.refresh()]),
+    });
 
   private applyAgents(data: AgentsResponse, resumeRevision = -1) {
-    let active = data.agents ?? [], paused = data.paused ?? [];
+    let active = data.agents ?? [],
+      paused = data.paused ?? [];
     for (const [key, receipt] of this.agentResumes) {
-      const sameThread = (agent: Agent) => agent.threadId === receipt.before.threadId && agent.environmentId === receipt.before.environmentId;
+      const sameThread = (agent: Agent) =>
+        agent.threadId === receipt.before.threadId &&
+        agent.environmentId === receipt.before.environmentId;
       const rows = [...active, ...paused].filter(sameThread);
-      if (rows.some(agent => agent.runId === receipt.after.runId) ||
-        (resumeRevision >= receipt.revision && !rows.some(agent => agent.runId === receipt.before.runId))) {
+      if (
+        rows.some((agent) => agent.runId === receipt.after.runId) ||
+        (resumeRevision >= receipt.revision &&
+          !rows.some((agent) => agent.runId === receipt.before.runId))
+      ) {
         this.agentResumes.delete(key);
         continue;
       }
-      active = [...active.filter(agent => !sameThread(agent)), receipt.after];
-      paused = paused.filter(agent => !sameThread(agent));
+      active = [...active.filter((agent) => !sameThread(agent)), receipt.after];
+      paused = paused.filter((agent) => !sameThread(agent));
     }
     const previous = this.state.agents;
     const next: AgentsData = {

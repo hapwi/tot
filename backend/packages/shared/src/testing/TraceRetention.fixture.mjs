@@ -38,6 +38,8 @@ const cache = await Effect.runPromise(
 async function read(index) {
   const result = await Effect.runPromise(
     Effect.gen(function* () {
+      // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+      // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
       const projection = JSON.parse(
         JSON.stringify({
           turnItems: [{ output: [{ text: NodeCrypto.randomBytes(bytes).toString("hex") }] }],

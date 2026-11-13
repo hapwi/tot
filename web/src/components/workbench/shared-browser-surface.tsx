@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -109,6 +116,16 @@ export function SharedBrowserView({
 }
 
 function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: File) => void }) {
+  return <SharedPageContent model={useSharedPageController({ tab, onCapture })} />;
+}
+
+function useSharedPageController({
+  tab,
+  onCapture,
+}: {
+  tab: BrowserTab;
+  onCapture: (file: File) => void;
+}) {
   const browser = useSharedBrowsers()!;
   const state = useSharedBrowserState();
   const active = useSurfaceActive();
@@ -118,9 +135,12 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
   const viewport = useRef<PreviewStreamViewport>({ width: 1, height: 1 });
   const [deviceViewport, setDeviceViewport] = useState<BrowserViewport | null>(null);
   const deviceViewportRef = useRef(deviceViewport);
-  deviceViewportRef.current = deviceViewport;
+  useLayoutEffect(() => {
+    deviceViewportRef.current = deviceViewport;
+  }, [deviceViewport]);
   const [control, setControl] = useState<PreviewStreamControl | null>(null);
-  const [agentCursor, setAgentCursor] = useState<ReturnType<typeof previewStreamPointerPlacement>>(null);
+  const [agentCursor, setAgentCursor] =
+    useState<ReturnType<typeof previewStreamPointerPlacement>>(null);
   const [connected, setConnected] = useState(false);
   const [painted, setPainted] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -153,10 +173,11 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
       credentials: true,
       query: {},
     };
-    const size = () => deviceViewportRef.current ?? ({
-      width: Math.max(240, Math.min(1920, Math.round(element.clientWidth))),
-      height: Math.max(240, Math.min(1080, Math.round(element.clientHeight))),
-    });
+    const size = () =>
+      deviceViewportRef.current ?? {
+        width: Math.max(240, Math.min(1920, Math.round(element.clientWidth))),
+        height: Math.max(240, Math.min(1080, Math.round(element.clientHeight))),
+      };
     const stream = createPreviewStreamClient(
       { access, threadId: tab.threadId, tabId: tab.tabId, maxWidth: 1920, maxHeight: 1080 },
       {
@@ -167,9 +188,13 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
         },
         onPointer: (pointer) => {
           const page = canvas.current;
-          if (live && page) setAgentCursor(previewStreamPointerPlacement(
-            pointer, viewport.current, page, { width: page.clientWidth, height: page.clientHeight },
-          ));
+          if (live && page)
+            setAgentCursor(
+              previewStreamPointerPlacement(pointer, viewport.current, page, {
+                width: page.clientWidth,
+                height: page.clientHeight,
+              }),
+            );
         },
         onControl: (next) => {
           setControl(next);
@@ -359,12 +384,14 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
   const address = browserAddress(tab);
   const changeViewport = async (next: BrowserViewport | null) => {
     if (!canInput) throw new Error("Take control of this host browser before resizing its page.");
-    if (next && !validViewport(next.width, next.height)) throw new Error("Choose supported viewport dimensions.");
+    if (next && !validViewport(next.width, next.height))
+      throw new Error("Choose supported viewport dimensions.");
     const size = next ?? {
       width: Math.max(240, Math.min(1920, Math.round(host.current?.clientWidth ?? 1280))),
       height: Math.max(240, Math.min(1080, Math.round(host.current?.clientHeight ?? 800))),
     };
-    if (!send({ type: "resize", width: size.width, height: size.height })) throw new Error("The browser connection is not ready. Retry when connected.");
+    if (!send({ type: "resize", width: size.width, height: size.height }))
+      throw new Error("The browser connection is not ready. Retry when connected.");
     deviceViewportRef.current = next;
     setDeviceViewport(next);
   };
@@ -400,6 +427,72 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
       .request("preview.adjust", payload, { mutation: true })
       .catch((reason) => setError(String(reason)));
   };
+
+  return {
+    address,
+    adjust,
+    agentCursor,
+    browser,
+    canInput,
+    canvas,
+    changeViewport,
+    chooser,
+    clipboard,
+    connected,
+    control,
+    deviceViewport,
+    download,
+    error,
+    host,
+    key,
+    manual,
+    onCapture,
+    painted,
+    pointer,
+    prompt,
+    refused,
+    send,
+    setClipboard,
+    setError,
+    setPrompt,
+    setRetry,
+    state,
+    tab,
+  };
+}
+
+function SharedPageContent({ model }: { model: ReturnType<typeof useSharedPageController> }) {
+  const {
+    address,
+    adjust,
+    agentCursor,
+    browser,
+    canInput,
+    canvas,
+    changeViewport,
+    chooser,
+    clipboard,
+    connected,
+    control,
+    deviceViewport,
+    download,
+    error,
+    host,
+    key,
+    manual,
+    onCapture,
+    painted,
+    pointer,
+    prompt,
+    refused,
+    send,
+    setClipboard,
+    setError,
+    setPrompt,
+    setRetry,
+    state,
+    tab,
+  } = model;
   return (
     <section className="flex h-full min-h-0 flex-col">
       <div
@@ -468,34 +561,23 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
         >
           <ExternalLinkIcon />
         </Button>
-        <BrowserMenu
-          tab={manual}
-          web={/^https?:/.test(address)}
-          unavailable={(capability) => capability === "deviceToolbar" ? !canInput : !enabledControls.has(capability)}
-          command={adjust}
-          onToggleDeviceToolbar={() => void changeViewport(deviceViewport ? null : {
-            width: Math.max(240, Math.min(1920, Math.round(host.current?.clientWidth ?? 1280))),
-            height: Math.max(240, Math.min(1080, Math.round(host.current?.clientHeight ?? 800) - 38)),
-          }).catch((reason) => setError(String(reason)))}
+        <SharedPageContentBrowserMenu
+          sectionState={{
+            manual,
+            address,
+            canInput,
+            adjust,
+            changeViewport,
+            deviceViewport,
+            host,
+            setError,
+          }}
         />
       </div>
-      {deviceViewport && <DeviceToolbar viewport={deviceViewport} disabled={!canInput} onChange={changeViewport} />}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
-        <span>
-          {previewStreamControlLabel(control)}
-
-        </span>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={!connected || !control?.canOperate || control.controller === "another-viewer"}
-          onClick={() =>
-            send({ type: control?.controller === "you" ? "releaseControl" : "takeControl" })
-          }
-        >
-          {control?.controller === "you" ? "Let Tot use this tab" : "Use this tab"}
-        </Button>
-      </div>
+      {deviceViewport && (
+        <DeviceToolbar viewport={deviceViewport} disabled={!canInput} onChange={changeViewport} />
+      )}
+      <SharedPageContentDetails sectionState={{ control, connected, send }} />
       {(error || state.error) && (
         <SurfaceState
           kind="error"
@@ -511,40 +593,25 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
       {tab.navStatus._tag === "LoadFailed" && (
         <SurfaceState kind="error" message={tab.navStatus.description} />
       )}
-      <div ref={host} className="relative min-h-0 flex-1 overflow-hidden bg-background">
-        <canvas
-          ref={canvas}
-          tabIndex={0}
-          aria-label="Shared browser page"
-          className="absolute inset-0 h-full w-full object-contain outline-none"
-          style={{ touchAction: "none" }}
-          onPointerDown={(event) => pointer(event, "down")}
-          onPointerUp={(event) => pointer(event, "up")}
-          onPointerMove={(event) => pointer(event, "move")}
-          onContextMenu={(event) => event.preventDefault()}
-          onKeyDown={(event) => key(event, "down")}
-          onKeyUp={(event) => key(event, "up")}
-          onPaste={(event) => {
-            if (canInput) {
-              event.preventDefault();
-              send({ type: "text", text: event.clipboardData.getData("text/plain") });
-            }
-          }}
-        />
-        {agentCursor && control?.controller !== "you" && control?.controller !== "another-viewer" && (
-          <AgentBrowserCursor {...agentCursor} />
-        )}
-        {!painted && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted-foreground">
-            {connected ? "Loading page…" : "Connecting to browser…"}
-          </div>
-        )}
-      </div>
+      <SharedPageContentDetails2
+        sectionState={{
+          host,
+          canvas,
+          pointer,
+          key,
+          canInput,
+          send,
+          agentCursor,
+          control,
+          painted,
+          connected,
+        }}
+      />
       {control?.dialog && (
-        <div
-          role="dialog"
+        <dialog
+          open
           aria-label="Website dialog"
-          className="border-t bg-background p-3 text-sm"
+          className="static m-0 w-full max-w-none border-0 border-t bg-background p-3 text-sm text-foreground"
         >
           <p>{control.dialog.message}</p>
           {control.dialog.type === "prompt" && (
@@ -570,7 +637,7 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
           >
             OK
           </Button>
-        </div>
+        </dialog>
       )}
       {chooser && (
         <div className="border-t p-3">
@@ -625,8 +692,16 @@ function SharedPage({ tab, onCapture }: { tab: BrowserTab; onCapture: (file: Fil
 
 // Adapted from T3 Code AgentCursorMark (MIT), revision 80a2351fcb90.
 // Copyright (c) 2026 T3 Tools Inc. See ../../lib/chat/LICENSE.t3.
-function AgentBrowserCursor({ phase, sequence, left, top }: {
-  phase: "move" | "click"; sequence: number; left: number; top: number;
+function AgentBrowserCursor({
+  phase,
+  sequence,
+  left,
+  top,
+}: {
+  phase: "move" | "click";
+  sequence: number;
+  left: number;
+  top: number;
 }) {
   const [inactive, setInactive] = useState<number | null>(null);
   useEffect(() => {
@@ -634,13 +709,146 @@ function AgentBrowserCursor({ phase, sequence, left, top }: {
     return () => clearTimeout(timer);
   }, [sequence]);
   return (
-    <div aria-hidden="true" data-agent-browser-cursor
+    <div
+      aria-hidden="true"
+      data-agent-browser-cursor
       className="pointer-events-none absolute left-0 top-0 z-40 transition-[opacity,transform] duration-150 ease-out motion-reduce:transition-none"
-      style={{ opacity: inactive === sequence ? .35 : 1, transform: `translate3d(${left}px,${top}px,0)` }}>
-      {phase === "click" && inactive !== sequence && <span key={sequence}
-        className="absolute -left-1 -top-1 size-5 animate-ping rounded-full bg-primary/30 motion-reduce:animate-none"
-        style={{ animationDuration: "450ms", animationIterationCount: 1, animationFillMode: "forwards" }} />}
+      style={{
+        opacity: inactive === sequence ? 0.35 : 1,
+        transform: `translate3d(${left}px,${top}px,0)`,
+      }}
+    >
+      {phase === "click" && inactive !== sequence && (
+        <span
+          key={sequence}
+          className="absolute -left-1 -top-1 size-5 animate-ping rounded-full bg-primary/30 motion-reduce:animate-none"
+          style={{
+            animationDuration: "450ms",
+            animationIterationCount: 1,
+            animationFillMode: "forwards",
+          }}
+        />
+      )}
       <MousePointer2Icon className="relative size-5 fill-background text-primary drop-shadow-sm" />
+    </div>
+  );
+}
+
+function SharedPageContentDetails({
+  sectionState,
+}: {
+  sectionState: {
+    control: Parameters<typeof SharedPageContent>[0]["model"]["control"];
+    connected: Parameters<typeof SharedPageContent>[0]["model"]["connected"];
+    send: Parameters<typeof SharedPageContent>[0]["model"]["send"];
+  };
+}) {
+  const { control, connected, send } = sectionState;
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs text-muted-foreground">
+      <span>{previewStreamControlLabel(control)}</span>
+      <Button
+        variant="ghost"
+        size="sm"
+        disabled={!connected || !control?.canOperate || control.controller === "another-viewer"}
+        onClick={() =>
+          send({ type: control?.controller === "you" ? "releaseControl" : "takeControl" })
+        }
+      >
+        {control?.controller === "you" ? "Let Tot use this tab" : "Use this tab"}
+      </Button>
+    </div>
+  );
+}
+
+function SharedPageContentBrowserMenu({
+  sectionState,
+}: {
+  sectionState: {
+    manual: Parameters<typeof SharedPageContent>[0]["model"]["manual"];
+    address: Parameters<typeof SharedPageContent>[0]["model"]["address"];
+    canInput: Parameters<typeof SharedPageContent>[0]["model"]["canInput"];
+    adjust: Parameters<typeof SharedPageContent>[0]["model"]["adjust"];
+    changeViewport: Parameters<typeof SharedPageContent>[0]["model"]["changeViewport"];
+    deviceViewport: Parameters<typeof SharedPageContent>[0]["model"]["deviceViewport"];
+    host: Parameters<typeof SharedPageContent>[0]["model"]["host"];
+    setError: Parameters<typeof SharedPageContent>[0]["model"]["setError"];
+  };
+}) {
+  const { manual, address, canInput, adjust, changeViewport, deviceViewport, host, setError } =
+    sectionState;
+  return (
+    <BrowserMenu
+      tab={manual}
+      web={/^https?:/.test(address)}
+      unavailable={(capability) =>
+        capability === "deviceToolbar" ? !canInput : !enabledControls.has(capability)
+      }
+      command={adjust}
+      onToggleDeviceToolbar={() =>
+        void changeViewport(
+          deviceViewport
+            ? null
+            : {
+                width: Math.max(240, Math.min(1920, Math.round(host.current?.clientWidth ?? 1280))),
+                height: Math.max(
+                  240,
+                  Math.min(1080, Math.round(host.current?.clientHeight ?? 800) - 38),
+                ),
+              },
+        ).catch((reason) => setError(String(reason)))
+      }
+    />
+  );
+}
+
+function SharedPageContentDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    host: Parameters<typeof SharedPageContent>[0]["model"]["host"];
+    canvas: Parameters<typeof SharedPageContent>[0]["model"]["canvas"];
+    pointer: Parameters<typeof SharedPageContent>[0]["model"]["pointer"];
+    key: Parameters<typeof SharedPageContent>[0]["model"]["key"];
+    canInput: Parameters<typeof SharedPageContent>[0]["model"]["canInput"];
+    send: Parameters<typeof SharedPageContent>[0]["model"]["send"];
+    agentCursor: Parameters<typeof SharedPageContent>[0]["model"]["agentCursor"];
+    control: Parameters<typeof SharedPageContent>[0]["model"]["control"];
+    painted: Parameters<typeof SharedPageContent>[0]["model"]["painted"];
+    connected: Parameters<typeof SharedPageContent>[0]["model"]["connected"];
+  };
+}) {
+  const { host, canvas, pointer, key, canInput, send, agentCursor, control, painted, connected } =
+    sectionState;
+  return (
+    <div ref={host} className="relative min-h-0 flex-1 overflow-hidden bg-background">
+      <canvas
+        ref={canvas}
+        tabIndex={0}
+        aria-label="Shared browser page"
+        className="absolute inset-0 h-full w-full object-contain outline-none"
+        style={{ touchAction: "none" }}
+        onPointerDown={(event) => pointer(event, "down")}
+        onPointerUp={(event) => pointer(event, "up")}
+        onPointerMove={(event) => pointer(event, "move")}
+        onContextMenu={(event) => event.preventDefault()}
+        onKeyDown={(event) => key(event, "down")}
+        onKeyUp={(event) => key(event, "up")}
+        onPaste={(event) => {
+          if (canInput) {
+            event.preventDefault();
+            send({ type: "text", text: event.clipboardData.getData("text/plain") });
+          }
+        }}
+      />
+      {agentCursor && control?.controller !== "you" && control?.controller !== "another-viewer" && (
+        <AgentBrowserCursor {...agentCursor} />
+      )}
+      {!painted && (
+        <div className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted-foreground">
+          {connected ? "Loading page…" : "Connecting to browser…"}
+        </div>
+      )}
     </div>
   );
 }

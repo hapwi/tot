@@ -433,9 +433,13 @@ export class Connections {
   forNewWork(environmentId: unknown) {
     const client = this.forEnvironment(environmentId);
     if (this.ownedProjects && this.worker.connection()?.owner !== "tot")
-      throw new Error("Tot project execution is not ready. Update its owned backend; regular T3 will not receive new work.");
+      throw new Error(
+        "Tot project execution is not ready. Update its owned backend; regular T3 will not receive new work.",
+      );
     if (this.worker.connection()?.owner === "tot" && client !== this.worker)
-      throw new Error("New project work belongs to Tot. External T3 references are retained for existing work only.");
+      throw new Error(
+        "New project work belongs to Tot. External T3 references are retained for existing work only.",
+      );
     if (client === this.worker && this.localClient() && !this.localEnabled())
       throw new Error(
         "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Projects → Worker computers.",

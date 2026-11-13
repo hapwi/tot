@@ -29,17 +29,36 @@ test("native runtime carries Tot policy once while workspace files remain a smal
     assert.match(hint, /permissions, stops and approval gates/);
   }
   await mkdir(join(directory, "apps/server/src"), { recursive: true });
-  await writeFile(join(directory, "apps/server/src/totChat.ts"), await readFile("backend/apps/server/src/totChat.ts", "utf8"));
+  await writeFile(
+    join(directory, "apps/server/src/totChat.ts"),
+    await readFile("backend/apps/server/src/totChat.ts", "utf8"),
+  );
   const path = join(directory, "apps/server/src/totChat.ts");
-  const helper = (await readFile(path, "utf8")).replace('import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";', `const totChatApplicationInstructions = () => ${JSON.stringify(policy)};`);
+  const helper = (await readFile(path, "utf8")).replace(
+    'import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";',
+    `const totChatApplicationInstructions = () => ${JSON.stringify(policy)};`,
+  );
   await writeFile(path, helper);
-  const { totChatDeveloperInstructions, totChatAdditionalContext, totChatCoordinatorConfig } = await import(pathToFileURL(path).href);
+  const { totChatDeveloperInstructions, totChatAdditionalContext, totChatCoordinatorConfig } =
+    await import(pathToFileURL(path).href);
   const previous = process.env.TOT_CHAT_GATEWAY_URL;
-  t.after(() => { if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL; else process.env.TOT_CHAT_GATEWAY_URL = previous; });
+  t.after(() => {
+    if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
+    else process.env.TOT_CHAT_GATEWAY_URL = previous;
+  });
   process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1/private-test";
-  assert.deepEqual(totChatCoordinatorConfig("tot-chat:main"), { "features.concurrent_reasoning_summaries": true, "features.shell_tool": false, "tools.update_plan.enabled": false });
-  assert.deepEqual(totChatCoordinatorConfig("tot-background:private"), totChatCoordinatorConfig("tot-chat:main"));
-  assert.deepEqual(totChatCoordinatorConfig("tot-persona:fantasy"), { "features.concurrent_reasoning_summaries": true });
+  assert.deepEqual(totChatCoordinatorConfig("tot-chat:main"), {
+    "features.concurrent_reasoning_summaries": true,
+    "features.shell_tool": false,
+    "tools.update_plan.enabled": false,
+  });
+  assert.deepEqual(
+    totChatCoordinatorConfig("tot-background:private"),
+    totChatCoordinatorConfig("tot-chat:main"),
+  );
+  assert.deepEqual(totChatCoordinatorConfig("tot-persona:fantasy"), {
+    "features.concurrent_reasoning_summaries": true,
+  });
   assert.deepEqual(totChatCoordinatorConfig("thread:delegated-task:research"), {});
   assert.deepEqual(totChatCoordinatorConfig("project-worker"), {});
   delete process.env.TOT_CHAT_GATEWAY_URL;
@@ -47,19 +66,24 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   const mode = "Upstream collaboration mode instructions";
   assert.equal(totChatDeveloperInstructions(mode), mode);
   assert.equal(totChatDeveloperInstructions(undefined), undefined);
-  const entries = Object.values(totChatAdditionalContext(mode)) as {value:string}[];
-  assert.equal(entries.map(x => x.value).join(""), policy);
-  assert.ok(entries.every(x => Buffer.byteLength(x.value) <= 1500));
-  assert.ok(!entries.some(x => x.value.includes(mode)), "Do not duplicate mode instructions in application context");
+  const entries = Object.values(totChatAdditionalContext(mode)) as { value: string }[];
+  assert.equal(entries.map((x) => x.value).join(""), policy);
+  assert.ok(entries.every((x) => Buffer.byteLength(x.value) <= 1500));
+  assert.ok(
+    !entries.some((x) => x.value.includes(mode)),
+    "Do not duplicate mode instructions in application context",
+  );
 });
-
 
 test("the coordinator-only native execution override applies to the Codex adapter", async () => {
   const relative = "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts";
-  assert.match(await readFile(join("backend", relative), "utf8"), /\.\.\.totChatCoordinatorConfig\(mcpSession\?\.threadId\)/);
+  assert.match(
+    await readFile(join("backend", relative), "utf8"),
+    /\.\.\.totChatCoordinatorConfig\(mcpSession\?\.threadId\)/,
+  );
 });
 
-test("workspace refresh preserves user notes and migrates legacy hints without duplicates", async t => {
+test("workspace refresh preserves user notes and migrates legacy hints without duplicates", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-workspace-notes-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const runtime = { workspace: directory, instructionsFile: join(directory, "instructions.txt") };
@@ -68,7 +92,10 @@ test("workspace refresh preserves user notes and migrates legacy hints without d
   await writeSessionInstructions(runtime, { text: "First policy" });
   const initial = await readFile(join(directory, "AGENTS.md"), "utf8");
   assert.ok(initial.endsWith(notes));
-  const legacy = initial.slice(initial.indexOf("<!-- Generated by Tot."), initial.indexOf("<!-- tot:workspace:end -->"));
+  const legacy = initial.slice(
+    initial.indexOf("<!-- Generated by Tot."),
+    initial.indexOf("<!-- tot:workspace:end -->"),
+  );
   await writeFile(join(directory, "CLAUDE.md"), legacy + "\n" + notes);
   await writeFile(join(directory, "AGENTS.md"), "User heading\n" + initial + "\nUser footer\n");
   await writeSessionInstructions(runtime, { text: "New policy" });
@@ -82,23 +109,35 @@ test("workspace refresh preserves user notes and migrates legacy hints without d
   assert.equal(await readFile(join(directory, "CLAUDE.md"), "utf8"), claude);
 });
 
-test("incomplete workspace markers preserve the original file", async t => {
+test("incomplete workspace markers preserve the original file", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-workspace-markers-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "AGENTS.md");
   const content = "User notes\n<!-- tot:workspace:start -->\nUnfinished edit\n";
   await writeFile(path, content);
-  await assert.rejects(writeSessionInstructions({ workspace: directory, instructionsFile: join(directory, "instructions.txt") }, { text: "Policy" }), /markers are incomplete/);
+  await assert.rejects(
+    writeSessionInstructions(
+      { workspace: directory, instructionsFile: join(directory, "instructions.txt") },
+      { text: "Policy" },
+    ),
+    /markers are incomplete/,
+  );
   assert.equal(await readFile(path, "utf8"), content);
 });
 
-test("overlapping coordinator refreshes keep notes once and clean their temporary files", async t => {
+test("overlapping coordinator refreshes keep notes once and clean their temporary files", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-workspace-refresh-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const runtime = { workspace: directory, instructionsFile: join(directory, "instructions.txt") };
   const notes = "My persistent workspace notes.\n";
   await writeFile(join(directory, "AGENTS.md"), notes);
-  await Promise.all(Array.from({ length: 4 }, () => writeSessionInstructions(runtime, { text: "Policy" })));
+  await Promise.all(
+    Array.from({ length: 4 }, () => writeSessionInstructions(runtime, { text: "Policy" })),
+  );
   assert.equal((await readFile(join(directory, "AGENTS.md"), "utf8")).split(notes).length, 2);
-  assert.deepEqual((await readdir(directory)).sort(), ["AGENTS.md", "CLAUDE.md", "instructions.txt"]);
+  assert.deepEqual((await readdir(directory)).sort(), [
+    "AGENTS.md",
+    "CLAUDE.md",
+    "instructions.txt",
+  ]);
 });

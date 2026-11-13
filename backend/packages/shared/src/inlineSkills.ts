@@ -25,9 +25,10 @@ const SKILL_TOKEN_REGEX =
   /(^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s|$)/gu;
 
 export function* matchInlineSkills(text: string, skills: readonly InlineSkill[]) {
+  const skillsByName = new Map([...skills].reverse().map(candidate => [candidate.name, candidate]));
   for (const match of text.matchAll(SKILL_TOKEN_REGEX)) {
     const name = match[2] ?? "";
-    const skill = skills.find((candidate) => candidate.name === name);
+    const skill = skillsByName.get(name);
     if (!skill) continue;
     const start = match.index + (match[1]?.length ?? 0);
     yield { start, end: match.index + match[0].length, skill, rawText: `$${name}` };

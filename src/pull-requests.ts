@@ -64,8 +64,16 @@ export function githubSnapshot(value: unknown): Partial<PullRequest> {
     isDraft: typeof value.isDraft === "boolean" ? value.isDraft : null,
     headBranch: typeof value.headRefName === "string" ? value.headRefName : null,
     baseBranch: typeof value.baseRefName === "string" ? value.baseRefName : null,
-    headCommit: typeof value.headRefOid === "string" && /^[a-f0-9]{40}$/.test(value.headRefOid) ? value.headRefOid : null,
-    mergeCommit: isRecord(value.mergeCommit) && typeof value.mergeCommit.oid === "string" && /^[a-f0-9]{40}$/.test(value.mergeCommit.oid) ? value.mergeCommit.oid : null,
+    headCommit:
+      typeof value.headRefOid === "string" && /^[a-f0-9]{40}$/.test(value.headRefOid)
+        ? value.headRefOid
+        : null,
+    mergeCommit:
+      isRecord(value.mergeCommit) &&
+      typeof value.mergeCommit.oid === "string" &&
+      /^[a-f0-9]{40}$/.test(value.mergeCommit.oid)
+        ? value.mergeCommit.oid
+        : null,
     checks: checks
       ? {
           total: checks.length,
@@ -252,7 +260,11 @@ export async function syncPullRequests(
       ];
       // Like T3's PR watcher, retain known mergeability while the forge recomputes it.
       const mergeState =
-        pr.mergeability === "conflicting" ? "DIRTY" : pr.mergeability === "mergeable" ? "CLEAN" : null;
+        pr.mergeability === "conflicting"
+          ? "DIRTY"
+          : pr.mergeability === "mergeable"
+            ? "CLEAN"
+            : null;
       let card: Settings["pull-request-cards"][number] = {
         ...previous,
         ...pr,
@@ -267,7 +279,7 @@ export async function syncPullRequests(
         review: null,
         mergeState:
           pr.state === "open"
-            ? mergeState ?? (previous?.state === "open" ? previous.mergeState : null)
+            ? (mergeState ?? (previous?.state === "open" ? previous.mergeState : null))
             : null,
       };
       if (pr.host.toLowerCase() === "github.com") {
@@ -297,7 +309,10 @@ export async function syncPullRequests(
           if (!isRecord(fresh) || fresh.url !== pr.url)
             throw new Error("GitHub returned a different PR.");
           const snapshot = githubSnapshot(fresh);
-          if (snapshot.state === "open" && (!snapshot.mergeState || snapshot.mergeState === "UNKNOWN"))
+          if (
+            snapshot.state === "open" &&
+            (!snapshot.mergeState || snapshot.mergeState === "UNKNOWN")
+          )
             snapshot.mergeState = card.mergeState;
           card = { ...card, ...snapshot, source: "github_live", error: undefined };
         } catch {

@@ -14,30 +14,6 @@ import type { Project } from "@/lib/api";
 
 type Row = Projection["visibleTurnItems"][number];
 const RUNNING = ["running", "pending", "waiting"];
-const WORKSPACE_PREPARATION = "Preparing workspace";
-
-export function isActivityItem(item: TurnItem): boolean {
-  switch (item.type) {
-    case "command_execution":
-      return item.input !== WORKSPACE_PREPARATION;
-    case "reasoning":
-      return item.text.trim() !== "";
-    case "file_change":
-    case "file_search":
-    case "web_search":
-    case "dynamic_tool":
-    case "approval_request":
-    case "user_input_request":
-    case "subagent":
-      return true;
-    case "error":
-      // A provider retry that recovered is noise once the turn went on.
-      if (item.retry && item.status === "completed") return false;
-      return !(item.status === "cancelled" && item.failure.code === "workspace_preparation_failed");
-    default:
-      return false;
-  }
-}
 
 function label(item: TurnItem): string {
   if (item.type === "error") {
@@ -137,7 +113,9 @@ function Detail({ row }: { row: Row }) {
     return () => {
       active = false;
     };
-  }, [session, row.sourceThreadId, row.sourceItemId, row.item.status]);
+  }, [session, row.sourceThreadId, row.sourceItemId, row.item.status, row.item.type]);
+  // The returned stream.cancel() unsubscribes command output.
+  // react-doctor-disable-next-line react-doctor/effect-needs-cleanup
   useEffect(() => {
     if (row.item.type !== "command_execution" || !["running", "pending"].includes(row.item.status))
       return;
@@ -153,22 +131,14 @@ function Detail({ row }: { row: Row }) {
     return () => stream.cancel();
   }, [session, row.sourceThreadId, row.sourceItemId, row.item.type, row.item.status]);
   const item = full ?? row.item;
-  const recovery = item.type === "error" ? providerRecovery(item.failure, Boolean(item.retry && item.status === "running")) : null;
-  const text =
-    item.type === "error" ? recovery?.detail ?? item.failure.message :
-    "text" in item ? format(item.text) : item.type === "proposed_plan" ? item.markdown : "";
+  const recovery = deriveDetailRecovery(item);
+  const text = deriveDetailText(item, recovery);
   const input = "input" in item ? format(item.input) : "";
-  const result = output ?? ("output" in item ? format(item.output) : "");
+  const result = deriveDetailResult(output, item);
   return (
     <div className="min-w-0 py-2 text-foreground">
       {text && <Markdown text={text} />}{" "}
-      {item.type === "error" && <details className="mt-1 text-xs text-muted-foreground">
-        <summary className="cursor-pointer">Connection details</summary>
-        {recovery && <p>{item.failure.message}</p>}
-        {item.failure.code ? `Code: ${item.failure.code} · ` : ""}Type: {item.failure.class}
-        {"resetAt" in item.failure && typeof item.failure.resetAt === "string" &&
-          Number.isFinite(Date.parse(item.failure.resetAt)) && ` · Resets ${new Date(item.failure.resetAt).toLocaleString()}`}
-      </details>}
+      {item.type === "error" && <DetailDetails sectionState={{ recovery, item }} />}
       {input && (
         <pre className="max-h-56 overflow-auto rounded-lg bg-muted p-3 font-mono text-xs whitespace-pre-wrap break-words">
           {input}
@@ -224,9 +194,13 @@ function Entry({ row }: { row: Row }) {
   );
 }
 export function ConversationNotices({ rows }: { rows: Row[] }) {
-  return <div className="space-y-2 py-2 text-xs text-muted-foreground">
-    {rows.map(row => <Entry key={`${row.sourceThreadId}:${row.sourceItemId}`} row={row} />)}
-  </div>;
+  return (
+    <div className="space-y-2 py-2 text-xs text-muted-foreground">
+      {rows.map((row) => (
+        <Entry key={`${row.sourceThreadId}:${row.sourceItemId}`} row={row} />
+      ))}
+    </div>
+  );
 }
 
 export function Activity({ rows }: { rows: Row[] }) {
@@ -236,16 +210,43 @@ export function Activity({ rows }: { rows: Row[] }) {
   const works = useWorkList();
   // Only public request text for these runs participates. The string snapshot stays
   // identical through assistant token updates, so settled activity does not re-render.
-  const requests = useDirectChatSelector(useCallback((state) => {
-    const projection = state.projection;
-    const runIds = new Set(rows.map(({ item }) => item.runId));
-    return JSON.stringify(projection?.runs.filter((run) => runIds.has(run.id)).map((run) => ({
-      runId: run.id,
-      text: projection.messages.find((message) => message.id === run.userMessageId && message.role === "user" && message.createdBy === "user")?.text ?? "",
-    })) ?? []);
-  }, [rows]));
-  const groups = projectActivityGroups(rows, { projects, agents, tasks, works, requests: JSON.parse(requests) });
-  return <div className="flex flex-col gap-0.5">{groups.map(group => <ActivityGroup key={group.id} rows={group.rows} project={group.project} />)}</div>;
+  const requests = useDirectChatSelector(
+    useCallback(
+      (state) => {
+        const projection = state.projection;
+        const runIds = new Set(rows.map(({ item }) => item.runId));
+        return JSON.stringify(
+          projection?.runs
+            .filter((run) => runIds.has(run.id))
+            .map((run) => ({
+              runId: run.id,
+              text:
+                projection.messages.find(
+                  (message) =>
+                    message.id === run.userMessageId &&
+                    message.role === "user" &&
+                    message.createdBy === "user",
+                )?.text ?? "",
+            })) ?? [],
+        );
+      },
+      [rows],
+    ),
+  );
+  const groups = projectActivityGroups(rows, {
+    projects,
+    agents,
+    tasks,
+    works,
+    requests: JSON.parse(requests),
+  });
+  return (
+    <div className="flex flex-col gap-0.5">
+      {groups.map((group) => (
+        <ActivityGroup key={group.id} rows={group.rows} project={group.project} />
+      ))}
+    </div>
+  );
 }
 
 function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
@@ -258,8 +259,14 @@ function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
         onClick={() => setOpen(!open)}
         className="flex max-w-full items-center gap-2 rounded-md py-1.5 text-left hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        {project ? <ProjectFavicon project={project} className="size-3.5" /> : <CircleDotIcon className="size-3.5 shrink-0" />}
-        <span className="min-w-0 truncate" title={summary(rows)}>{projectActivityLabel(rows, project)}</span>
+        {project ? (
+          <ProjectFavicon project={project} className="size-3.5" />
+        ) : (
+          <CircleDotIcon className="size-3.5 shrink-0" />
+        )}
+        <span className="min-w-0 truncate" title={summary(rows)}>
+          {projectActivityLabel(rows, project)}
+        </span>
         <ChevronRightIcon className={cn("size-3.5 shrink-0", open && "rotate-90")} />
       </button>
       {open && (
@@ -270,5 +277,158 @@ function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
         </div>
       )}
     </div>
+  );
+}
+
+function deriveDetailResult(output: string | null, item: TurnItem): string {
+  return output ?? ("output" in item ? format(item.output) : "");
+}
+
+function deriveDetailText(
+  item: TurnItem,
+  recovery: { title: string; detail: string } | null,
+): string {
+  return item.type === "error"
+    ? (recovery?.detail ?? item.failure.message)
+    : "text" in item
+      ? format(item.text)
+      : item.type === "proposed_plan"
+        ? item.markdown
+        : "";
+}
+
+function deriveDetailRecovery(item: TurnItem): { title: string; detail: string } | null {
+  return item.type === "error"
+    ? providerRecovery(item.failure, Boolean(item.retry && item.status === "running"))
+    : null;
+}
+
+function DetailDetails({
+  sectionState,
+}: {
+  sectionState: {
+    recovery: ReturnType<typeof deriveDetailRecovery>;
+    item: {
+      [key: string]: unknown;
+      toolNonExecutionKind?: string | null;
+      toolSurface?: "browser" | "computer" | null;
+      toolIcon?:
+        | (
+            | {
+                [key: string]: unknown;
+                _tag: "website";
+                pageUrl: string;
+                faviconUrl?: string | null;
+                faviconUrlDark?: string | null;
+              }
+            | {
+                [key: string]: unknown;
+                _tag: "native-app";
+                app:
+                  | { [key: string]: unknown; _tag: "app-id"; appId: string }
+                  | { [key: string]: unknown; _tag: "display-name"; displayName: string };
+              }
+            | {
+                [key: string]: unknown;
+                _tag: "themed-logo";
+                logoUrl: string;
+                logoUrlDark?: string | null;
+              }
+          )
+        | null;
+      toolSource?: {
+        [key: string]: unknown;
+        key: string;
+        name: string;
+        kind: "browser" | "computer" | "integration";
+        icon?:
+          | (
+              | {
+                  [key: string]: unknown;
+                  _tag: "website";
+                  pageUrl: string;
+                  faviconUrl?: string | null;
+                  faviconUrlDark?: string | null;
+                }
+              | {
+                  [key: string]: unknown;
+                  _tag: "native-app";
+                  app:
+                    | { [key: string]: unknown; _tag: "app-id"; appId: string }
+                    | { [key: string]: unknown; _tag: "display-name"; displayName: string };
+                }
+              | {
+                  [key: string]: unknown;
+                  _tag: "themed-logo";
+                  logoUrl: string;
+                  logoUrlDark?: string | null;
+                }
+            )
+          | null;
+      } | null;
+      id: string;
+      threadId: string;
+      runId: string | null;
+      nodeId: string | null;
+      providerThreadId: string | null;
+      providerTurnId: string | null;
+      nativeItemRef: {
+        [key: string]: unknown;
+        driver: string;
+        nativeId: string | null;
+        strength: "strong" | "weak" | "none";
+        fingerprint?: string | null;
+        ordinal?: number | null;
+      } | null;
+      parentItemId: string | null;
+      ordinal: number;
+      status:
+        | "idle"
+        | "pending"
+        | "running"
+        | "waiting"
+        | "completed"
+        | "failed"
+        | "cancelled"
+        | "interrupted";
+      title: string | null;
+      startedAt: string | null;
+      completedAt: string | null;
+      updatedAt: string;
+      type: "error";
+      failure: {
+        [key: string]: unknown;
+        class:
+          | "usage_limit"
+          | "provider_error"
+          | "transport_error"
+          | "permission_error"
+          | "validation_error"
+          | "unknown";
+        message: string;
+        code: string | null;
+        retryable: boolean | null;
+        resetAt?: (string | null) | null;
+      };
+      retry?: {
+        [key: string]: unknown;
+        attempt: number;
+        maxAttempts: number | null;
+        retryDelayMs: number | null;
+      } | null;
+    };
+  };
+}) {
+  const { recovery, item } = sectionState;
+  return (
+    <details className="mt-1 text-xs text-muted-foreground">
+      <summary className="cursor-pointer">Connection details</summary>
+      {recovery && <p>{item.failure.message}</p>}
+      {item.failure.code ? `Code: ${item.failure.code} · ` : ""}Type: {item.failure.class}
+      {"resetAt" in item.failure &&
+        typeof item.failure.resetAt === "string" &&
+        Number.isFinite(Date.parse(item.failure.resetAt)) &&
+        ` · Resets ${new Date(item.failure.resetAt).toLocaleString()}`}
+    </details>
   );
 }

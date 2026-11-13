@@ -11,26 +11,41 @@ export async function saveInstallerDiagnostic(directory: string, error: unknown)
   const folder = join(directory, "installer-diagnostics");
   await mkdir(folder, { recursive: true, mode: 0o700 });
   const file = join(folder, `${Date.now()}-${randomUUID()}.json`);
-  await writeFile(file, JSON.stringify({
-    observedAt: new Date().toISOString(),
-    nodeVersion: process.version,
-    ...Object.fromEntries(["message", "code", "signal", "killed", "stdout", "stderr"].map(key => [key, fields[key]])),
-  }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+  await writeFile(
+    file,
+    JSON.stringify(
+      {
+        observedAt: new Date().toISOString(),
+        nodeVersion: process.version,
+        ...Object.fromEntries(
+          ["message", "code", "signal", "killed", "stdout", "stderr"].map((key) => [
+            key,
+            fields[key],
+          ]),
+        ),
+      },
+      null,
+      2,
+    ) + "\n",
+    { mode: 0o600, flag: "wx" },
+  );
   return file;
 }
 
-const hidePaths = (value: string) => value.replace(/(?:file:\/\/)?(?:\/[^\s:/]+)+\/?(?::\d+)*/g, "…");
+const hidePaths = (value: string) =>
+  value.replace(/(?:file:\/\/)?(?:\/[^\s:/]+)+\/?(?::\d+)*/g, "…");
 
 /** Report post-relaunch backend failures too, not just failures in the original download call. */
 export function hostUpdateFeedback(request: HostUpdateView["request"], state: UpdateState) {
   if (!request || ["completed", "error"].includes(request.phase)) return {};
   if (request.version === state.version && state.phase === "error")
-    return { requestId: request.id, phase: "error", error: state.error ?? "The Tot app update failed." };
+    return {
+      requestId: request.id,
+      phase: "error",
+      error: state.error ?? "The Tot app update failed.",
+    };
   const local = state.hostUpdate;
-  if (
-    request.phase === "installing" &&
-    local?.version === request.version
-  ) {
+  if (request.phase === "installing" && local?.version === request.version) {
     if (local.phase === "error")
       return { requestId: request.id, phase: "error", error: local.reason };
     if (local.phase === "waiting") return { requestId: request.id, detail: local.reason };
@@ -58,7 +73,9 @@ export function hostUpdateFeedback(request: HostUpdateView["request"], state: Up
 export function hostInstallerError(error: unknown): Error {
   const fields = error && typeof error === "object" ? (error as Record<string, unknown>) : {};
   const stderr = "stderr" in fields ? String(fields.stderr) : "";
-  const thrown = [...stderr.matchAll(/^(?:\w*Error|DOMException)(?: \[[^\]\r\n]+\])?: (.+)$/gm)].at(-1)?.[1];
+  const thrown = [...stderr.matchAll(/^(?:\w*Error|DOMException)(?: \[[^\]\r\n]+\])?: (.+)$/gm)].at(
+    -1,
+  )?.[1];
   // Without a thrown error, name what stopped it, then its last output line, with paths removed.
   const stopped =
     fields.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
@@ -69,15 +86,21 @@ export function hostInstallerError(error: unknown): Error {
   const lastLine = stderr
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => line && !/^at\s/.test(line) && !/^\^+$/.test(line) && !/^Node\.js v\d/.test(line))
+    .filter(
+      (line) => line && !/^at\s/.test(line) && !/^\^+$/.test(line) && !/^Node\.js v\d/.test(line),
+    )
     .at(-1)
     ?.trim();
   const reason =
     thrown ??
     stopped ??
-    (lastLine && /[a-z]{3}/i.test(lastLine) ? `The backend installer failed: ${lastLine}` : undefined);
+    (lastLine && /[a-z]{3}/i.test(lastLine)
+      ? `The backend installer failed: ${lastLine}`
+      : undefined);
   return new Error(
-    reason ? hidePaths(reason).slice(0, 300) : "The backend installer failed. Check the hosting app before retrying.",
+    reason
+      ? hidePaths(reason).slice(0, 300)
+      : "The backend installer failed. Check the hosting app before retrying.",
     { cause: error },
   );
 }

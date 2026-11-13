@@ -36,7 +36,9 @@ function selectedItem(plan: OrderedPlan, taskId: string) {
     (item) => item.id === taskId || `ordered:${item.id}` === taskId || item.workId === taskId,
   );
   if (!matches.length)
-    throw new Error("This task is not in the ordered plan. Use tot_task_activity for its existing task or a bounded paused-task amendment. Do not page or replace the global plan for this task.");
+    throw new Error(
+      "This task is not in the ordered plan. Use tot_task_activity for its existing task or a bounded paused-task amendment. Do not page or replace the global plan for this task.",
+    );
   if (matches.length !== 1)
     throw new Error("Select one exact ordered item id from the task index.");
   return matches[0];
@@ -121,6 +123,7 @@ export function updateOrderedWork(
   if (!Array.isArray(inputs) || !inputs.length || inputs.length > 32)
     throw new Error("Retain 1–32 ordered tasks, including cancelled and deferred scope.");
   const ids = new Set();
+  const environments = new Set(workerEnvironmentIds(store));
   const items: OrderedItem[] = inputs.map((item, index) => {
     if (
       typeof item.id !== "string" ||
@@ -144,7 +147,7 @@ export function updateOrderedWork(
       workId &&
       (!work ||
         !store.get(`workers:${workId}`, []).length ||
-        !workerEnvironmentIds(store).includes(workerEnvironment(store, workId) ?? ""))
+        !environments.has(workerEnvironment(store, workId) ?? ""))
     )
       throw new Error(
         "Bind only an existing accepted assignment in the connected worker environment.",
@@ -210,8 +213,9 @@ export function updateOrderedWork(
   const result = { version: plan.version, recorded: true, fingerprint };
   store.transaction(() => {
     store.set(key, plan);
+    const previousById = new Map([...previous.items].reverse().map((item) => [item.id, item]));
     for (const item of items) {
-      const old = previous.items.find((old) => old.id === item.id);
+      const old = previousById.get(item.id);
       if (
         item.workId &&
         old?.gate === "deferred" &&
@@ -232,7 +236,9 @@ export function updateOrderedWork(
 }
 
 function assessed(store: ReadStore, item: OrderedItem) {
-  const taskId = item.workId ? store.get(`work-goal:${item.workId}`) ?? item.workId : `ordered:${item.id}`;
+  const taskId = item.workId
+    ? (store.get(`work-goal:${item.workId}`) ?? item.workId)
+    : `ordered:${item.id}`;
   if (userTaskAcceptance(store, taskId)) return item.completion !== "shipment";
   // Direct Tot work has no worker to assess; its recorded completion holds for this exact revision.
   if (!item.workId)

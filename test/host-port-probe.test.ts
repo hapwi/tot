@@ -4,7 +4,9 @@ import { closedHostPort } from "../scripts/host-install.ts";
 
 test("only a refused connection counts as a free host port", () => {
   const refused = new TypeError("fetch failed", {
-    cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:4317"), { code: "ECONNREFUSED" }),
+    cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:4317"), {
+      code: "ECONNREFUSED",
+    }),
   });
   const redirect = new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
   assert.equal(closedHostPort(refused), true);

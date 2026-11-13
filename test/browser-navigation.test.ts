@@ -41,7 +41,14 @@ test("address bar distinguishes searches, public sites and local servers while r
 test("debugger page navigation keeps http addresses and rejects local-file schemes", () => {
   assert.equal(automationPageUrl("https://example.com/path"), "https://example.com/path");
   assert.equal(automationPageUrl("about:blank"), "about:blank");
-  for (const input of ["/local/path", "file:///etc/passwd", "FILE:///etc/passwd", "javascript:alert(1)", "chrome://settings", "devtools://devtools"])
+  for (const input of [
+    "/local/path",
+    "file:///etc/passwd",
+    "FILE:///etc/passwd",
+    "javascript:alert(1)",
+    "chrome://settings",
+    "devtools://devtools",
+  ])
     assert.throws(() => automationPageUrl(input), /HTTP or HTTPS/);
 });
 

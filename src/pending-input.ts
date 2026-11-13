@@ -6,8 +6,20 @@ import type { PendingInputRecord, PendingAnswerInput } from "./shared/pending-in
  * `liveUntil`: until then the thread may be asking, so it is checked on every pass rather than
  * every two minutes. A question can outlive its run, so a finished worker stays live a while.
  */
-type QuestionTarget = { threadId: string; projectId?: string; title: string; workId: string; liveUntil: number };
-const settledWorkerStatuses = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
+type QuestionTarget = {
+  threadId: string;
+  projectId?: string;
+  title: string;
+  workId: string;
+  liveUntil: number;
+};
+const settledWorkerStatuses = new Set([
+  "completed",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+]);
 const SETTLED_WORKER_LIVE_MS = 15 * 60 * 1000;
 const workerLiveUntil = (worker: { status?: string; completedAt?: string | null }) => {
   if (!settledWorkerStatuses.has(String(worker.status ?? ""))) return Infinity;
@@ -168,14 +180,17 @@ export class PendingInputs {
       if (!coordinators.has(coordinator.id)) coordinators.set(coordinator.id, coordinator);
     const targets = new Map<string, QuestionTarget>();
     const activeThreads = new Set<string>();
-    for (const work of this.store.statement(
-      "SELECT id, status, credential_id, coordinator_id FROM work",
-    ).all() as Pick<WorkRow, "id" | "status" | "credential_id" | "coordinator_id">[]) {
+    for (const work of this.store
+      .statement("SELECT id, status, credential_id, coordinator_id FROM work")
+      .all() as Pick<WorkRow, "id" | "status" | "credential_id" | "coordinator_id">[]) {
       const active = !inactiveWorkStatuses.has(work.status);
       const addTarget = (target: QuestionTarget) => {
         // Historical owners must not slow polling for a thread with current work.
         const previous = targets.get(target.threadId);
-        if (!activeThreads.has(target.threadId) || (target.liveUntil > 0 && target.liveUntil >= (previous?.liveUntil ?? 0)))
+        if (
+          !activeThreads.has(target.threadId) ||
+          (target.liveUntil > 0 && target.liveUntil >= (previous?.liveUntil ?? 0))
+        )
           targets.set(target.threadId, target);
         if (target.liveUntil > 0) activeThreads.add(target.threadId);
       };
@@ -292,12 +307,14 @@ export class PendingInputs {
     // Includes terminal runs: message-mode questions can outlive the provider turn.
     for (const target of this.targets()) {
       if (this.environment() !== environmentId) return;
-      const observed = this.records().filter(record =>
-        record.environmentId === environmentId && record.threadId === target.threadId);
+      const observed = this.records().filter(
+        (record) => record.environmentId === environmentId && record.threadId === target.threadId,
+      );
       const save = (record: PendingInputRecord) => {
-        const previous = observed.find(row => row.key === record.key);
-        const current = this.records().find(row => row.key === record.key);
-        if (this.responding.has(record.key) || digest(current ?? null) !== digest(previous ?? null)) return;
+        const previous = observed.find((row) => row.key === record.key);
+        const current = this.records().find((row) => row.key === record.key);
+        if (this.responding.has(record.key) || digest(current ?? null) !== digest(previous ?? null))
+          return;
         this.save(record);
       };
       const key = `${environmentId}:${target.threadId}`;
@@ -307,7 +324,12 @@ export class PendingInputs {
           record.threadId === target.threadId &&
           ["pending", "unverified"].includes(record.status),
       );
-      if (!open && !(target.liveUntil > Date.now()) && Date.now() - (this.checked.get(key) ?? 0) < 120000) continue;
+      if (
+        !open &&
+        !(target.liveUntil > Date.now()) &&
+        Date.now() - (this.checked.get(key) ?? 0) < 120000
+      )
+        continue;
       this.checked.set(key, Date.now());
       try {
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each target updates the shared question records before the next thread is listed
@@ -325,7 +347,7 @@ export class PendingInputs {
         for (const requestId of requestIds) {
           if (!origin) throw new Error("The pending question origin is unavailable.");
           const key = digest([environmentId, target.threadId, requestId]);
-          const old = observed.find(record => record.key === key);
+          const old = observed.find((record) => record.key === key);
           if (old?.status === "answered" || this.responding.has(key)) continue;
           try {
             const questions = checkedQuestions(
@@ -517,8 +539,9 @@ export class PendingInputConnections {
   /** The primary worker, the managed runtime and every additional worker environment. */
   get inputs() {
     const clients = this.roles.clients();
+    const activeClients = new Set(clients);
     for (const client of this.byClient.keys())
-      if (!clients.includes(client)) this.byClient.delete(client);
+      if (!activeClients.has(client)) this.byClient.delete(client);
     return clients.map((client) => {
       let input = this.byClient.get(client);
       if (!input)

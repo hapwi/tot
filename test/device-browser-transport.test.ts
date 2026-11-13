@@ -4,51 +4,81 @@ import { EventEmitter } from "node:events";
 import { DeviceBrowser } from "../desktop/device-browser.ts";
 
 function fixture() {
-  return new DeviceBrowser({ origin: "http://fixture", fetchHost: fetch,
-    identityFile: "unused", label: "Fixture", create: async () => { throw Error("Unexpected new page"); },
-    pages: () => [], closePage: async () => {}, changed: () => {}, });
+  return new DeviceBrowser({
+    origin: "http://fixture",
+    fetchHost: fetch,
+    identityFile: "unused",
+    label: "Fixture",
+    create: async () => {
+      throw Error("Unexpected new page");
+    },
+    pages: () => [],
+    closePage: async () => {},
+    changed: () => {},
+  });
 }
 test("a burst of CDP events drains in order without losing command replies", async (t) => {
   const bridge = fixture();
   const delivered: number[] = [];
   let finish!: () => void;
-  const done = new Promise<void>(r => { finish = r; });
+  const done = new Promise<void>((r) => {
+    finish = r;
+  });
   t.mock.method(bridge, "post", async (input: any) => {
-    await new Promise(r => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
     for (const event of input.events as { index: number }[]) delivered.push(event.index);
     if (delivered.length === 1500) finish();
     return {};
   });
-  for (let index=0;index<1500;index++) bridge.send({ type:"cdp", index, message: JSON.stringify({id:index,result:{}}) });
+  for (let index = 0; index < 1500; index++)
+    bridge.send({ type: "cdp", index, message: JSON.stringify({ id: index, result: {} }) });
   await done;
-  await new Promise(r => setImmediate(r));
-  assert.deepEqual(delivered, Array.from({length:1500},(_,i)=>i));
-  assert.equal(bridge.outboxBytes,0);
-  assert.equal(bridge.error,undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(
+    delivered,
+    Array.from({ length: 1500 }, (_, i) => i),
+  );
+  assert.equal(bridge.outboxBytes, 0);
+  assert.equal(bridge.error, undefined);
   bridge.stop();
 });
 test("an oversized browser stream reconnects its protocol without destroying the page", () => {
   const bridge = fixture();
   bridge.connection = new AbortController();
   let destroyed = false;
-  const tab = { relay: {}, wc: { destroy: () => { destroyed=true; } } };
+  const tab = {
+    relay: {},
+    wc: {
+      destroy: () => {
+        destroyed = true;
+      },
+    },
+  };
   bridge.attached.set("page", tab as never);
-  bridge.send({type:"cdp", message:"x".repeat(16*1024*1024)});
-  assert.equal(bridge.connection.signal.aborted,true);
-  assert.equal(tab.relay,null);
-  assert.equal(destroyed,false);
-  assert.equal(bridge.outboxBytes,0);
+  bridge.send({ type: "cdp", message: "x".repeat(16 * 1024 * 1024) });
+  assert.equal(bridge.connection.signal.aborted, true);
+  assert.equal(tab.relay, null);
+  assert.equal(destroyed, false);
+  assert.equal(bridge.outboxBytes, 0);
 });
 test("closing an attached Electron page never reads destroyed native debugger objects", () => {
   const bridge = fixture();
   let destroyed = false;
-  const debug = Object.assign(new EventEmitter(), {isAttached:()=>true,attach:()=>{}});
-  const wc = Object.assign(new EventEmitter(), {isDestroyed:()=>destroyed,ipc:new EventEmitter()});
-  Object.defineProperty(wc,"debugger", {get:()=>{if(destroyed)throw Error("Object has been destroyed");return debug;}});
-  bridge.attach({id:"page",wc:wc as never},{threadId:"thread",tabId:"tab"});
-  destroyed=true;
-  assert.doesNotThrow(()=>wc.emit("destroyed"));
-  assert.equal(bridge.attached.size,0);
+  const debug = Object.assign(new EventEmitter(), { isAttached: () => true, attach: () => {} });
+  const wc = Object.assign(new EventEmitter(), {
+    isDestroyed: () => destroyed,
+    ipc: new EventEmitter(),
+  });
+  Object.defineProperty(wc, "debugger", {
+    get: () => {
+      if (destroyed) throw Error("Object has been destroyed");
+      return debug;
+    },
+  });
+  bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
+  destroyed = true;
+  assert.doesNotThrow(() => wc.emit("destroyed"));
+  assert.equal(bridge.attached.size, 0);
   bridge.stop();
 });
 
@@ -108,16 +138,27 @@ test("native viewport snapshots retain pixel coordinates without resizing the li
     const image = {
       isEmpty: () => false,
       getSize: () => ({ width, height: 800 }),
-      resize: (options: unknown) => { sizes.push(options); return image; },
-      toPNG: (options: unknown) => { assert.deepEqual(options, { scaleFactor: 1 }); return encoded; },
+      resize: (options: unknown) => {
+        sizes.push(options);
+        return image;
+      },
+      toPNG: (options: unknown) => {
+        assert.deepEqual(options, { scaleFactor: 1 });
+        return encoded;
+      },
     };
     const debug = Object.assign(new EventEmitter(), {
       isAttached: () => true,
       attach() {},
-      sendCommand: async (method: string) => { commands.push(method); return {}; },
+      sendCommand: async (method: string) => {
+        commands.push(method);
+        return {};
+      },
     });
     const wc = Object.assign(new EventEmitter(), {
-      debugger: debug, ipc: new EventEmitter(), isDestroyed: () => false,
+      debugger: debug,
+      ipc: new EventEmitter(),
+      isDestroyed: () => false,
       capturePage: async (rect: unknown, options: unknown) => {
         assert.equal(rect, undefined);
         assert.deepEqual(options, { stayHidden: true });
@@ -127,15 +168,31 @@ test("native viewport snapshots retain pixel coordinates without resizing the li
     });
     bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
     let reply!: (value: Record<string, unknown>) => void;
-    const done = new Promise<Record<string, unknown>>((resolve) => { reply = resolve; });
-    t.mock.method(bridge, "send", (value: any) => { reply(JSON.parse(value.message as string)); });
-    bridge.relay(bridge.attached.get("page")!).receive(JSON.stringify({
-      id: 11, sessionId: "t3-preview-page", method: "Page.captureScreenshot",
-      params: { format: "png", fromSurface: false },
-    }));
-    assert.deepEqual(await done, { id: 11, sessionId: "t3-preview-page", result: { data: encoded.toString("base64") } });
+    const done = new Promise<Record<string, unknown>>((resolve) => {
+      reply = resolve;
+    });
+    t.mock.method(bridge, "send", (value: any) => {
+      reply(JSON.parse(value.message as string));
+    });
+    bridge.relay(bridge.attached.get("page")!).receive(
+      JSON.stringify({
+        id: 11,
+        sessionId: "t3-preview-page",
+        method: "Page.captureScreenshot",
+        params: { format: "png", fromSurface: false },
+      }),
+    );
+    assert.deepEqual(await done, {
+      id: 11,
+      sessionId: "t3-preview-page",
+      result: { data: encoded.toString("base64") },
+    });
     assert.equal(captures, 1);
-    assert.deepEqual(commands, ["Emulation.setFocusEmulationEnabled"], "DOM focus never activates the OS window or resizes the page");
+    assert.deepEqual(
+      commands,
+      ["Emulation.setFocusEmulationEnabled"],
+      "DOM focus never activates the OS window or resizes the page",
+    );
     assert.deepEqual(sizes, [], "native pixels keep their page coordinates at every viewport size");
     bridge.stop();
   }
@@ -145,10 +202,26 @@ test("a page creation rejection reports its real error without resetting the bro
   const bridge = fixture();
   bridge.connection = new AbortController();
   const sent: Record<string, unknown>[] = [];
-  t.mock.method(bridge, "send", (event: Record<string, unknown>) => { sent.push(event); });
-  t.mock.method(bridge, "create", async () => { throw new Error("Protected browser storage is unavailable."); });
-  await bridge.command({ type: "open", threadId: "thread", tabId: "tab", url: "http://127.0.0.1:4462" });
-  assert.deepEqual(sent, [{ type: "error", threadId: "thread", tabId: "tab", message: "Protected browser storage is unavailable." }]);
+  t.mock.method(bridge, "send", (event: Record<string, unknown>) => {
+    sent.push(event);
+  });
+  t.mock.method(bridge, "create", async () => {
+    throw new Error("Protected browser storage is unavailable.");
+  });
+  await bridge.command({
+    type: "open",
+    threadId: "thread",
+    tabId: "tab",
+    url: "http://127.0.0.1:4462",
+  });
+  assert.deepEqual(sent, [
+    {
+      type: "error",
+      threadId: "thread",
+      tabId: "tab",
+      message: "Protected browser storage is unavailable.",
+    },
+  ]);
   assert.equal(bridge.connection.signal.aborted, false);
   assert.equal(bridge.error, "Protected browser storage is unavailable.");
   bridge.stop();
@@ -159,10 +232,13 @@ test("human input stays immediate during automation, interrupts its result and d
   const bridge = fixture();
   bridge.connection = new AbortController();
   let finish!: (value: unknown) => void;
-  const pending = new Promise((resolve) => { finish = resolve; });
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
   const nativeCalls: string[] = [];
   const debug = Object.assign(new EventEmitter(), {
-    isAttached: () => true, attach() {},
+    isAttached: () => true,
+    attach() {},
     sendCommand: async (method: string) => {
       if (method === "Emulation.setFocusEmulationEnabled") return {};
       nativeCalls.push(method);
@@ -170,7 +246,10 @@ test("human input stays immediate during automation, interrupts its result and d
     },
   });
   const wc = Object.assign(new EventEmitter(), {
-    debugger: debug, ipc: new EventEmitter(), isDestroyed: () => false, send() {},
+    debugger: debug,
+    ipc: new EventEmitter(),
+    isDestroyed: () => false,
+    send() {},
   });
   const replies: { id: number; error?: { message: string }; result?: unknown }[] = [];
   t.mock.method(bridge, "send", (event: Record<string, unknown>) => {
@@ -178,18 +257,33 @@ test("human input stays immediate during automation, interrupts its result and d
   });
   bridge.attach({ id: "page", wc: wc as never }, { threadId: "persona", tabId: "tab" });
   const relay = bridge.relay(bridge.attached.get("page")!);
-  const call = (id: number) => relay.receive(JSON.stringify({ id, sessionId: "t3-preview-page", method: "Runtime.evaluate", params: { expression: "readPage()" } }));
+  const call = (id: number) =>
+    relay.receive(
+      JSON.stringify({
+        id,
+        sessionId: "t3-preview-page",
+        method: "Runtime.evaluate",
+        params: { expression: "readPage()" },
+      }),
+    );
   call(1);
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   let prevented = false;
-  wc.emit("before-input-event", { preventDefault: () => { prevented = true; } });
+  wc.emit("before-input-event", {
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
   assert.equal(prevented, false, "automation never blocks local human input");
   finish({ result: "stale observation" });
   await new Promise((resolve) => setImmediate(resolve));
   assert.match(replies.find((reply) => reply.id === 1)?.error?.message ?? "", /user interacted/);
   call(2);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(replies.find((reply) => reply.id === 2)?.error?.message ?? "", /user is interacting/);
+  assert.match(
+    replies.find((reply) => reply.id === 2)?.error?.message ?? "",
+    /user is interacting/,
+  );
   assert.equal(nativeCalls.length, 1, "interrupted actions are not replayed");
   t.mock.timers.tick(1501);
   call(3);
@@ -206,7 +300,10 @@ test("local close honors beforeunload, changed pages and current human input", a
   const debug = Object.assign(new EventEmitter(), { isAttached: () => true, attach() {} });
   let closes = 0;
   const wc = Object.assign(new EventEmitter(), {
-    debugger: debug, ipc: new EventEmitter(), isDestroyed: () => false, send() {},
+    debugger: debug,
+    ipc: new EventEmitter(),
+    isDestroyed: () => false,
+    send() {},
     getURL: () => "https://example.com",
     close: (options: unknown) => {
       assert.deepEqual(options, { waitForBeforeUnload: true });
@@ -217,12 +314,21 @@ test("local close honors beforeunload, changed pages and current human input", a
   const page = { id: "page", wc: wc as never };
   t.mock.method(bridge, "pages", () => [page]);
   const replies: { result: { error: string } }[] = [];
-  t.mock.method(bridge, "send", (reply: unknown) => { replies.push(reply as never); });
-  t.mock.method(bridge, "closePage", async () => { throw Error("A protected page must remain open"); });
-  bridge.attach(page, { threadId: "persona", tabId: "tab" });
-  const close = (expectedUrl = "https://example.com") => bridge.command({
-    type: "manage-tabs", operation: "close", localTabId: "page", expectedUrl, requestId: "request",
+  t.mock.method(bridge, "send", (reply: unknown) => {
+    replies.push(reply as never);
   });
+  t.mock.method(bridge, "closePage", async () => {
+    throw Error("A protected page must remain open");
+  });
+  bridge.attach(page, { threadId: "persona", tabId: "tab" });
+  const close = (expectedUrl = "https://example.com") =>
+    bridge.command({
+      type: "manage-tabs",
+      operation: "close",
+      localTabId: "page",
+      expectedUrl,
+      requestId: "request",
+    });
   await close("https://changed.example");
   assert.equal(replies.at(-1)!.result.error, "changed");
   wc.emit("before-input-event");

@@ -39,4 +39,3 @@ export function effectiveValue(
   if (typeof value === "string" && option.options.some((c) => c.id === value)) return value;
   return policyValue(option) ?? option.currentValue ?? option.options.find((c) => c.isDefault)?.id;
 }
-

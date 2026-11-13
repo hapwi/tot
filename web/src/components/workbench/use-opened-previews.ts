@@ -13,7 +13,10 @@ export function useOpenedPreviews(dispatch: Dispatch<WorkbenchAction>) {
       if (!alive.has(id)) dispatch({ type: "close", id: `browser:${id}` });
     for (const tab of snapshot.tabs) {
       if (!seen.current.has(tab.id) && (tab.origin === "popup" || tab.origin === "tot"))
-        dispatch({ type: tab.origin === "popup" ? "open" : "register", surface: surfaces.browser(tab.id, false, tab.projectId) });
+        dispatch({
+          type: tab.origin === "popup" ? "open" : "register",
+          surface: surfaces.browser(tab.id, false, tab.projectId),
+        });
     }
     seen.current = alive;
   }, [snapshot, dispatch]);

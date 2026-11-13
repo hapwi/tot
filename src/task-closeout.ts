@@ -111,6 +111,8 @@ export async function closeTask(
   }
   try {
     for (const worker of workers) {
+      // Closeout reads and cancels one worker at a time against mutable task gates.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const projection = await read(worker);
       if (
         projection.thread.id !== worker.threadId ||
@@ -135,17 +137,21 @@ export async function closeTask(
     if (snapshot() !== before || JSON.stringify(store.get("ordered-work")) !== JSON.stringify(plan))
       throw new Error("Task scope changed during close-out verification.");
     for (const worker of workers) {
-      if (!projections.get(worker.threadId)!.thread.deletedAt) {
+      const projection = projections.get(worker.threadId);
+      if (!projection) throw new Error("Close-out lost its verified worker projection.");
+      if (!projection.thread.deletedAt) {
         const commandId = createHash("sha256")
           .update(JSON.stringify([requestId, worker.threadId]))
           .digest("hex");
+        // Await each acknowledged cancellation before proceeding with task closeout.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await client.request(
           "orchestration.dispatchCommand",
           {
             type: "thread.delete",
             commandId,
             threadId: worker.threadId,
-            expectedIdleRunIds: projections.get(worker.threadId)!.runs.map((run) => run.id),
+            expectedIdleRunIds: projection.runs.map((run) => run.id),
           },
           { mutation: true },
         );

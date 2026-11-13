@@ -9,28 +9,49 @@ import { hostInstallerError, saveInstallerDiagnostic } from "../desktop/host-upd
 test("coded Node errors and DOM exceptions retain the cause instead of the version footer", () => {
   for (const [line, expected] of [
     ["Error [ERR_SQLITE_ERROR]: database is locked", "database is locked"],
-    ["DOMException [TimeoutError]: The operation was aborted due to timeout", "The operation was aborted due to timeout"],
-    ["TypeError [ERR_INVALID_ARG_TYPE]: Invalid argument at /private/user/file.ts:12", "Invalid argument at …"],
+    [
+      "DOMException [TimeoutError]: The operation was aborted due to timeout",
+      "The operation was aborted due to timeout",
+    ],
+    [
+      "TypeError [ERR_INVALID_ARG_TYPE]: Invalid argument at /private/user/file.ts:12",
+      "Invalid argument at …",
+    ],
   ]) {
-    const error = hostInstallerError({ stderr: `${line}\n    at privateFrame\n\nNode.js v24.22.1\n` });
+    const error = hostInstallerError({
+      stderr: `${line}\n    at privateFrame\n\nNode.js v24.22.1\n`,
+    });
     assert.equal(error.message, expected);
   }
   assert.doesNotMatch(hostInstallerError({ stderr: "Node.js v24.22.1\n" }).message, /v24/);
 });
 
 test("a real installer-runtime SQLite exception produces an actionable error", () => {
-  const child = spawnSync(process.execPath, ["--input-type=module", "-e",
-    'import {DatabaseSync} from "node:sqlite"; new DatabaseSync(":memory:").exec("SELECT * FROM missing_installer_table");',
-  ], { encoding: "utf8" });
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      'import {DatabaseSync} from "node:sqlite"; new DatabaseSync(":memory:").exec("SELECT * FROM missing_installer_table");',
+    ],
+    { encoding: "utf8" },
+  );
   assert.equal(child.status, 1);
   assert.match(child.stderr, /Node\.js v/);
-  assert.equal(hostInstallerError({ stderr: child.stderr }).message, "no such table: missing_installer_table");
+  assert.equal(
+    hostInstallerError({ stderr: child.stderr }).message,
+    "no such table: missing_installer_table",
+  );
 });
 
 test("installer diagnostics preserve stderr privately and leave the original failure available", async () => {
   const directory = await mkdtemp(join(tmpdir(), "tot-installer-diagnostic-test-"));
   try {
-    const original = { code: 1, stderr: "Error [ERR_SQLITE_ERROR]: database is locked\nNode.js v24.22.1\n", stdout: "preparation\n" };
+    const original = {
+      code: 1,
+      stderr: "Error [ERR_SQLITE_ERROR]: database is locked\nNode.js v24.22.1\n",
+      stdout: "preparation\n",
+    };
     const file = await saveInstallerDiagnostic(directory, original);
     const saved = JSON.parse(await readFile(file, "utf8"));
     assert.equal(saved.stderr, original.stderr);

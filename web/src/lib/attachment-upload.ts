@@ -9,10 +9,18 @@ export function uploadAttachment(
 ): { done: Promise<Photo>; abort: () => void } {
   const target = machineRequest("/api/photos");
   const transfer = uploadBytes(file, onProgress, target);
-  return { ...transfer, done: transfer.done.then(xhr => {
-    try { return JSON.parse(xhr.responseText) as Photo; }
-    catch { throw new Error("The upload returned an unreadable response. Your original is kept; retry."); }
-  }) };
+  return {
+    ...transfer,
+    done: transfer.done.then((xhr) => {
+      try {
+        return JSON.parse(xhr.responseText) as Photo;
+      } catch {
+        throw new Error(
+          "The upload returned an unreadable response. Your original is kept; retry.",
+        );
+      }
+    }),
+  };
 }
 
 export function uploadBytes(
@@ -28,7 +36,9 @@ export function uploadBytes(
     target.signal.throwIfAborted();
     const cancel = () => xhr.abort();
     target.signal.addEventListener("abort", cancel, { once: true });
-    xhr.addEventListener("loadend", () => target.signal.removeEventListener("abort", cancel), { once: true });
+    xhr.addEventListener("loadend", () => target.signal.removeEventListener("abort", cancel), {
+      once: true,
+    });
     xhr.timeout = 5 * 60_000;
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.setRequestHeader("x-tot-request", "1");
@@ -46,8 +56,14 @@ export function uploadBytes(
       if (xhr.status >= 200 && xhr.status < 300) resolve(xhr);
       else {
         let detail: string | undefined;
-        try { detail = JSON.parse(xhr.responseText).error; } catch { /* Non-JSON upload failures use the status below. */ }
-        reject(new Error(detail ?? `Upload rejected (${xhr.status}). Your original is kept; retry.`));
+        try {
+          detail = JSON.parse(xhr.responseText).error;
+        } catch {
+          /* Non-JSON upload failures use the status below. */
+        }
+        reject(
+          new Error(detail ?? `Upload rejected (${xhr.status}). Your original is kept; retry.`),
+        );
       }
     });
     xhr.addEventListener("error", () =>

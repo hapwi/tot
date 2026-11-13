@@ -73,9 +73,7 @@ export const AppSidebar = memo(function AppSidebar({
         <div className="flex items-center gap-2.5 pl-1.5 max-md:min-h-14 max-md:pl-14">
           <Companion className="size-8 shrink-0" motion={false} />
           <div className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate text-sm leading-tight font-semibold">
-              {name}
-            </span>
+            <span className="truncate text-sm leading-tight font-semibold">{name}</span>
             <span className="truncate text-xs leading-tight text-sidebar-foreground/60">
               Head developer
             </span>
@@ -94,17 +92,19 @@ export const AppSidebar = memo(function AppSidebar({
                   <span>Conversation</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>
-              {!mobileWorkbench && <SidebarMenuItem className="hidden md:block">
-                <SidebarMenuButton
-                  isActive={current?.kind === "browser"}
-                  aria-pressed={current?.kind === "browser"}
-                  onClick={choose(onBrowser)}
-                  className="max-md:h-10"
-                >
-                  <GlobeIcon />
-                  <span>Browser</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>}
+              {!mobileWorkbench && (
+                <SidebarMenuItem className="hidden md:block">
+                  <SidebarMenuButton
+                    isActive={current?.kind === "browser"}
+                    aria-pressed={current?.kind === "browser"}
+                    onClick={choose(onBrowser)}
+                    className="max-md:h-10"
+                  >
+                    <GlobeIcon />
+                    <span>Browser</span>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
+              )}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
@@ -142,9 +142,7 @@ export const AppSidebar = memo(function AppSidebar({
               <Settings2Icon />
               <span>Settings</span>
               {serviceVersion && (
-                <span
-                  className="ml-auto flex flex-col items-end font-mono text-ui-2xs leading-relaxed text-sidebar-foreground/55 tabular-nums"
-                >
+                <span className="ml-auto flex flex-col items-end font-mono text-ui-2xs leading-relaxed text-sidebar-foreground/55 tabular-nums">
                   <span>
                     {clientVersion.label}{" "}
                     {clientVersion.version ? `v${clientVersion.version}` : "unknown"}

@@ -331,9 +331,15 @@ export class T3 {
       throw new Error("The T3 environment changed during connection.");
     if (this.authorizationScopes) {
       const granted = token.scope.split(/\s+/).filter(Boolean);
-      if (granted.some(scope => !this.authorizationScopes!.includes(scope)) ||
-          this.authorizationScopes.some(scope => !granted.includes(scope)))
-        throw new Error("Choose read-only access on the T3 Code approval page for project import, then retry.");
+      const grantedScopes = new Set(granted);
+      const allowedScopes = new Set(this.authorizationScopes);
+      if (
+        granted.some((scope) => !allowedScopes.has(scope)) ||
+        this.authorizationScopes.some((scope) => !grantedScopes.has(scope))
+      )
+        throw new Error(
+          "Choose read-only access on the T3 Code approval page for project import, then retry.",
+        );
     }
     if (this.authorizedEndpoint && p.endpoint !== this.authorizedEndpoint)
       throw new Error("This worker environment is no longer authorized for that address.");
@@ -591,12 +597,22 @@ export class T3 {
       !isRecord(structured)
     )
       throw new Error(`T3 returned no structured result for ${name}.`);
-    if (name === "t3_project_list" && this.connection()?.owner === "tot" && isRecord(structured) && Array.isArray(structured.projects)) {
+    if (
+      name === "t3_project_list" &&
+      this.connection()?.owner === "tot" &&
+      isRecord(structured) &&
+      Array.isArray(structured.projects)
+    ) {
       const workspace = this.store.get("chat-t3-runtime")?.workspace;
-      return { ...structured, projects: structured.projects.filter(project =>
-        !isRecord(project) || (project.workspaceRoot !== workspace &&
-          project.id !== `tot-chat-project:${this.connection()?.environmentId}`),
-      ) };
+      return {
+        ...structured,
+        projects: structured.projects.filter(
+          (project) =>
+            !isRecord(project) ||
+            (project.workspaceRoot !== workspace &&
+              project.id !== `tot-chat-project:${this.connection()?.environmentId}`),
+        ),
+      };
     }
     return structured;
   }

@@ -25,10 +25,7 @@ export async function readHostInstallation(
     throw error;
   }
   const receipt = JSON.parse(text);
-  if (
-    typeof receipt.version !== "string" ||
-    !releaseVersion(receipt.version)
-  )
+  if (typeof receipt.version !== "string" || !releaseVersion(receipt.version))
     throw new Error(
       "The existing local host receipt has an invalid version. Its files were preserved.",
     );

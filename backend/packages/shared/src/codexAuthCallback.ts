@@ -83,6 +83,8 @@ export async function receiveCodexAuthCallback(
           ),
         ),
       );
+      // A throw in this Promise executor rejects into the surrounding try/finally that closes the callback server.
+      // react-doctor-disable-next-line react-doctor/no-unguarded-throwing-parse-call
       server.listen(Number(new URL(request.redirectUri).port), "127.0.0.1", resolve);
     });
     if (abort.signal.aborted) throw new Error("Sign-in cancelled on this computer.");

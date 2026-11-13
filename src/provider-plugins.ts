@@ -4,7 +4,13 @@ import {
   pluginPresentation,
   cachedPluginPresentation,
 } from "./provider-plugin-metadata.ts";
-import { codexCatalog, codexPluginDetail, codexInstalledApps, type CodexInstalledApp, type CodexCatalog } from "./codex-app-server.ts";
+import {
+  codexCatalog,
+  codexPluginDetail,
+  codexInstalledApps,
+  type CodexInstalledApp,
+  type CodexCatalog,
+} from "./codex-app-server.ts";
 import { pluginSetup, SESSION_PLUGIN_NOTICE } from "./plugin-setup.ts";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -279,6 +285,8 @@ export class ProviderPlugins {
   }
   async help(p: Profile, args: string[], flags: string[]) {
     const output = await this.command(p, [...args, "--help"]);
+    // Native CLI help uses substring matching, not membership in an array.
+    // react-doctor-disable-next-line react-doctor/js-set-map-lookups
     if (flags.some((flag) => !output.includes(flag)))
       fail(
         409,
@@ -367,9 +375,14 @@ export class ProviderPlugins {
     let pending = this.details.get(key);
     if (!pending) {
       pending = this.readDetail(p, id);
-      pending.then(value => {
-        if (value.warning && this.details.get(key) === pending) this.details.delete(key);
-      }, () => { if (this.details.get(key) === pending) this.details.delete(key); });
+      pending.then(
+        (value) => {
+          if (value.warning && this.details.get(key) === pending) this.details.delete(key);
+        },
+        () => {
+          if (this.details.get(key) === pending) this.details.delete(key);
+        },
+      );
       this.details.set(key, pending);
     }
     return pending;
@@ -378,21 +391,43 @@ export class ProviderPlugins {
   private async readDetail(p: Profile, id: string): Promise<PluginDetail> {
     if (p.provider.driver !== "codex") {
       const view = await this.view(p, false, false);
-      const entry = view.entries.find(entry => entry.kind === "plugin" && entry.id === id);
+      const entry = view.entries.find((entry) => entry.kind === "plugin" && entry.id === id);
       if (!entry) fail(404, "That plugin is not in the provider's list. Refresh and try again.");
       return {
-        id, name: entry.name ?? id, description: entry.description ?? null,
-        longDescription: null, developer: entry.developer ?? null, category: entry.category ?? null,
-        capabilities: [], prompts: [], icon: entry.icon ?? null, brandColor: null,
-        website: null, privacy: null, terms: null, version: entry.version,
-        installed: entry.state !== "available", apps: [], skills: [], mcpServers: [], warning: null,
+        id,
+        name: entry.name ?? id,
+        description: entry.description ?? null,
+        longDescription: null,
+        developer: entry.developer ?? null,
+        category: entry.category ?? null,
+        capabilities: [],
+        prompts: [],
+        icon: entry.icon ?? null,
+        brandColor: null,
+        website: null,
+        privacy: null,
+        terms: null,
+        version: entry.version,
+        installed: entry.state !== "available",
+        apps: [],
+        skills: [],
+        mcpServers: [],
+        warning: null,
         setup: {
           state: "unverified",
-          detail: "Installation and service access are separate. Complete required configuration, sign-in and tool approvals in this provider's native interface on the Tot host, using the profile shown under About apps.",
-          links: [{ label: "Provider setup guide", url: DOCS[p.provider.driver] ?? DOCS.acpRegistry! }],
-          instructions: p.provider.driver === "claudeAgent"
-            ? ["Open Claude Code with this provider's profile. Use /mcp for service authentication and /reload-plugins after configuration changes. Native approvals still apply."]
-            : ["Open the provider's plugin settings with this profile. Complete its required fields and permissions there. Keep credentials in the provider, never in chat."],
+          detail:
+            "Installation and service access are separate. Complete required configuration, sign-in and tool approvals in this provider's native interface on the Tot host, using the profile shown under About apps.",
+          links: [
+            { label: "Provider setup guide", url: DOCS[p.provider.driver] ?? DOCS.acpRegistry! },
+          ],
+          instructions:
+            p.provider.driver === "claudeAgent"
+              ? [
+                  "Open Claude Code with this provider's profile. Use /mcp for service authentication and /reload-plugins after configuration changes. Native approvals still apply.",
+                ]
+              : [
+                  "Open the provider's plugin settings with this profile. Complete its required fields and permissions there. Keep credentials in the provider, never in chat.",
+                ],
           sessionNotice: SESSION_PLUGIN_NOTICE,
         },
       };
@@ -419,15 +454,31 @@ export class ProviderPlugins {
       terms: ui.termsOfServiceUrl ?? null,
       version: plugin!.version ?? null,
       installed: plugin!.installed,
-      apps: detail?.apps.map((app) => ({ name: app.name, description: app.description ?? null })) ?? [],
-      skills: detail?.skills.map((skill) => ({ name: skill.name, description: skill.shortDescription ?? skill.description ?? null })) ?? [],
+      apps:
+        detail?.apps.map((app) => ({ name: app.name, description: app.description ?? null })) ?? [],
+      skills:
+        detail?.skills.map((skill) => ({
+          name: skill.name,
+          description: skill.shortDescription ?? skill.description ?? null,
+        })) ?? [],
       mcpServers: detail?.mcpServers ?? [],
-      setup: pluginSetup({ id, installed: plugin!.installed, authPolicy: plugin!.authPolicy, apps: detail?.apps ?? [], unavailable: !detail }),
-      warning: detail ? null : "The provider's setup details did not load. Retry to check configuration and sign-in requirements.",
+      setup: pluginSetup({
+        id,
+        installed: plugin!.installed,
+        authPolicy: plugin!.authPolicy,
+        apps: detail?.apps ?? [],
+        unavailable: !detail,
+      }),
+      warning: detail
+        ? null
+        : "The provider's setup details did not load. Retry to check configuration and sign-in requirements.",
     };
   }
   // The last listing per provider and mode. Settings open on it at once and refresh quietly.
-  private listings = new Map<string, { at: number; view?: PluginManagerView; pending?: Promise<PluginManagerView> }>();
+  private listings = new Map<
+    string,
+    { at: number; view?: PluginManagerView; pending?: Promise<PluginManagerView> }
+  >();
   async list(instanceId: string, discover = false, force = false): Promise<PluginManagerView> {
     const key = `${instanceId}:${discover ? "discover" : "installed"}`;
     const cached = this.listings.get(key);
@@ -449,7 +500,8 @@ export class ProviderPlugins {
     };
     if (force) return cached?.pending ?? refresh();
     if (cached?.view) {
-      if (Date.now() - cached.at > LISTING_FRESH_MS && !cached.pending) void refresh().catch(() => {});
+      if (Date.now() - cached.at > LISTING_FRESH_MS && !cached.pending)
+        void refresh().catch(() => {});
       return cached.view;
     }
     return cached?.pending ?? refresh();
@@ -479,18 +531,28 @@ export class ProviderPlugins {
         try {
           const apps = await (this.host.codexApps ?? codexInstalledApps)({ ...p, args: [] });
           accountApps.push(...apps);
-          entries.push(...apps.map(app => ({
-            id: app.id, name: app.name ?? app.runtimeName ?? app.id,
-            description: app.description ?? (app.callable
-              ? "App tools provided by Codex"
-              : "Codex is not exposing this app’s tools"),
-            ...(app.icon ? { icon: app.icon } : {}),
-            kind: "app" as const, scope: "user" as const,
-            state: app.enabled ? "configured" as const : "disabled" as const,
-            runtimeCallable: app.callable, version: null, actions: [],
-          })));
+          entries.push(
+            ...apps.map((app) => ({
+              id: app.id,
+              name: app.name ?? app.runtimeName ?? app.id,
+              description:
+                app.description ??
+                (app.callable
+                  ? "App tools provided by Codex"
+                  : "Codex is not exposing this app’s tools"),
+              ...(app.icon ? { icon: app.icon } : {}),
+              kind: "app" as const,
+              scope: "user" as const,
+              state: app.enabled ? ("configured" as const) : ("disabled" as const),
+              runtimeCallable: app.callable,
+              version: null,
+              actions: [],
+            })),
+          );
         } catch {
-          warnings.push("Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged.");
+          warnings.push(
+            "Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged.",
+          );
           notice = `Connected Codex apps could not be read. Refresh to retry. Existing account connections are unchanged. ${NOTICE}`;
         }
       }
@@ -505,7 +567,9 @@ export class ProviderPlugins {
             notice = `Marketplace discovery is unavailable. Installed extensions are still listed. ${NOTICE}`;
           }
         } catch (error) {
-          warnings.push("Installed plugins could not be read. Refresh to retry; the displayed list may be incomplete.");
+          warnings.push(
+            "Installed plugins could not be read. Refresh to retry; the displayed list may be incomplete.",
+          );
           capabilities[0] = {
             ...capabilities[0]!,
             support: "manual",
@@ -514,8 +578,12 @@ export class ProviderPlugins {
           };
         }
       }
-      for (const entry of entries.filter(entry => entry.kind === "plugin" && entry.name)) {
-        const app = accountApps.find(app => (app.name ?? app.runtimeName)?.trim().toLowerCase() === entry.name!.trim().toLowerCase());
+      for (const entry of entries.filter((entry) => entry.kind === "plugin" && entry.name)) {
+        const app = accountApps.find(
+          (app) =>
+            (app.name ?? app.runtimeName)?.trim().toLowerCase() ===
+            entry.name!.trim().toLowerCase(),
+        );
         if (app?.icon) entry.icon = app.icon;
       }
       if (driver === "pi") {
@@ -580,7 +648,9 @@ export class ProviderPlugins {
               });
           }
         } catch (error) {
-          warnings.push("Configured MCP servers could not be read. Refresh to retry; the displayed list may be incomplete.");
+          warnings.push(
+            "Configured MCP servers could not be read. Refresh to retry; the displayed list may be incomplete.",
+          );
           capabilities[1] = {
             ...capabilities[1]!,
             support: "manual",
@@ -619,13 +689,16 @@ export class ProviderPlugins {
   }
   async grokPlugins(p: Profile, discover: boolean): Promise<ProviderExtension[]> {
     const flags = ["--json", ...(discover ? ["--available"] : [])];
-    const raw = parse(await this.readChecked(p, ["plugin", "list"], flags, ["plugin", "list", ...flags]));
+    const raw = parse(
+      await this.readChecked(p, ["plugin", "list"], flags, ["plugin", "list", ...flags]),
+    );
     if (!Array.isArray(raw))
       fail(502, "Unsupported Grok plugin listing. Use its native extensions controls.");
     let inspected: unknown[] = [];
     try {
       inspected = array(
-        obj(parse(await this.readChecked(p, ["inspect"], ["--json"], ["inspect", "--json"]))).plugins,
+        obj(parse(await this.readChecked(p, ["inspect"], ["--json"], ["inspect", "--json"])))
+          .plugins,
       );
     } catch {
       /* Installed registry entries remain visible when enablement cannot be inspected. */
@@ -674,6 +747,8 @@ export class ProviderPlugins {
                 : []),
           ],
           ...pluginPresentation(row),
+          // Presentation merges into the ordered native package list and stays bounded to one filesystem read.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           ...(await packagePresentation(str(row.path))),
         });
       }
@@ -814,6 +889,8 @@ export class ProviderPlugins {
               .map((entry) => entry.id.slice(0, -name.length - 1)),
           );
           if (!names.size) continue;
+          // Marketplace presentation consumes one shared icon byte budget in catalog order.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           const metadata = await marketplacePresentation(directory, names);
           for (const entry of result) {
             const suffix = `@${name}`;
@@ -831,11 +908,15 @@ export class ProviderPlugins {
       }
     }
     if (presentation && driver === "codex")
-      await Promise.all(result.filter(entry => entry.id.includes("@")).map(async entry => {
-        const [name, marketplace] = entry.id.split("@") as [string, string];
-        const metadata = await cachedPluginPresentation(p.home, marketplace, name);
-        Object.assign(entry, metadata);
-      }));
+      await Promise.all(
+        result
+          .filter((entry) => entry.id.includes("@"))
+          .map(async (entry) => {
+            const [name, marketplace] = entry.id.split("@") as [string, string];
+            const metadata = await cachedPluginPresentation(p.home, marketplace, name);
+            Object.assign(entry, metadata);
+          }),
+      );
     // Codex's own app server knows each plugin's real name, logo and category, including remote
     // plugins the CLI lists only by id; use it the way the Codex app does.
     if (presentation && driver === "codex" && discover) {
@@ -867,7 +948,11 @@ export class ProviderPlugins {
               scope: "user",
               state: plugin.installed ? (plugin.enabled ? "installed" : "disabled") : "available",
               version: plugin.version ?? null,
-              actions: plugin.installed ? ["remove"] : plugin.installPolicy === "NOT_AVAILABLE" ? [] : ["install"],
+              actions: plugin.installed
+                ? ["remove"]
+                : plugin.installPolicy === "NOT_AVAILABLE"
+                  ? []
+                  : ["install"],
               ...presentation,
             });
         }
@@ -891,7 +976,9 @@ export class ProviderPlugins {
     }
     return file;
   }
-  async readConfig(file: string): Promise<{ bytes: string | null; value: Record<string, unknown>; mode: number }> {
+  async readConfig(
+    file: string,
+  ): Promise<{ bytes: string | null; value: Record<string, unknown>; mode: number }> {
     try {
       const stat = await lstat(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024)
@@ -927,12 +1014,28 @@ export class ProviderPlugins {
       await unlink(temp).catch(() => {});
     }
   }
-  async refreshSession(instanceId: string, profileKey: string, local: boolean): Promise<PluginSessionRefresh> {
+  async refreshSession(
+    instanceId: string,
+    profileKey: string,
+    local: boolean,
+  ): Promise<PluginSessionRefresh> {
     if (!local) fail(403, "Refresh provider tools from Tot on its host computer.");
     const p = await this.profile(instanceId);
-    if (this.profileKey(p) !== profileKey) fail(409, "The provider profile changed. Refresh its list first.");
-    if (this.host.busy()) return { status: "unavailable", message: "Wait for Tot's current work and provider decisions to finish, then refresh conversation tools." };
-    return this.host.refreshSession?.(instanceId) ?? { status: "unsupported", message: "This Tot backend cannot refresh live provider tools. Complete native setup and retry a read-only request here. No service access is confirmed." };
+    if (this.profileKey(p) !== profileKey)
+      fail(409, "The provider profile changed. Refresh its list first.");
+    if (this.host.busy())
+      return {
+        status: "unavailable",
+        message:
+          "Wait for Tot's current work and provider decisions to finish, then refresh conversation tools.",
+      };
+    return (
+      this.host.refreshSession?.(instanceId) ?? {
+        status: "unsupported",
+        message:
+          "This Tot backend cannot refresh live provider tools. Complete native setup and retry a read-only request here. No service access is confirmed.",
+      }
+    );
   }
   async change(input: ExtensionRequest, local: boolean): Promise<ExtensionResult> {
     // An install or removal changes what both listings and the plugin's page show.
@@ -1019,15 +1122,15 @@ export class ProviderPlugins {
                     )
                   : Boolean(entry && entry.state !== "error");
         const name =
-          before.entries.find(
-            (e) => e.kind === input.kind && e.id === this.nativeId(p, input.id),
-          )?.name ?? input.id;
+          before.entries.find((e) => e.kind === input.kind && e.id === this.nativeId(p, input.id))
+            ?.name ?? input.id;
         const completed: Record<ExtensionAction, string> = {
-          install: p.provider.driver === "opencode"
-            ? "configured. OpenCode will install it at its next start."
-            : input.kind === "mcp"
-              ? "registered. Complete sign-in and tool approval in the provider."
-              : "added. Complete any required sign-in in the provider.",
+          install:
+            p.provider.driver === "opencode"
+              ? "configured. OpenCode will install it at its next start."
+              : input.kind === "mcp"
+                ? "registered. Complete sign-in and tool approval in the provider."
+                : "added. Complete any required sign-in in the provider.",
           remove: "removed.",
           enable: "enabled.",
           disable: "disabled.",

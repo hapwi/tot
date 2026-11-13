@@ -1,10 +1,23 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync, renameSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  existsSync,
+  renameSync,
+} from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ChatMessage } from "./chat/contracts.ts";
 import type { Store } from "./store.ts";
 import { PERSONA_COLORS, PERSONA_ICON_KEYS, PERSONA_ICONS } from "./shared/act-as-icons.ts";
-import { appReferenceGuidance, appReferenceSchema, parseAppReferences, type AppReference } from "./shared/app-references.ts";
+import {
+  appReferenceGuidance,
+  appReferenceSchema,
+  parseAppReferences,
+  type AppReference,
+} from "./shared/app-references.ts";
 
 /**
  * Act As personas: Tot-only skills. Each lives at `<data>/act-as/<command>/SKILL.md`, written in
@@ -45,22 +58,45 @@ export const actAsTools = [
       required: ["action"],
       properties: {
         action: { enum: ["list", "get", "save", "delete", "send", "read"] },
-        message: { type: "string", description: "send: the user’s request or Tot’s bounded follow-up within that authorized job." },
+        message: {
+          type: "string",
+          description:
+            "send: the user’s request or Tot’s bounded follow-up within that authorized job.",
+        },
         id: string,
-        threadId: { type: "string", description: "send/read: an exact registered thread of this persona. Related follow-ups stay on their existing thread." },
-        newThread: { type: "boolean", description: "send: start an independent authorized job in another private thread; never relaunch existing work." },
+        threadId: {
+          type: "string",
+          description:
+            "send/read: an exact registered thread of this persona. Related follow-ups stay on their existing thread.",
+        },
+        newThread: {
+          type: "boolean",
+          description:
+            "send: start an independent authorized job in another private thread; never relaunch existing work.",
+        },
         evidence: string,
         name: string,
         description: string,
         instructions: string,
-        icon: { enum: PERSONA_ICON_KEYS, description: "The icon that best fits the persona. An uploaded picture is kept unless replaced." },
+        icon: {
+          enum: PERSONA_ICON_KEYS,
+          description:
+            "The icon that best fits the persona. An uploaded picture is kept unless replaced.",
+        },
         color: { enum: PERSONA_COLORS, description: "Its icon tile's color." },
         routineIds: { type: "array", items: string, maxItems: 20 },
-        apps: { type: "array", items: appReferenceSchema, maxItems: 12, description: "save: exact native app references from user selections or tot_context kind=apps. Omit to retain; [] clears. Preferences never grant account permissions." },
+        apps: {
+          type: "array",
+          items: appReferenceSchema,
+          maxItems: 12,
+          description:
+            "save: exact native app references from user selections or tot_context kind=apps. Omit to retain; [] clears. Preferences never grant account permissions.",
+        },
         limit: { type: "integer", minimum: 1, maximum: 50 },
         files: {
           type: "object",
-          description: "Reference notes to write beside SKILL.md, by file name (.md, .txt or .json). An empty string removes one.",
+          description:
+            "Reference notes to write beside SKILL.md, by file name (.md, .txt or .json). An empty string removes one.",
           additionalProperties: { type: "string" },
         },
       },
@@ -103,7 +139,14 @@ function frontmatter(source: string) {
 }
 
 export interface PersonaDelivery {
-  send(id: string, text: string, sourceMessageId?: string, sourceWorkId?: string, attachments?: ChatMessage["attachments"], options?: { threadId?: string; newThread?: boolean }): Promise<unknown>;
+  send(
+    id: string,
+    text: string,
+    sourceMessageId?: string,
+    sourceWorkId?: string,
+    attachments?: ChatMessage["attachments"],
+    options?: { threadId?: string; newThread?: boolean },
+  ): Promise<unknown>;
   read(id: string, limit?: number, threadId?: string): Promise<unknown>;
   working(id: string): boolean;
 }
@@ -126,7 +169,9 @@ export class ActAs {
   }
 
   /** Publish saved configuration and activity changes to all connected persona pickers. */
-  changed() { this.store.set("act-as-revision", randomUUID()); }
+  changed() {
+    this.store.set("act-as-revision", randomUUID());
+  }
 
   /** The persona's private thread, once its first run has started. */
   threadOf(id: string) {
@@ -134,11 +179,18 @@ export class ActAs {
   }
   threadIdsOf(id: string) {
     const saved = this.store.get<string[]>(`act-as-threads:${id}`);
-    return [...new Set([this.threadOf(id), ...(Array.isArray(saved) ? saved : [])]
-      .filter((value): value is string => typeof value === "string" && value.length > 0))];
+    return [
+      ...new Set(
+        [this.threadOf(id), ...(Array.isArray(saved) ? saved : [])].filter(
+          (value): value is string => typeof value === "string" && value.length > 0,
+        ),
+      ),
+    ];
   }
   ownsThread(threadId: string) {
-    return this.list().some(persona => this.threadIdsOf(persona.id).includes(threadId));
+    // Each persona supplies a different thread list; there is no shared array to index.
+    // react-doctor-disable-next-line react-doctor/js-set-map-lookups
+    return this.list().some((persona) => this.threadIdsOf(persona.id).includes(threadId));
   }
   bindThread(id: string, threadId: string, primary = true) {
     this.get(id);
@@ -152,7 +204,9 @@ export class ActAs {
     return this.folder(this.get(id).id);
   }
   files(id: string) {
-    return readdirSync(this.folderOf(id)).filter((name) => /^[a-z0-9][a-z0-9._-]*\.(md|txt|json)$/i.test(name) && name !== "SKILL.md");
+    return readdirSync(this.folderOf(id)).filter(
+      (name) => /^[a-z0-9][a-z0-9._-]*\.(md|txt|json)$/i.test(name) && name !== "SKILL.md",
+    );
   }
 
   list(): Persona[] {
@@ -171,9 +225,16 @@ export class ActAs {
       name: typeof fields.title === "string" ? fields.title : id,
       description: typeof fields.description === "string" ? fields.description : "",
       instructions: body,
-      icon: typeof fields.icon === "string" && /^(hi:[a-z]+|file:icon\.[a-z]+)$/.test(fields.icon) ? fields.icon : null,
-      color: PERSONA_COLORS.includes(fields.color as never) ? (fields.color as Persona["color"]) : "slate",
-      routineIds: Array.isArray(fields.routines) ? fields.routines.filter((item) => typeof item === "string") : [],
+      icon:
+        typeof fields.icon === "string" && /^(hi:[a-z]+|file:icon\.[a-z]+)$/.test(fields.icon)
+          ? fields.icon
+          : null,
+      color: PERSONA_COLORS.includes(fields.color as never)
+        ? (fields.color as Persona["color"])
+        : "slate",
+      routineIds: Array.isArray(fields.routines)
+        ? fields.routines.filter((item) => typeof item === "string")
+        : [],
       ...(fields.apps !== undefined ? { apps: parseAppReferences(fields.apps) } : {}),
       updatedAt: typeof fields.updated === "string" ? fields.updated : "",
     };
@@ -205,7 +266,9 @@ export class ActAs {
       ...Object.entries(metadata).map(([key, value]) => `  ${key}: ${JSON.stringify(value)}`),
     ];
     const temporary = join(folder, `.SKILL.md.${process.pid}`);
-    writeFileSync(temporary, `---\n${head.join("\n")}\n---\n\n${persona.instructions}\n`, { mode: 0o600 });
+    writeFileSync(temporary, `---\n${head.join("\n")}\n---\n\n${persona.instructions}\n`, {
+      mode: 0o600,
+    });
     renameSync(temporary, join(folder, "SKILL.md"));
     this.changed();
   }
@@ -221,37 +284,57 @@ export class ActAs {
       if (existsSync(join(from, "SKILL.md"))) renameSync(from, folder);
     }
     const prior = existsSync(join(folder, "SKILL.md")) ? this.read(id) : null;
-    if (!prior && this.list().length >= 50) throw new Error("Tot supports up to 50 Act As personas.");
+    if (!prior && this.list().length >= 50)
+      throw new Error("Tot supports up to 50 Act As personas.");
     const routineIds = input.routineIds ?? prior?.routineIds ?? [];
-    if (!Array.isArray(routineIds) || routineIds.length > 20 || routineIds.some((item) => typeof item !== "string"))
+    if (
+      !Array.isArray(routineIds) ||
+      routineIds.length > 20 ||
+      routineIds.some((item) => typeof item !== "string")
+    )
       throw new Error("Choose up to 20 existing Tot routines.");
     for (const routineId of routineIds) {
       const row = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(routineId);
+      // This row is JSON-encoded by the private store; malformed saved data must fail through the caller boundary.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       if (!row || JSON.parse(String(row.value)).deletedAt)
         throw new Error("Create the Tot routine first, then attach its id.");
     }
-    const requested = typeof input.icon === "string" ? input.icon.trim().replace(/^hi:/, "") : input.icon;
-    if (typeof requested === "string" && requested && !requested.startsWith("file:") && !(requested in PERSONA_ICONS))
+    const requested =
+      typeof input.icon === "string" ? input.icon.trim().replace(/^hi:/, "") : input.icon;
+    if (
+      typeof requested === "string" &&
+      requested &&
+      !requested.startsWith("file:") &&
+      !(requested in PERSONA_ICONS)
+    )
       throw new Error(`Choose an icon from: ${PERSONA_ICON_KEYS.join(", ")}.`);
     const icon =
       typeof requested === "string" && requested
         ? requested.startsWith("file:")
-          ? prior?.icon ?? null
+          ? (prior?.icon ?? null)
           : `hi:${requested}`
         : requested === null || requested === ""
           ? null
-          : prior?.icon ?? null;
+          : (prior?.icon ?? null);
     if (input.color !== undefined && !PERSONA_COLORS.includes(input.color as never))
       throw new Error(`Choose a color from: ${PERSONA_COLORS.join(", ")}.`);
     const persona: Persona = {
       id,
       name: text(input.name, "The name", 60),
-      description: typeof input.description === "string" ? input.description.trim().slice(0, 300) : prior?.description ?? "",
+      description:
+        typeof input.description === "string"
+          ? input.description.trim().slice(0, 300)
+          : (prior?.description ?? ""),
       instructions: text(input.instructions ?? prior?.instructions, "The instructions", 20000),
       icon,
       color: (input.color as Persona["color"] | undefined) ?? prior?.color ?? "slate",
       routineIds: [...new Set(routineIds as string[])],
-      ...(input.apps !== undefined ? { apps: parseAppReferences(input.apps) } : prior?.apps !== undefined ? { apps: prior.apps } : {}),
+      ...(input.apps !== undefined
+        ? { apps: parseAppReferences(input.apps) }
+        : prior?.apps !== undefined
+          ? { apps: prior.apps }
+          : {}),
       updatedAt: new Date().toISOString(),
     };
     if (input.files !== undefined) {
@@ -261,14 +344,21 @@ export class ActAs {
       if (entries.length > 20) throw new Error("Write up to 20 notes at once.");
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       for (const [name, content] of entries) {
-        if (!/^[a-z0-9][a-z0-9._-]{0,60}\.(md|txt|json)$/i.test(name) || name.toUpperCase() === "SKILL.MD")
-          throw new Error(`${name} is not an allowed note name. Use a short .md, .txt or .json name.`);
-        if (typeof content !== "string" || content.length > 100_000) throw new Error(`${name} must be text under 100 KB.`);
+        if (
+          !/^[a-z0-9][a-z0-9._-]{0,60}\.(md|txt|json)$/i.test(name) ||
+          name.toUpperCase() === "SKILL.MD"
+        )
+          throw new Error(
+            `${name} is not an allowed note name. Use a short .md, .txt or .json name.`,
+          );
+        if (typeof content !== "string" || content.length > 100_000)
+          throw new Error(`${name} must be text under 100 KB.`);
         if (content) writeFileSync(join(folder, name), content, { mode: 0o600 });
         else rmSync(join(folder, name), { force: true });
       }
     }
-    if (persona.icon?.startsWith("file:") && !existsSync(join(folder, persona.icon.slice(5)))) persona.icon = null;
+    if (persona.icon?.startsWith("file:") && !existsSync(join(folder, persona.icon.slice(5))))
+      persona.icon = null;
     this.write(persona);
     return this.read(id);
   }
@@ -284,9 +374,11 @@ export class ActAs {
     const persona = this.get(id);
     const extension = IMAGE_TYPES[type];
     if (!extension) throw new Error("Use a PNG, JPEG, WebP or GIF picture.");
-    if (!data.length || data.length > MAX_ICON_BYTES) throw new Error("Pictures must be under 2 MB.");
+    if (!data.length || data.length > MAX_ICON_BYTES)
+      throw new Error("Pictures must be under 2 MB.");
     const folder = this.folder(persona.id);
-    for (const other of Object.values(IMAGE_TYPES)) rmSync(join(folder, `icon.${other}`), { force: true });
+    for (const other of Object.values(IMAGE_TYPES))
+      rmSync(join(folder, `icon.${other}`), { force: true });
     writeFileSync(join(folder, `icon.${extension}`), data, { mode: 0o600 });
     this.write({ ...persona, icon: `file:icon.${extension}`, updatedAt: new Date().toISOString() });
     return this.read(persona.id);
@@ -296,7 +388,9 @@ export class ActAs {
     const persona = this.get(id);
     if (!persona.icon?.startsWith("file:")) return null;
     const name = persona.icon.slice(5);
-    const type = Object.entries(IMAGE_TYPES).find(([, extension]) => name === `icon.${extension}`)?.[0];
+    const type = Object.entries(IMAGE_TYPES).find(
+      ([, extension]) => name === `icon.${extension}`,
+    )?.[0];
     return type ? { type, data: readFileSync(join(this.folder(persona.id), name)) } : null;
   }
 
@@ -311,14 +405,31 @@ export class ActAs {
         })),
       };
     if (args.action === "send" || args.action === "read") {
-      if (!this.delivery) throw new Error("Persona threads are unavailable until Tot Chat is connected.");
+      if (!this.delivery)
+        throw new Error("Persona threads are unavailable until Tot Chat is connected.");
       const persona = this.get(args.id);
-      const threadId = args.threadId === undefined ? undefined : text(args.threadId, "The thread", 200);
-      if (threadId && !this.threadIdsOf(persona.id).includes(threadId)) throw new Error("That thread does not belong to this persona.");
-      if (args.newThread !== undefined && typeof args.newThread !== "boolean") throw new Error("newThread must be a boolean.");
-      if (args.newThread && threadId) throw new Error("Choose an existing thread or start a new one.");
-      if (args.action === "read") return this.delivery.read(persona.id, typeof args.limit === "number" ? args.limit : 20, threadId);
-      return this.delivery.send(persona.id, text(args.message, "The message", 20000), undefined, sourceWorkId, [], { threadId, newThread: args.newThread === true });
+      const threadId =
+        args.threadId === undefined ? undefined : text(args.threadId, "The thread", 200);
+      if (threadId && !this.threadIdsOf(persona.id).includes(threadId))
+        throw new Error("That thread does not belong to this persona.");
+      if (args.newThread !== undefined && typeof args.newThread !== "boolean")
+        throw new Error("newThread must be a boolean.");
+      if (args.newThread && threadId)
+        throw new Error("Choose an existing thread or start a new one.");
+      if (args.action === "read")
+        return this.delivery.read(
+          persona.id,
+          typeof args.limit === "number" ? args.limit : 20,
+          threadId,
+        );
+      return this.delivery.send(
+        persona.id,
+        text(args.message, "The message", 20000),
+        undefined,
+        sourceWorkId,
+        [],
+        { threadId, newThread: args.newThread === true },
+      );
     }
     if (args.action === "get") return this.detail(args.id);
     if (args.action === "delete") return this.delete(args.id);
@@ -328,7 +439,13 @@ export class ActAs {
 
   detail(id: unknown) {
     const persona = this.get(id);
-    return { ...persona, threadId: this.threadOf(persona.id), threadIds: this.threadIdsOf(persona.id), folder: this.folderOf(persona.id), files: this.files(persona.id) };
+    return {
+      ...persona,
+      threadId: this.threadOf(persona.id),
+      threadIds: this.threadIdsOf(persona.id),
+      folder: this.folderOf(persona.id),
+      files: this.files(persona.id),
+    };
   }
 
   /** The private thread's standing brief: the persona's skill, then the user's request. */
@@ -336,4 +453,3 @@ export class ActAs {
     return `You are acting as ${JSON.stringify(persona.name)} (/${persona.id}) for Tot's user, in this private thread. Follow this skill for everything in this thread:\n\n${persona.instructions}\n\n${appReferenceGuidance(persona.apps ?? [])}\n\nYour notes live in ${this.folderOf(persona.id)} (${["SKILL.md", ...this.files(persona.id)].join(", ")}); read them when useful and keep reference notes there. Use the provider's available connected apps, plugins and native web/search tools first. Search the available tool catalog for the service and task before choosing a browser or reporting a missing connection. A provider app connection and a website login are separate: a signed-out Google Calendar page does not mean the connected Calendar app is unavailable. Use Tot's native tot_browser_* tools when the user requests website interaction or an appropriate provider tool is actually unavailable, never preview_* tools from a connected T3 app or another plugin. Those external integrations are not bound to this persona; their outside-thread errors do not mean the user needs to reconnect or log in. For public information, use native web/search when available. Use the Tot browser for interactive website work. Desktop requests keep that computer's local browser. Phone/PWA requests can use a connected desktop in the background, preferring the main workstation's hosting app. Let tot_browser_status/open resolve the available browser instead of refusing because the request came from a phone; check its actual sign-in state. Keep your claimed tabs and the selected machine for the request. It shares the user's sign-ins, so open the sites you need in your own tabs and check whether you are already signed in before asking the user to sign in. Propose changes and wait for the user's confirmation before acting on their accounts, unless your skill pre-approves that action; then confirm what you did. If blocked, explain the observed cause and one concrete recovery action. A missing device binding, disconnected device, unavailable browser automation, site sign-in page, and site permission denial require different actions; never guess that the user must log in. For a confirmed sign-in page, ask them to sign in in that browser, never send credentials in chat. Retain the original request and resume it after the user resolves the blocker, within existing permissions. When the user asks you for a reminder or scheduled job, use tot_routine to create it under your own persona, including one-time reminders. Quote their scheduling request as evidence; do not send them to a phone reminder app or ask for permission they already gave. Scheduling retains existing account-action limits. Continue the user's conversation naturally: answer the request directly, use your existing related context, and do not introduce yourself again or narrate a handoff back to Tot. Give a short progress update only for longer work and a separate final outcome. When another saved persona can help with a concrete part of the current request, use tot_personas list to discover names/jobs and consult with just the relevant context. Tot coordinates the native helper and returns its result to you; use it to continue your own answer naturally. Keep the original scope and approvals. Consultation is bounded advice/research, grants no peer account permissions, and cannot chain helpers. Do not hand off the whole conversation or read a peer’s private history. Stay in this role. Your replies are posted straight into the user's conversation under your name, so write them for the user, briefly. Tot, the assistant you work within, can read this thread. Preserve all user permissions, stops and approval gates; this persona grants no extra authority.\n\nRequest:\n`;
   }
 }
-

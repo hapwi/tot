@@ -48,7 +48,13 @@ try {
   await page.addInitScript(() => localStorage.clear());
   await page.route("**/api/**", (route) => {
     if (new URL(route.request().url()).pathname === "/api/fixture-image.png")
-      return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=", "base64") });
+      return route.fulfill({
+        contentType: "image/png",
+        body: Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=",
+          "base64",
+        ),
+      });
     return route.fulfill({ json: { personas: [], entries: [] } });
   });
   await mkdir(".tot/handoffs/ui-redesign", { recursive: true });
@@ -128,16 +134,14 @@ try {
       await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-${state}-expanded.png` });
       await editor.fill("");
       if (state === "active") {
-        await page
-          .locator('input[type="file"]')
-          .setInputFiles({
-            name: "fixture.png",
-            mimeType: "image/png",
-            buffer: Buffer.from(
-              "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=",
-              "base64",
-            ),
-          });
+        await page.locator('input[type="file"]').setInputFiles({
+          name: "fixture.png",
+          mimeType: "image/png",
+          buffer: Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=",
+            "base64",
+          ),
+        });
         await page.locator('[data-slot="composer-image"]').waitFor();
         assert.equal(
           await page.locator('.tot-composer-main [data-slot="composer-image"]').count(),

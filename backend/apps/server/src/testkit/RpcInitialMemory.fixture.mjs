@@ -25,6 +25,8 @@ const checkpoints = [];
 const deliveredCounts = [];
 
 function history() {
+  // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+  // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
   const value = JSON.parse(JSON.stringify({ text: NodeCrypto.randomBytes(bytes).toString("hex") }));
   refs.push(new WeakRef(value));
   return value;

@@ -221,6 +221,7 @@ export function restartContinuationNote(
   const completedRuns = new Set(
     attempts.filter((attempt) => completedAttempts.has(attempt.id)).map((attempt) => attempt.runId),
   );
+  const runsById = new Map([...runs].reverse().map(candidate => [candidate.id, candidate]));
   let current = source;
   let work = current.restartCancelledBackgroundWork ?? [];
   const visited = new Set([current.id]);
@@ -229,7 +230,7 @@ export function restartContinuationNote(
     !completedRuns.has(current.id) &&
     !(current.activeAttemptId !== null && completedAttempts.has(current.activeAttemptId))
   ) {
-    const previous = runs.find((candidate) => candidate.id === current.restartContinuationOfRunId);
+    const previous = runsById.get(current.restartContinuationOfRunId);
     if (previous === undefined || visited.has(previous.id)) break;
     visited.add(previous.id);
     current = previous;

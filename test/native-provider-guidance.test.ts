@@ -5,15 +5,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { totChatApplicationInstructions } from "../backend/packages/provider-core/src/server/runtimeInstructions.ts";
 
-test("Tot, personas and workers prefer observed provider capabilities before browser login", t => {
+test("Tot, personas and workers prefer observed provider capabilities before browser login", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-provider-guidance-"));
-  const prior = { gateway: process.env.TOT_CHAT_GATEWAY_URL, instructions: process.env.TOT_CHAT_INSTRUCTIONS_FILE };
+  const prior = {
+    gateway: process.env.TOT_CHAT_GATEWAY_URL,
+    instructions: process.env.TOT_CHAT_INSTRUCTIONS_FILE,
+  };
   process.env.TOT_CHAT_GATEWAY_URL = "http://127.0.0.1:4617/chat/mcp";
   process.env.TOT_CHAT_INSTRUCTIONS_FILE = join(directory, "instructions.txt");
   writeFileSync(process.env.TOT_CHAT_INSTRUCTIONS_FILE, "Tot's configured coordinator role.");
   t.after(() => {
-    for (const [name, value] of [["TOT_CHAT_GATEWAY_URL", prior.gateway], ["TOT_CHAT_INSTRUCTIONS_FILE", prior.instructions]]) {
-      if (value === undefined) delete process.env[name!]; else process.env[name!] = value;
+    for (const [name, value] of [
+      ["TOT_CHAT_GATEWAY_URL", prior.gateway],
+      ["TOT_CHAT_INSTRUCTIONS_FILE", prior.instructions],
+    ]) {
+      if (value === undefined) delete process.env[name!];
+      else process.env[name!] = value;
     }
     rmSync(directory, { recursive: true, force: true });
   });
@@ -27,8 +34,14 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /connected apps, plugins and native web\/search tools/);
     assert.match(instructions, /native tool search or the current tool catalog/);
     assert.match(instructions, /website login is separate from a provider app connection/);
-    assert.match(instructions, /respect disabled tools, account permissions, task scope and user stops/);
-    assert.match(instructions, /retain those exact references in apps when saving a routine or persona/);
+    assert.match(
+      instructions,
+      /respect disabled tools, account permissions, task scope and user stops/,
+    );
+    assert.match(
+      instructions,
+      /retain those exact references in apps when saving a routine or persona/,
+    );
     assert.match(instructions, /tot_context kind=apps/);
     assert.match(instructions, /not authentication or permission grants/);
     assert.equal(instructions.split("Provider tools.").length, 2);
@@ -38,9 +51,18 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /Use any accurate sports source/);
     assert.match(instructions, /Score cards show the result only/);
     assert.doesNotMatch(instructions, /include boxScore|boxScore\.groups|boxScore\.expanded/);
-    assert.match(instructions, /source URLs are internal provenance metadata, not visible source footers or outbound actions/);
-    assert.match(instructions, /Match the requested teams, calendar date, season and user timezone/);
+    assert.match(
+      instructions,
+      /source URLs are internal provenance metadata, not visible source footers or outbound actions/,
+    );
+    assert.match(
+      instructions,
+      /Match the requested teams, calendar date, season and user timezone/,
+    );
   }
   delete process.env.TOT_CHAT_GATEWAY_URL;
-  assert.doesNotMatch(totChatApplicationInstructions(join(directory, "repository"), "external-worker"), /Provider tools\./);
+  assert.doesNotMatch(
+    totChatApplicationInstructions(join(directory, "repository"), "external-worker"),
+    /Provider tools\./,
+  );
 });

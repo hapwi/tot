@@ -26,7 +26,11 @@ export function inlineChatImageLinks() {
           !child.children?.some((item) => item.type === "image")
         ) {
           const resource = chatMediaResource(url, "chat-image-link");
-          if (resource && typeof resource.path === "string" && /\.(?:png|jpe?g|webp|gif|avif)$/i.test(resource.path))
+          if (
+            resource &&
+            typeof resource.path === "string" &&
+            /\.(?:png|jpe?g|webp|gif|avif)$/i.test(resource.path)
+          )
             return { type: "image", url, alt: label(child) || "Image" };
         }
         visit(child);

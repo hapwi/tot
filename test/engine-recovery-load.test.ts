@@ -14,7 +14,13 @@ test("work left by the retired background lane never enters legacy worker recove
   const directory = mkdtempSync(join(tmpdir(), "tot-background-recovery-"));
   const store = new Store(directory);
   const worker = new T3(store);
-  const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  const native = new ProviderCoordinator(
+    store,
+    worker,
+    directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
   const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
   const provider = new Coordinators(store, native, chat);
   t.after(() => {
@@ -26,11 +32,24 @@ test("work left by the retired background lane never enters legacy worker recove
   for (let i = 0; i < 44; i++) {
     const id = `control-${i}`;
     store.put("work", {
-      id, project_id: "p", coordinator_id: "tot-t3:background", request: "", prompt: "",
-      status: "queued", thread_id: "background", run_id: null, error: null,
-      created_at: "2026-10-25", updated_at: "2026-10-25",
+      id,
+      project_id: "p",
+      coordinator_id: "tot-t3:background",
+      request: "",
+      prompt: "",
+      status: "queued",
+      thread_id: "background",
+      run_id: null,
+      error: null,
+      created_at: "2026-10-25",
+      updated_at: "2026-10-25",
     });
-    store.set(`work-source:${id}`, { backend: "tot-t3", lane: "background", sessionId: "background", epoch: "epoch" });
+    store.set(`work-source:${id}`, {
+      backend: "tot-t3",
+      lane: "background",
+      sessionId: "background",
+      epoch: "epoch",
+    });
     assert.equal(provider.owns(store.all("work", "id=?", id)[0]), false);
   }
   const foreground = t.mock.method(chat, "recover", () => {});
@@ -48,7 +67,13 @@ test("right after a restart, Tot's own work is never routed to the project-worke
   const directory = mkdtempSync(join(tmpdir(), "tot-background-restart-"));
   const store = new Store(directory);
   const worker = new T3(store);
-  const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  const native = new ProviderCoordinator(
+    store,
+    worker,
+    directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
   const chat = new T3ChatCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
   const provider = new Coordinators(store, native, chat);
   t.after(() => {
@@ -58,16 +83,35 @@ test("right after a restart, Tot's own work is never routed to the project-worke
   });
   store.set("coordinator-backend", "tot-t3");
   store.put("work", {
-    id: "control-in-flight", project_id: "p", coordinator_id: "tot-t3:background", request: "", prompt: "",
-    status: "queued", thread_id: "background", run_id: null, error: null,
-    created_at: "2026-11-11", updated_at: "2026-11-11",
+    id: "control-in-flight",
+    project_id: "p",
+    coordinator_id: "tot-t3:background",
+    request: "",
+    prompt: "",
+    status: "queued",
+    thread_id: "background",
+    run_id: null,
+    error: null,
+    created_at: "2026-11-11",
+    updated_at: "2026-11-11",
   });
-  store.set("work-source:control-in-flight", { backend: "tot-t3", lane: "background", sessionId: "background", epoch: "epoch" });
-  assert.equal(provider.owns(store.all("work", "id=?", "control-in-flight")[0]), false, "no live coordinator owns it");
+  store.set("work-source:control-in-flight", {
+    backend: "tot-t3",
+    lane: "background",
+    sessionId: "background",
+    epoch: "epoch",
+  });
+  assert.equal(
+    provider.owns(store.all("work", "id=?", "control-in-flight")[0]),
+    false,
+    "no live coordinator owns it",
+  );
   t.mock.method(chat, "recover", () => {});
   const engine = new Engine(store, worker);
   engine.provider = provider;
-  const calls = t.mock.method(worker, "call", async () => assert.fail("Tot's own work reached the project-worker route"));
+  const calls = t.mock.method(worker, "call", async () =>
+    assert.fail("Tot's own work reached the project-worker route"),
+  );
   engine.recover();
   engine.watch("control-in-flight");
   await new Promise((resolve) => setImmediate(resolve));
@@ -87,15 +131,24 @@ test("dispatch ordering avoids materializing historical prompts and preserves se
     ["unrelated", "other", "running", "other-run"],
     ["first", "main", "queued", null],
     ["second", "main", "queued", null],
-  ]) store.put("work", {
-    id: id!, coordinator_id: coordinator!, status: status!, run_id: run, project_id: "p",
-    request: "Work", prompt: "large historical context".repeat(1000),
-    created_at: "2026-10-25", updated_at: "2026-10-25",
-  });
+  ])
+    store.put("work", {
+      id: id!,
+      coordinator_id: coordinator!,
+      status: status!,
+      run_id: run,
+      project_id: "p",
+      request: "Work",
+      prompt: "large historical context".repeat(1000),
+      created_at: "2026-10-25",
+      updated_at: "2026-10-25",
+    });
   const first = store.all("work", "id=?", "first")[0];
   const second = store.all("work", "id=?", "second")[0];
   const engine = new Engine(store, new T3(store));
-  t.mock.method(store, "all", () => { throw new Error("Dispatch must not load full history rows"); });
+  t.mock.method(store, "all", () => {
+    throw new Error("Dispatch must not load full history rows");
+  });
   assert.equal(engine.canDispatch(first), true);
   assert.equal(engine.canDispatch(second), false);
   assert.equal(await engine.yieldForConversation(second), false);
@@ -104,7 +157,11 @@ test("dispatch ordering avoids materializing historical prompts and preserves se
   assert.equal(await engine.yieldForConversation(second), true);
   store.put("work", { ...first, status: "running", run_id: "accepted-run" });
   assert.equal(engine.canDispatch(second), false);
-  assert.equal(await engine.yieldForConversation(second), true, "an accepted conversation turn can be steered");
+  assert.equal(
+    await engine.yieldForConversation(second),
+    true,
+    "an accepted conversation turn can be steered",
+  );
   store.set("queue", [{ workId: second.id, dependsOn: ["prerequisite"], status: "queued" }]);
   assert.equal(engine.canDispatch(second), false);
   assert.equal(await engine.yieldForConversation(second), false, "dependency gates remain binding");
@@ -201,11 +258,15 @@ test("recovery reads only unfinished executions, missing terminal results and un
   );
   assert.deepEqual(delivered, ["active"]);
   assert.deepEqual(
-    reads.mock.calls.find((call) => call.arguments[0] === "work")?.result?.map((row) => (row as any).id),
+    reads.mock.calls
+      .find((call) => call.arguments[0] === "work")
+      ?.result?.map((row) => (row as any).id),
     ["active", "missing"],
   );
   assert.deepEqual(
-    reads.mock.calls.find((call) => call.arguments[0] === "messages")?.result?.map((row) => (row as any).id),
+    reads.mock.calls
+      .find((call) => call.arguments[0] === "messages")
+      ?.result?.map((row) => (row as any).id),
     ["unsent"],
   );
 });

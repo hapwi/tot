@@ -209,9 +209,7 @@ export function WorkbenchPanel({
       }
       className={cn(
         "tot-workbench flex min-h-0 min-w-0 flex-col",
-        overlay
-          ? "absolute inset-0 z-20"
-          : "relative w-(--workbench-width) shrink-0",
+        overlay ? "absolute inset-0 z-20" : "relative w-(--workbench-width) shrink-0",
       )}
     >
       {!overlay && (
@@ -255,65 +253,17 @@ export function WorkbenchPanel({
         </div>
         <span className="min-w-0 flex-1" />
         {/* Pinned to the chat header's 10px top inset so the controls line up across the split. */}
-        <div className="flex items-center gap-1.5">
-          {overlay && onToggleComposer && (
-            // A DOM tooltip invokes the native-overlay barrier and hides the floating composer.
-            // Keep hover help native so only clicking this button changes visibility.
-            <Button
-              variant="floating"
-              size="floating"
-              aria-label={composerHidden ? "Show composer" : "Hide composer"}
-              title={composerHidden ? "Show composer" : "Hide composer"}
-              aria-controls="tot-composer-dock"
-              aria-expanded={!composerHidden}
-              onClick={onToggleComposer}
-            >
-              <MessageSquareTextIcon />
-            </Button>
-          )}
-          {!narrow && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="floating"
-                  size="floating"
-                  aria-label={
-                    state.maximized
-                      ? "Restore beside the conversation"
-                      : "Expand over the conversation"
-                  }
-                  aria-pressed={state.maximized}
-                  onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
-                >
-                  {state.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{state.maximized ? "Restore" : "Expand"}</TooltipContent>
-            </Tooltip>
-          )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="floating"
-                size="floating"
-                aria-label="Hide work area"
-                aria-keyshortcuts="Control+B Meta+B"
-                onClick={() => {
-                  dispatch({ type: "hide" });
-                  onReturnToComposer();
-                }}
-              >
-                <PanelRightCloseIcon />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              Hide work area{" "}
-              <kbd className="ml-1 font-sans opacity-70">
-                {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-        </div>
+        <WorkbenchPanelDetails
+          sectionState={{
+            overlay,
+            onToggleComposer,
+            composerHidden,
+            narrow,
+            state,
+            dispatch,
+            onReturnToComposer,
+          }}
+        />
       </div>
       {/* Covering the conversation, surfaces run behind the floating composer and stay visible around
           it; their scrolling panes gain end padding (index.css) so nothing is stranded beneath it. */}
@@ -396,7 +346,11 @@ function TabStrip({
     const over = el.scrollWidth > el.clientWidth + 1;
     const before = el.scrollLeft > 1;
     const after = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    // This reflects measured DOM overflow after layout/resize, not a copy of props.
+    // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
     setOverflowing((previous) => (previous === over ? previous : over));
+    // Scroll affordances depend on DOM geometry measured by ResizeObserver.
+    // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
     setHidden((previous) =>
       previous.before === before && previous.after === after ? previous : { before, after },
     );
@@ -551,6 +505,82 @@ function WorkbenchTab({
       >
         <XIcon className="size-3" />
       </button>
+    </div>
+  );
+}
+
+function WorkbenchPanelDetails({
+  sectionState,
+}: {
+  sectionState: {
+    overlay: Parameters<typeof WorkbenchPanel>[0]["overlay"];
+    onToggleComposer: Parameters<typeof WorkbenchPanel>[0]["onToggleComposer"];
+    composerHidden: Parameters<typeof WorkbenchPanel>[0]["composerHidden"];
+    narrow: Parameters<typeof WorkbenchPanel>[0]["narrow"];
+    state: Parameters<typeof WorkbenchPanel>[0]["state"];
+    dispatch: Parameters<typeof WorkbenchPanel>[0]["dispatch"];
+    onReturnToComposer: Parameters<typeof WorkbenchPanel>[0]["onReturnToComposer"];
+  };
+}) {
+  const { overlay, onToggleComposer, composerHidden, narrow, state, dispatch, onReturnToComposer } =
+    sectionState;
+  return (
+    <div className="flex items-center gap-1.5">
+      {overlay && onToggleComposer && (
+        // A DOM tooltip invokes the native-overlay barrier and hides the floating composer.
+        // Keep hover help native so only clicking this button changes visibility.
+        <Button
+          variant="floating"
+          size="floating"
+          aria-label={composerHidden ? "Show composer" : "Hide composer"}
+          title={composerHidden ? "Show composer" : "Hide composer"}
+          aria-controls="tot-composer-dock"
+          aria-expanded={!composerHidden}
+          onClick={onToggleComposer}
+        >
+          <MessageSquareTextIcon />
+        </Button>
+      )}
+      {!narrow && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="floating"
+              size="floating"
+              aria-label={
+                state.maximized ? "Restore beside the conversation" : "Expand over the conversation"
+              }
+              aria-pressed={state.maximized}
+              onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
+            >
+              {state.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{state.maximized ? "Restore" : "Expand"}</TooltipContent>
+        </Tooltip>
+      )}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="floating"
+            size="floating"
+            aria-label="Hide work area"
+            aria-keyshortcuts="Control+B Meta+B"
+            onClick={() => {
+              dispatch({ type: "hide" });
+              onReturnToComposer();
+            }}
+          >
+            <PanelRightCloseIcon />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>
+          Hide work area{" "}
+          <kbd className="ml-1 font-sans opacity-70">
+            {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
+          </kbd>
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 }

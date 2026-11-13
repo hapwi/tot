@@ -240,15 +240,13 @@ export class TaskCheckVerifier {
       runStatus: projection.runs.find((run) => run.id === runId)?.status ?? null,
       receiptId: handoff?.receiptId,
       checks: handoff?.handoff.checks,
-      commands: commands
-        .slice(-100)
-        .map((item) => ({
-          itemId: item.id,
-          command: typeof item.input === "string" ? item.input.slice(0, 1000) : null,
-          commandTruncated: typeof item.input === "string" && item.input.length > 1000,
-          status: item.status,
-          exitCode: item.exitCode ?? null,
-        })),
+      commands: commands.slice(-100).map((item) => ({
+        itemId: item.id,
+        command: typeof item.input === "string" ? item.input.slice(0, 1000) : null,
+        commandTruncated: typeof item.input === "string" && item.input.length > 1000,
+        status: item.status,
+        exitCode: item.exitCode ?? null,
+      })),
       omittedCommands: Math.max(0, commands.length - 100),
     };
   }
@@ -345,7 +343,10 @@ export class TaskCheckVerifier {
       this.store.set(`handoff-reconciliation:${reconciled.receiptId}`, {
         previousReceiptId: receipt.receiptId,
         receiptId: reconciled.receiptId,
-        threadId, runId, itemIds, recordedAt: new Date().toISOString(),
+        threadId,
+        runId,
+        itemIds,
+        recordedAt: new Date().toISOString(),
       });
     return {
       receiptId: reconciled.receiptId,

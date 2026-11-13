@@ -206,8 +206,11 @@ function taskState({
   if (live.length) return { state: "queued", label: "Starting" };
   if (budgetWait) return { state: "budget-wait", label: "Waiting for budget reset" };
   // Verified delivery stays delivered while its independent closeout is pending.
-  if (shipment && !shipment.partial && parts.every(part => part.state === "done"))
-    return { state: "shipped", label: shipment.version ? `Shipped in ${shipment.version}` : "Shipped" };
+  if (shipment && !shipment.partial && parts.every((part) => part.state === "done"))
+    return {
+      state: "shipped",
+      label: shipment.version ? `Shipped in ${shipment.version}` : "Shipped",
+    };
   if (cleanup)
     return {
       state: "blocked",
@@ -245,7 +248,10 @@ function taskState({
   // still waits on someone.
   if (
     unassessed.length &&
-    !(answered && unassessed.every((row) => row.workers.every((worker) => worker.status === "completed")))
+    !(
+      answered &&
+      unassessed.every((row) => row.workers.every((worker) => worker.status === "completed"))
+    )
   )
     return answered
       ? { state: "ready-to-test", label: "Waiting for review" }
@@ -269,7 +275,8 @@ function taskState({
   return { state: "done", label: "Done" };
 }
 
-const summaries = generationCache<Map<string, { at: number; value: ReturnType<typeof buildWorkSummary> }>>();
+const summaries =
+  generationCache<Map<string, { at: number; value: ReturnType<typeof buildWorkSummary> }>>();
 // Summaries change with the store; time only moves 12-hour windows and age labels.
 const SUMMARY_REUSE_MS = 5000;
 
@@ -285,7 +292,13 @@ export function workSummary(
   const built = summaries(source, () => new Map());
   const hit = built.get(key);
   if (hit && Math.abs(now - hit.at) < SUMMARY_REUSE_MS) return hit.value;
-  const value = buildWorkSummary(source, pendingInputs, now, includeHistory, includeResultSummaries);
+  const value = buildWorkSummary(
+    source,
+    pendingInputs,
+    now,
+    includeHistory,
+    includeResultSummaries,
+  );
   if (built.size >= 8) built.clear();
   built.set(key, { at: now, value });
   return value;
@@ -366,8 +379,13 @@ function buildWorkSummary(
     const report = JSON.parse(String(row.value)) as WorkerReport & { status: string },
       at = report.deliveredAt ?? report.preparedAt ?? "";
     if (!report.event?.workId || report.phase === "dismissed") continue;
-    if (includeResultSummaries && report.phase === "delivered" && report.summary && report.fact?.messageId &&
-      ["completed", "local-review"].includes(report.status)) {
+    if (
+      includeResultSummaries &&
+      report.phase === "delivered" &&
+      report.summary &&
+      report.fact?.messageId &&
+      ["completed", "local-review"].includes(report.status)
+    ) {
       const items = resultSummaries.get(report.event.workId) ?? [];
       items.push({ messageId: report.fact.messageId, summary: report.summary });
       resultSummaries.set(report.event.workId, items);
@@ -383,10 +401,17 @@ function buildWorkSummary(
   }
   const groups = new Map<string, { id: string; rows: TaskRow[] }>();
   const factMessages = new Map<string, { id: string; at: string }[]>();
-  for (const row of store.db.prepare(
-    "SELECT json_extract(value,'$.event.workId') AS workId,json_extract(value,'$.fact.messageId') AS messageId,json_extract(value,'$.fact.visibleAt') AS at FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='visible' ORDER BY json_extract(value,'$.fact.visibleAt') DESC LIMIT 256",
-  ).all()) {
-    if (typeof row.workId !== "string" || typeof row.messageId !== "string" || !/^tot-fact:[a-f0-9]{40}$/.test(row.messageId)) continue;
+  for (const row of store.db
+    .prepare(
+      "SELECT json_extract(value,'$.event.workId') AS workId,json_extract(value,'$.fact.messageId') AS messageId,json_extract(value,'$.fact.visibleAt') AS at FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.fact.phase')='visible' ORDER BY json_extract(value,'$.fact.visibleAt') DESC LIMIT 256",
+    )
+    .all()) {
+    if (
+      typeof row.workId !== "string" ||
+      typeof row.messageId !== "string" ||
+      !/^tot-fact:[a-f0-9]{40}$/.test(row.messageId)
+    )
+      continue;
     const messages = factMessages.get(row.workId) ?? [];
     if (messages.length < 8 && !messages.some((message) => message.id === row.messageId))
       messages.push({ id: row.messageId, at: String(row.at ?? "") });
@@ -437,10 +462,15 @@ function buildWorkSummary(
         for (const runId of [worker.sourceRunId, worker.originRunId])
           if (runId) chatRuns.add(runId);
     }
-    const chatMessages = group.rows.flatMap((row) => factMessages.get(row.id) ?? [])
-      .sort((a, b) => b.at.localeCompare(a.at)).slice(0, 16).map((message) => message.id);
-    const narratives = group.rows.flatMap(row => resultSummaries.get(row.id) ?? [])
-      .filter(result => chatMessages.includes(result.messageId));
+    const chatMessages = group.rows
+      .flatMap((row) => factMessages.get(row.id) ?? [])
+      .sort((a, b) => b.at.localeCompare(a.at))
+      .slice(0, 16)
+      .map((message) => message.id);
+    const chatMessageIds = new Set(chatMessages);
+    const narratives = group.rows
+      .flatMap((row) => resultSummaries.get(row.id) ?? [])
+      .filter((result) => chatMessageIds.has(result.messageId));
     const threads = [
       ...new Map(
         workers.map((worker) => [`${worker.environmentId}:${worker.threadId}`, worker]),
@@ -563,12 +593,13 @@ function buildWorkSummary(
       state !== "held" &&
       (Boolean(directActivity || pausedChange) ||
         threads.some((worker) => ACTIVE_WORKER.has(worker.status)));
-    const blocker = FINISHED.has(state) ? null :
-      cleanup?.reason ??
-      blockedPart?.reason ??
-      blockedPart?.blocker ??
-      currentRows.find((row) => row.outcome?.status === "blocked")?.outcome?.evidence ??
-      null;
+    const blocker = FINISHED.has(state)
+      ? null
+      : (cleanup?.reason ??
+        blockedPart?.reason ??
+        blockedPart?.blocker ??
+        currentRows.find((row) => row.outcome?.status === "blocked")?.outcome?.evidence ??
+        null);
     const stalledWake = stalledWakes.find(
       (wake) =>
         workIds.has(wake.workId) &&
@@ -653,7 +684,8 @@ function buildWorkSummary(
         !FINISHED.has(state) &&
         (bound.some((entry: { gate: string }) => entry.gate !== "deferred") || cleanup);
     if (
-      !includeHistory && !ALWAYS.has(state) &&
+      !includeHistory &&
+      !ALWAYS.has(state) &&
       !openScope &&
       !(age < (ATTENTION.has(state) ? ATTENTION_MS : RECENT_MS))
     )
@@ -808,7 +840,8 @@ function buildWorkSummary(
     const completion = directTaskDone(store, `ordered:${entry.id}`)
       ? store.get(`task-activity:ordered:${entry.id}`)!
       : null;
-    if (!includeHistory && completion && now - Date.parse(completion.recordedAt) >= RECENT_MS) continue;
+    if (!includeHistory && completion && now - Date.parse(completion.recordedAt) >= RECENT_MS)
+      continue;
     items.push({
       id: `ordered:${entry.id}`,
       title: store.get(`task-title:ordered:${entry.id}`)?.title ?? plain(entry.title),
@@ -860,15 +893,35 @@ function buildWorkSummary(
       !prs.some((pr) => pr.state === "open") &&
       !LIVE_OR_SHIPPED.has(item.state)
     )
-      Object.assign(item, { state: "done", label: "Merged", isWorking: false, blocked: false,
-        reason: null, next: null, remaining: [], review: null });
+      Object.assign(item, {
+        state: "done",
+        label: "Merged",
+        isWorking: false,
+        blocked: false,
+        reason: null,
+        next: null,
+        remaining: [],
+        review: null,
+      });
   }
   for (const item of items) {
-    const accepted = userTaskAcceptance(store,item.id);
+    const accepted = userTaskAcceptance(store, item.id);
     if (!accepted) continue;
-    Object.assign(item, {state:"done",label:"Accepted by you",isWorking:false,blocked:false,
-      userAcceptedAt:accepted.recordedAt,finishedAt:accepted.recordedAt,updatedAt:accepted.recordedAt,
-      result:accepted.reason,reason:null,next:null,activity:null,remaining:[],review:null});
+    Object.assign(item, {
+      state: "done",
+      label: "Accepted by you",
+      isWorking: false,
+      blocked: false,
+      userAcceptedAt: accepted.recordedAt,
+      finishedAt: accepted.recordedAt,
+      updatedAt: accepted.recordedAt,
+      result: accepted.reason,
+      reason: null,
+      next: null,
+      activity: null,
+      remaining: [],
+      review: null,
+    });
   }
   for (const item of items) applyTaskStatus(store, item);
   for (const item of items) {
@@ -884,17 +937,26 @@ function buildWorkSummary(
       Object.assign(item, {
         label: "Merged; cleanup pending",
         reason: statuses[0]!.reason,
-        remaining: [...new Set(statuses.map((status) => status.reason))].map((title) => ({ title, gate: "cleanup" })),
+        remaining: [...new Set(statuses.map((status) => status.reason))].map((title) => ({
+          title,
+          gate: "cleanup",
+        })),
       });
   }
-  for (const item of items) item.dismissedAt = userTaskDismissal(store, item.id)?.recordedAt ?? null;
+  for (const item of items)
+    item.dismissedAt = userTaskDismissal(store, item.id)?.recordedAt ?? null;
   // A long-running task gathers follow-ups; while it works, show which one is in progress.
   for (const item of items) {
     const current = store.get(`task-current:${item.id}`)?.label?.trim();
     // Repair a clipped legacy name from its own accepted outcome label, never another task's
     // thread title. Preserve meaningful canonical names and explicit user renames.
-    if (current && incompleteTaskTitle(item.title) && !incompleteTaskTitle(current) &&
-        !store.get(`task-title:${item.id}`)) item.title = conciseTaskTitle(current);
+    if (
+      current &&
+      incompleteTaskTitle(item.title) &&
+      !incompleteTaskTitle(current) &&
+      !store.get(`task-title:${item.id}`)
+    )
+      item.title = conciseTaskTitle(current);
     if (item.isWorking && current && conciseTaskTitle(current) !== item.title)
       item.current = conciseTaskTitle(current);
   }
@@ -905,7 +967,11 @@ function buildWorkSummary(
         ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || b.updatedAt.localeCompare(a.updatedAt),
     );
   const finished = items
-    .filter((item) => FINISHED.has(item.state) && (includeHistory || now - Date.parse(item.finishedAt || item.updatedAt) < RECENT_MS))
+    .filter(
+      (item) =>
+        FINISHED.has(item.state) &&
+        (includeHistory || now - Date.parse(item.finishedAt || item.updatedAt) < RECENT_MS),
+    )
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, includeHistory ? undefined : RECENT_FINISHED);
   return { items: [...open, ...finished] };

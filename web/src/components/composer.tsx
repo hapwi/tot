@@ -5,6 +5,7 @@ import { probe } from "@/lib/profile-probe";
 import {
   forwardRef,
   useEffect,
+  useEffectEvent,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -38,7 +39,11 @@ import { clipboardImages, distinctImages } from "@/lib/clipboard-images";
 import { normalizeImage, prepareImage } from "@/lib/image-preparation";
 import { draftFile } from "@/lib/chat/draft-files";
 import { uploadAttachment } from "@/lib/attachment-upload";
-import { awaitAttachments, attachmentRecovery, completeAttachment } from "@/lib/chat/attachment-draft";
+import {
+  awaitAttachments,
+  attachmentRecovery,
+  completeAttachment,
+} from "@/lib/chat/attachment-draft";
 import { MAX_PHOTO_COUNT, MAX_TOTAL_PHOTO_BYTES } from "../../../src/photo-limits.ts";
 import {
   matchesOutgoingMessage,
@@ -449,35 +454,66 @@ export function useAttachmentDraft(
   const [readingFiles, setReadingFiles] = useState(0);
   const fileInput = useRef<HTMLInputElement>(null);
   function setAttachments(next: DraftPhoto[]) {
-    next = [...next, ...photoRef.current.filter(item => staged.current.has(item.id) && !next.some(value => value.id === item.id))];
+    next = [
+      ...next,
+      ...photoRef.current.filter(
+        (item) => staged.current.has(item.id) && !next.some((value) => value.id === item.id),
+      ),
+    ];
     for (const item of photoRef.current)
-      if (item.url.startsWith("blob:") && !next.some(nextItem => nextItem.url === item.url))
+      if (item.url.startsWith("blob:") && !next.some((nextItem) => nextItem.url === item.url))
         URL.revokeObjectURL(item.url);
-    if (retainQueued) for (const item of photoRef.current)
-      if (!next.some(value => value.id === item.id))
-        void draftFile(PHOTOS_KEY, item.id, "delete").catch(() => {});
+    if (retainQueued)
+      for (const item of photoRef.current)
+        if (!next.some((value) => value.id === item.id))
+          void draftFile(PHOTOS_KEY, item.id, "delete").catch(() => {});
     photoRef.current = next;
     // eslint-disable-next-line react-doctor/no-adjust-state-on-prop-change -- the photo draft clears only after the sent message is confirmed in the transcript
     setPhotos(next);
     localStorage.setItem(
       PHOTOS_KEY,
-      JSON.stringify(retainQueued ? next.map(attachmentRecovery) : next.flatMap((item) => (item.photo ? [item.photo] : []))),
+      JSON.stringify(
+        retainQueued
+          ? next.map(attachmentRecovery)
+          : next.flatMap((item) => (item.photo ? [item.photo] : [])),
+      ),
     );
     for (const listener of attachmentListeners.current) listener();
   }
+  const restoreAttachments = useEffectEvent((next: DraftPhoto[]) => setAttachments(next));
+  const uploadRestored = useEffectEvent(() => uploadPending());
+  const reportRestoreError = useEffectEvent(() =>
+    onError("Saved attachment bytes could not be read. Your draft records are retained."),
+  );
   useEffect(() => {
     if (!retainQueued) return;
     let active = true;
-    void Promise.all(photoRef.current.filter(item => (item.photo as { needsReattach?: boolean })?.needsReattach).map(async item => {
-      const file = await draftFile(PHOTOS_KEY, item.id, "read");
-      if (!active || !file) return;
-      setAttachments(photoRef.current.map(current => current.id === item.id && current.photo === item.photo
-        ? { id: item.id, name: item.name, file, url: URL.createObjectURL(file) }
-        : current));
-    })).then(() => { if (active) void uploadPending(); }).catch(() => {
-      if (active) onError("Saved attachment bytes could not be read. Your draft records are retained.");
-    });
-    return () => { active = false; };
+    void Promise.all(
+      photoRef.current
+        .filter((item) => (item.photo as { needsReattach?: boolean })?.needsReattach)
+        .map(async (item) => {
+          const file = await draftFile(PHOTOS_KEY, item.id, "read");
+          if (!active || !file) return;
+          restoreAttachments(
+            photoRef.current.map((current) =>
+              current.id === item.id && current.photo === item.photo
+                ? // restoreAttachments delegates to setAttachments, which revokes replaced and removed blob URLs.
+                  // react-doctor-disable-next-line react-doctor/no-create-object-url-without-revoke
+                  { id: item.id, name: item.name, file, url: URL.createObjectURL(file) }
+                : current,
+            ),
+          );
+        }),
+    )
+      .then(() => {
+        if (active) void uploadRestored();
+      })
+      .catch(() => {
+        if (active) reportRestoreError();
+      });
+    return () => {
+      active = false;
+    };
   }, [PHOTOS_KEY, retainQueued]);
   function removePhoto(id: string) {
     const item = photoRef.current.find((item) => item.id === id);
@@ -555,9 +591,7 @@ export function useAttachmentDraft(
           if (photoRef.current.some((item) => item.id === current.id)) {
             setAttachments(
               photoRef.current.map((item) =>
-                item.id === current.id
-                  ? completeAttachment({ ...current, prepared }, photo)
-                  : item,
+                item.id === current.id ? completeAttachment({ ...current, prepared }, photo) : item,
               ),
             );
           } else {
@@ -595,14 +629,23 @@ export function useAttachmentDraft(
         return false;
       });
       for (const file of await distinctImages(valid)) {
-        if (photoRef.current.filter(item => !staged.current.has(item.id)).length >= MAX_PHOTO_COUNT) {
+        if (
+          photoRef.current.filter((item) => !staged.current.has(item.id)).length >= MAX_PHOTO_COUNT
+        ) {
           onError(`T3 accepts up to ${MAX_PHOTO_COUNT} attachments per message.`);
           break;
         }
         const id = crypto.randomUUID();
         if (retainQueued) {
-          try { await draftFile(PHOTOS_KEY, id, "write", file); }
-          catch { onError("The attachment is kept in this window, but browser storage could not save its bytes. Keep Tot open until it uploads."); }
+          try {
+            // Persist each draft attachment before exposing it in the ordered recovery list.
+            // react-doctor-disable-next-line react-doctor/async-await-in-loop
+            await draftFile(PHOTOS_KEY, id, "write", file);
+          } catch {
+            onError(
+              "The attachment is kept in this window, but browser storage could not save its bytes. Keep Tot open until it uploads.",
+            );
+          }
         }
         setAttachments([
           ...photoRef.current,
@@ -681,33 +724,37 @@ export function useAttachmentDraft(
     void uploadPending();
   };
   return {
-    photos: photos.filter(item => !staged.current.has(item.id)),
+    photos: photos.filter((item) => !staged.current.has(item.id)),
     stage: (ids: readonly string[]) => {
-      ids.forEach(id => staged.current.add(id));
+      ids.forEach((id) => staged.current.add(id));
       setAttachments([...photoRef.current]);
     },
     restore: (ids: readonly string[]) => {
-      ids.forEach(id => staged.current.delete(id));
+      ids.forEach((id) => staged.current.delete(id));
       setAttachments([...photoRef.current]);
     },
     release: (ids: readonly string[]) => {
-      ids.forEach(id => staged.current.delete(id));
-      setAttachments(photoRef.current.filter(item => !ids.includes(item.id)));
+      ids.forEach((id) => staged.current.delete(id));
+      const released = new Set(ids);
+      setAttachments(photoRef.current.filter((item) => !released.has(item.id)));
     },
-    getPhoto: (id: string) => photoRef.current.find(item => item.id === id),
+    getPhoto: (id: string) => photoRef.current.find((item) => item.id === id),
     readingFiles,
     fileInput,
     setAttachments,
     removePhoto,
     attach,
     foldPastedText,
-    readyPhotos: (ids: readonly string[]) => awaitAttachments(ids, {
-      current: () => photoRef.current,
-      subscribe: listener => {
-        attachmentListeners.current.add(listener);
-        return () => { attachmentListeners.current.delete(listener); };
-      },
-    }),
+    readyPhotos: (ids: readonly string[]) =>
+      awaitAttachments(ids, {
+        current: () => photoRef.current,
+        subscribe: (listener) => {
+          attachmentListeners.current.add(listener);
+          return () => {
+            attachmentListeners.current.delete(listener);
+          };
+        },
+      }),
     retry,
   };
 }

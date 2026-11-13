@@ -107,14 +107,27 @@ test("pausing during dispatch keeps the occurrence cancelled", async (t) => {
   assert.equal(scheduler.list()[0]?.enabled, false);
 });
 
-test("routine app references persist with immutable prompts and exact create identities", async t => {
+test("routine app references persist with immutable prompts and exact create identities", async (t) => {
   const f = fixture(t);
-  const app = { instanceId: "codex", profileKey: "profile-a", kind: "app" as const, id: "calendar", name: "Google Calendar" };
+  const app = {
+    instanceId: "codex",
+    profileKey: "profile-a",
+    kind: "app" as const,
+    id: "calendar",
+    name: "Google Calendar",
+  };
   const input = { ...f.input, apps: [app] };
   const routine = f.scheduler.command(input, "user-source") as Routine;
   assert.deepEqual(routine.apps, [app]);
   assert.equal((f.scheduler.command(input, "user-source") as Routine).id, routine.id);
-  assert.throws(() => f.scheduler.command({ ...input, apps: [{ ...app, profileKey: "other-profile" }] }, "user-source"), /different content/);
+  assert.throws(
+    () =>
+      f.scheduler.command(
+        { ...input, apps: [{ ...app, profileKey: "other-profile" }] },
+        "user-source",
+      ),
+    /different content/,
+  );
   f.reopen();
   assert.deepEqual(f.scheduler.list()[0]?.apps, [app]);
   f.scheduler.command({ action: "update", id: routine.id, title: "New title" }, "user-source");
@@ -130,15 +143,26 @@ test("routine app references persist with immutable prompts and exact create ide
   assert.deepEqual(f.scheduler.history(routine.id)[0]?.apps, [app]);
 });
 
-test("routine app reference updates cancel pending snapshots and reject invalid references", async t => {
+test("routine app reference updates cancel pending snapshots and reject invalid references", async (t) => {
   const f = fixture(t);
-  const app = { instanceId: "codex", profileKey: "profile-a", kind: "app" as const, id: "calendar", name: "Google Calendar" };
+  const app = {
+    instanceId: "codex",
+    profileKey: "profile-a",
+    kind: "app" as const,
+    id: "calendar",
+    name: "Google Calendar",
+  };
   const routine = f.scheduler.command({ ...f.input, apps: [app] }, "user-source") as Routine;
   f.ready(false);
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
   assert.equal(f.scheduler.history(routine.id)[0]?.status, "pending");
-  assert.throws(() => f.scheduler.command({ action: "update", id: routine.id, apps: [{ ...app, kind: "unknown" }] }, "user-source"));
+  assert.throws(() =>
+    f.scheduler.command(
+      { action: "update", id: routine.id, apps: [{ ...app, kind: "unknown" }] },
+      "user-source",
+    ),
+  );
   assert.deepEqual(f.scheduler.list()[0]?.apps, [app]);
   f.scheduler.command({ action: "update", id: routine.id, apps: [] }, "user-source");
   assert.equal(f.scheduler.history(routine.id)[0]?.status, "cancelled");
@@ -344,14 +368,20 @@ test("one-time schedules normalize offsets and dispatch only once across restart
   assert.equal(f.scheduler.history(routine.id).length, 1);
   assert.equal(f.scheduler.view().routines[0]?.lastRunStatus, "succeeded");
   assert.equal((f.scheduler.command(input, "user-source") as Routine).nextRunAt, null);
-  f.scheduler.command({ action: "update", id: routine.id, title: "Renamed", timeZone: "America/New_York" }, "user-source");
+  f.scheduler.command(
+    { action: "update", id: routine.id, title: "Renamed", timeZone: "America/New_York" },
+    "user-source",
+  );
   await f.scheduler.tick();
   assert.equal(f.calls.length, 1, "editing labels does not rearm a consumed schedule");
 });
 
 test("a one-time occurrence waits through downtime and busy chat without repeating failures", async (t) => {
   const f = fixture(t);
-  f.scheduler.command({ ...f.input, schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } }, "user-source");
+  f.scheduler.command(
+    { ...f.input, schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } },
+    "user-source",
+  );
   f.ready(false);
   f.now("2026-10-22T16:00:00Z");
   await f.scheduler.tick();
@@ -372,20 +402,44 @@ test("a one-time occurrence waits through downtime and busy chat without repeati
 
 test("one-time pause and rescheduling retain history and reject expired resume", async (t) => {
   const f = fixture(t);
-  const routine = f.scheduler.command({ ...f.input, schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } }, "user-source") as Routine;
+  const routine = f.scheduler.command(
+    { ...f.input, schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } },
+    "user-source",
+  ) as Routine;
   f.scheduler.command({ action: "pause", id: routine.id }, "user-source");
   f.scheduler.command({ action: "resume", id: routine.id }, "user-source");
   f.ready(false);
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
   assert.equal(f.scheduler.history()[0]?.status, "pending");
-  assert.throws(() => f.scheduler.command({ action: "update", id: routine.id, schedule: { type: "once", runAt: "2026-10-21T15:00:00Z" } }, "user-source"), /future/);
-  assert.equal(f.scheduler.history()[0]?.status, "pending", "invalid edits preserve the waiting occurrence");
+  assert.throws(
+    () =>
+      f.scheduler.command(
+        {
+          action: "update",
+          id: routine.id,
+          schedule: { type: "once", runAt: "2026-10-21T15:00:00Z" },
+        },
+        "user-source",
+      ),
+    /future/,
+  );
+  assert.equal(
+    f.scheduler.history()[0]?.status,
+    "pending",
+    "invalid edits preserve the waiting occurrence",
+  );
   f.scheduler.command({ action: "pause", id: routine.id }, "user-source");
   assert.equal(f.scheduler.history()[0]?.status, "cancelled");
-  assert.throws(() => f.scheduler.command({ action: "resume", id: routine.id }, "user-source"), /future/);
+  assert.throws(
+    () => f.scheduler.command({ action: "resume", id: routine.id }, "user-source"),
+    /future/,
+  );
   assert.equal(f.scheduler.view().routines[0]?.enabled, false);
-  f.scheduler.command({ action: "update", id: routine.id, schedule: { type: "once", runAt: "2026-10-22T16:00:00Z" } }, "user-source");
+  f.scheduler.command(
+    { action: "update", id: routine.id, schedule: { type: "once", runAt: "2026-10-22T16:00:00Z" } },
+    "user-source",
+  );
   f.scheduler.command({ action: "resume", id: routine.id }, "user-source");
   f.ready(true);
   f.now("2026-10-22T16:00:00Z");
@@ -396,8 +450,18 @@ test("one-time pause and rescheduling retain history and reject expired resume",
 
 test("one-time schedules require an unambiguous future timestamp", (t) => {
   const f = fixture(t);
-  for (const runAt of ["tomorrow", "2026-10-22", "2026-10-22T09:00:00", "2026-13-22T09:00:00Z", "2026-11-31T09:00:00Z", "2026-10-21T15:59:00Z", "2026-10-20T09:00:00Z"])
-    assert.throws(() => f.scheduler.command({ ...f.input, schedule: { type: "once", runAt } }, "user-source"));
+  for (const runAt of [
+    "tomorrow",
+    "2026-10-22",
+    "2026-10-22T09:00:00",
+    "2026-13-22T09:00:00Z",
+    "2026-11-31T09:00:00Z",
+    "2026-10-21T15:59:00Z",
+    "2026-10-20T09:00:00Z",
+  ])
+    assert.throws(() =>
+      f.scheduler.command({ ...f.input, schedule: { type: "once", runAt } }, "user-source"),
+    );
   assert.equal(f.scheduler.list().length, 0);
 });
 
@@ -591,18 +655,35 @@ test("a persona-bound routine runs in the persona's thread, not Tot's", async (t
   f.scheduler.personaRunner = {
     ready: () => true,
     start: async (run) => void persona.push(run),
-    inspect: (run) => ({ status: persona.includes(run) || persona.some((item) => item.id === run.id) ? "running" : "pending", error: null }),
+    inspect: (run) => ({
+      status:
+        persona.includes(run) || persona.some((item) => item.id === run.id) ? "running" : "pending",
+      error: null,
+    }),
   };
-  assert.throws(() => f.scheduler.command({ ...f.input, clientRequestId: "x", actAs: "nobody" }, "user-source"), /existing Act As persona/);
-  const routine = f.scheduler.command({ ...f.input, actAs: "fantasy-manager" }, "user-source") as Routine;
+  assert.throws(
+    () => f.scheduler.command({ ...f.input, clientRequestId: "x", actAs: "nobody" }, "user-source"),
+    /existing Act As persona/,
+  );
+  const routine = f.scheduler.command(
+    { ...f.input, actAs: "fantasy-manager" },
+    "user-source",
+  ) as Routine;
   assert.equal(routine.actAs, "fantasy-manager");
   f.now("2026-10-21T16:00:30Z");
   await f.scheduler.tick();
   assert.equal(f.calls.length, 0);
   assert.equal(persona.length, 1);
   assert.equal(persona[0]!.actAs, "fantasy-manager");
-  assert.equal(persona[0]!.sourceWorkId, "user-source", "scheduled browser work retains its requesting device source");
-  const unbound = f.scheduler.command({ action: "update", id: routine.id, actAs: "", evidence: "x" }, "user-source") as Routine;
+  assert.equal(
+    persona[0]!.sourceWorkId,
+    "user-source",
+    "scheduled browser work retains its requesting device source",
+  );
+  const unbound = f.scheduler.command(
+    { action: "update", id: routine.id, actAs: "", evidence: "x" },
+    "user-source",
+  ) as Routine;
   assert.equal(unbound.actAs, undefined);
 });
 
@@ -612,10 +693,15 @@ test("one-time persona jobs retain their owner and never fall back to Tot", asyn
   f.scheduler.personaExists = (id) => id === "day-planner";
   f.scheduler.personaRunner = {
     ready: () => true,
-    start: async (run) => { calls.push(run); },
+    start: async (run) => {
+      calls.push(run);
+    },
     inspect: () => ({ status: calls.length ? "succeeded" : "pending", error: null }),
   };
-  f.scheduler.command({ ...f.input, actAs: "day-planner", schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } }, "user-source");
+  f.scheduler.command(
+    { ...f.input, actAs: "day-planner", schedule: { type: "once", runAt: "2026-10-21T16:00:00Z" } },
+    "user-source",
+  );
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
   f.now("2026-11-21T16:00:00Z");
@@ -627,7 +713,8 @@ test("one-time persona jobs retain their owner and never fall back to Tot", asyn
 });
 
 test("history snapshots include fresh outcomes without dispatching or changing saved runs", async (t) => {
-  const f = fixture(t), routine = f.create();
+  const f = fixture(t),
+    routine = f.create();
   f.now("2026-10-21T16:00:00Z");
   await f.scheduler.tick();
   const run = f.scheduler.history(routine.id)[0]!;
@@ -643,21 +730,35 @@ test("history snapshots include fresh outcomes without dispatching or changing s
   }
   assert.equal(f.calls.length, 1);
   assert.equal(f.store.db.prepare("SELECT total_changes() AS total").get()!.total, writes);
-  assert.equal(JSON.parse(String(f.store.statement("SELECT value FROM tot_routine_runs WHERE id=?").get(run.id)!.value)).status, "running");
+  assert.equal(
+    JSON.parse(
+      String(f.store.statement("SELECT value FROM tot_routine_runs WHERE id=?").get(run.id)!.value),
+    ).status,
+    "running",
+  );
   assert.equal(f.scheduler.view().histories, undefined);
-  t.diagnostic(`Read-only history snapshot timings (ms): ${times.map(n => n.toFixed(3)).join(", ")}`);
+  t.diagnostic(
+    `Read-only history snapshot timings (ms): ${times.map((n) => n.toFixed(3)).join(", ")}`,
+  );
 });
 
 test("history stays bounded and retains cancelled, skipped and older terminal rows", (t) => {
-  const f = fixture(t), routine = f.create();
+  const f = fixture(t),
+    routine = f.create();
   for (let i = 0; i < 25; i++) {
     const run: RoutineRun = {
-      id: `historical-${i}`, routineId: routine.id, title: routine.title,
-      prompt: routine.prompt, timeZone: routine.timeZone,
+      id: `historical-${i}`,
+      routineId: routine.id,
+      title: routine.title,
+      prompt: routine.prompt,
+      timeZone: routine.timeZone,
       scheduledFor: new Date(Date.parse("2026-09-01T16:00:00Z") + i * 86400000).toISOString(),
-      status: i === 24 ? "cancelled" : i === 23 ? "skipped" : "succeeded", error: null,
+      status: i === 24 ? "cancelled" : i === 23 ? "skipped" : "succeeded",
+      error: null,
     };
-    f.store.statement("INSERT INTO tot_routine_runs VALUES (?,?,?,?)").run(run.id, routine.id, run.scheduledFor, JSON.stringify(run));
+    f.store
+      .statement("INSERT INTO tot_routine_runs VALUES (?,?,?,?)")
+      .run(run.id, routine.id, run.scheduledFor, JSON.stringify(run));
   }
   const rows = f.scheduler.view(true).histories![routine.id]!;
   assert.equal(rows.length, 20);

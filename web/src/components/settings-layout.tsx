@@ -44,11 +44,7 @@ export function SettingsSectionHeader({
   return (
     <div className="flex min-h-7 items-end justify-between gap-4">
       <div className="flex min-w-0 flex-col gap-0.5">
-        {title && (
-          <h3 className="truncate text-sm font-medium text-foreground">
-            {title}
-          </h3>
-        )}
+        {title && <h3 className="truncate text-sm font-medium text-foreground">{title}</h3>}
         {description && <p className="text-xs text-pretty text-muted-foreground">{description}</p>}
       </div>
       {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}

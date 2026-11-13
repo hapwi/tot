@@ -1,10 +1,21 @@
 import { timeHandoffRpc } from "../handoff-timing.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { PluginSessionRefresh } from "../shared/provider-plugins.ts";
-import type { ManagedWorktreeCleanup, ManagedWorktreeCleanupReport } from "../shared/managed-worktree-cleanup.ts";
+import type {
+  ManagedWorktreeCleanup,
+  ManagedWorktreeCleanupReport,
+} from "../shared/managed-worktree-cleanup.ts";
 type NativeMethods = ChatMethods & {
-  "provider.refreshPlugins": { input: { threadId: string; instanceId: string }; output: PluginSessionRefresh; event: never };
-  "server.runStorageCleanup": { input: { worktree: ManagedWorktreeCleanup }; output: ManagedWorktreeCleanupReport; event: never };
+  "provider.refreshPlugins": {
+    input: { threadId: string; instanceId: string };
+    output: PluginSessionRefresh;
+    event: never;
+  };
+  "server.runStorageCleanup": {
+    input: { worktree: ManagedWorktreeCleanup };
+    output: ManagedWorktreeCleanupReport;
+    event: never;
+  };
 };
 import type { StoredPhoto } from "../shared/settings.ts";
 type PendingRpc = {
@@ -34,7 +45,10 @@ type ShellProjects = Extract<
   ChatMethods["orchestration.subscribeShell"]["event"],
   { kind: "snapshot" }
 >["snapshot"]["projects"];
-type ShellSnapshot = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "snapshot" }>["snapshot"];
+type ShellSnapshot = Extract<
+  ChatMethods["orchestration.subscribeShell"]["event"],
+  { kind: "snapshot" }
+>["snapshot"];
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
@@ -81,8 +95,10 @@ export class T3ChatClient {
       url.pathname !== "/"
     )
       throw new Error("Provision the isolated Tot T3 backend first.");
-    if (runtime.environmentId === this.store.get("connection")?.environmentId &&
-      this.store.get("connection")?.owner !== "tot")
+    if (
+      runtime.environmentId === this.store.get("connection")?.environmentId &&
+      this.store.get("connection")?.owner !== "tot"
+    )
       throw new Error("Tot chat and project workers must use different T3 environments.");
     return runtime;
   }

@@ -103,16 +103,25 @@ export function workerForCapability(
   // The brief's capability identifies its accepted run. Discover it from Tot's receipts,
   // using exactly the same checks as an explicit ID, without another app's thread-list tool.
   if (threadId === undefined) {
-    const ids = new Set(store.all("work")
-      .filter(work => canonical(store, work.id) === capability.workId)
-      .flatMap(work => store.get(`workers:${work.id}`, []))
-      .filter(worker => worker.environmentId === capability.environmentId &&
-        worker.projectId === capability.projectId)
-      .map(worker => worker.threadId));
+    const ids = new Set(
+      store
+        .all("work")
+        .filter((work) => canonical(store, work.id) === capability.workId)
+        .flatMap((work) => store.get(`workers:${work.id}`, []))
+        .filter(
+          (worker) =>
+            worker.environmentId === capability.environmentId &&
+            worker.projectId === capability.projectId,
+        )
+        .map((worker) => worker.threadId),
+    );
     const matches = [];
     for (const id of ids) {
-      try { matches.push(workerForCapability(store, environmentId, token, id)); }
-      catch { /* A different brief, stopped run or replacement is never a candidate. */ }
+      try {
+        matches.push(workerForCapability(store, environmentId, token, id));
+      } catch {
+        /* A different brief, stopped run or replacement is never a candidate. */
+      }
     }
     if (matches.length !== 1)
       throw refused("no unique accepted live worker matches this capability.");
@@ -142,17 +151,34 @@ export function workerForCapability(
     let currentRun = acceptedRun;
     for (let step = 0; currentRun && currentRun !== worker.runId && step < 50; step++) {
       const resumed = store.get(`resume-run:${currentRun}`);
-      if (resumed?.environmentId === capability.environmentId && resumed.threadId === threadId &&
-        resumed.accepted?.threadId === threadId && resumed.accepted.runId !== currentRun) {
+      if (
+        resumed?.environmentId === capability.environmentId &&
+        resumed.threadId === threadId &&
+        resumed.accepted?.threadId === threadId &&
+        resumed.accepted.runId !== currentRun
+      ) {
         currentRun = resumed.accepted.runId;
         continue;
       }
-      const link = worker.continuations?.find(link => link.from === currentRun);
+      const link = worker.continuations?.find((link) => link.from === currentRun);
       if (!link) break;
-      const native = store.get<{ environmentId: string; threadId: string; from: string; to: string; itemId: string }>(`native-update-continuation:${link.to}`);
-      if (currentRun === link.from && native?.environmentId === capability.environmentId &&
-        native.threadId === threadId && native.from === link.from && native.to === link.to &&
-        native.itemId === link.itemId && !store.get(`stopped-run:${link.from}`) && !store.get(`stopped-run:${link.to}`))
+      const native = store.get<{
+        environmentId: string;
+        threadId: string;
+        from: string;
+        to: string;
+        itemId: string;
+      }>(`native-update-continuation:${link.to}`);
+      if (
+        currentRun === link.from &&
+        native?.environmentId === capability.environmentId &&
+        native.threadId === threadId &&
+        native.from === link.from &&
+        native.to === link.to &&
+        native.itemId === link.itemId &&
+        !store.get(`stopped-run:${link.from}`) &&
+        !store.get(`stopped-run:${link.to}`)
+      )
         currentRun = link.to;
       else break;
     }

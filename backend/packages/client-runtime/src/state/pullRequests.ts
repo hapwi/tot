@@ -461,10 +461,11 @@ export function createPullRequestEnvironmentAtoms<R, E>(
               ),
             ) ?? [];
           const missingIdentities = selected.length < reviewers.length;
+          const selectedCandidates = new Set(selected);
           updateCached(registry, candidatesAtom, (value) => ({
             ...value,
             candidates: value.candidates.map((candidate) =>
-              selected.includes(candidate) ? { ...candidate, isRequested: requested } : candidate,
+              selectedCandidates.has(candidate) ? { ...candidate, isRequested: requested } : candidate,
             ),
           }));
           const selectedLogins = new Set(

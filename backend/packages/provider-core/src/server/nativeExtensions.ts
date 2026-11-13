@@ -51,16 +51,17 @@ export function syncNativeExtensionConfig(input: {
     throw new Error("Tot's extension config must not link to the provider's personal config.");
   const source = readNativeExtensionConfig(path.join(input.sharedHome, "config.toml"));
   const local = readNativeExtensionConfig(file);
-  const flags = input.featureFlags ?? [];
+  const flags = new Set(input.featureFlags);
+  const tables = new Set(input.tables);
   const features = { ...nativeExtensionTable(local.features) };
-  const customConfig = Object.keys(local).some(key => key !== "features" && !input.tables.includes(key)) ||
-    Object.keys(features).some(key => !flags.includes(key));
+  const customConfig = Object.keys(local).some(key => key !== "features" && !tables.has(key)) ||
+    Object.keys(features).some(key => !flags.has(key));
   for (const key of input.tables) {
     delete local[key];
     if (source[key] !== undefined) local[key] = source[key];
   }
   for (const key of ["plugins", "apps", "mcp_servers"]) {
-    if (!input.tables.includes(key) || local[key] === undefined) continue;
+    if (!tables.has(key) || local[key] === undefined) continue;
     const entries = { ...nativeExtensionTable(local[key]) };
     for (const id of Object.keys(entries)) {
       if (!isExternalT3Extension(id)) continue;

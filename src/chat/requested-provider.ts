@@ -1,6 +1,12 @@
 import type { Store } from "../store.ts";
 
-type CatalogProvider = { instanceId: string; driver?: string; displayName?: string; enabled?: boolean; models?: { slug: string; name?: string; isDefault?: boolean }[] };
+type CatalogProvider = {
+  instanceId: string;
+  driver?: string;
+  displayName?: string;
+  enabled?: boolean;
+  models?: { slug: string; name?: string; isDefault?: boolean }[];
+};
 
 // What people call each provider when they ask for it.
 const ALIASES: Record<string, string[]> = {
@@ -21,10 +27,15 @@ const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  */
 export function requestedModelSelection(store: Pick<Store, "get">, text: string) {
   const catalog = store.get<{ providers?: CatalogProvider[] }>("chat-catalog");
-  const providers = (catalog?.providers ?? []).filter((provider) => provider.enabled && provider.models?.length);
+  const providers = (catalog?.providers ?? []).filter(
+    (provider) => provider.enabled && provider.models?.length,
+  );
   const lower = ` ${text.toLowerCase()} `;
   const asked = providers.filter((provider) => {
-    const names = [...(ALIASES[provider.driver ?? provider.instanceId] ?? []), provider.displayName?.toLowerCase() ?? ""].filter(Boolean);
+    const names = [
+      ...(ALIASES[provider.driver ?? provider.instanceId] ?? []),
+      provider.displayName?.toLowerCase() ?? "",
+    ].filter(Boolean);
     return names.some((name) =>
       new RegExp(
         `\\b(?:ask|as|use|using|with|via|have|get|let|try|switch to|run (?:it|this) (?:on|in|with)|in|on|by)\\s+(?:the\\s+)?${escape(name)}\\b|\\b${escape(name)}\\s+(?:to|should|can|could|for)\\b`,

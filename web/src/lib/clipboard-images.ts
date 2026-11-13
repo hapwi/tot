@@ -22,7 +22,8 @@ async function sameImage(a: File, b: File): Promise<boolean> {
     for (let offset = 0; offset < a.size; offset += 256 * 1024) {
       const end = offset + 256 * 1024;
       const [left, right] = await Promise.all([
-        a.slice(offset, end).arrayBuffer(), b.slice(offset, end).arrayBuffer(),
+        a.slice(offset, end).arrayBuffer(),
+        b.slice(offset, end).arrayBuffer(),
       ]);
       const rightBytes = new Uint8Array(right);
       if (!new Uint8Array(left).every((value, index) => value === rightBytes[index])) return false;
@@ -39,7 +40,10 @@ export async function distinctImages(files: File[]): Promise<File[]> {
   for (const file of files) {
     let duplicate = false;
     for (const prior of unique) {
-      if (await sameImage(file, prior)) { duplicate = true; break; }
+      if (await sameImage(file, prior)) {
+        duplicate = true;
+        break;
+      }
     }
     if (!duplicate) unique.push(file);
   }

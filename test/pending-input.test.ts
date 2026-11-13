@@ -60,7 +60,10 @@ test("a completed co-owner cannot throttle question polling for an active shared
   const f = fixture(t);
   const work = f.store.all("work")[0];
   f.store.put("work", { ...work, status: "running" });
-  f.store.set("workers:work", f.store.get("workers:work")!.map((worker) => ({ ...worker, status: "running" })));
+  f.store.set(
+    "workers:work",
+    f.store.get("workers:work")!.map((worker) => ({ ...worker, status: "running" })),
+  );
   f.store.put("work", { ...work, id: "later-completed" });
   f.store.set("work-worker-environment:later-completed", "env");
   f.store.set("workers:later-completed", f.store.get("workers:work"));
@@ -76,17 +79,31 @@ test("a task still waiting on long-finished workers does not ask about their thr
   const f = fixture(t);
   const work = f.store.all("work")[0];
   f.store.put("work", { ...work, status: "waiting_for_workers" });
-  const lists = () => f.calls.filter((call) => call.name === "t3_pending_request_list" && call.input.threadId === "worker").length;
+  const lists = () =>
+    f.calls.filter(
+      (call) => call.name === "t3_pending_request_list" && call.input.threadId === "worker",
+    ).length;
   // Finished a day ago: its run cannot be asking now, so it moves to the slow check.
-  f.store.set("workers:work", f.store.get("workers:work")!.map((worker) => ({
-    ...worker, status: "completed", completedAt: new Date(Date.now() - 24 * 3600e3).toISOString() })));
+  f.store.set(
+    "workers:work",
+    f.store.get("workers:work")!.map((worker) => ({
+      ...worker,
+      status: "completed",
+      completedAt: new Date(Date.now() - 24 * 3600e3).toISOString(),
+    })),
+  );
   f.setOpen([]);
   await f.pending.refresh();
   await f.pending.refresh();
   assert.equal(lists(), 1, "one check, then the two-minute cadence");
   // A worker that just finished can still leave a question, so it stays on every pass.
-  f.store.set("workers:work", f.store.get("workers:work")!.map((worker) => ({
-    ...worker, completedAt: new Date().toISOString() })));
+  f.store.set(
+    "workers:work",
+    f.store.get("workers:work")!.map((worker) => ({
+      ...worker,
+      completedAt: new Date().toISOString(),
+    })),
+  );
   await f.pending.refresh();
   await f.pending.refresh();
   assert.equal(lists(), 3);
@@ -312,7 +329,7 @@ test("read/list failures retain unverified questions; failed answer and retry pr
   f.setOpen([]);
   assert.equal((await f.pending.respond(input)).status, "resolved");
 });
-test("answer delivery does not wait for an unrelated thread poll", async t => {
+test("answer delivery does not wait for an unrelated thread poll", async (t) => {
   const f = fixture(t);
   await f.pending.refresh();
   f.store.put("work", { ...f.store.all("work")[0], status: "running" });
@@ -330,12 +347,20 @@ test("answer delivery does not wait for an unrelated thread poll", async t => {
   const polling = f.pending.refresh();
   await entered.promise;
   let answered = false;
-  const response = f.pending.respond({ key: request.key, schemaHash: request.schemaHash, answers })
-    .then(result => { answered = true; return result; });
-  await new Promise(resolve => setImmediate(resolve));
+  const response = f.pending
+    .respond({ key: request.key, schemaHash: request.schemaHash, answers })
+    .then((result) => {
+      answered = true;
+      return result;
+    });
+  await new Promise((resolve) => setImmediate(resolve));
   try {
-    assert.equal(answered, true, "unrelated background polling must not delay native answer acknowledgement");
-    assert.equal(f.calls.filter(call => call.name === "t3_pending_request_respond").length, 1);
+    assert.equal(
+      answered,
+      true,
+      "unrelated background polling must not delay native answer acknowledgement",
+    );
+    assert.equal(f.calls.filter((call) => call.name === "t3_pending_request_respond").length, 1);
   } finally {
     release.resolve({ requestIds: [] });
     await polling;
@@ -344,7 +369,7 @@ test("answer delivery does not wait for an unrelated thread poll", async t => {
 });
 
 for (const outcome of ["answered", "unconfirmed"] as const) {
-  test(`a stale poll cannot overwrite an ${outcome} answer`, async t => {
+  test(`a stale poll cannot overwrite an ${outcome} answer`, async (t) => {
     const f = fixture(t);
     await f.pending.refresh();
     const request = current(f);
@@ -363,21 +388,28 @@ for (const outcome of ["answered", "unconfirmed"] as const) {
     const polling = f.pending.refresh();
     await entered.promise;
     if (outcome === "unconfirmed") f.setFailure("Lost acknowledgement");
-    const response = f.pending.respond({ key: request.key, schemaHash: request.schemaHash, answers });
+    const response = f.pending.respond({
+      key: request.key,
+      schemaHash: request.schemaHash,
+      answers,
+    });
     const settled = response.catch(() => null);
-    await new Promise(resolve => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     const expected = outcome === "answered" ? "answered" : "unverified";
     try {
-      assert.equal(f.store.get("pending-input-records")?.find(row => row.key === request.key)?.status, expected);
+      assert.equal(
+        f.store.get("pending-input-records")?.find((row) => row.key === request.key)?.status,
+        expected,
+      );
     } finally {
       release.resolve();
       await polling;
       await settled;
     }
-    const record = f.store.get("pending-input-records")?.find(row => row.key === request.key);
+    const record = f.store.get("pending-input-records")?.find((row) => row.key === request.key);
     assert.equal(record?.status, expected);
     if (outcome === "unconfirmed") assert.match(record?.error ?? "", /Answer not confirmed/);
-    assert.equal(f.calls.filter(call => call.name === "t3_pending_request_respond").length, 1);
+    assert.equal(f.calls.filter((call) => call.name === "t3_pending_request_respond").length, 1);
   });
 }
 

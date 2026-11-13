@@ -68,11 +68,15 @@ test("stable selection excludes prerelease flags and notes exclude other channel
 test("an explicit host refresh bypasses recent metadata and fetches all pages without caching", async (t) => {
   let target = "0.8.1";
   let calls = 0;
-  t.mock.method(globalThis, "fetch", async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    calls++;
-    assert.equal(init?.cache, "no-store");
-    return Response.json([release(target)]);
-  });
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      calls++;
+      assert.equal(init?.cache, "no-store");
+      return Response.json([release(target)]);
+    },
+  );
   const host = new DesktopReleases("unused");
   assert.equal((await host.view("0.8.0")).version, "0.8.1");
   target = "0.8.2";

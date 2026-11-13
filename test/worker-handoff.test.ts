@@ -474,51 +474,114 @@ test("configured worker computers can report, while project scope and host-only 
   assert.match((await report(f, "B")).error!, /project is no longer authorized/);
 });
 
-
-test("capability-only reporting resolves its accepted run without a thread-list lookup", async t => {
+test("capability-only reporting resolves its accepted run without a thread-list lookup", async (t) => {
   const f = fixture(t);
   const ref = workerForCapability(f.store, "regular", f.capability.A);
   assert.equal(ref.worker.threadId, "thread-A");
   assert.equal(ref.worker.runId, "run-A");
-  const receipt = await f.call("tot_report", {capability:f.capability.A,kind:"progress",summary:"Working."});
+  const receipt = await f.call("tot_report", {
+    capability: f.capability.A,
+    kind: "progress",
+    summary: "Working.",
+  });
   assert.ok(receipt.ok);
-  assert.match((await f.call("tot_report", {capability:f.capability.A,threadId:"thread-B",kind:"progress",summary:"Working."})).error!, /not this assignment/);
-  const proof = await f.call("tot_proof", {capability:f.capability.A,paths:[join(f.checkouts.A,"shot.png")]});
+  assert.match(
+    (
+      await f.call("tot_report", {
+        capability: f.capability.A,
+        threadId: "thread-B",
+        kind: "progress",
+        summary: "Working.",
+      })
+    ).error!,
+    /not this assignment/,
+  );
+  const proof = await f.call("tot_proof", {
+    capability: f.capability.A,
+    paths: [join(f.checkouts.A, "shot.png")],
+  });
   assert.ok(proof.ok);
-  assert.equal(f.posts.length,1);
+  assert.equal(f.posts.length, 1);
 });
 
-test("capability-only resolution rejects stopped, replaced and unaccepted resumed runs", t => {
+test("capability-only resolution rejects stopped, replaced and unaccepted resumed runs", (t) => {
   const f = fixture(t);
-  const original=f.store.get("workers:A",[])[0];
-  for(const changed of [{...original,status:"completed"},{...original,threadId:"replacement"},{...original,runId:"new-run",previousRunId:original.runId}]){
-    f.store.set("workers:A",[changed] as never);
-    assert.throws(()=>workerForCapability(f.store,"regular",f.capability.A),/no unique accepted live worker/);
+  const original = f.store.get("workers:A", [])[0];
+  for (const changed of [
+    { ...original, status: "completed" },
+    { ...original, threadId: "replacement" },
+    { ...original, runId: "new-run", previousRunId: original.runId },
+  ]) {
+    f.store.set("workers:A", [changed] as never);
+    assert.throws(
+      () => workerForCapability(f.store, "regular", f.capability.A),
+      /no unique accepted live worker/,
+    );
   }
-  f.store.set("workers:A",[original]);
-  f.store.set("stopped-run:run-A",true);
-  assert.throws(()=>workerForCapability(f.store,"regular",f.capability.A),/no unique accepted live worker/);
+  f.store.set("workers:A", [original]);
+  f.store.set("stopped-run:run-A", true);
+  assert.throws(
+    () => workerForCapability(f.store, "regular", f.capability.A),
+    /no unique accepted live worker/,
+  );
 });
 
 test("reporting instructions keep internal thread discovery away from the user", () => {
-  const text=workerReportingInstructions("test-capability",{mcp:true,url:"http://127.0.0.1:1/report"});
-  assert.match(text,/Omit threadId unless it was supplied/);
-  assert.match(text,/Do not .*ask the user for internal IDs/);
-  assert.doesNotMatch(text,/t3_thread_list/);
+  const text = workerReportingInstructions("test-capability", {
+    mcp: true,
+    url: "http://127.0.0.1:1/report",
+  });
+  assert.match(text, /Omit threadId unless it was supplied/);
+  assert.match(text, /Do not .*ask the user for internal IDs/);
+  assert.doesNotMatch(text, /t3_thread_list/);
 });
 
-test("reporting follows verified update and explicit Play receipts while unrelated later runs remain refused", async t => {
-  const f = fixture(t), owner = f.store.get("workers:A", [])[0];
+test("reporting follows verified update and explicit Play receipts while unrelated later runs remain refused", async (t) => {
+  const f = fixture(t),
+    owner = f.store.get("workers:A", [])[0];
   const { adoptRestartedRun } = await import("../src/chat/restart-ownership.ts");
-  adoptRestartedRun(f.store, "regular", { id: "updated-A", threadId: "thread-A", userMessageId: "message:restart-continuation:run-A", restartContinuationOfRunId: "run-A", status: "running" } as never);
-  assert.equal(workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId, "updated-A");
+  adoptRestartedRun(f.store, "regular", {
+    id: "updated-A",
+    threadId: "thread-A",
+    userMessageId: "message:restart-continuation:run-A",
+    restartContinuationOfRunId: "run-A",
+    status: "running",
+  } as never);
+  assert.equal(
+    workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId,
+    "updated-A",
+  );
   f.store.set("workers:A", [{ ...f.store.get("workers:A", [])[0], runId: "played-A" }]);
-  assert.throws(() => workerForCapability(f.store, "regular", f.capability.A, "thread-A"), /earlier brief/);
-  f.store.set("resume-run:updated-A", { environmentId: "regular", threadId: "thread-A", runId: "updated-A", clientRequestId: "resume", accepted: { threadId: "thread-A", runId: "played-A" } } as never);
-  assert.equal(workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId, "played-A");
-  adoptRestartedRun(f.store, "regular", { id: "updated-again", threadId: "thread-A", userMessageId: "message:restart-continuation:played-A", restartContinuationOfRunId: "played-A", status: "running" } as never);
-  assert.equal(workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId, "updated-again");
+  assert.throws(
+    () => workerForCapability(f.store, "regular", f.capability.A, "thread-A"),
+    /earlier brief/,
+  );
+  f.store.set("resume-run:updated-A", {
+    environmentId: "regular",
+    threadId: "thread-A",
+    runId: "updated-A",
+    clientRequestId: "resume",
+    accepted: { threadId: "thread-A", runId: "played-A" },
+  } as never);
+  assert.equal(
+    workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId,
+    "played-A",
+  );
+  adoptRestartedRun(f.store, "regular", {
+    id: "updated-again",
+    threadId: "thread-A",
+    userMessageId: "message:restart-continuation:played-A",
+    restartContinuationOfRunId: "played-A",
+    status: "running",
+  } as never);
+  assert.equal(
+    workerForCapability(f.store, "regular", f.capability.A, "thread-A").worker.runId,
+    "updated-again",
+  );
   f.store.set("stop:A", { completed: true } as never);
-  assert.throws(() => workerForCapability(f.store, "regular", f.capability.A, "thread-A"), /stopped/);
+  assert.throws(
+    () => workerForCapability(f.store, "regular", f.capability.A, "thread-A"),
+    /stopped/,
+  );
   assert.equal(owner.runId, "run-A");
 });

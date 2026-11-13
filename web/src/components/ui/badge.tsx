@@ -11,8 +11,10 @@ const badgeVariants = cva(
         default: "bg-primary text-primary-foreground [a]:hover:bg-primary/80",
         secondary: "bg-secondary text-secondary-foreground [a]:hover:bg-secondary/80",
         // A state is one quiet signal: a small dot and a label in the tone's color, never a tinted pill.
-        success: "gap-1.5 px-0 text-(--tot-settled) before:size-1.5 before:shrink-0 before:rounded-full before:bg-current",
-        warning: "gap-1.5 px-0 text-(--tot-waiting) before:size-1.5 before:shrink-0 before:rounded-full before:bg-current",
+        success:
+          "gap-1.5 px-0 text-(--tot-settled) before:size-1.5 before:shrink-0 before:rounded-full before:bg-current",
+        warning:
+          "gap-1.5 px-0 text-(--tot-waiting) before:size-1.5 before:shrink-0 before:rounded-full before:bg-current",
         destructive:
           "gap-1.5 px-0 text-destructive before:size-1.5 before:shrink-0 before:rounded-full before:bg-current focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40",
         outline: "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",

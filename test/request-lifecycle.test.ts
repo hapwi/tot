@@ -185,8 +185,20 @@ test("visual-only completion is a durable result without a missing-assistant war
 
 test("active job order stays stable as tool events change thread update times", async (t) => {
   const f = fixture(t);
-  f.store.put("work", { id: "tracked", project_id: "project-a", coordinator_id: "tot", request: "Work", prompt: "", status: "running", created_at: "2026-10-17", updated_at: "2026-10-17" });
-  f.store.set("workers:tracked", ["a", "b", "c"].map(threadId => ({ threadId, runId: threadId, projectId: "project-a" })));
+  f.store.put("work", {
+    id: "tracked",
+    project_id: "project-a",
+    coordinator_id: "tot",
+    request: "Work",
+    prompt: "",
+    status: "running",
+    created_at: "2026-10-17",
+    updated_at: "2026-10-17",
+  });
+  f.store.set(
+    "workers:tracked",
+    ["a", "b", "c"].map((threadId) => ({ threadId, runId: threadId, projectId: "project-a" })),
+  );
   let reverse = false,
     partial = false,
     added = false;
@@ -692,13 +704,31 @@ test("explicit continuation preserves work identity/thread and deduplicates resu
   f.reopen();
   f.store.put("work", { ...f.engine.work(id), request: "Resume this task and remove the demos." });
   f.store.set(`provider-input:${id}`, { kind: "user" } as never);
-  const control = { action: "resume" as const, threadId: "worker-a", runId: "worker-run",
-    evidence: "Resume this task and remove the demos." };
-  await assert.rejects(controlAgent(f.store, f.t3, id, { ...control, evidence: "unrelated" }), /current user/);
-  await assert.rejects(controlAgent(f.store, f.t3, id, { ...control, environmentId: "other" }), /Tot-owned/);
-  await assert.rejects(controlAgent(f.store, f.t3, id, control, () => { throw Error("Source changed"); }), /Source changed/);
+  const control = {
+    action: "resume" as const,
+    threadId: "worker-a",
+    runId: "worker-run",
+    evidence: "Resume this task and remove the demos.",
+  };
+  await assert.rejects(
+    controlAgent(f.store, f.t3, id, { ...control, evidence: "unrelated" }),
+    /current user/,
+  );
+  await assert.rejects(
+    controlAgent(f.store, f.t3, id, { ...control, environmentId: "other" }),
+    /Tot-owned/,
+  );
+  await assert.rejects(
+    controlAgent(f.store, f.t3, id, control, () => {
+      throw Error("Source changed");
+    }),
+    /Source changed/,
+  );
   const priorPlan = f.store.get("ordered-work");
-  f.store.set("ordered-work", { version: 1, items: [{ id: "hold", workId: id, gate: "deferred" }] } as never);
+  f.store.set("ordered-work", {
+    version: 1,
+    items: [{ id: "hold", workId: id, gate: "deferred" }],
+  } as never);
   await assert.rejects(controlAgent(f.store, f.t3, id, control), /manual hold/);
   f.store.set("ordered-work", priorPlan);
   const result = await controlAgent(f.store, f.t3, id, control);
@@ -788,12 +818,21 @@ test("a temporarily unreadable accepted worker remains unfinished and is retried
 async function notificationSteering(t: test.TestContext) {
   const { T3ChatCoordinator } = await import("../src/chat/coordinator.ts");
   const { coordinatorFixture } = await import("./fixtures/coordinator.ts");
-  const { nativeRun, nativeMessage, nativeProjection } = await import("./fixtures/native-projection.ts");
+  const { nativeRun, nativeMessage, nativeProjection } =
+    await import("./fixtures/native-projection.ts");
   const { store, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
   const session = {
-    backend: "tot-t3", id: "chat", epoch: "epoch", environmentId: "tot", threadId: "main",
-    projectId: "project", state: "running", activeInputId: "notice", activeRunId: "notification-run",
-    createdAt: "2026-10-25", updatedAt: "2026-10-25",
+    backend: "tot-t3",
+    id: "chat",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "main",
+    projectId: "project",
+    state: "running",
+    activeInputId: "notice",
+    activeRunId: "notification-run",
+    createdAt: "2026-10-25",
+    updatedAt: "2026-10-25",
     selection: { providerId: "codex", modelId: "model", runtimeMode: "approval-required" },
   };
   store.set("coordinator-backend", "tot-t3");
@@ -801,33 +840,59 @@ async function notificationSteering(t: test.TestContext) {
   store.set("chat-session:chat", session);
   store.set("chat-native-client-since", "2026-10-24T00:00:00Z");
   store.put("work", {
-    id: "notice", project_id: "__workspace__", coordinator_id: "tot-t3:chat",
-    request: "close this out", prompt: "", status: "running", thread_id: "main",
-    run_id: "notification-run", activity: "[]", created_at: "2026-10-25T00:00:00Z",
+    id: "notice",
+    project_id: "__workspace__",
+    coordinator_id: "tot-t3:chat",
+    request: "close this out",
+    prompt: "",
+    status: "running",
+    thread_id: "main",
+    run_id: "notification-run",
+    activity: "[]",
+    created_at: "2026-10-25T00:00:00Z",
     updated_at: "2026-10-25T00:00:00Z",
   });
   store.set("work-kind:notice", "provider-control");
   store.set("work-source:notice", {
-    backend: "tot-t3", sessionId: "chat", epoch: "epoch", environmentId: "tot", threadId: "main",
-    messageId: "tot-event", runId: "notification-run",
+    backend: "tot-t3",
+    sessionId: "chat",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "main",
+    messageId: "tot-event",
+    runId: "notification-run",
   });
   store.set("provider-input:notice", {
-    id: "notice", workId: "notice", sessionId: "chat", messageId: "tot-event",
-    runId: "notification-run", phase: "accepted", kind: "tool-result",
+    id: "notice",
+    workId: "notice",
+    sessionId: "chat",
+    messageId: "tot-event",
+    runId: "notification-run",
+    phase: "accepted",
+    kind: "tool-result",
   });
   store.set("chat-message-work:chat:tot-event", "notice");
   store.set("chat-message-input:chat:tot-event", "notice");
   const run = nativeRun("notification-run", "main", "running", { userMessageId: "tot-event" });
   const message = nativeMessage("genuine-steer", {
-    threadId: "main", runId: run.id, role: "user", createdBy: "user", creationSource: "web",
-    text: "close this out", createdAt: "2026-10-25T00:01:00Z",
+    threadId: "main",
+    runId: run.id,
+    role: "user",
+    createdBy: "user",
+    creationSource: "web",
+    text: "close this out",
+    createdAt: "2026-10-25T00:01:00Z",
   });
   chat.synchronized = true;
   t.mock.method(chat, "recover", () => {});
   t.mock.method(chat, "refreshInstructions", async () => {});
-  t.mock.method(chat.rpc, "request", async () => nativeProjection({
-    thread: { id: "main" } as never, runs: [run], messages: [message],
-  }));
+  t.mock.method(chat.rpc, "request", async () =>
+    nativeProjection({
+      thread: { id: "main" } as never,
+      runs: [run],
+      messages: [message],
+    }),
+  );
   return { chat, store, run, message };
 }
 
@@ -840,21 +905,36 @@ test("genuine steering received before its notification run keeps exact user aut
   assert.equal(store.get(`work-source:${message.id}`)?.primaryMessageId, "tot-event");
   let authority: unknown;
   chat.taskLifecycle = {
-    command: async (_args: unknown, source: unknown) => { authority = source; return { status: "done" }; },
-    enqueueCompletion: (_args: unknown, source: unknown) => { authority = source; return { status: "queued" }; },
+    command: async (_args: unknown, source: unknown) => {
+      authority = source;
+      return { status: "done" };
+    },
+    enqueueCompletion: (_args: unknown, source: unknown) => {
+      authority = source;
+      return { status: "queued" };
+    },
   } as never;
   await chat.tool("chat", "tot_lifecycle", {
-    action: "complete", requestId: "close-exact", workId: "original-owner",
-    evidence: "close this out", reason: "Verify the selected task.",
+    action: "complete",
+    requestId: "close-exact",
+    workId: "original-owner",
+    evidence: "close this out",
+    reason: "Verify the selected task.",
   });
   assert.equal((authority as { workId: string }).workId, message.id);
   assert.equal((authority as { source: { messageId: string } }).source.messageId, message.id);
   const session = chat.requireSession();
   chat.saveSession({ ...session, activeInputId: "notice" });
-  await assert.rejects(chat.tool("chat", "tot_lifecycle", {
-    action: "complete", requestId: "notice-close", workId: "original-owner",
-    evidence: "close this out", reason: "A notification cannot authorize this.",
-  }), /exact current user authority/);
+  await assert.rejects(
+    chat.tool("chat", "tot_lifecycle", {
+      action: "complete",
+      requestId: "notice-close",
+      workId: "original-owner",
+      evidence: "close this out",
+      reason: "A notification cannot authorize this.",
+    }),
+    /exact current user authority/,
+  );
 });
 
 test("slow background completion leaves the conversation available and retains original authority", async (t) => {
@@ -866,11 +946,23 @@ test("slow background completion leaves the conversation available and retains o
   store.set("connection", { environmentId: "regular" });
   const owner = "cleanup-owner";
   store.put("work", {
-    ...chat.work("notice"), id: owner, status: "completed", request: "Finish the exact cleanup task",
+    ...chat.work("notice"),
+    id: owner,
+    status: "completed",
+    request: "Finish the exact cleanup task",
   });
-  const worker = { threadId: "cleanup-thread", runId: "cleanup-run", environmentId: "regular", projectId: "project", status: "completed" };
+  const worker = {
+    threadId: "cleanup-thread",
+    runId: "cleanup-run",
+    environmentId: "regular",
+    projectId: "project",
+    status: "completed",
+  };
   store.set(`workers:${owner}`, [worker]);
-  store.set(`provider-outcome:${owner}`, { status: "completed", evidence: "Verified scoped result." });
+  store.set(`provider-outcome:${owner}`, {
+    status: "completed",
+    evidence: "Verified scoped result.",
+  });
   seedTaskEvidence(store, owner, worker);
   const originalWorkers = store.get(`workers:${owner}`);
   const entered = Promise.withResolvers<void>();
@@ -883,18 +975,37 @@ test("slow background completion leaves the conversation available and retains o
     entered.resolve();
     await gate.promise;
     return {
-      thread: { threadId: worker.threadId, projectId: "project", latestRunId: worker.runId, activeRunId: null, pendingRequestCount: 0 },
+      thread: {
+        threadId: worker.threadId,
+        projectId: "project",
+        latestRunId: worker.runId,
+        activeRunId: null,
+        pendingRequestCount: 0,
+      },
       recentRuns: [{ runId: worker.runId, status: "completed" }],
-      items: [{ itemId: "cleanup-result", runId: worker.runId, sourceThreadId: worker.threadId,
-        type: "assistant_message", createdBy: "agent", visibility: "local", text: "Cleanup evidence.", textTruncated: false }],
+      items: [
+        {
+          itemId: "cleanup-result",
+          runId: worker.runId,
+          sourceThreadId: worker.threadId,
+          type: "assistant_message",
+          createdBy: "agent",
+          visibility: "local",
+          text: "Cleanup evidence.",
+          textTruncated: false,
+        },
+      ],
     };
   });
   const service = new TaskLifecycle(store, chat.worker);
   t.after(() => service.close());
   chat.taskLifecycle = service;
   const queued = await chat.tool("chat", "tot_lifecycle", {
-    action: "complete", requestId: "slow-completion", workId: owner,
-    evidence: "close this out", reason: "Verify the exact cleanup result.",
+    action: "complete",
+    requestId: "slow-completion",
+    workId: owner,
+    evidence: "close this out",
+    reason: "Verify the exact cleanup result.",
     results: [{ threadId: worker.threadId, runId: worker.runId, itemId: "cleanup-result" }],
   });
   assert.equal((queued as any).status, "queued");
@@ -903,15 +1014,32 @@ test("slow background completion leaves the conversation available and retains o
   const background = service.reconcileCommands();
   await entered.promise;
   try {
-    chat.receiveMessage({ ...message, id: "new-question", text: "Hello, are you available?", createdAt: "2026-10-25T00:02:00Z" });
+    chat.receiveMessage({
+      ...message,
+      id: "new-question",
+      text: "Hello, are you available?",
+      createdAt: "2026-10-25T00:02:00Z",
+    });
     chat.receiveRun(run);
     assert.equal(chat.requireSession().activeInputId, "new-question");
-    chat.receiveMessage({ id: "prompt-reply", threadId: "main", runId: run.id, role: "assistant",
-      text: "I'm here. The cleanup check is running in the background.", streaming: false, createdAt: "2026-10-25T00:03:00Z" });
-    assert.equal(store.all("messages", "id=?", "tot-chat-message:tot:prompt-reply")[0].text,
-      "I'm here. The cleanup check is running in the background.");
+    chat.receiveMessage({
+      id: "prompt-reply",
+      threadId: "main",
+      runId: run.id,
+      role: "assistant",
+      text: "I'm here. The cleanup check is running in the background.",
+      streaming: false,
+      createdAt: "2026-10-25T00:03:00Z",
+    });
+    assert.equal(
+      store.all("messages", "id=?", "tot-chat-message:tot:prompt-reply")[0].text,
+      "I'm here. The cleanup check is running in the background.",
+    );
     assert.equal(store.get("task-lifecycle-command:slow-completion")?.receipt.status, "running");
-    await chat.requestToolCall("chat", { action: "addressed", reason: "Delivered the availability answer." });
+    await chat.requestToolCall("chat", {
+      action: "addressed",
+      reason: "Delivered the availability answer.",
+    });
     chat.receiveRun({ ...run, status: "completed" });
     assert.equal(store.get(`chat-retained-request:${message.id}`)?.status, "pending");
     assert.equal(store.get("chat-request-review:chat:notification-run"), null);
@@ -930,40 +1058,61 @@ test("slow background completion leaves the conversation available and retains o
   assert.equal(store.get("workers:new-question"), null);
 });
 
-test("pause and stop retain different composer visibility without resuming or completing the task", async t => {
-  const f = fixture(t), id = "stop-mode-request-aaaa";
+test("pause and stop retain different composer visibility without resuming or completing the task", async (t) => {
+  const f = fixture(t),
+    id = "stop-mode-request-aaaa";
   await f.engine.submit("Implement A.", id);
   await f.start(id);
   f.runs.set(`run-${id}`, { status: "completed", items: [ordinary] });
   await f.engine.readWork(f.engine.work(id));
   f.store.set(`provider-input:${id}`, { kind: "user" } as never);
-  const sentBefore = f.calls.filter(call => call.name === "t3_thread_send").length;
+  const sentBefore = f.calls.filter((call) => call.name === "t3_thread_send").length;
   const target = { threadId: "worker-a", runId: "worker-run" };
   f.store.put("work", { ...f.engine.work(id), request: "Pause this project." });
-  await controlAgent(f.store, f.t3, id, { ...target, action: "pause", evidence: "Pause this project." });
+  await controlAgent(f.store, f.t3, id, {
+    ...target,
+    action: "pause",
+    evidence: "Pause this project.",
+  });
   assert.equal(f.store.get("paused-agents", [])[0]?.stopMode, "pause");
-  const interrupted = f.calls.filter(call => call.name === "t3_thread_interrupt").length;
+  const interrupted = f.calls.filter((call) => call.name === "t3_thread_interrupt").length;
   f.store.put("work", { ...f.engine.work(id), request: "Stop working on this project for now." });
-  await controlAgent(f.store, f.t3, id, { ...target, action: "stop", evidence: "Stop working on this project for now." });
+  await controlAgent(f.store, f.t3, id, {
+    ...target,
+    action: "stop",
+    evidence: "Stop working on this project for now.",
+  });
   const saved = f.store.get("paused-agents", [])[0];
   assert.equal(saved?.stopMode, "stop");
   assert.equal(saved?.resumable, true, "history retains its resume ability");
-  assert.equal(f.calls.filter(call => call.name === "t3_thread_interrupt").length, interrupted, "an already stopped run is not interrupted again");
+  assert.equal(
+    f.calls.filter((call) => call.name === "t3_thread_interrupt").length,
+    interrupted,
+    "an already stopped run is not interrupted again",
+  );
   assert.notEqual(f.engine.work(id).status, "completed");
-  assert.equal(f.calls.filter(call => call.name === "t3_thread_send").length, sentBefore, "no continuation starts");
+  assert.equal(
+    f.calls.filter((call) => call.name === "t3_thread_send").length,
+    sentBefore,
+    "no continuation starts",
+  );
   f.reopen();
   assert.equal(f.store.get("paused-agents", [])[0]?.stopMode, "stop");
 });
 
-test("a pending pause keeps its Play chip intent through stop confirmation after restart", async t => {
-  const f = fixture(t), id = "pending-pause-aaaa";
+test("a pending pause keeps its Play chip intent through stop confirmation after restart", async (t) => {
+  const f = fixture(t),
+    id = "pending-pause-aaaa";
   await f.engine.submit("Implement A.", id);
   await f.start(id);
   f.runs.set(`run-${id}`, { status: "completed", items: [ordinary] });
   await f.engine.readWork(f.engine.work(id));
   const call = f.call;
-  t.mock.method(f.t3, "call", (name: T3ToolName, args: Record<string, unknown>) => name === "t3_thread_wait" && args.threadId === "worker-a"
-    ? Promise.resolve({ status: "running" }) as never : call(name, args) as never);
+  t.mock.method(f.t3, "call", (name: T3ToolName, args: Record<string, unknown>) =>
+    name === "t3_thread_wait" && args.threadId === "worker-a"
+      ? (Promise.resolve({ status: "running" }) as never)
+      : (call(name, args) as never),
+  );
   const target = { threadId: "worker-a", runId: "worker-run" };
   assert.equal((await stopAgent(f.store, f.t3, target)).status, "pending");
   f.reopen();

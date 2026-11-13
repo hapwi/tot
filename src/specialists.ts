@@ -78,6 +78,8 @@ export function specialistCommand(store: Store, args: Record<string, unknown>) {
     throw new Error("Routine wake policies need existing routineIds; on-demand needs none.");
   for (const routineId of routineIds) {
     const row = store.statement("SELECT value FROM tot_routines WHERE id=?").get(routineId);
+    // This row is JSON-encoded by the private store; malformed saved data must fail through the caller boundary.
+    // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
     if (!row || JSON.parse(String(row.value)).deletedAt)
       throw new Error("Create the authorized Tot routine first, then bind its id.");
     if (profiles.some((item) => item.id !== id && item.routineIds.includes(routineId)))

@@ -8,17 +8,28 @@
 /* A tool-backed image operation, not an estimated completion meter. */
 .tot-image-generation-sweep {
   display: none;
-  background: linear-gradient(105deg, transparent 30%, color-mix(in srgb, var(--foreground) 6%, transparent) 48%, transparent 66%);
+  background: linear-gradient(
+    105deg,
+    transparent 30%,
+    color-mix(in srgb, var(--foreground) 6%, transparent) 48%,
+    transparent 66%
+  );
 }
 .tot-image-generation-preview[data-motion="on"] > .tot-image-generation-sweep {
   display: block;
   animation: tot-image-generation-sweep 2.8s ease-in-out infinite;
 }
 @keyframes tot-image-generation-sweep {
-  from { transform: translateX(-100%); }
-  to { transform: translateX(100%); }
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
 }
-html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused; }
+html[data-tot-hidden] .tot-image-generation-sweep {
+  animation-play-state: paused;
+}
 @media (prefers-reduced-motion: reduce) {
   .tot-image-generation-preview[data-motion="on"] > .tot-image-generation-sweep {
     display: none;
@@ -224,8 +235,12 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
     border: 0;
     border-radius: 0;
   }
-  .tot-composer-context { display: none; }
-  .tot-composer-models { justify-content: flex-start; }
+  .tot-composer-context {
+    display: none;
+  }
+  .tot-composer-models {
+    justify-content: flex-start;
+  }
 }
 /* Keep the target above editor and toolbar without intercepting the drag or moving the draft. */
 .tot-composer-drop-status {
@@ -264,7 +279,8 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
 @theme inline {
   --font-heading: var(--font-sans);
   /* T3's system-first stack (MIT, vendor/t3/LICENSE): native UI type on Apple, Inter elsewhere. */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -1073,14 +1089,22 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
     border-radius: 0 0 17px 17px;
   }
   @media (max-width: 639px) {
-    .tot-workbench { --tot-bench: var(--background); }
+    .tot-workbench {
+      --tot-bench: var(--background);
+    }
     .tot-workbench > [data-slot="workbench-header"],
-    .tot-workbench-content { border-radius: 0; }
-    .tot-workbench-content { padding: 0; }
+    .tot-workbench-content {
+      border-radius: 0;
+    }
+    .tot-workbench-content {
+      padding: 0;
+    }
   }
   .tot-tab {
     color: color-mix(in oklab, var(--foreground) 70%, transparent);
-    transition: background-color 120ms ease-out, color 120ms ease-out;
+    transition:
+      background-color 120ms ease-out,
+      color 120ms ease-out;
   }
   .tot-tab:hover {
     background: color-mix(in oklab, var(--foreground) 6%, transparent);
@@ -1253,16 +1277,30 @@ html[data-tot-hidden] .tot-image-generation-sweep { animation-play-state: paused
   }
 }
 @keyframes tot-outcome-reveal {
-  from { opacity: 0.7; }
-  to { opacity: 1; }
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* Native browser/composer views sit above web content. Present each opening overlay only once
    the replacement frame and native bounds agree, with its animation still at its first frame. */
-html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role="menu"],
-  [role="listbox"], [role="tooltip"], [data-radix-popper-content-wrapper],
-  [data-slot="dialog-overlay"], [data-slot="alert-dialog-overlay"], [data-slot="sheet-overlay"],
-  [data-slot="sheet-content"], [data-slot="dialog-content"]) {
+html[data-tot-overlay-pending]
+  :is(
+    [role="dialog"],
+    [role="alertdialog"],
+    [role="menu"],
+    [role="listbox"],
+    [role="tooltip"],
+    [data-radix-popper-content-wrapper],
+    [data-slot="dialog-overlay"],
+    [data-slot="alert-dialog-overlay"],
+    [data-slot="sheet-overlay"],
+    [data-slot="sheet-content"],
+    [data-slot="dialog-content"]
+  ) {
   opacity: 0 !important;
   pointer-events: none !important;
   animation-play-state: paused !important;
@@ -1278,7 +1316,9 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
   padding-inline: 1rem;
 }
 @media (min-width: 640px) {
-  .tot-thread-content-lane { padding-inline: 1.5rem; }
+  .tot-thread-content-lane {
+    padding-inline: 1.5rem;
+  }
 }
 
 /* Portalled dialogs share the keyboard bounds with the chat shell. */
@@ -1287,7 +1327,9 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
     top: calc(var(--tot-viewport-top, 0px) + var(--tot-safe-top) + 0.5rem);
     translate: -50% 0;
     width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem);
-    max-height: calc(var(--tot-viewport-height, 100dvh) - var(--tot-safe-top) - var(--tot-safe-bottom) - 1rem);
+    max-height: calc(
+      var(--tot-viewport-height, 100dvh) - var(--tot-safe-top) - var(--tot-safe-bottom) - 1rem
+    );
     overflow-y: auto;
     overscroll-behavior: contain;
     scroll-padding-block: 1rem;
@@ -1331,5 +1373,3 @@ html[data-tot-overlay-pending] :is([role="dialog"], [role="alertdialog"], [role=
 .tot-composer-previews [data-slot="composer-reply"] {
   min-height: 2.75rem;
 }
-
-

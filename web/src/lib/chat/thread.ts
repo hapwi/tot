@@ -38,18 +38,27 @@ export class ChatThreadStore {
   constructor(threadId: string, rpc: ChatRpc) {
     this.threadId = threadId;
     this.rpc = rpc;
-    this.releaseConnection = rpc.subscribeConnection?.((connected) => {
-      if (this.state.status === "closed") return;
-      this.set({ ...this.state, connected,
-        ...(!connected && this.state.status === "live" ? { status: "disconnected" as const } : {}),
-      });
-    }) ?? (() => {});
+    this.releaseConnection =
+      rpc.subscribeConnection?.((connected) => {
+        if (this.state.status === "closed") return;
+        this.set({
+          ...this.state,
+          connected,
+          ...(!connected && this.state.status === "live"
+            ? { status: "disconnected" as const }
+            : {}),
+        });
+      }) ?? (() => {});
     this.sync = new ThreadSync(rpc, {
       status: () => this.state.status,
       connect: (current, progress) => this.connect(current, progress),
-      disconnected: (error) => this.set({ ...this.state,
-        status: this.state.projection && this.rpc.isConnected() ? "synchronizing" : "disconnected",
-        error: error.message }),
+      disconnected: (error) =>
+        this.set({
+          ...this.state,
+          status:
+            this.state.projection && this.rpc.isConnected() ? "synchronizing" : "disconnected",
+          error: error.message,
+        }),
     });
   }
 
@@ -154,7 +163,9 @@ export class ChatThreadStore {
     });
   };
 
-  start() { this.sync.start(); }
+  start() {
+    this.sync.start();
+  }
   reconnect = () => this.sync.reconnect();
   resume = () => this.sync.resume();
   offline = () => this.sync.offline();
@@ -168,16 +179,21 @@ export class ChatThreadStore {
     // Paint cold worker history without waiting for ticket + upgrade + stream RPC.
     // The stream still owns its initial snapshot and all subsequent updates.
     if (!this.state.projection && this.rpc.initialSnapshot) {
-      void this.rpc.initialSnapshot(this.threadId).then(snapshot => {
-        if (!snapshot || !current() || this.state.projection) return;
-        this.receive({ ...snapshot, kind: "snapshot" });
-      }).catch(() => {}); // Unavailable HTTP falls back to the existing socket path.
+      void this.rpc
+        .initialSnapshot(this.threadId)
+        .then((snapshot) => {
+          if (!snapshot || !current() || this.state.projection) return;
+          this.receive({ ...snapshot, kind: "snapshot" });
+        })
+        .catch(() => {}); // Unavailable HTTP falls back to the existing socket path.
     }
     const stream = this.rpc.subscribe(
       "orchestration.subscribeThread",
       {
         threadId: this.threadId,
-        ...(this.state.projection && !this.needsSnapshot ? { afterSequence: this.state.sequence } : {}),
+        ...(this.state.projection && !this.needsSnapshot
+          ? { afterSequence: this.state.sequence }
+          : {}),
         requestCompletionMarker: true,
         acceptBoundedSnapshot: true,
         acceptCompactTurnItems: true,
@@ -199,8 +215,10 @@ export class ChatThreadStore {
   }
 
   dispatch(command: ChatCommand) {
-    if (this.state.status !== "live" &&
-        !(command.type === "message.dispatch" && canSendChatMessage(this.state)))
+    if (
+      this.state.status !== "live" &&
+      !(command.type === "message.dispatch" && canSendChatMessage(this.state))
+    )
       return Promise.reject(new Error("Wait for Tot to reconnect before sending."));
     if (command.threadId !== this.threadId)
       return Promise.reject(new Error("The command belongs to another conversation."));
@@ -232,7 +250,9 @@ export class ChatThreadStore {
     });
   }
 
-  stop() { this.sync.stop(); }
+  stop() {
+    this.sync.stop();
+  }
 
   close() {
     this.releaseConnection();

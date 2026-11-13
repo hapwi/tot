@@ -1,11 +1,27 @@
+import { keyedEntries } from "@/lib/keyed-entries";
 import { personaInvocation, retainedPersonaSelection } from "@/lib/persona-routing";
 import { canSendChatMessage } from "@/lib/chat/thread";
 import { useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
 import { ComposerDropTarget, useComposerDropTarget } from "@/components/composer-drop-target";
-import { useContext, useEffect, useId, useRef, useState, type RefObject } from "react";
+import {
+  useContext,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useId,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
-import { activeChatRun, chatMessageCommand, chatWorking, type MessageCommand } from "@/lib/chat/session";
+import {
+  activeChatRun,
+  chatMessageCommand,
+  chatWorking,
+  type MessageCommand,
+} from "@/lib/chat/session";
 import { nudgePersonas, refreshPersonas, usePersonaSettings, withActAs } from "@/lib/act-as";
 import { totClientToken } from "@/lib/work-area-client";
 import { PersonaIcon } from "@/components/act-as";
@@ -58,18 +74,41 @@ import { useStableCallback } from "@/hooks/use-stable-callback";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { composerEnterSubmits } from "@/lib/composer-key";
 import { legacyThreadReplyKey, workerReplyReference } from "@/lib/thread-reply";
-import { appMentionRecord, appMentionRecords, asAppMentionRecord, withAppMentionLinks } from "@/lib/chat/app-mentions";
+import {
+  appMentionRecord,
+  appMentionRecords,
+  asAppMentionRecord,
+  withAppMentionLinks,
+} from "@/lib/chat/app-mentions";
 import { AppMentionChips, AppMentionPicker, useMentionApps, type MentionApp } from "./app-mentions";
 import { appReferenceKey } from "../../../../src/shared/app-references.ts";
+import { BrowserReferences } from "./browser-references";
 import {
-  BrowserReferences,
   browserReferences,
   isBrowserReference,
   screenshotAnnotationId,
   type BrowserReference,
-} from "./browser-references";
+} from "@/lib/chat/browser-references";
 
 export function DirectComposer({
+  editorRef,
+  attachRef,
+  onSubmitted,
+  onError,
+}: {
+  editorRef: RefObject<HTMLTextAreaElement | null>;
+  attachRef: RefObject<((files: File[]) => void) | null>;
+  onSubmitted: () => void;
+  onError: (message: string) => void;
+}) {
+  return (
+    <DirectComposerContent
+      {...useDirectComposerController({ editorRef, attachRef, onSubmitted, onError })}
+    />
+  );
+}
+
+function useDirectComposerController({
   editorRef,
   attachRef,
   onSubmitted,
@@ -102,12 +141,17 @@ export function DirectComposer({
       return [];
     }
   });
-  const changeRecords = (value: unknown[]) => {
-    localStorage.setItem(contextKey, JSON.stringify(value));
-    setRecords(value);
-  };
+  const changeRecords = useCallback(
+    (value: unknown[]) => {
+      localStorage.setItem(contextKey, JSON.stringify(value));
+      setRecords(value);
+    },
+    [contextKey],
+  );
   const recordsRef = useRef(records);
-  recordsRef.current = records;
+  useLayoutEffect(() => {
+    recordsRef.current = records;
+  }, [records]);
   const reply = records.map(asReplyRecord).find(Boolean) ?? null;
   const { draft, update, flushDraft } = useDurableDraft(keys.text);
   // Several tasks can be attached; storage written before lists held one reference object.
@@ -126,59 +170,72 @@ export function DirectComposer({
       return [];
     }
   });
-  function changeTasks(value: readonly TaskReference[]) {
-    const next = value.slice(0, MAX_TASK_REFERENCES);
-    // One task keeps the original single-object form older clients read.
-    if (next.length) localStorage.setItem(keys.task, JSON.stringify(next.length === 1 ? next[0] : next));
-    else {
-      localStorage.removeItem(keys.task);
-      localStorage.removeItem(`tot-task-reference:${session.thread.threadId}`);
-    }
-    setTasks(next);
-  }
+  const changeTasks = useCallback(
+    (value: readonly TaskReference[]) => {
+      const next = value.slice(0, MAX_TASK_REFERENCES);
+      // One task keeps the original single-object form older clients read.
+      if (next.length)
+        localStorage.setItem(keys.task, JSON.stringify(next.length === 1 ? next[0] : next));
+      else {
+        localStorage.removeItem(keys.task);
+        localStorage.removeItem(`tot-task-reference:${session.thread.threadId}`);
+      }
+      setTasks(next);
+    },
+    [keys.task, session.thread.threadId],
+  );
   const tasksRef = useRef(tasks);
-  tasksRef.current = tasks;
+  useLayoutEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
   useEffect(() => {
     const receive = (event: Event) => {
       const value = parseTaskReference((event as CustomEvent).detail);
       if (value && !locked.current) {
         // Picking another task adds it beside the others; picking an attached one keeps the list.
         const current = tasksRef.current;
-        if (!current.some((item) => item.taskId === value.taskId))
-          changeTasks([...current, value]);
+        if (!current.some((item) => item.taskId === value.taskId)) changeTasks([...current, value]);
         closeWorkSummary();
         editorRef.current?.focus();
       }
     };
     window.addEventListener("tot-task-reference", receive);
     return () => window.removeEventListener("tot-task-reference", receive);
-  }, [keys.task, editorRef]);
+  }, [keys.task, editorRef, changeTasks]);
+  const receiveReply = useEffectEvent((event: Event) => {
+    const value = asReplyRecord((event as CustomEvent).detail);
+    if (!value || locked.current || value.payload.environmentId !== session.environmentId) return;
+    const reference = workerReplyReference(
+      session.environmentId,
+      value,
+      shell.getState().meta?.workSummary?.items ?? [],
+    );
+    if (reference) {
+      const current = tasksRef.current;
+      changeTasks([...current.filter((item) => item.taskId !== reference.taskId), reference]);
+    }
+    changeRecords(withReply(recordsRef.current, value));
+    if (value.payload.threadId !== session.thread.threadId) {
+      const previousKey = legacyThreadReplyKey(
+        { environmentId: session.environmentId, threadId: session.thread.threadId },
+        value,
+      );
+      const previous = machineStorageKey(previousKey);
+      const saved = localStorage.getItem(previous);
+      if (saved) {
+        update(latest.current.draft.trim() ? `${latest.current.draft}\n\n${saved}` : saved);
+        flushDraft();
+        localStorage.removeItem(previous);
+        localStorage.removeItem(machineStorageKey(`${previousKey}:quote`));
+      }
+    }
+    editorRef.current?.focus();
+  });
   useEffect(() => {
-    const receive = (event: Event) => {
-      const value = asReplyRecord((event as CustomEvent).detail);
-      if (!value || locked.current || value.payload.environmentId !== session.environmentId) return;
-      const reference = workerReplyReference(session.environmentId, value, shell.getState().meta?.workSummary?.items ?? []);
-      if (reference) {
-        const current = tasksRef.current;
-        changeTasks([...current.filter(item => item.taskId !== reference.taskId), reference]);
-      }
-      changeRecords(withReply(recordsRef.current, value));
-      if (value.payload.threadId !== session.thread.threadId) {
-        const previousKey = legacyThreadReplyKey({ environmentId: session.environmentId, threadId: session.thread.threadId }, value);
-        const previous = machineStorageKey(previousKey);
-        const saved = localStorage.getItem(previous);
-        if (saved) {
-          update(latest.current.draft.trim() ? `${latest.current.draft}\n\n${saved}` : saved);
-          flushDraft();
-          localStorage.removeItem(previous);
-          localStorage.removeItem(machineStorageKey(`${previousKey}:quote`));
-        }
-      }
-      editorRef.current?.focus();
-    };
+    const receive = (event: Event) => receiveReply(event);
     window.addEventListener(REPLY_EVENT, receive);
     return () => window.removeEventListener(REPLY_EVENT, receive);
-  }, [contextKey, session, editorRef, shell]);
+  }, [contextKey, session]);
   const [busy, setBusy] = useState(false);
   const [retryingSend, setRetryingSend] = useState(false);
   const locked = useRef(false);
@@ -198,25 +255,37 @@ export function DirectComposer({
   // Typing "/" anywhere offers /actas and each persona; picking one attaches it as a chip.
   const personaKey = machineStorageKey(`${keys.text}:persona`);
   const readPersonaSelection = () => {
-    try { const value = localStorage.getItem(personaKey); return value && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value) ? value : null; }
-    catch { return null; }
+    try {
+      const value = localStorage.getItem(personaKey);
+      return value && /^[a-z0-9][a-z0-9-]{0,39}$/.test(value) ? value : null;
+    } catch {
+      return null;
+    }
   };
-  const [personaSelection, setPersonaSelection] = useState(() => ({ key: personaKey, id: readPersonaSelection() }));
+  const [personaSelection, setPersonaSelection] = useState(() => ({
+    key: personaKey,
+    id: readPersonaSelection(),
+  }));
   const invoked = personaSelection.key === personaKey ? personaSelection.id : null;
   const setInvoked = (id: string | null) => {
     try {
       if (id && id !== "actas") localStorage.setItem(personaKey, id);
       else localStorage.removeItem(personaKey);
-    } catch { /* Selection remains usable when browser storage is unavailable. */ }
+    } catch {
+      /* Selection remains usable when browser storage is unavailable. */
+    }
     setPersonaSelection({ key: personaKey, id });
   };
-  useEffect(() => {
+  const resetPersonaSelection = useEffectEvent(() => {
     setPersonaSelection({ key: personaKey, id: readPersonaSelection() });
-    const receive = (event: Event) => {
-      const text = (event as CustomEvent<unknown>).detail;
-      // A Settings suggestion starts a new request, rather than inheriting an old persona chip.
-      if (typeof text === "string" && text.trim()) setInvoked(null);
-    };
+  });
+  const receiveCompose = useEffectEvent((event: Event) => {
+    const text = (event as CustomEvent<unknown>).detail;
+    if (typeof text === "string" && text.trim()) setInvoked(null);
+  });
+  useEffect(() => {
+    resetPersonaSelection();
+    const receive = (event: Event) => receiveCompose(event);
     window.addEventListener("tot-compose", receive);
     return () => window.removeEventListener("tot-compose", receive);
   }, [personaKey]);
@@ -224,8 +293,7 @@ export function DirectComposer({
   const [dismissedSlash, setDismissedSlash] = useState<string | null>(null);
   const beforeCaret = draft.slice(0, caret ?? draft.length);
   const slashToken = busy ? null : /(^|\s)\/([a-z0-9-]*)$/i.exec(beforeCaret);
-  const slashQuery =
-    slashToken && `${slashToken.index}:${slashToken[2]}` !== dismissedSlash ? slashToken[2]!.toLowerCase() : null;
+  const slashQuery = deriveDirectComposerControllerSlashQuery(slashToken, dismissedSlash);
   const slashOpen = slashQuery !== null;
   useEffect(() => {
     if (slashOpen) void refreshPersonas();
@@ -234,9 +302,16 @@ export function DirectComposer({
     slashQuery === null
       ? []
       : [
-          { id: "actas", name: "Create a persona", persona: null as (typeof personas)[number] | null },
+          {
+            id: "actas",
+            name: "Create a persona",
+            persona: null as (typeof personas)[number] | null,
+          },
           ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona })),
-        ].filter((option) => option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery));
+        ].filter(
+          (option) =>
+            option.id.startsWith(slashQuery) || option.name.toLowerCase().includes(slashQuery),
+        );
   const [slashIndex, setSlashIndex] = useState(0);
   const slashPick = slashOptions[Math.min(slashIndex, slashOptions.length - 1)];
   const appPickerId = useId();
@@ -244,34 +319,52 @@ export function DirectComposer({
   const appToken = busy ? null : /(^|\s)@([^\s@]*)$/.exec(beforeCaret);
   const appOpen = Boolean(appToken && `${appToken.index}:${appToken[2]}` !== dismissedApp);
   const selectedApps = appMentionRecords(records);
-  const configuredProvider = useStoreSelector(store => store.meta?.selection?.providerId ?? null);
-  const providerInstance = typeof state.projection?.thread.modelSelection.instanceId === "string" ? state.projection.thread.modelSelection.instanceId : configuredProvider;
+  const configuredProvider = useStoreSelector((store) => store.meta?.selection?.providerId ?? null);
+  const providerInstance =
+    typeof state.projection?.thread.modelSelection.instanceId === "string"
+      ? state.projection.thread.modelSelection.instanceId
+      : configuredProvider;
   const mentionApps = useMentionApps(providerInstance, appOpen);
   const appQuery = appToken?.[2]?.toLowerCase() ?? "";
-  const appOptions = mentionApps.options.filter(option =>
-    !selectedApps.some(record => appReferenceKey(record.payload) === appReferenceKey(option.reference)) &&
-    option.app.name.toLowerCase().replaceAll(" ", "").includes(appQuery.replaceAll(" ", "")),
-  ).slice(0, 30);
+  const appOptions = mentionApps.options
+    .filter(
+      (option) =>
+        !selectedApps.some(
+          (record) => appReferenceKey(record.payload) === appReferenceKey(option.reference),
+        ) &&
+        option.app.name.toLowerCase().replaceAll(" ", "").includes(appQuery.replaceAll(" ", "")),
+    )
+    .slice(0, 30);
   const [appIndex, setAppIndex] = useState(0);
   const appPick = appOptions[Math.min(appIndex, appOptions.length - 1)];
   const dismissApps = () => appToken && setDismissedApp(`${appToken.index}:${appToken[2]}`);
   const chooseApp = (option: MentionApp) => {
     if (!appToken) return;
-    if (selectedApps.length >= 12) { onError("Choose up to 12 app references."); return; }
+    if (selectedApps.length >= 12) {
+      onError("Choose up to 12 app references.");
+      return;
+    }
     const start = appToken.index + appToken[1]!.length;
     const after = draft.slice(caret ?? draft.length);
     update(draft.slice(0, start) + after);
     changeRecords([...recordsRef.current, appMentionRecord(option.reference)]);
     setAppIndex(0);
     setCaret(start);
-    requestAnimationFrame(() => { editorRef.current?.focus(); editorRef.current?.setSelectionRange(start, start); });
+    requestAnimationFrame(() => {
+      editorRef.current?.focus();
+      editorRef.current?.setSelectionRange(start, start);
+    });
   };
-  const invokedPersona = invoked && invoked !== "actas" ? personas.find((persona) => persona.id === invoked) : null;
+  const invokedPersona =
+    invoked && invoked !== "actas" ? personas.find((persona) => persona.id === invoked) : null;
   const chooseSlash = (id: string) => {
     if (!slashToken) return;
     const start = slashToken.index + slashToken[1]!.length;
     const after = draft.slice(caret ?? draft.length);
-    const next = (draft.slice(0, start) + after.replace(/^\s+/, "")).replace(/\s+$/, after.trim() ? "" : " ");
+    const next = (draft.slice(0, start) + after.replace(/^\s+/, "")).replace(
+      /\s+$/,
+      after.trim() ? "" : " ",
+    );
     update(next.trim() ? next : "");
     setInvoked(id);
     setSlashIndex(0);
@@ -331,6 +424,7 @@ export function DirectComposer({
     else removePhoto(id);
   }
   // A screenshot still being read when its annotation was removed arrives afterwards; drop it too.
+  const removeStalePhoto = useEffectEvent((id: string) => removePhoto(id));
   useEffect(() => {
     for (const photo of photos) {
       const id = screenshotAnnotationId(photo.name);
@@ -339,24 +433,42 @@ export function DirectComposer({
         removedAnnotations.current.has(id) &&
         !records.some((record) => isBrowserReference(record) && record.annotationId === id)
       )
-        removePhoto(photo.id);
+        removeStalePhoto(photo.id);
     }
   }, [photos, records]);
 
   // The saved preparation receipt owns the sent draft while the editor accepts the next one.
-  locked.current = busy;
+  useLayoutEffect(() => {
+    locked.current = busy;
+  }, [busy]);
   const latest = useRef({ draft, tasks, records, photos });
-  latest.current = { draft, tasks, records, photos };
-  useEffect(() => {
+  useLayoutEffect(() => {
+    latest.current = { draft, tasks, records, photos };
+  }, [draft, tasks, records, photos]);
+  const recoverDraft = useEffectEvent(() => {
     const pending = session.recoverPreparing();
     if (!pending?.draft) return;
     const now = latest.current;
-    update(now.draft && now.draft !== pending.draft.text ? `${pending.draft.text}\n\n${now.draft}` : pending.draft.text);
+    update(
+      now.draft && now.draft !== pending.draft.text
+        ? `${pending.draft.text}\n\n${now.draft}`
+        : pending.draft.text,
+    );
     changeTasks([...taskMessage(pending.command.text).references, ...now.tasks]);
     if (pending.draft.context) {
-      try { changeRecords([...JSON.parse(pending.draft.context), ...now.records]); }
-      catch { report(new Error("The recovered message context could not be read. Your text and images are retained.")); }
+      try {
+        changeRecords([...JSON.parse(pending.draft.context), ...now.records]);
+      } catch {
+        report(
+          new Error(
+            "The recovered message context could not be read. Your text and images are retained.",
+          ),
+        );
+      }
     }
+  });
+  useEffect(() => {
+    recoverDraft();
   }, [session]);
   useComposerSize(editorRef, draft);
   useEffect(() => {
@@ -365,33 +477,35 @@ export function DirectComposer({
       attachRef.current = null;
     };
   }, [attachRef, attach]);
+  const stopPendingRun = useEffectEvent((id: string) => stopRun(id));
   useEffect(() => {
     if (stopping === "pending") {
-      if (active) void stopRun(active.id);
+      if (active) void stopPendingRun(active.id);
       else if (!working) setStopping(null);
     } else if (stopping && active?.id !== stopping) setStopping(null);
   }, [active?.id, stopping, working]);
   const messageReady = canSendChatMessage(state);
-  const personaBlocked = invoked && invoked !== "actas" && !invokedPersona
-    ? personaCatalog.error || (personaCatalog.loaded ? "The selected persona is unavailable. Remove it or choose another." : "Loading the selected persona…") : null;
-  const blocked = paused ? "Tot is paused. Resume in Settings." : personaBlocked || (messageReady ? null : {
-    live: null,
-    connecting: "Connecting to Tot…",
-    synchronizing: "Syncing conversation…",
-    disconnected: "Reconnecting to Tot…",
-    closed: "Conversation unavailable",
-  }[state.status]);
-  const hasReadyDraft = Boolean(
-    !busy &&
-    draft.trim().length + photos.length + selectedApps.length > 0 &&
-    !readingFiles &&
-    photos.every(
-      (photo) => (photo.photo || photo.file) && !photo.error && !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
-    ),
+  const personaBlocked = deriveDirectComposerControllerPersonaBlocked(
+    invoked,
+    invokedPersona,
+    personaCatalog,
+  );
+  const blocked = deriveDirectComposerControllerBlocked(
+    paused,
+    personaBlocked,
+    messageReady,
+    state,
+  );
+  const hasReadyDraft = deriveDirectComposerControllerHasReadyDraft(
+    busy,
+    draft,
+    photos,
+    selectedApps,
+    readingFiles,
   );
   const canStash = hasReadyDraft;
   const ready = !blocked && hasReadyDraft;
-  const unconfirmed = state.pendingSends.filter(item => item.phase === "unconfirmed");
+  const unconfirmed = state.pendingSends.filter((item) => item.phase === "unconfirmed");
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
 
@@ -409,10 +523,18 @@ export function DirectComposer({
   }
   // Like T3, an image starts uploading to the chat backend as soon as it reaches the host, so
   // sending only waits for whatever is left instead of the whole upload.
+  const prepareAttachment = useEffectEvent((photo: Photo) => nativeAttachment(photo));
+  // Uploads are deduplicated by the attachment receipt and remain useful to an accepted send.
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect
   useEffect(() => {
     for (const draft of photos)
-      if (draft.photo && !draft.error && !uploads.current.has(draft.photo.id) && !inflight.current.has(draft.photo.id))
-        void nativeAttachment(draft.photo).catch(() => {});
+      if (
+        draft.photo &&
+        !draft.error &&
+        !uploads.current.has(draft.photo.id) &&
+        !inflight.current.has(draft.photo.id)
+      )
+        void prepareAttachment(draft.photo).catch(() => {});
   }, [photos]);
   async function uploadNative(photo: Photo) {
     const saved = photo as NativeDraftPhoto;
@@ -431,9 +553,15 @@ export function DirectComposer({
     const cached = uploads.current.get(photo.id);
     if (cached) return cached;
     if (photo.url.startsWith("/api/photo?")) {
-      const attachment = await post<MessageCommand["attachments"][number]>("/api/photo/adopt", {
-        id: photo.id, environmentId: session.environmentId, threadId: session.thread.threadId,
-      }, AbortSignal.timeout(300000));
+      const attachment = await post<MessageCommand["attachments"][number]>(
+        "/api/photo/adopt",
+        {
+          id: photo.id,
+          environmentId: session.environmentId,
+          threadId: session.thread.threadId,
+        },
+        AbortSignal.timeout(300000),
+      );
       uploads.current.set(photo.id, attachment);
       return attachment;
     }
@@ -476,7 +604,7 @@ export function DirectComposer({
   }
 
   function restoreRejected(sent: typeof latest.current) {
-    attachments.restore(sent.photos.map(photo => photo.id));
+    attachments.restore(sent.photos.map((photo) => photo.id));
     const now = latest.current;
     update(now.draft.trim() ? `${sent.draft}\n\n${now.draft}` : sent.draft);
     changeTasks([
@@ -487,29 +615,51 @@ export function DirectComposer({
       (record) => !asReplyRecord(record) || !now.records.some(asReplyRecord),
     );
     changeRecords([...kept, ...now.records]);
-    setAttachments([...sent.photos.map(photo => attachments.getPhoto(photo.id) ?? {
-      ...photo, url: photo.photo?.url ?? (photo.file ? URL.createObjectURL(photo.file) : photo.url),
-    }), ...now.photos]);
+    setAttachments([
+      ...sent.photos.map(
+        (photo) =>
+          attachments.getPhoto(photo.id) ?? {
+            ...photo,
+            // setAttachments takes ownership and revokes URLs when the restored draft item leaves.
+            // react-doctor-disable-next-line react-doctor/no-create-object-url-without-revoke
+            url: photo.photo?.url ?? (photo.file ? URL.createObjectURL(photo.file) : photo.url),
+          },
+      ),
+      ...now.photos,
+    ]);
   }
   async function deliverPersona(item: import("@/lib/chat/persona-outbox").PersonaSend) {
-    return post("/api/act-as/message", {
-      id: item.recipient.id, text: item.recipient.text, messageId: item.command.messageId,
-      attachments: item.command.attachments,
-      ...(item.command.context ? { context: item.command.context } : {}),
-      clientToken: await totClientToken(),
-    }, AbortSignal.timeout(30000));
+    return post(
+      "/api/act-as/message",
+      {
+        id: item.recipient.id,
+        text: item.recipient.text,
+        messageId: item.command.messageId,
+        attachments: item.command.attachments,
+        ...(item.command.context ? { context: item.command.context } : {}),
+        clientToken: await totClientToken(),
+      },
+      AbortSignal.timeout(30000),
+    );
   }
   async function send() {
     if (shell.getState().meta?.coordinator?.backend === "paused") return;
-    if (!ready || !state.projection || sendStarted.current ||
-      (!latest.current.draft.trim() && !latest.current.photos.length && !appMentionRecords(latest.current.records).length)) return;
+    if (
+      !ready ||
+      !state.projection ||
+      sendStarted.current ||
+      (!latest.current.draft.trim() &&
+        !latest.current.photos.length &&
+        !appMentionRecords(latest.current.records).length)
+    )
+      return;
     sendStarted.current = true;
     const owner = ++stagingOwner.current;
     let sentMessageId: string | undefined;
     const sent = latest.current;
     let submitted = false;
     let draftMoved = false;
-    const sentPhotoIds = sent.photos.map(photo => photo.id);
+    const sentPhotoIds = sent.photos.map((photo) => photo.id);
     const clearComposer = () => {
       latest.current = { draft: "", tasks: [], records: [], photos: [] };
       flushDraft();
@@ -522,10 +672,22 @@ export function DirectComposer({
     // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
     // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
     const invocation = personaInvocation(draft, personas, invoked);
-    const target = invocation.type === "invoke" ? personas.find(persona => persona.id === invocation.id) : undefined;
+    const target =
+      invocation.type === "invoke"
+        ? personas.find((persona) => persona.id === invocation.id)
+        : undefined;
     if (target) {
-      const text = withReplyLink(withAppMentionLinks((invocation.type === "invoke" && invocation.command ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1") : draft).trim(), records), records);
-      const photoIds = photos.map(photo => photo.id);
+      const text = withReplyLink(
+        withAppMentionLinks(
+          (invocation.type === "invoke" && invocation.command
+            ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
+            : draft
+          ).trim(),
+          records,
+        ),
+        records,
+      );
+      const photoIds = photos.map((photo) => photo.id);
       const messageId = crypto.randomUUID();
       let staged = false;
       try {
@@ -534,15 +696,23 @@ export function DirectComposer({
         const uploaded = await Promise.all(prepared.map(nativeAttachment));
         assertIntake();
         const personaText = text || draft.trim() || "Review these attachments.";
-        const note = JSON.stringify({ invoke: target.id, name: target.name }).replaceAll("<", "\\u003c");
+        const note = JSON.stringify({ invoke: target.id, name: target.name }).replaceAll(
+          "<",
+          "\\u003c",
+        );
         const command = chatMessageCommand({
           thread: state.projection.thread,
           text: `${personaText}\n\n<tot-act-as>${note}</tot-act-as>`,
           attachments: uploaded,
         });
         command.messageId = messageId;
-        if (records.length) command.context = { version: 1, records: records.map(replyContextForProvider) };
-        session.personas.stage({ command, phase: "sending", recipient: { id: target.id, name: target.name, text: personaText } });
+        if (records.length)
+          command.context = { version: 1, records: records.map(replyContextForProvider) };
+        session.personas.stage({
+          command,
+          phase: "sending",
+          recipient: { id: target.id, name: target.name, text: personaText },
+        });
         staged = true;
         attachments.stage(photoIds);
         clearComposer();
@@ -560,6 +730,8 @@ export function DirectComposer({
       } finally {
         if (!staged && stagingOwner.current === owner) {
           sendStarted.current = false;
+          // The same staging owner releases busy here in finally.
+          // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
           setBusy(false);
         }
       }
@@ -568,67 +740,84 @@ export function DirectComposer({
     try {
       const command = chatMessageCommand({
         thread: state.projection.thread,
-        text: withActAs(attachTaskReferences(withReplyLink(withAppMentionLinks(draft, records), records), tasks), personas, invoked),
+        text: withActAs(
+          attachTaskReferences(withReplyLink(withAppMentionLinks(draft, records), records), tasks),
+          personas,
+          invoked,
+        ),
         attachments: [],
         projection: state.projection,
       });
-      const context = (uploaded: MessageCommand["attachments"]) => records.length ? {
-        version: 1 as const,
-        records: [
-          ...records.map(replyContextForProvider),
-          ...uploaded.map((attachment, index) => ({
-            version: 1,
-            contextId: contextId(attachment.type, photos[index].id),
-            kind: attachment.type,
-            label: attachment.name,
-            attachmentId: attachment.id,
-            name: attachment.name,
-            mimeType: attachment.mimeType,
-            sizeBytes: attachment.sizeBytes,
-          })),
-        ],
-      } : undefined;
+      const context = (uploaded: MessageCommand["attachments"]) =>
+        records.length
+          ? {
+              version: 1 as const,
+              records: [
+                ...records.map(replyContextForProvider),
+                ...uploaded.map((attachment, index) => ({
+                  version: 1,
+                  contextId: contextId(attachment.type, photos[index].id),
+                  kind: attachment.type,
+                  label: attachment.name,
+                  attachmentId: attachment.id,
+                  name: attachment.name,
+                  mimeType: attachment.mimeType,
+                  sizeBytes: attachment.sizeBytes,
+                })),
+              ],
+            }
+          : undefined;
       sentMessageId = command.messageId;
       command.context = context([]);
       flushDraft();
       setBusy(true);
       if (invoked && invoked !== "actas") nudgePersonas();
       setInvoked(retainedPersonaSelection(invocation, invoked));
-      const delivery = session.send(command, {
-        text: draft,
-        photoIds: photos.map((photo) => photo.id),
-        taskId: tasks[0]?.taskId,
-        context: JSON.stringify(records),
-      }, {
-        ...(photos.length ? {
-          localAttachments: photos.map(localAttachment),
-          prepare: async () => {
-            const prepared = await attachments.readyPhotos(photos.map(photo => photo.id));
-            sent.photos = sentPhotoIds.map(id => attachments.getPhoto(id)!).filter(Boolean);
-            const uploaded = await Promise.all(prepared.map(nativeAttachment));
-            assertIntake();
-            return { attachments: uploaded, context: context(uploaded) };
-          },
-          onPreparing: () => {
-            attachments.stage(sentPhotoIds);
-            draftMoved = true;
-            clearComposer();
-          },
-        } : {}),
-        onStaged: () => {
-          // The complete dispatch receipt now owns the native attachments.
-          submitted = true;
-          if (!draftMoved) clearComposer();
-          attachments.release(sentPhotoIds);
+      const delivery = session.send(
+        command,
+        {
+          text: draft,
+          photoIds: photos.map((photo) => photo.id),
+          taskId: tasks[0]?.taskId,
+          context: JSON.stringify(records),
         },
-      });
+        {
+          ...(photos.length
+            ? {
+                localAttachments: photos.map(localAttachment),
+                prepare: async () => {
+                  const prepared = await attachments.readyPhotos(photos.map((photo) => photo.id));
+                  sent.photos = sentPhotoIds.map((id) => attachments.getPhoto(id)!).filter(Boolean);
+                  const uploaded = await Promise.all(prepared.map(nativeAttachment));
+                  assertIntake();
+                  return { attachments: uploaded, context: context(uploaded) };
+                },
+                onPreparing: () => {
+                  attachments.stage(sentPhotoIds);
+                  draftMoved = true;
+                  clearComposer();
+                },
+              }
+            : {}),
+          onStaged: () => {
+            // The complete dispatch receipt now owns the native attachments.
+            submitted = true;
+            if (!draftMoved) clearComposer();
+            attachments.release(sentPhotoIds);
+          },
+        },
+      );
       onSubmitted();
       await delivery;
       void shell.refresh();
     } catch (error) {
       // An unknown outcome keeps the receipt and never restores; a definite rejection returns the
       // exact message to the composer without discarding anything typed since.
-      if ((submitted || draftMoved) && !(error instanceof ChatAcceptanceUnknown) && !session.getState().pendingSends.some(item => item.command.messageId === sentMessageId))
+      if (
+        (submitted || draftMoved) &&
+        !(error instanceof ChatAcceptanceUnknown) &&
+        !session.getState().pendingSends.some((item) => item.command.messageId === sentMessageId)
+      )
         restoreRejected(sent);
       if (!(error instanceof ChatAcceptanceUnknown)) report(error);
     } finally {
@@ -643,14 +832,18 @@ export function DirectComposer({
       onError("Tot is paused. Resume in Settings before retrying.");
       return;
     }
-    const pending = session.getState().pendingSends.find(item => item.phase === "unconfirmed");
+    const pending = session.getState().pendingSends.find((item) => item.phase === "unconfirmed");
     if (!pending || retryingSend) return;
     setRetryingSend(true);
     try {
       await session.retryPending(pending.command.messageId);
     } catch (error) {
       if (!(error instanceof ChatAcceptanceUnknown)) {
-        if (!session.getState().pendingSends.some(item => item.command.messageId === pending.command.messageId)) {
+        if (
+          !session
+            .getState()
+            .pendingSends.some((item) => item.command.messageId === pending.command.messageId)
+        ) {
           const message = taskMessage(pending.command.text);
           let records = pending.command.context?.records ?? [];
           try {
@@ -689,47 +882,51 @@ export function DirectComposer({
     // Images and files are prepared together; neither waits for the other.
     const [images, files] = await Promise.all([
       Promise.all(
-      savedPhotos
-        .filter((photo) => photo.type === "image")
-        .map(async (photo) => {
-          const native = photo as NativeDraftPhoto;
-          const nativeAsset = native.nativeAttachmentId && native.environmentId === session.environmentId;
-          if (nativeAsset && new URL(photo.url, location.origin).origin !== location.origin)
-            throw new Error("The attachment preview address changed origin. Your draft is retained.");
-          const source = photo.url.startsWith("data:image/") || nativeAsset
-            ? await fetch(photo.url, { credentials: "same-origin", redirect: "error" })
-            : await apiFetch(photo.url);
-          if (!source.ok) throw new Error("An image could not be saved; your draft is retained.");
-          const blob = await source.blob();
-          const dataUrl = await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(String(reader.result));
-            reader.onerror = () => reject(new Error("The image could not be read."));
-            reader.readAsDataURL(blob);
-          });
-          return {
-            id: photo.id,
-            name: photo.name,
-            mimeType: photo.mimeType,
-            sizeBytes: photo.sizeBytes,
-            dataUrl,
-          };
-        }),
+        savedPhotos
+          .filter((photo) => photo.type === "image")
+          .map(async (photo) => {
+            const native = photo as NativeDraftPhoto;
+            const nativeAsset =
+              native.nativeAttachmentId && native.environmentId === session.environmentId;
+            if (nativeAsset && new URL(photo.url, location.origin).origin !== location.origin)
+              throw new Error(
+                "The attachment preview address changed origin. Your draft is retained.",
+              );
+            const source =
+              photo.url.startsWith("data:image/") || nativeAsset
+                ? await fetch(photo.url, { credentials: "same-origin", redirect: "error" })
+                : await apiFetch(photo.url);
+            if (!source.ok) throw new Error("An image could not be saved; your draft is retained.");
+            const blob = await source.blob();
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result));
+              reader.onerror = () => reject(new Error("The image could not be read."));
+              reader.readAsDataURL(blob);
+            });
+            return {
+              id: photo.id,
+              name: photo.name,
+              mimeType: photo.mimeType,
+              sizeBytes: photo.sizeBytes,
+              dataUrl,
+            };
+          }),
       ),
       Promise.all(
-      savedPhotos
-        .filter((photo) => photo.type !== "image")
-        .map(async (photo) => {
-          const attachment = await nativeAttachment(photo);
-          return {
-            id: photo.id,
-            name: photo.name,
-            mimeType: photo.mimeType,
-            sizeBytes: photo.sizeBytes,
-            attachmentId: attachment.id,
-            environmentId: session.environmentId,
-          };
-        }),
+        savedPhotos
+          .filter((photo) => photo.type !== "image")
+          .map(async (photo) => {
+            const attachment = await nativeAttachment(photo);
+            return {
+              id: photo.id,
+              name: photo.name,
+              mimeType: photo.mimeType,
+              sizeBytes: photo.sizeBytes,
+              attachmentId: attachment.id,
+              environmentId: session.environmentId,
+            };
+          }),
       ),
     ]);
     return {
@@ -792,6 +989,116 @@ export function DirectComposer({
       setStopping(null);
     }
   }
+
+  return {
+    active,
+    appOpen,
+    appOptions,
+    appPick,
+    appPickerId,
+    attach,
+    attachments,
+    blocked,
+    busy,
+    canStash,
+    changeRecords,
+    changeTasks,
+    chooseApp,
+    chooseSlash,
+    deliverPersona,
+    dismissApps,
+    draft,
+    dragging,
+    dropHandlers,
+    editorRef,
+    fileInput,
+    flushDraft,
+    invoked,
+    invokedPersona,
+    linkedScreenshots,
+    mentionApps,
+    messageReady,
+    mobile,
+    navigation,
+    onError,
+    onStashed,
+    pasteAsTextUntil,
+    photos,
+    prefs,
+    readingFiles,
+    ready,
+    records,
+    references,
+    removeAttachment,
+    removeReference,
+    reply,
+    report,
+    restoreStash,
+    retry,
+    retrySend,
+    retryingSend,
+    savePrompt,
+    selectedApps,
+    send,
+    session,
+    setAppIndex,
+    setCaret,
+    setDismissedSlash,
+    setInvoked,
+    setSlashIndex,
+    setViewing,
+    shell,
+    slashOptions,
+    slashPick,
+    slashToken,
+    stash,
+    state,
+    stop,
+    stopping,
+    tasks,
+    unconfirmed,
+    update,
+    viewing,
+    working,
+  };
+}
+
+function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerController>) {
+  const {
+    appOpen,
+    appOptions,
+    appPick,
+    appPickerId,
+    attach,
+    blocked,
+    chooseApp,
+    chooseSlash,
+    deliverPersona,
+    dismissApps,
+    dropHandlers,
+    editorRef,
+    fileInput,
+    mentionApps,
+    messageReady,
+    photos,
+    report,
+    retrySend,
+    retryingSend,
+    savePrompt,
+    send,
+    session,
+    setAppIndex,
+    setDismissedSlash,
+    setSlashIndex,
+    setViewing,
+    slashOptions,
+    slashPick,
+    slashToken,
+    state,
+    unconfirmed,
+    viewing,
+  } = viewState;
+
   return (
     <div className="pointer-events-auto">
       {session.draftImportWarning && (
@@ -799,14 +1106,37 @@ export function DirectComposer({
           {session.draftImportWarning}
         </p>
       )}
-      {state.personaSends.filter(item => item.phase === "unconfirmed").map(item => (
-        <div key={item.command.messageId} role="status" className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground">
-          <span className="flex-1">Message to {item.recipient.name} saved. Delivery unconfirmed.</span>
-          <Button type="button" variant="ghost" size="xs" onClick={() => void session.personas.deliver(item.command.messageId, deliverPersona).catch(report)}>Retry send</Button>
-        </div>
-      ))}
+      {state.personaSends
+        .filter((item) => item.phase === "unconfirmed")
+        .map((item) => (
+          <div
+            key={item.command.messageId}
+            role="status"
+            className="flex items-center gap-2 px-4 py-2 text-xs text-muted-foreground"
+          >
+            <span className="flex-1">
+              Message to {item.recipient.name} saved. Delivery unconfirmed.
+            </span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() =>
+                void session.personas.deliver(item.command.messageId, deliverPersona).catch(report)
+              }
+            >
+              Retry send
+            </Button>
+          </div>
+        ))}
       {unconfirmed.length > 0 && (
-        <SendRecovery count={unconfirmed.length} status={state.status} checking={retryingSend} canRetry={messageReady} onRetry={() => void retrySend()} />
+        <SendRecovery
+          count={unconfirmed.length}
+          status={state.status}
+          checking={retryingSend}
+          canRetry={messageReady}
+          onRetry={() => void retrySend()}
+        />
       )}
       {photos.some((photo) => (photo.photo as NativeDraftPhoto | undefined)?.needsReattach) && (
         <p role="status" className="mb-2 text-xs text-muted-foreground">
@@ -845,7 +1175,25 @@ export function DirectComposer({
           aria-label="Upload photos or files"
           onChange={(event) => void attach(event.target.files)}
         />
-        <AppMentionPicker open={appOpen} id={appPickerId} options={appOptions} selected={appPick ? appReferenceKey(appPick.reference) : ""} loading={mentionApps.loading} error={mentionApps.error} onSelect={chooseApp} onHighlight={key => setAppIndex(Math.max(0, appOptions.findIndex(option => appReferenceKey(option.reference) === key)))} onDismiss={dismissApps} onRetry={mentionApps.reload} />
+        <AppMentionPicker
+          open={appOpen}
+          id={appPickerId}
+          options={appOptions}
+          selected={appPick ? appReferenceKey(appPick.reference) : ""}
+          loading={mentionApps.loading}
+          error={mentionApps.error}
+          onSelect={chooseApp}
+          onHighlight={(key) =>
+            setAppIndex(
+              Math.max(
+                0,
+                appOptions.findIndex((option) => appReferenceKey(option.reference) === key),
+              ),
+            )
+          }
+          onDismiss={dismissApps}
+          onRetry={mentionApps.reload}
+        />
         {/* Portaled: the composer shell scrolls and would clip a list floating above it. */}
         <Popover open={slashOptions.length > 0}>
           <PopoverAnchor className="pointer-events-none absolute top-0 left-0 size-px" />
@@ -856,7 +1204,9 @@ export function DirectComposer({
             className="w-72 p-1"
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => event.preventDefault()}
-            onEscapeKeyDown={() => slashToken && setDismissedSlash(`${slashToken.index}:${slashToken[2]}`)}
+            onEscapeKeyDown={() =>
+              slashToken && setDismissedSlash(`${slashToken.index}:${slashToken[2]}`)
+            }
             onInteractOutside={(event) => {
               if (editorRef.current?.contains(event.target as Node)) event.preventDefault();
               else if (slashToken) setDismissedSlash(`${slashToken.index}:${slashToken[2]}`);
@@ -864,8 +1214,10 @@ export function DirectComposer({
           >
             <ul role="listbox" aria-label="Personas" className="flex flex-col gap-0.5">
               {slashOptions.map((option) => (
-                <li key={option.id} role="option" aria-selected={option === slashPick}>
+                <li key={option.id} role="presentation">
                   <button
+                    role="option"
+                    aria-selected={option === slashPick}
                     type="button"
                     onMouseDown={(event) => event.preventDefault()}
                     onMouseEnter={() => setSlashIndex(slashOptions.indexOf(option))}
@@ -883,7 +1235,9 @@ export function DirectComposer({
                       </span>
                     )}
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-sm font-medium">{option.persona ? option.name : "Create a persona"}</span>
+                      <span className="truncate text-sm font-medium">
+                        {option.persona ? option.name : "Create a persona"}
+                      </span>
                       <span className="truncate text-xs text-muted-foreground">/{option.id}</span>
                     </span>
                   </button>
@@ -893,284 +1247,12 @@ export function DirectComposer({
           </PopoverContent>
         </Popover>
         {blocked && (
-          <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">{blocked}</p>
+          <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">
+            {blocked}
+          </p>
         )}
-        <div data-slot="composer-previews" className="tot-composer-previews">
-          {selectedApps.length > 0 && <div className="px-3 pt-2.5"><AppMentionChips apps={selectedApps.map(record => record.payload)} onRemove={app => changeRecords(records.filter(record => appMentionRecords([record])[0]?.contextId !== appMentionRecord(app).contextId))} /></div>}
-          {reply && (
-            <div className="w-full px-3 pt-2.5">
-              <div
-                data-slot="composer-reply"
-                className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 py-1 pr-1 pl-2.5"
-              >
-                <button
-                  type="button"
-                  aria-label="View replied message"
-                  title={replyExcerpt(reply)}
-                  className="flex min-w-0 flex-1 items-center gap-2 rounded text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
-                  onClick={() =>
-                    window.dispatchEvent(new CustomEvent(REPLY_JUMP_EVENT, { detail: reply }))
-                  }
-                >
-                  <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-ui-2xs text-muted-foreground">
-                      Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"}{" "}
-                      {prefs.nickname || "Tot"}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
-                      {replyExcerpt(reply)}
-                    </span>
-                  </span>
-                </button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label="Cancel reply"
-                  title="Cancel reply"
-                  disabled={busy}
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                  onClick={() => {
-                    changeRecords(withReply(records, null));
-                    editorRef.current?.focus();
-                  }}
-                >
-                  <XIcon />
-                </Button>
-              </div>
-            </div>
-          )}
-          {records.some((record) => !asReplyRecord(record) && !isBrowserReference(record) && !asAppMentionRecord(record)) && (
-            <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
-              {records.map((record, index) =>
-                asReplyRecord(record) || isBrowserReference(record) || asAppMentionRecord(record) ? null : (
-                  <span
-                    key={index}
-                    className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
-                  >
-                    <span className="truncate">
-                      {record &&
-                      typeof record === "object" &&
-                      "label" in record &&
-                      typeof record.label === "string"
-                        ? record.label
-                        : "Attached excerpt"}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label="Remove attached excerpt"
-                      onClick={() =>
-                        changeRecords(records.filter((_, position) => position !== index))
-                      }
-                    >
-                      <XIcon />
-                    </Button>
-                  </span>
-                ),
-              )}
-            </div>
-          )}
-          {/* A reply already names the card it answers; its lone task stays attached without a second chip. */}
-          {tasks.length > 0 && !(reply && tasks.length === 1) && (
-            <div className="flex w-full flex-nowrap gap-1.5 overflow-x-auto px-3 pt-2.5">
-              {tasks.map((task) => (
-                <div
-                  key={task.taskId}
-                  data-slot="composer-task"
-                  className="flex w-fit max-w-full shrink-0 items-center gap-2 rounded-lg border border-border bg-muted/40 py-1 pr-1 pl-2.5"
-                >
-                  <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
-                  <button
-                    type="button"
-                    aria-label={`Open task: ${task.title}`}
-                    title={task.project ? `${task.title} · ${task.project}` : task.title}
-                    onClick={() => navigation?.work(task.taskId)}
-                    className="min-w-0 max-w-64 flex-1 truncate rounded-sm text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
-                  >
-                    {task.title}
-                  </button>
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={`Remove task reference: ${task.title}`}
-                    disabled={busy}
-                    className="shrink-0 text-muted-foreground"
-                    onClick={() => changeTasks(tasks.filter((item) => item.taskId !== task.taskId))}
-                  >
-                    <XIcon />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-          <ComposerAttachments
-            photos={photos.filter((photo) => !linkedScreenshots.has(photo.id))}
-            sending={busy}
-            onRemove={removeAttachment}
-            onRetry={retry}
-            onOpen={setViewing}
-          />
-          <BrowserReferences
-            references={references}
-            sending={busy}
-            onRemove={removeReference}
-            onRetry={retry}
-          />
-        </div>
-        <InputGroup
-          data-chat-composer-main-surface
-          data-dragging={dragging || undefined}
-          className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
-        >
-          <ComposerDropTarget dragging={dragging} />
-          <label htmlFor="composer" className="sr-only">
-            Message {prefs.nickname || "Tot"}
-          </label>
-          <InputGroupTextarea
-            id="composer"
-            data-testid="composer-editor"
-            ref={editorRef}
-            value={draft}
-            readOnly={busy}
-            onChange={(event) => {
-              update(event.target.value);
-              setCaret(event.target.selectionStart);
-            }}
-            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-            onBlur={flushDraft}
-            rows={1}
-            enterKeyHint={mobile ? "enter" : "send"}
-            maxLength={30000}
-            placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
-            className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
-            onKeyDown={(event) => {
-              if (appOpen && event.key === "Escape") { event.preventDefault(); dismissApps(); return; }
-              if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
-                event.preventDefault();
-                setAppIndex((appOptions.indexOf(appPick) + (event.key === "ArrowDown" ? 1 : -1) + appOptions.length) % appOptions.length);
-                return;
-              }
-              if (appOpen && appPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) { event.preventDefault(); chooseApp(appPick); return; }
-              if (appOpen && (mentionApps.loading || mentionApps.error) && event.key === "Enter" && !event.shiftKey) { event.preventDefault(); return; }
-              if (
-                isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform))
-              )
-                pasteAsTextUntil.current = Date.now() + 1000;
-              if (slashPick && event.key === "Escape") {
-                event.preventDefault();
-                setDismissedSlash(`${slashToken!.index}:${slashToken![2]}`);
-                return;
-              }
-              if (invoked && event.key === "Backspace" && event.currentTarget.selectionStart === 0 && event.currentTarget.selectionEnd === 0) {
-                event.preventDefault();
-                setInvoked(null);
-                return;
-              }
-              if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
-                event.preventDefault();
-                const at = slashOptions.indexOf(slashPick) + (event.key === "ArrowDown" ? 1 : -1);
-                setSlashIndex((at + slashOptions.length) % slashOptions.length);
-                return;
-              }
-              if (slashPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
-                event.preventDefault();
-                chooseSlash(slashPick.id);
-                return;
-              }
-              if (composerEnterSubmits(event.nativeEvent, mobile)) {
-                event.preventDefault();
-                void send();
-              }
-            }}
-            onPaste={(event) => {
-              if (busy) return;
-              const clipboardFiles = [...event.clipboardData.files];
-              const files = clipboardFiles.length ? clipboardFiles : clipboardImages(event.clipboardData);
-              if (files.length) {
-                event.preventDefault();
-                void attach(files);
-              } else if (
-                attachments.foldPastedText(
-                  event.clipboardData.getData("text/plain"),
-                  {
-                    start: event.currentTarget.selectionStart,
-                    end: event.currentTarget.selectionEnd,
-                  },
-                  Date.now() < pasteAsTextUntil.current,
-                  draft,
-                )
-              )
-                event.preventDefault();
-            }}
-          />
-          <ComposerToolbar
-            leading={
-              invoked && (
-                <span
-                  data-slot="composer-act-as"
-                  className="ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-muted/50 pr-0.5 pl-1 text-xs"
-                >
-                  {invokedPersona ? (
-                    <PersonaIcon persona={invokedPersona} className="size-5 rounded-full" />
-                  ) : (
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                      <MaskTheaterIcon className="size-3" />
-                    </span>
-                  )}
-                  <span className="truncate font-medium">{invokedPersona ? invokedPersona.name : invoked === "actas" ? "Create a persona" : `/${invoked}`}</span>
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label="Remove persona"
-                    className="size-5 shrink-0 rounded-full text-muted-foreground"
-                    onClick={() => setInvoked(null)}
-                  >
-                    <XIcon />
-                  </Button>
-                </span>
-              )
-            }
-            extra={
-              <PromptStash
-                canSave={canStash}
-                onSave={stash}
-                onSaved={onStashed}
-                saveRef={savePrompt}
-                onRestore={restoreStash}
-                onError={onError}
-              />
-            }
-            locked={active ? "Applies after the active turn finishes." : null}
-            modelLocked={blocked}
-            canReconcile={false}
-            onError={onError}
-            onSent={() => void shell.refresh()}
-            uploading={Boolean(readingFiles)}
-            blocked={blocked}
-            sending={busy}
-            starting={!messageReady}
-            onAttach={() => fileInput.current?.click()}
-            stopAction={Boolean(working && !draft.trim() && !photos.length && !selectedApps.length)}
-            stopping={Boolean(stopping)}
-            canSend={ready}
-            onStop={() => void stop()}
-            label={
-              working && !draft.trim() && !photos.length && !selectedApps.length
-                ? "Stop response"
-                : busy && state.pending?.phase === "sending"
-                  ? "Waiting for message acceptance"
-                  : state.pending?.phase === "sending"
-                    ? "Queue follow-up"
-                    : "Send message"
-            }
-            editorRef={editorRef}
-          />
-        </InputGroup>
+        <ComposerPreviews viewState={viewState} />
+        <ComposerInput viewState={viewState} />
       </form>
       <PastedTextViewer
         item={viewing}
@@ -1179,5 +1261,499 @@ export function DirectComposer({
         }}
       />
     </div>
+  );
+}
+
+function ComposerInput({
+  viewState,
+}: {
+  viewState: ReturnType<typeof useDirectComposerController>;
+}) {
+  const {
+    active,
+    appOpen,
+    appOptions,
+    appPick,
+    attach,
+    attachments,
+    blocked,
+    busy,
+    canStash,
+    chooseApp,
+    chooseSlash,
+    dismissApps,
+    draft,
+    dragging,
+    editorRef,
+    fileInput,
+    flushDraft,
+    invoked,
+    invokedPersona,
+    mentionApps,
+    messageReady,
+    mobile,
+    onError,
+    onStashed,
+    pasteAsTextUntil,
+    photos,
+    prefs,
+    readingFiles,
+    ready,
+    restoreStash,
+    savePrompt,
+    selectedApps,
+    send,
+    setAppIndex,
+    setCaret,
+    setDismissedSlash,
+    setInvoked,
+    setSlashIndex,
+    shell,
+    slashOptions,
+    slashPick,
+    slashToken,
+    stash,
+    state,
+    stop,
+    stopping,
+    update,
+    working,
+  } = viewState;
+
+  const handleKeyDown: import("react").KeyboardEventHandler<HTMLTextAreaElement> = (event) => {
+    if (appOpen && event.key === "Escape") {
+      event.preventDefault();
+      dismissApps();
+      return;
+    }
+    if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      setAppIndex(
+        (appOptions.indexOf(appPick) + (event.key === "ArrowDown" ? 1 : -1) + appOptions.length) %
+          appOptions.length,
+      );
+      return;
+    }
+    if (appOpen && appPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
+      event.preventDefault();
+      chooseApp(appPick);
+      return;
+    }
+    if (
+      appOpen &&
+      (mentionApps.loading || mentionApps.error) &&
+      event.key === "Enter" &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform)))
+      pasteAsTextUntil.current = Date.now() + 1000;
+    if (slashPick && event.key === "Escape") {
+      event.preventDefault();
+      setDismissedSlash(`${slashToken!.index}:${slashToken![2]}`);
+      return;
+    }
+    if (
+      invoked &&
+      event.key === "Backspace" &&
+      event.currentTarget.selectionStart === 0 &&
+      event.currentTarget.selectionEnd === 0
+    ) {
+      event.preventDefault();
+      setInvoked(null);
+      return;
+    }
+    if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const at = slashOptions.indexOf(slashPick) + (event.key === "ArrowDown" ? 1 : -1);
+      setSlashIndex((at + slashOptions.length) % slashOptions.length);
+      return;
+    }
+    if (slashPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
+      event.preventDefault();
+      chooseSlash(slashPick.id);
+      return;
+    }
+    if (composerEnterSubmits(event.nativeEvent, mobile)) {
+      event.preventDefault();
+      void send();
+    }
+  };
+
+  const handlePaste: import("react").ClipboardEventHandler<HTMLTextAreaElement> = (event) => {
+    if (busy) return;
+    const clipboardFiles = [...event.clipboardData.files];
+    const files = clipboardFiles.length ? clipboardFiles : clipboardImages(event.clipboardData);
+    if (files.length) {
+      event.preventDefault();
+      void attach(files);
+    } else if (
+      attachments.foldPastedText(
+        event.clipboardData.getData("text/plain"),
+        {
+          start: event.currentTarget.selectionStart,
+          end: event.currentTarget.selectionEnd,
+        },
+        Date.now() < pasteAsTextUntil.current,
+        draft,
+      )
+    )
+      event.preventDefault();
+  };
+  return (
+    <InputGroup
+      data-chat-composer-main-surface
+      data-dragging={dragging || undefined}
+      className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
+    >
+      <ComposerDropTarget dragging={dragging} />
+      <label htmlFor="composer" className="sr-only">
+        Message {prefs.nickname || "Tot"}
+      </label>
+      <InputGroupTextarea
+        id="composer"
+        data-testid="composer-editor"
+        ref={editorRef}
+        value={draft}
+        readOnly={busy}
+        onChange={(event) => {
+          update(event.target.value);
+          setCaret(event.target.selectionStart);
+        }}
+        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onBlur={flushDraft}
+        rows={1}
+        enterKeyHint={mobile ? "enter" : "send"}
+        maxLength={30000}
+        placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
+        className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+      />
+      <ComposerToolbar
+        leading={
+          invoked && <ComposerInputDetails sectionState={{ invokedPersona, invoked, setInvoked }} />
+        }
+        extra={
+          <PromptStash
+            canSave={canStash}
+            onSave={stash}
+            onSaved={onStashed}
+            saveRef={savePrompt}
+            onRestore={restoreStash}
+            onError={onError}
+          />
+        }
+        locked={active ? "Applies after the active turn finishes." : null}
+        modelLocked={blocked}
+        canReconcile={false}
+        onError={onError}
+        onSent={() => void shell.refresh()}
+        uploading={Boolean(readingFiles)}
+        blocked={blocked}
+        sending={busy}
+        starting={!messageReady}
+        onAttach={() => fileInput.current?.click()}
+        stopAction={Boolean(working && !draft.trim() && !photos.length && !selectedApps.length)}
+        stopping={Boolean(stopping)}
+        canSend={ready}
+        onStop={() => void stop()}
+        label={
+          working && !draft.trim() && !photos.length && !selectedApps.length
+            ? "Stop response"
+            : busy && state.pending?.phase === "sending"
+              ? "Waiting for message acceptance"
+              : state.pending?.phase === "sending"
+                ? "Queue follow-up"
+                : "Send message"
+        }
+        editorRef={editorRef}
+      />
+    </InputGroup>
+  );
+}
+
+function ComposerPreviews({
+  viewState,
+}: {
+  viewState: ReturnType<typeof useDirectComposerController>;
+}) {
+  const {
+    busy,
+    changeRecords,
+    changeTasks,
+    editorRef,
+    linkedScreenshots,
+    navigation,
+    photos,
+    prefs,
+    records,
+    references,
+    removeAttachment,
+    removeReference,
+    reply,
+    retry,
+    selectedApps,
+    session,
+    setViewing,
+    tasks,
+  } = viewState;
+
+  return (
+    <div data-slot="composer-previews" className="tot-composer-previews">
+      {selectedApps.length > 0 && (
+        <div className="px-3 pt-2.5">
+          <AppMentionChips
+            apps={selectedApps.map((record) => record.payload)}
+            onRemove={(app) =>
+              changeRecords(
+                records.filter(
+                  (record) =>
+                    appMentionRecords([record])[0]?.contextId !== appMentionRecord(app).contextId,
+                ),
+              )
+            }
+          />
+        </div>
+      )}
+      {reply && (
+        <div className="w-full px-3 pt-2.5">
+          <div
+            data-slot="composer-reply"
+            className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border bg-muted/40 py-1 pr-1 pl-2.5"
+          >
+            <button
+              type="button"
+              aria-label="View replied message"
+              title={replyExcerpt(reply)}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+              onClick={() =>
+                window.dispatchEvent(new CustomEvent(REPLY_JUMP_EVENT, { detail: reply }))
+              }
+            >
+              <ReplyIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-ui-2xs text-muted-foreground">
+                  Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"}{" "}
+                  {prefs.nickname || "Tot"}
+                </span>
+                <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
+                  {replyExcerpt(reply)}
+                </span>
+              </span>
+            </button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Cancel reply"
+              title="Cancel reply"
+              disabled={busy}
+              className="shrink-0 text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                changeRecords(withReply(records, null));
+                editorRef.current?.focus();
+              }}
+            >
+              <XIcon />
+            </Button>
+          </div>
+        </div>
+      )}
+      {records.some(
+        (record) =>
+          !asReplyRecord(record) && !isBrowserReference(record) && !asAppMentionRecord(record),
+      ) && (
+        <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
+          {keyedEntries(records).map(({ value: record, key }, index) =>
+            asReplyRecord(record) ||
+            isBrowserReference(record) ||
+            asAppMentionRecord(record) ? null : (
+              <span
+                key={key}
+                className="inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-1"
+              >
+                <span className="truncate">
+                  {record &&
+                  typeof record === "object" &&
+                  "label" in record &&
+                  typeof record.label === "string"
+                    ? record.label
+                    : "Attached excerpt"}
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Remove attached excerpt"
+                  onClick={() => changeRecords(records.filter((_, position) => position !== index))}
+                >
+                  <XIcon />
+                </Button>
+              </span>
+            ),
+          )}
+        </div>
+      )}
+      {/* A reply already names the card it answers; its lone task stays attached without a second chip. */}
+      {tasks.length > 0 && !(reply && tasks.length === 1) && (
+        <div className="flex w-full flex-nowrap gap-1.5 overflow-x-auto px-3 pt-2.5">
+          {tasks.map((task) => (
+            <div
+              key={task.taskId}
+              data-slot="composer-task"
+              className="flex w-fit max-w-full shrink-0 items-center gap-2 rounded-lg border border-border bg-muted/40 py-1 pr-1 pl-2.5"
+            >
+              <ListChecksIcon aria-hidden className="size-3.5 shrink-0 text-foreground/70" />
+              <button
+                type="button"
+                aria-label={`Open task: ${task.title}`}
+                title={task.project ? `${task.title} · ${task.project}` : task.title}
+                onClick={() => navigation?.work(task.taskId)}
+                className="min-w-0 max-w-64 flex-1 truncate rounded-sm text-left text-xs font-medium text-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring/60"
+              >
+                {task.title}
+              </button>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={`Remove task reference: ${task.title}`}
+                disabled={busy}
+                className="shrink-0 text-muted-foreground"
+                onClick={() => changeTasks(tasks.filter((item) => item.taskId !== task.taskId))}
+              >
+                <XIcon />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+      <ComposerAttachments
+        photos={photos.filter((photo) => !linkedScreenshots.has(photo.id))}
+        sending={busy}
+        onRemove={removeAttachment}
+        onRetry={retry}
+        onOpen={setViewing}
+      />
+      <BrowserReferences
+        references={references}
+        sending={busy}
+        onRemove={removeReference}
+        onRetry={retry}
+      />
+    </div>
+  );
+}
+
+function deriveDirectComposerControllerHasReadyDraft(
+  busy: boolean,
+  draft: string,
+  photos: DraftPhoto[],
+  selectedApps: import("@/lib/chat/app-mentions").AppMentionRecord[],
+  readingFiles: number,
+): boolean {
+  return Boolean(
+    !busy &&
+    draft.trim().length + photos.length + selectedApps.length > 0 &&
+    !readingFiles &&
+    photos.every(
+      (photo) =>
+        (photo.photo || photo.file) &&
+        !photo.error &&
+        !(photo.photo as NativeDraftPhoto | undefined)?.needsReattach,
+    ),
+  );
+}
+
+function deriveDirectComposerControllerBlocked(
+  paused: boolean,
+  personaBlocked: string | null,
+  messageReady: boolean,
+  state: import("@/lib/chat/session").ChatSessionState,
+): string | null {
+  return paused
+    ? "Tot is paused. Resume in Settings."
+    : personaBlocked ||
+        (messageReady
+          ? null
+          : {
+              live: null,
+              connecting: "Connecting to Tot…",
+              synchronizing: "Syncing conversation…",
+              disconnected: "Reconnecting to Tot…",
+              closed: "Conversation unavailable",
+            }[state.status]);
+}
+
+function deriveDirectComposerControllerPersonaBlocked(
+  invoked: string | null,
+  invokedPersona: import("@/lib/act-as").PersonaSummary | null | undefined,
+  personaCatalog: {
+    items: import("@/lib/act-as").PersonaSummary[];
+    loaded: boolean;
+    loading: boolean;
+    error: string | null;
+  },
+): string | null {
+  return invoked && invoked !== "actas" && !invokedPersona
+    ? personaCatalog.error ||
+        (personaCatalog.loaded
+          ? "The selected persona is unavailable. Remove it or choose another."
+          : "Loading the selected persona…")
+    : null;
+}
+
+function deriveDirectComposerControllerSlashQuery(
+  slashToken: RegExpExecArray | null,
+  dismissedSlash: string | null,
+): string | null {
+  return slashToken && `${slashToken.index}:${slashToken[2]}` !== dismissedSlash
+    ? slashToken[2]!.toLowerCase()
+    : null;
+}
+
+function ComposerInputDetails({
+  sectionState,
+}: {
+  sectionState: {
+    invokedPersona: Parameters<typeof ComposerInput>[0]["viewState"]["invokedPersona"];
+    invoked: Parameters<typeof ComposerInput>[0]["viewState"]["invoked"];
+    setInvoked: Parameters<typeof ComposerInput>[0]["viewState"]["setInvoked"];
+  };
+}) {
+  const { invokedPersona, invoked, setInvoked } = sectionState;
+  return (
+    <span
+      data-slot="composer-act-as"
+      className="ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-muted/50 pr-0.5 pl-1 text-xs"
+    >
+      {invokedPersona ? (
+        <PersonaIcon persona={invokedPersona} className="size-5 rounded-full" />
+      ) : (
+        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+          <MaskTheaterIcon className="size-3" />
+        </span>
+      )}
+      <span className="truncate font-medium">
+        {invokedPersona
+          ? invokedPersona.name
+          : invoked === "actas"
+            ? "Create a persona"
+            : `/${invoked}`}
+      </span>
+      <Button
+        type="button"
+        size="icon-xs"
+        variant="ghost"
+        aria-label="Remove persona"
+        className="size-5 shrink-0 rounded-full text-muted-foreground"
+        onClick={() => setInvoked(null)}
+      >
+        <XIcon />
+      </Button>
+    </span>
   );
 }

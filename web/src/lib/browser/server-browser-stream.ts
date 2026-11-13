@@ -169,14 +169,20 @@ export function previewStreamPointerPlacement(
   frame: { width: number; height: number },
   area: { width: number; height: number },
 ) {
-  if ([viewport.width, viewport.height, frame.width, frame.height, area.width, area.height]
-      .some(value => !Number.isFinite(value) || value <= 0)) return null;
+  if (
+    [viewport.width, viewport.height, frame.width, frame.height, area.width, area.height].some(
+      (value) => !Number.isFinite(value) || value <= 0,
+    )
+  )
+    return null;
   const scale = Math.min(area.width / frame.width, area.height / frame.height);
-  const width = frame.width * scale, height = frame.height * scale;
+  const width = frame.width * scale,
+    height = frame.height * scale;
   return {
-    phase: pointer.phase, sequence: pointer.sequence,
-    left: (area.width - width) / 2 + pointer.x * width / viewport.width,
-    top: (area.height - height) / 2 + pointer.y * height / viewport.height,
+    phase: pointer.phase,
+    sequence: pointer.sequence,
+    left: (area.width - width) / 2 + (pointer.x * width) / viewport.width,
+    top: (area.height - height) / 2 + (pointer.y * height) / viewport.height,
   };
 }
 

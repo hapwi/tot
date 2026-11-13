@@ -80,8 +80,11 @@ export class ShipmentSettlement {
     return this.subjects().filter(match);
   }
   enqueue(release: ReleaseEvent) {
-    if (this.store.get(`shipment-settlement:${release.id}`)?.status === "settled" &&
-        verifiedCloseoutDelivery(this.store, release.id)) return;
+    if (
+      this.store.get(`shipment-settlement:${release.id}`)?.status === "settled" &&
+      verifiedCloseoutDelivery(this.store, release.id)
+    )
+      return;
     const key = `shipment-settlement-due:${release.id}` as const,
       previous = this.store.get(key);
     this.store.set(key, { revision: (previous?.revision ?? 0) + 1, pending: true });
@@ -161,8 +164,11 @@ export class ShipmentSettlement {
     // Retry only the already registered exact receipt. This verifies delivery in place;
     // it never starts a model, deploys or asks the user to approve completed work again.
     const attempt = closeoutAttempt(this.store, release.id);
-    if (attempt && !verifiedCloseoutDelivery(this.store, release.id) &&
-        !continuationGate(this.store, attempt.delivery.workId)) {
+    if (
+      attempt &&
+      !verifiedCloseoutDelivery(this.store, release.id) &&
+      !continuationGate(this.store, attempt.delivery.workId)
+    ) {
       try {
         const verified = await this.recordDelivery(this.store, this.t3, {
           workId: attempt.delivery.workId,
@@ -210,7 +216,8 @@ export class ShipmentSettlement {
       const goal = store.get(`goal:${store.get(`work-goal:${release.workId}`) ?? release.workId}`);
       return (
         (work?.status === "completed" ||
-          (work?.status === "waiting_for_workers" && verifiedCloseoutDelivery(store, release.id))) &&
+          (work?.status === "waiting_for_workers" &&
+            verifiedCloseoutDelivery(store, release.id))) &&
         !continuationGate(store, release.workId) &&
         !store.get(`stop:${work.id}`) &&
         !store.get(`stopped-run:${source?.runId}`) &&

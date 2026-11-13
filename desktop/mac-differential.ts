@@ -9,13 +9,17 @@ export async function downloadMacDelta(
   downloads: Pick<ReleaseDownloads, "resolve">,
   executor?: HttpExecutor<ClientRequest>,
 ) {
-  const [{ GenericDifferentialDownloader }, { CancellationToken }, { ElectronHttpExecutor }] =
-    await Promise.all([
-      import("electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js"),
-      import("builder-util-runtime"),
-      import("electron-updater/out/electronHttpExecutor.js"),
-    ]);
-  const ticket = await downloads.resolve(input.name);
+  const [
+    { GenericDifferentialDownloader },
+    { CancellationToken },
+    { ElectronHttpExecutor },
+    ticket,
+  ] = await Promise.all([
+    import("electron-updater/out/differentialDownloader/GenericDifferentialDownloader.js"),
+    import("builder-util-runtime"),
+    import("electron-updater/out/electronHttpExecutor.js"),
+    downloads.resolve(input.name),
+  ]);
   if (ticket.size !== input.size) throw new Error("The differential asset size changed.");
   // Keep signed URLs out of logs. The updater library may otherwise log complete range URLs.
   const logger = { info() {}, warn() {}, error() {}, debug() {} };

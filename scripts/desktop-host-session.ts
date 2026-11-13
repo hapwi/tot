@@ -5,7 +5,12 @@ import { homedir } from "node:os";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { appHostSession, appHostOwner, ownerForStop, type AppHostOwner } from "../src/app-host-session.ts";
+import {
+  appHostSession,
+  appHostOwner,
+  ownerForStop,
+  type AppHostOwner,
+} from "../src/app-host-session.ts";
 import { serviceFile, serviceStart, serviceStop } from "../src/host-service.ts";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";

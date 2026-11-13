@@ -227,11 +227,12 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       return;
     if (projection.thread.providerInstanceId !== source.providerInstanceId) return;
     // A turn that keeps crashing the server would otherwise restart it forever.
+    const runsById = new Map([...projection.runs].reverse().map(candidate => [candidate.id, candidate]));
     let chainLength = 0;
     for (
       let run: OrchestrationV2Run | undefined = source;
       run?.restartContinuationOfRunId !== undefined && chainLength < MAX_CONTINUATION_CHAIN;
-      run = projection.runs.find((candidate) => candidate.id === run?.restartContinuationOfRunId)
+      run = run.restartContinuationOfRunId === undefined ? undefined : runsById.get(run.restartContinuationOfRunId)
     ) {
       chainLength += 1;
     }

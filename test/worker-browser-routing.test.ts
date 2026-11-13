@@ -4,75 +4,186 @@ import { NativeMcp } from "../src/chat/native-mcp.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { nativeProjection } from "./fixtures/native-projection.ts";
 
-test("a native project worker uses its accepted request's exact browser computer and fails closed on missing authority", async t => {
+test("a native project worker uses its accepted request's exact browser computer and fails closed on missing authority", async (t) => {
   const projection = nativeProjection();
   const values = new Map<string, unknown>([
-    ["workers:work", [{ threadId: projection.thread.id, projectId: projection.thread.projectId,
-      environmentId: "tot-host", routingReceipt: "native-mcp:dispatch" }]],
-    ["native-mcp:dispatch", { phase: "accepted", environmentId: "tot-host", source: { workId: "request" },
-      native: { commandId: "command" }, accepted: { threadId: projection.thread.id } }],
+    [
+      "workers:work",
+      [
+        {
+          threadId: projection.thread.id,
+          projectId: projection.thread.projectId,
+          environmentId: "tot-host",
+          routingReceipt: "native-mcp:dispatch",
+        },
+      ],
+    ],
+    [
+      "native-mcp:dispatch",
+      {
+        phase: "accepted",
+        environmentId: "tot-host",
+        source: { workId: "request" },
+        native: { commandId: "command" },
+        accepted: { threadId: projection.thread.id },
+      },
+    ],
     ["work-client:request", { browserClientId: "mac-browser", nativePreview: true }],
   ]);
-  const chat = { store: { all: () => [{ id: "work" }], get: (key: string, fallback?: unknown) => values.get(key) ?? fallback },
-    rpc: { runtime: () => ({ environmentId: "tot-host" }) } } as unknown as T3ChatCoordinator;
+  const chat = {
+    store: {
+      all: () => [{ id: "work" }],
+      get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+    },
+    rpc: { runtime: () => ({ environmentId: "tot-host" }) },
+  } as unknown as T3ChatCoordinator;
   const native = new NativeMcp(chat);
   t.mock.method(native, "tools", async () => [{ name: "preview_status" }] as never);
   const calls: unknown[] = [];
-  native.browsers = { call: async (client: string, thread: string) => {
-    calls.push({ client, thread }); return { content: [] };
-  }, callHost: async () => { throw Error("Wrong computer"); } } as never;
+  native.browsers = {
+    call: async (client: string, thread: string) => {
+      calls.push({ client, thread });
+      return { content: [] };
+    },
+    callHost: async () => {
+      throw Error("Wrong computer");
+    },
+  } as never;
   let checked = 0;
-  const call = () => native.projectBrowserCall({}, projection, "tot_browser_status", {}, () => {}, async () => { checked++; });
+  const call = () =>
+    native.projectBrowserCall(
+      {},
+      projection,
+      "tot_browser_status",
+      {},
+      () => {},
+      async () => {
+        checked++;
+      },
+    );
   await call();
   assert.deepEqual(calls, [{ client: "mac-browser", thread: projection.thread.id }]);
   assert.equal(checked, 1);
-  await assert.rejects(native.projectBrowserCall({}, projection, "tot_browser_status", {}, () => {}, async () => {
-    values.set("work-client:request", { browserClientId: "linux-browser", nativePreview: true });
-  }), /browser computer changed/);
+  await assert.rejects(
+    native.projectBrowserCall(
+      {},
+      projection,
+      "tot_browser_status",
+      {},
+      () => {},
+      async () => {
+        values.set("work-client:request", {
+          browserClientId: "linux-browser",
+          nativePreview: true,
+        });
+      },
+    ),
+    /browser computer changed/,
+  );
   values.set("work-client:request", { browserClientId: "disconnected:mac", nativePreview: true });
   await assert.rejects(call(), /unresolved/);
   values.set("stop:request", true);
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
   values.delete("stop:request");
-  values.set("native-mcp:dispatch", { phase: "accepted", environmentId: "external-t3", source: { workId: "request" }, accepted: { threadId: projection.thread.id } });
+  values.set("native-mcp:dispatch", {
+    phase: "accepted",
+    environmentId: "external-t3",
+    source: { workId: "request" },
+    accepted: { threadId: projection.thread.id },
+  });
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
-  assert.equal(calls.length, 1, "unresolved, stopped and external executions never borrow another browser");
+  assert.equal(
+    calls.length,
+    1,
+    "unresolved, stopped and external executions never borrow another browser",
+  );
 });
 
-test("phone requests select an available background desktop once, while native desktop requests keep their own browser", async t => {
+test("phone requests select an available background desktop once, while native desktop requests keep their own browser", async (t) => {
   const projection = nativeProjection();
   const values = new Map<string, unknown>([
-    ["workers:work", [{ threadId: projection.thread.id, projectId: projection.thread.projectId, environmentId: "tot-host", routingReceipt: "native-mcp:dispatch" }]],
-    ["native-mcp:dispatch", { phase: "accepted", environmentId: "tot-host", source: { workId: "phone-request" }, native: { commandId: "command" }, accepted: { threadId: projection.thread.id } }],
+    [
+      "workers:work",
+      [
+        {
+          threadId: projection.thread.id,
+          projectId: projection.thread.projectId,
+          environmentId: "tot-host",
+          routingReceipt: "native-mcp:dispatch",
+        },
+      ],
+    ],
+    [
+      "native-mcp:dispatch",
+      {
+        phase: "accepted",
+        environmentId: "tot-host",
+        source: { workId: "phone-request" },
+        native: { commandId: "command" },
+        accepted: { threadId: projection.thread.id },
+      },
+    ],
     ["work-client:phone-request", { nativePreview: false }],
   ]);
   const chat = {
-    store: { all: () => [{ id: "work" }], get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
-      set: (key: string, value: unknown) => { values.set(key, value); } },
+    store: {
+      all: () => [{ id: "work" }],
+      get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+      set: (key: string, value: unknown) => {
+        values.set(key, value);
+      },
+    },
     rpc: { runtime: () => ({ environmentId: "tot-host" }) },
   } as unknown as T3ChatCoordinator;
   const native = new NativeMcp(chat);
   t.mock.method(native, "tools", async () => [{ name: "preview_status" }] as never);
-  let available = "linux-host", connected = true, selections = 0;
+  let available = "linux-host",
+    connected = true,
+    selections = 0;
   const calls: string[] = [];
   native.browsers = {
-    backgroundClientId: () => { selections++; return available; },
+    backgroundClientId: () => {
+      selections++;
+      return available;
+    },
     call: async (client: string) => {
       calls.push(client);
-      if (client === "linux-host" && !connected) throw Error("The selected Linux browser is disconnected");
+      if (client === "linux-host" && !connected)
+        throw Error("The selected Linux browser is disconnected");
       return { content: [] };
     },
-    callHost: async () => { throw Error("Do not substitute the separate host-browser profile"); },
+    callHost: async () => {
+      throw Error("Do not substitute the separate host-browser profile");
+    },
   } as never;
-  const call = () => native.projectBrowserCall({}, projection, "tot_browser_status", {}, () => {}, async () => {});
-  await call(); assert.deepEqual(calls, ["linux-host"]);
-  available = "mac"; connected = false;
+  const call = () =>
+    native.projectBrowserCall(
+      {},
+      projection,
+      "tot_browser_status",
+      {},
+      () => {},
+      async () => {},
+    );
+  await call();
+  assert.deepEqual(calls, ["linux-host"]);
+  available = "mac";
+  connected = false;
   await assert.rejects(call(), /selected Linux browser is disconnected/);
-  assert.equal(selections, 1, "an accepted browser selection cannot move an account action to another machine");
+  assert.equal(
+    selections,
+    1,
+    "an accepted browser selection cannot move an account action to another machine",
+  );
   const receipt = values.get("native-mcp:dispatch") as { source: { workId: string } };
   receipt.source.workId = "new-phone-request";
   values.set("work-client:new-phone-request", { nativePreview: false });
-  await call(); assert.equal(calls.at(-1), "mac");
-  values.set("work-client:new-phone-request", { nativePreview: true, browserClientId: "own-desktop" });
-  await call(); assert.equal(calls.at(-1), "own-desktop");
+  await call();
+  assert.equal(calls.at(-1), "mac");
+  values.set("work-client:new-phone-request", {
+    nativePreview: true,
+    browserClientId: "own-desktop",
+  });
+  await call();
+  assert.equal(calls.at(-1), "own-desktop");
 });

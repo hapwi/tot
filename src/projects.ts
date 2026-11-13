@@ -25,7 +25,9 @@ export function settingsProjects<T extends { workspaceRoot?: string }>(
 ): T[] {
   if (!runtime) return projects;
   const internal = new Set([resolve(runtime.workspace), resolve(runtime.baseDir, "scratch")]);
-  return projects.filter((project) => !project.workspaceRoot || !internal.has(resolve(project.workspaceRoot)));
+  return projects.filter(
+    (project) => !project.workspaceRoot || !internal.has(resolve(project.workspaceRoot)),
+  );
 }
 
 export function assertExternalProjectIdle(store: Store, projectId: string, environmentId: string) {
@@ -81,7 +83,10 @@ export class TotProjects {
   }
   async beginImport(endpoint: string, redirect: string) {
     const url = new URL(endpoint);
-    const approved = url.protocol === "https:" && url.hostname.endsWith(".ts.net") ? url.origin : process.env.TOT_T3_PUBLIC_ENDPOINT;
+    const approved =
+      url.protocol === "https:" && url.hostname.endsWith(".ts.net")
+        ? url.origin
+        : process.env.TOT_T3_PUBLIC_ENDPOINT;
     const source = await this.importClient.descriptor(validateEndpoint(endpoint, approved));
     if (source.environmentId === this.client.connection()?.environmentId)
       throw new Error("Choose your separate T3 Code instance, not this Tot host.");
@@ -115,8 +120,12 @@ export class TotProjects {
       );
     // Pin the advertised native intake to this exact owned environment. Older
     // installed backends retain their compatibility path until they are updated.
-    this.store.set("tot-native-project-dispatch", descriptor.capabilities?.totNativeProjectDispatch === true
-      ? { environmentId: runtime.environmentId } : null);
+    this.store.set(
+      "tot-native-project-dispatch",
+      descriptor.capabilities?.totNativeProjectDispatch === true
+        ? { environmentId: runtime.environmentId }
+        : null,
+    );
     const saved = this.store.get("tot-project-connection");
     if (
       saved &&
@@ -309,7 +318,9 @@ export class TotProjects {
       if (!local) {
         const host = await this.importClient.descriptor("http://127.0.0.1:3773").catch(() => null);
         if (host?.environmentId !== source.environmentId)
-          throw new Error("These T3 Code folders belong to another computer. Import from T3 Code on your Tot host, or add folders on this host instead.");
+          throw new Error(
+            "These T3 Code folders belong to another computer. Import from T3 Code on your Tot host, or add folders on this host instead.",
+          );
       }
       const discovered: typeof projects = [];
       const seen = new Set<number>();
@@ -336,16 +347,22 @@ export class TotProjects {
     const registered = await this.rpc.projectSnapshot();
     const imported: string[] = [],
       unavailable: { title: string; reason: string }[] = [];
+    const importedIds = new Set<string>();
     for (const project of projects) {
       if ("deletedAt" in project && project.deletedAt) continue;
       try {
         if (typeof project.workspaceRoot !== "string")
           throw new Error("This project has no local folder on the Tot host.");
+        // Registration updates the shared project registry used to deduplicate subsequent imports.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         const saved = await this.register(
           { projectId: project.id, title: project.title, workspaceRoot: project.workspaceRoot },
           registered,
         );
-        if (!imported.includes(saved.id)) imported.push(saved.id);
+        if (!importedIds.has(saved.id)) {
+          importedIds.add(saved.id);
+          imported.push(saved.id);
+        }
       } catch (error) {
         unavailable.push({
           title: project.title,

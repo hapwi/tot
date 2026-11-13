@@ -1,4 +1,8 @@
-export type BrowserTabListing = { localTabId: string; url: string; binding?: { threadId: string; tabId: string } };
+export type BrowserTabListing = {
+  localTabId: string;
+  url: string;
+  binding?: { threadId: string; tabId: string };
+};
 
 export type BrowserTabRequest =
   | { operation: "list" }

@@ -2,7 +2,12 @@ import { specialistRoutinePrompt } from "./specialists.ts";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.ts";
 import { isRecord } from "./shared/json.ts";
-import { appReferenceGuidance, appReferenceSchema, parseAppReferences, type AppReference } from "./shared/app-references.ts";
+import {
+  appReferenceGuidance,
+  appReferenceSchema,
+  parseAppReferences,
+  type AppReference,
+} from "./shared/app-references.ts";
 
 export type RoutineSchedule =
   | { type: "once"; runAt: string }
@@ -79,10 +84,14 @@ const text = (value: unknown, field: string, limit: number) => {
 function scheduleOf(value: unknown): RoutineSchedule {
   if (!isRecord(value)) throw new Error("Provide a once, interval or fixed_time schedule.");
   if (
-    value.type === "once" && typeof value.runAt === "string" &&
-    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(value.runAt) &&
+    value.type === "once" &&
+    typeof value.runAt === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      value.runAt,
+    ) &&
     Number.isFinite(Date.parse(value.runAt)) &&
-    new Date(`${value.runAt.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) === value.runAt.slice(0, 10)
+    new Date(`${value.runAt.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) ===
+      value.runAt.slice(0, 10)
   )
     return { type: "once", runAt: new Date(value.runAt).toISOString() };
   if (
@@ -112,7 +121,9 @@ function scheduleOf(value: unknown): RoutineSchedule {
       ...(Array.isArray(days) ? { weekdays: [...new Set(days as number[])].sort() } : {}),
     };
   }
-  throw new Error("Use once with an ISO runAt including its UTC offset, an interval of at least one minute, or fixed_time in HH:MM format.");
+  throw new Error(
+    "Use once with an ISO runAt including its UTC offset, an interval of at least one minute, or fixed_time in HH:MM format.",
+  );
 }
 /** Follow the chosen IANA zone, including DST; never repeat a wall-clock occurrence on the same day. */
 export function nextRoutineAt(
@@ -124,6 +135,7 @@ export function nextRoutineAt(
   if (schedule.type === "once")
     return !previous && Date.parse(schedule.runAt) > after ? schedule.runAt : null;
   if (schedule.type === "interval") return new Date(after + schedule.everyMs).toISOString();
+  const allowedWeekdays = schedule.weekdays ? new Set(schedule.weekdays) : null;
   const format = new Intl.DateTimeFormat("en-CA", {
     timeZone,
     year: "numeric",
@@ -148,7 +160,7 @@ export function nextRoutineAt(
     if (
       `${p.hour}:${p.minute}` === schedule.timeOfDay &&
       date(p) !== priorDate &&
-      (!schedule.weekdays || schedule.weekdays.includes(weekdays.indexOf(p.weekday)))
+      (!allowedWeekdays || allowedWeekdays.has(weekdays.indexOf(p.weekday)))
     )
       return new Date(at).toISOString();
   }
@@ -172,9 +184,23 @@ export const routineTools = [
         evidence: { type: "string" },
         title: { type: "string", maxLength: 120 },
         prompt: { type: "string", maxLength: 6000 },
-        actAs: { type: "string", description: "Act As persona /command that runs this routine in its own thread; an empty string returns it to Tot." },
-        projectId: { type: "string", description: "Explicit registered local Tot-owned project id. Tot prepares and dispatches each occurrence to its own native project worker, retaining its result in chat. Cannot combine with actAs; empty string returns to Tot. Never guess a project from prompt text." },
-        apps: { type: "array", items: appReferenceSchema, maxItems: 12, description: "Exact native app references from user selections or tot_context kind=apps. Omit on update to retain; [] clears. References preserve tool preferences, never account permissions." },
+        actAs: {
+          type: "string",
+          description:
+            "Act As persona /command that runs this routine in its own thread; an empty string returns it to Tot.",
+        },
+        projectId: {
+          type: "string",
+          description:
+            "Explicit registered local Tot-owned project id. Tot prepares and dispatches each occurrence to its own native project worker, retaining its result in chat. Cannot combine with actAs; empty string returns to Tot. Never guess a project from prompt text.",
+        },
+        apps: {
+          type: "array",
+          items: appReferenceSchema,
+          maxItems: 12,
+          description:
+            "Exact native app references from user selections or tot_context kind=apps. Omit on update to retain; [] clears. References preserve tool preferences, never account permissions.",
+        },
         timeZone: { type: "string" },
         schedule: {
           oneOf: [
@@ -182,7 +208,10 @@ export const routineTools = [
               type: "object",
               properties: {
                 type: { const: "once" },
-                runAt: { type: "string", description: "Future ISO timestamp including Z or a UTC offset; runs once." },
+                runAt: {
+                  type: "string",
+                  description: "Future ISO timestamp including Z or a UTC offset; runs once.",
+                },
               },
               required: ["type", "runAt"],
               additionalProperties: false,
@@ -298,7 +327,8 @@ export class RoutineScheduler {
   private persona(value: unknown) {
     if (value === undefined || value === "" || value === null) return undefined;
     const id = text(value, "actAs", 40);
-    if (!this.personaExists?.(id)) throw new Error("Choose an existing Act As persona /command for actAs.");
+    if (!this.personaExists?.(id))
+      throw new Error("Choose an existing Act As persona /command for actAs.");
     return id;
   }
   private project(value: unknown) {
@@ -310,24 +340,37 @@ export class RoutineScheduler {
     return target;
   }
   /** Called after genuine scheduling evidence checks, using the supported live project inventory. */
-  async validateTarget(args: Record<string, unknown>, ceiling?: Pick<RoutineProjectTarget, "runtimeMode" | "interactionMode">) {
+  async validateTarget(
+    args: Record<string, unknown>,
+    ceiling?: Pick<RoutineProjectTarget, "runtimeMode" | "interactionMode">,
+  ) {
     if (!["create", "update", "resume"].includes(String(args.action))) return;
     const prior = args.action === "create" ? undefined : this.get(args.id);
     const id = args.projectId === undefined ? prior?.projectId : args.projectId;
     const persona = args.actAs === undefined ? prior?.actAs : args.actAs;
-    if (id && persona) throw new Error("Choose Tot, a persona or a project as the routine owner, never persona and project together.");
+    if (id && persona)
+      throw new Error(
+        "Choose Tot, a persona or a project as the routine owner, never persona and project together.",
+      );
     if (!id) return;
     const projectId = text(id, "projectId", 200);
     if (!this.liveProjectTarget) throw new Error("Live Tot project validation is unavailable.");
     const target = await this.liveProjectTarget(projectId);
-    if (prior?.projectTarget && args.projectId === undefined &&
-        (target.environmentId !== prior.projectTarget.environmentId || target.workspaceRoot !== prior.projectTarget.workspaceRoot))
-      throw new Error("The routine's saved project environment or folder changed. Explicitly choose its project again before resuming.");
+    if (
+      prior?.projectTarget &&
+      args.projectId === undefined &&
+      (target.environmentId !== prior.projectTarget.environmentId ||
+        target.workspaceRoot !== prior.projectTarget.workspaceRoot)
+    )
+      throw new Error(
+        "The routine's saved project environment or folder changed. Explicitly choose its project again before resuming.",
+      );
     this.validatedProjects.set(projectId, { ...target, ...ceiling });
   }
   private cancelPending(routine: Routine) {
     const run = this.history(routine.id)[0];
-    if (!run || terminal(run.status) || this.runnerOf(run).inspect(run).status !== "pending") return;
+    if (!run || terminal(run.status) || this.runnerOf(run).inspect(run).status !== "pending")
+      return;
     this.saveRun({ ...run, status: "cancelled", error: null });
     routine.lastRunAt = run.scheduledFor;
     routine.lastRunStatus = "cancelled";
@@ -345,7 +388,9 @@ export class RoutineScheduler {
       histories,
       routines: routines.map(({ sourceWorkId: _sourceWorkId, deletedAt: _deleted, ...routine }) => {
         const latest = histories?.[routine.id]?.[0];
-        return latest ? { ...routine, lastRunStatus: latest.status, lastError: latest.error } : routine;
+        return latest
+          ? { ...routine, lastRunStatus: latest.status, lastError: latest.error }
+          : routine;
       }),
     };
   }
@@ -371,17 +416,28 @@ export class RoutineScheduler {
       const title = text(args.title, "title", 120),
         prompt = text(args.prompt, "prompt", 6000),
         timeZone = text(args.timeZone, "timeZone", 100);
+      // Validate this request's runtime timezone, including RangeError for invalid input.
+      // react-doctor-disable-next-line react-doctor/js-hoist-intl
       new Intl.DateTimeFormat("en", { timeZone }).format();
       const schedule = scheduleOf(args.schedule);
       const actAs = this.persona(args.actAs);
       const projectTarget = this.project(args.projectId);
-      if (actAs && projectTarget) throw new Error("A routine cannot belong to both a persona and a project.");
+      if (actAs && projectTarget)
+        throw new Error("A routine cannot belong to both a persona and a project.");
       const apps = parseAppReferences(args.apps);
       const prior = this.store.statement("SELECT value FROM tot_routines WHERE id=?").get(id);
       if (prior) {
         const saved = this.get(id);
         if (
-          JSON.stringify([saved.title, saved.prompt, saved.timeZone, saved.schedule, saved.actAs, saved.projectId, saved.apps ?? []]) !==
+          JSON.stringify([
+            saved.title,
+            saved.prompt,
+            saved.timeZone,
+            saved.schedule,
+            saved.actAs,
+            saved.projectId,
+            saved.apps ?? [],
+          ]) !==
           JSON.stringify([title, prompt, timeZone, schedule, actAs, projectTarget?.projectId, apps])
         )
           throw new Error(
@@ -427,7 +483,8 @@ export class RoutineScheduler {
       const enabled = args.action === "resume";
       if (routine.enabled === enabled) return routine;
       const nextRunAt = enabled ? nextRoutineAt(routine.schedule, routine.timeZone, at) : null;
-      if (enabled && !nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
+      if (enabled && !nextRunAt)
+        throw new Error("The run time has passed. Choose a time in the future.");
       routine.enabled = enabled;
       routine.nextRunAt = nextRunAt;
     } else if (args.action === "update") {
@@ -441,6 +498,8 @@ export class RoutineScheduler {
       if (args.prompt !== undefined) routine.prompt = text(args.prompt, "prompt", 6000);
       if (args.timeZone !== undefined) {
         routine.timeZone = text(args.timeZone, "timeZone", 100);
+        // Revalidate an explicitly changed runtime timezone before saving it.
+        // react-doctor-disable-next-line react-doctor/js-hoist-intl
         new Intl.DateTimeFormat("en", { timeZone: routine.timeZone }).format();
       }
       if (args.schedule !== undefined) routine.schedule = scheduleOf(args.schedule);
@@ -452,17 +511,31 @@ export class RoutineScheduler {
       if (args.apps !== undefined) routine.apps = parseAppReferences(args.apps);
       if (args.projectId !== undefined) {
         const target = this.project(args.projectId);
-        if (target) { routine.projectId = target.projectId; routine.projectTarget = target; }
-        else { delete routine.projectId; delete routine.projectTarget; }
+        if (target) {
+          routine.projectId = target.projectId;
+          routine.projectTarget = target;
+        } else {
+          delete routine.projectId;
+          delete routine.projectTarget;
+        }
       }
-      if (routine.actAs && routine.projectId) throw new Error("A routine cannot belong to both a persona and a project.");
-      if (priorSchedule !== JSON.stringify(routine.schedule) ||
-        (routine.schedule.type !== "once" && priorTimeZone !== routine.timeZone)) {
+      if (routine.actAs && routine.projectId)
+        throw new Error("A routine cannot belong to both a persona and a project.");
+      if (
+        priorSchedule !== JSON.stringify(routine.schedule) ||
+        (routine.schedule.type !== "once" && priorTimeZone !== routine.timeZone)
+      ) {
         const nextRunAt = nextRoutineAt(routine.schedule, routine.timeZone, at);
         if (!nextRunAt) throw new Error("The run time has passed. Choose a time in the future.");
         this.cancelPending(routine);
         routine.nextRunAt = routine.enabled ? nextRunAt : null;
-      } else if (priorPrompt !== routine.prompt || priorApps !== JSON.stringify(routine.apps ?? []) || priorActAs !== routine.actAs || priorProject !== JSON.stringify(routine.projectTarget)) this.cancelPending(routine);
+      } else if (
+        priorPrompt !== routine.prompt ||
+        priorApps !== JSON.stringify(routine.apps ?? []) ||
+        priorActAs !== routine.actAs ||
+        priorProject !== JSON.stringify(routine.projectTarget)
+      )
+        this.cancelPending(routine);
     } else throw new Error("Unknown Tot routine action.");
     if (args.action === "pause") this.cancelPending(routine);
     this.save(routine);
@@ -522,9 +595,16 @@ export class RoutineScheduler {
             routineId: routine.id,
             sourceWorkId: routine.sourceWorkId,
             title: routine.title,
-            prompt: [specialistRoutinePrompt(this.store, routine.id, routine.prompt), appReferenceGuidance(routine.apps ?? [])].filter(Boolean).join("\n\n"),
+            prompt: [
+              specialistRoutinePrompt(this.store, routine.id, routine.prompt),
+              appReferenceGuidance(routine.apps ?? []),
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
             ...(routine.actAs ? { actAs: routine.actAs } : {}),
-            ...(routine.projectId ? { projectId: routine.projectId, projectTarget: routine.projectTarget } : {}),
+            ...(routine.projectId
+              ? { projectId: routine.projectId, projectTarget: routine.projectTarget }
+              : {}),
             ...(routine.apps !== undefined ? { apps: routine.apps } : {}),
             timeZone: routine.timeZone,
             scheduledFor,

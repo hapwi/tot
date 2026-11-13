@@ -68,6 +68,8 @@ export async function archiveCleanupHandoffs(cwd: string, archiveRoot: string): 
       }
       for (const name of names) {
         if (!allowed.has(name)) return false;
+        // The recursive handoff collector shares byte limits and rejects the first unsafe entry.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         if (name !== "_metadata.json") await collect(join(relative, name), 64 * 1024 * 1024);
       }
     }

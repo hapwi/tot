@@ -3,7 +3,10 @@ import { createRoot } from "react-dom/client";
 import { DirectComposer } from "../../web/src/components/chat/composer";
 import { WorkSummary, TasksMenu } from "../../web/src/components/work-summary";
 import { WorkingCard } from "../../web/src/components/chat/working-indicator";
-import { BackgroundActivity, BackgroundActivityCards } from "../../web/src/components/chat/background-activity";
+import {
+  BackgroundActivity,
+  BackgroundActivityCards,
+} from "../../web/src/components/chat/background-activity";
 import { LocalNavigationContext } from "../../web/src/lib/local-navigation";
 import { Companion } from "../../web/src/components/companion";
 import { ThreadConversationProvider } from "../../web/src/components/chat/chat-context";
@@ -59,14 +62,28 @@ const shell = new TotStore();
 const activity = new URLSearchParams(location.search).has("activity");
 const personaView = new URLSearchParams(location.search).has("persona");
 if (activity) {
-  Object.assign(shell.getState(), { agents: { agents: Array.from({ length: 4 }, (_, i) => ({
-    environmentId: personaView && i < 2 ? "fixture" : "worker-env",
-    parentThreadId: personaView && i < 2 ? "persona-thread" : null,
-    threadId: `worker-${i}`, title: `Project task ${i}`,
-    projectId: `project-${i}`, projectTitle: `Project ${i}`, providerInstanceId: "codex",
-    driverKind: "codex", model: "fixture-model", status: "running", ownedByTot: true,
-    runId: `run-${i}`, startedAt: new Date().toISOString(),
-  })), paused: [], errors: [], projectActivity: [] } });
+  Object.assign(shell.getState(), {
+    agents: {
+      agents: Array.from({ length: 4 }, (_, i) => ({
+        environmentId: personaView && i < 2 ? "fixture" : "worker-env",
+        parentThreadId: personaView && i < 2 ? "persona-thread" : null,
+        threadId: `worker-${i}`,
+        title: `Project task ${i}`,
+        projectId: `project-${i}`,
+        projectTitle: `Project ${i}`,
+        providerInstanceId: "codex",
+        driverKind: "codex",
+        model: "fixture-model",
+        status: "running",
+        ownedByTot: true,
+        runId: `run-${i}`,
+        startedAt: new Date().toISOString(),
+      })),
+      paused: [],
+      errors: [],
+      projectActivity: [],
+    },
+  });
   shell.loadAgents = async () => {};
   shell.refresh = async () => {};
 }
@@ -125,7 +142,7 @@ function Fixture() {
   return (
     <div className="tot-viewport flex bg-background">
       <main className="tot-conversation-pane relative flex min-w-0 flex-1 flex-col">
-        <header className="tot-shell-header flex h-14 items-center justify-end gap-2 px-4">
+        <header className="flex h-14 items-center justify-end gap-2 px-4">
           <div className="absolute left-1/2 flex -translate-x-1/2 items-center gap-2">
             <Companion className="size-9" motion={false} />
             <span className="text-sm font-medium">Tot</span>
@@ -158,40 +175,44 @@ function Fixture() {
         <div className="tot-composer-dock absolute inset-x-0 bottom-0 px-3 pb-5 sm:px-6">
           <div className="tot-composer-shell tot-composer-stack mx-auto flex w-full max-w-[46rem] flex-col gap-2">
             <WorkSummary>
-              {activity ? <BackgroundActivity /> : <>
-              <WorkingCard
-                visible={active}
-                name="Tot"
-                label="Tot is working"
-                attention={false}
-                animate={false}
-                mood="working"
-              />
-              <BackgroundActivityCards
-                rows={
-                  active
-                    ? [
-                        {
-                          id: "project:tot",
-                          detail: null,
-                          title: "Refine composer",
-                          label: "Working",
-                          project: { id: "tot", title: "Tot" },
-                          spinning: true,
-                          attention: false,
-                          model: "GPT-6.1 Terra",
-                          driver: "codex",
-                          status: "running",
-                        },
-                      ]
-                    : []
-                }
-                animate={false}
-                name="Tot"
-                awaiting={false}
-                mood="working"
-              />
-              </>}
+              {activity ? (
+                <BackgroundActivity />
+              ) : (
+                <>
+                  <WorkingCard
+                    visible={active}
+                    name="Tot"
+                    label="Tot is working"
+                    attention={false}
+                    animate={false}
+                    mood="working"
+                  />
+                  <BackgroundActivityCards
+                    rows={
+                      active
+                        ? [
+                            {
+                              id: "project:tot",
+                              detail: null,
+                              title: "Refine composer",
+                              label: "Working",
+                              project: { id: "tot", title: "Tot" },
+                              spinning: true,
+                              attention: false,
+                              model: "GPT-6.1 Terra",
+                              driver: "codex",
+                              status: "running",
+                            },
+                          ]
+                        : []
+                    }
+                    animate={false}
+                    name="Tot"
+                    awaiting={false}
+                    mood="working"
+                  />
+                </>
+              )}
             </WorkSummary>
             <div className="tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card">
               <DirectComposer
@@ -218,10 +239,16 @@ createRoot(document.getElementById("root")!).render(
     >
       <TooltipProvider>
         <ThreadConversationProvider session={session}>
-          <LocalNavigationContext.Provider value={{
-            thread: (id, environmentId) => Object.assign(window, { openedThread: { id, environmentId } }),
-            preview: async () => {}, activity: () => {}, work: () => {}, refine: () => {},
-          }}>
+          <LocalNavigationContext.Provider
+            value={{
+              thread: (id, environmentId) =>
+                Object.assign(window, { openedThread: { id, environmentId } }),
+              preview: async () => {},
+              activity: () => {},
+              work: () => {},
+              refine: () => {},
+            }}
+          >
             <Fixture />
           </LocalNavigationContext.Provider>
         </ThreadConversationProvider>

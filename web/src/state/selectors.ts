@@ -168,7 +168,9 @@ export function useShellFrame() {
         !state.meta?.coordinator?.session?.nativeThreadId,
       showWelcome:
         stage !== "ready" ||
-        (!state.meta?.coordinator?.nativeClient && state.meta?.coordinator?.backend !== "paused" && state.messageIds.length === 0),
+        (!state.meta?.coordinator?.nativeClient &&
+          state.meta?.coordinator?.backend !== "paused" &&
+          state.messageIds.length === 0),
       blocked:
         stage === "connect"
           ? "Set up Tot Chat to start…"

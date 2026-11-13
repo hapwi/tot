@@ -187,6 +187,8 @@ async function backupCanClone(dbPath: string, backupRoot: string): Promise<boole
     return true;
   } finally {
     for (const suffix of DB_FILE_SUFFIXES) {
+      // Remove SQLite probe files in suffix order on the same probe database.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await NodeFSP.rm(`${probe}${suffix}`, { force: true }).catch(() => undefined);
     }
   }
@@ -329,6 +331,8 @@ async function restoreDatabaseBackup(
       await NodeFSP.rm(livePath, { force: true });
     }
   }
+  // Sync recovery directories in order before acknowledging the durable handoff.
+  // react-doctor-disable-next-line react-doctor/async-await-in-loop
   for (const directory of directories) await syncDirectory(directory);
 }
 
@@ -666,6 +670,8 @@ export class Launcher {
     }
     // A check that cannot run refuses the update too: the alternative is
     // stopping the server without knowing whether the backup fits.
+    // The backup-space check must finish before stopping the old server.
+    // react-doctor-disable-next-line react-doctor/async-defer-await
     const backupBlocker = await databaseBackupBlocker(
       this.#baseDir,
       message.dbPath,

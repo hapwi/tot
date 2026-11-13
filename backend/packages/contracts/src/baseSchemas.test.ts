@@ -50,6 +50,8 @@ describe("ForwardCompatibleArray", () => {
   const Named = ForwardCompatibleArray(Schema.Struct({ name: TrimmedNonEmptyString }));
 
   it("drops an element it cannot encode instead of failing the array", () => {
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const wire = JSON.parse(
       JSON.stringify(
         Schema.encodeUnknownSync(Schema.toCodecJson(Named))([

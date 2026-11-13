@@ -186,6 +186,8 @@ export class PeerWatches {
           );
         }
         if (peer.connected)
+          // Flushes deliver into the same coordinator conversation and must preserve notification order.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           await peer.watches.flush(owner, (batch) => this.deliver(current, batch));
       } catch (error) {
         this.disconnect(peer);

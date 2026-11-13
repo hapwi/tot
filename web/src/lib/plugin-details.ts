@@ -35,3 +35,7 @@ export function loadPluginDetail(instanceId: string, pluginId: string, fresh = f
   }
   return pending;
 }
+
+export const prefetchPluginDetail = (instanceId: string, pluginId: string) => {
+  void loadPluginDetail(instanceId, pluginId).catch(() => {});
+};

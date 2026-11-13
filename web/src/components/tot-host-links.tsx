@@ -51,12 +51,17 @@ export function TotHostLinksSettings({
       if (epoch === machineEpoch())
         onError(error instanceof Error ? error.message : "The Tot host did not answer.");
     } finally {
+      // This finally resets only its own host; a newer host owns its loading state.
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
       if (epoch === machineEpoch()) setBusy(false);
     }
   }
   return (
     <SettingsSection title="Linked Tot hosts">
-      <SettingsRow title="Connect another Tot" description="Share project status and questions between hosts. Starting jobs on a linked host is not supported yet." />
+      <SettingsRow
+        title="Connect another Tot"
+        description="Share project status and questions between hosts. Starting jobs on a linked host is not supported yet."
+      />
       {view?.hosts.map((host) => (
         <SettingsRow
           key={host.id}
@@ -77,38 +82,39 @@ export function TotHostLinksSettings({
       {manage && view && (
         <details className="px-4 py-4">
           <summary className="cursor-pointer text-sm font-medium">Link another Tot host</summary>
-        <form
-          className="mt-4 flex flex-col gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void change("/api/host-links/connect", { link });
-          }}
-        >
-          <Field>
-            <FieldLabel htmlFor="tot-host-link-origin">This host's address</FieldLabel>
-            <Input id="tot-host-link-origin" readOnly value={view.origin} />
-            <FieldDescription>
-              On the other Tot, open Host &amp; devices and create a pairing invitation for this address. Paste that link below.
-            </FieldDescription>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="tot-host-link-invitation">Host pairing link</FieldLabel>
-            <Input
-              id="tot-host-link-invitation"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={link}
-              maxLength={8192}
-              disabled={busy}
-              onChange={(event) => setLink(event.target.value)}
-              required
-            />
-          </Field>
-          <Button type="submit" className="self-start" variant="outline" disabled={busy || !link}>
-            Link Tot host
-          </Button>
-        </form>
+          <form
+            className="mt-4 flex flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void change("/api/host-links/connect", { link });
+            }}
+          >
+            <Field>
+              <FieldLabel htmlFor="tot-host-link-origin">This host's address</FieldLabel>
+              <Input id="tot-host-link-origin" readOnly value={view.origin} />
+              <FieldDescription>
+                On the other Tot, open Host &amp; devices and create a pairing invitation for this
+                address. Paste that link below.
+              </FieldDescription>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="tot-host-link-invitation">Host pairing link</FieldLabel>
+              <Input
+                id="tot-host-link-invitation"
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                value={link}
+                maxLength={8192}
+                disabled={busy}
+                onChange={(event) => setLink(event.target.value)}
+                required
+              />
+            </Field>
+            <Button type="submit" className="self-start" variant="outline" disabled={busy || !link}>
+              Link Tot host
+            </Button>
+          </form>
         </details>
       )}
     </SettingsSection>

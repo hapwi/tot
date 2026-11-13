@@ -175,24 +175,66 @@ export function ChatImage({
 export function ChatMedia(props: { source: string; alt: string; messageId?: string }) {
   const session = useDirectChat();
   const resource = session && chatMediaResource(props.source, session.thread.threadId);
-  return resource ? <ThreadMedia key={props.source} resource={resource} source={props.source} alt={props.alt} />
-    : <LegacyChatMedia key={props.source} {...props} />;
+  return resource ? (
+    <ThreadMedia key={props.source} resource={resource} source={props.source} alt={props.alt} />
+  ) : (
+    <LegacyChatMedia key={props.source} {...props} />
+  );
 }
 
-function ThreadMedia({ resource, source, alt }: {
-  resource: NonNullable<ReturnType<typeof chatMediaResource>>; source: string; alt: string;
+function ThreadMedia({
+  resource,
+  source,
+  alt,
+}: {
+  resource: NonNullable<ReturnType<typeof chatMediaResource>>;
+  source: string;
+  alt: string;
 }) {
   const asset = useChatAsset(resource);
   const [failed, setFailed] = useState(false);
-  if (asset.error || failed) return <span role="status" className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-    {alt || "Image"} · Could not load this image.
-    <button type="button" className="underline" onClick={() => { setFailed(false); asset.retry(); }}>Retry image</button>
-  </span>;
-  if (!asset.url) return <span role="status" className="text-sm text-muted-foreground">{alt || "Image"} · Loading image…</span>;
-  if (/\.(mp4|webm)(?:[?#]|$)/i.test(source)) return <video src={asset.url} controls preload="metadata"
-    aria-label={alt} className="my-2 max-h-[32rem] max-w-full rounded-xl" onError={() => setFailed(true)} />;
-  return <ImageView url={asset.url} alt={alt} className="my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-xl"
-    imageClassName="max-h-[32rem] max-w-full object-contain" onError={() => setFailed(true)} />;
+  if (asset.error || failed)
+    return (
+      <span role="status" className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+        {alt || "Image"} · Could not load this image.
+        <button
+          type="button"
+          className="underline"
+          onClick={() => {
+            setFailed(false);
+            asset.retry();
+          }}
+        >
+          Retry image
+        </button>
+      </span>
+    );
+  if (!asset.url)
+    return (
+      <span role="status" className="text-sm text-muted-foreground">
+        {alt || "Image"} · Loading image…
+      </span>
+    );
+  if (/\.(mp4|webm)(?:[?#]|$)/i.test(source))
+    return (
+      <video
+        src={asset.url}
+        controls
+        preload="metadata"
+        aria-label={alt}
+        className="my-2 max-h-[32rem] max-w-full rounded-xl"
+        onError={() => setFailed(true)}
+      />
+    );
+  return (
+    <ImageView
+      url={asset.url}
+      alt={alt}
+      className="my-2 block max-w-full cursor-zoom-in overflow-hidden rounded-xl"
+      imageClassName="max-h-[32rem] max-w-full object-contain"
+      onError={() => setFailed(true)}
+    />
+  );
 }
 
 function LegacyChatMedia({

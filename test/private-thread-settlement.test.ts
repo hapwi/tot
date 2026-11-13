@@ -218,8 +218,17 @@ test("settlement never closes an accepted task's thread while another task still
   assert.equal(f.calls.length, 1);
 });
 
-test("a later private run cannot settle from an older retained result",async t=>{
-  const f=fixture(t);f.projection.runs[0].completedAt="2026-10-27T00:00:00Z";
-  await f.service.settle("private","old-result",()=>true,undefined,undefined,undefined,"2026-10-26T00:00:00Z");
-  assert.equal(f.calls.length,0);
+test("a later private run cannot settle from an older retained result", async (t) => {
+  const f = fixture(t);
+  f.projection.runs[0].completedAt = "2026-10-27T00:00:00Z";
+  await f.service.settle(
+    "private",
+    "old-result",
+    () => true,
+    undefined,
+    undefined,
+    undefined,
+    "2026-10-26T00:00:00Z",
+  );
+  assert.equal(f.calls.length, 0);
 });

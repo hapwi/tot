@@ -10,7 +10,11 @@ export function AppsConnections(props: ComponentProps<typeof ProviderPlugins>) {
   const [shared, setShared] = useState(false);
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-1 border-b border-border pb-3" role="group" aria-label="Connection type">
+      <div
+        className="flex flex-wrap gap-1 border-b border-border pb-3"
+        role="group"
+        aria-label="Connection type"
+      >
         <Button size="sm" variant={shared ? "ghost" : "secondary"} onClick={() => setShared(false)}>
           Provider apps
         </Button>
@@ -64,7 +68,8 @@ function SharedConnections({ active }: { active: boolean }) {
   return (
     <section className="space-y-4" aria-label="Tot connections" aria-busy={busy}>
       <p className="text-sm text-muted-foreground">
-        Connect a service to Tot itself and choose which conversations can use it. Your provider’s existing apps stay under Provider apps.
+        Connect a service to Tot itself and choose which conversations can use it. Your provider’s
+        existing apps stay under Provider apps.
       </p>
       <Button variant="outline" disabled={busy} onClick={() => void action(async () => {})}>
         Refresh connections
@@ -75,38 +80,50 @@ function SharedConnections({ active }: { active: boolean }) {
         </p>
       )}
       {view?.sessionError && <p role="alert">{view.sessionError}</p>}
-      {!view && !error && <p role="status" className="text-sm text-muted-foreground">Loading connections…</p>}
+      {!view && !error && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Loading connections…
+        </p>
+      )}
       {view && (
         <>
           <details className="rounded-xl border border-border p-4">
-          <summary className="cursor-pointer text-sm font-medium">Connect a custom service</summary>
-          <form
-            className="mt-4 flex flex-col gap-3"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void action(() => post("/api/app-connections/create", { name, url }));
-            }}
-          >
-            <label className="flex flex-col gap-2 text-xs text-muted-foreground">Service name
-            <Input
-              aria-label="Service name"
-              placeholder="Service name"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              required
-              maxLength={80}
-            /></label>
-            <label className="flex flex-col gap-2 text-xs text-muted-foreground">MCP HTTPS address
-            <Input
-              aria-label="MCP HTTPS address"
-              placeholder="https://service.example/mcp"
-              type="url"
-              value={url}
-              onChange={(event) => setUrl(event.target.value)}
-              required
-            /></label>
-            <Button className="self-start" disabled={busy}>Add service</Button>
-          </form>
+            <summary className="cursor-pointer text-sm font-medium">
+              Connect a custom service
+            </summary>
+            <form
+              className="mt-4 flex flex-col gap-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void action(() => post("/api/app-connections/create", { name, url }));
+              }}
+            >
+              <label className="flex flex-col gap-2 text-xs text-muted-foreground">
+                Service name
+                <Input
+                  aria-label="Service name"
+                  placeholder="Service name"
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  required
+                  maxLength={80}
+                />
+              </label>
+              <label className="flex flex-col gap-2 text-xs text-muted-foreground">
+                MCP HTTPS address
+                <Input
+                  aria-label="MCP HTTPS address"
+                  placeholder="https://service.example/mcp"
+                  type="url"
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  required
+                />
+              </label>
+              <Button className="self-start" disabled={busy}>
+                Add service
+              </Button>
+            </form>
           </details>
           <div className="flex flex-wrap gap-2">
             {view.presets
@@ -130,9 +147,7 @@ function SharedConnections({ active }: { active: boolean }) {
           {view.connections.map((connection) => (
             <div key={connection.id} className="space-y-4 rounded-xl border border-border p-4">
               <p className="text-sm font-medium">{connection.name}</p>
-              <p className="text-sm text-muted-foreground">
-                {connection.detail}
-              </p>
+              <p className="text-sm text-muted-foreground">{connection.detail}</p>
               <div className="flex gap-2">
                 <Button
                   disabled={busy}
@@ -176,7 +191,10 @@ function SharedConnections({ active }: { active: boolean }) {
                   Continue service sign-in
                 </a>
               )}
-              <p className="text-xs text-muted-foreground">Choose conversations below. Reconnecting clears these choices; new tools may need a new provider session.</p>
+              <p className="text-xs text-muted-foreground">
+                Choose conversations below. Reconnecting clears these choices; new tools may need a
+                new provider session.
+              </p>
               {view.sessions.map((session) => {
                 const granted = connection.grants.includes(sessionKey(session));
                 return (

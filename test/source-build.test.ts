@@ -12,22 +12,31 @@ import { runtimeSource, stageDesktopSource } from "../scripts/source-build.ts";
 test("packaged host recovery executes the bundled TypeScript service after desktop staging", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-packaged-host-start-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const source = join(directory, "desktop"), output = join(directory, "output");
+  const source = join(directory, "desktop"),
+    output = join(directory, "output");
   const bundle = join(output, "host with spaces");
   await mkdir(source);
   await mkdir(join(bundle, "src"), { recursive: true });
   await writeFile(join(source, "package.json"), '{"type":"module","main":"host-startup.js"}');
   for (const name of ["host-startup.ts", "guards.ts", "release-version.ts", "browser-address.ts"])
-    await writeFile(join(source, name), await readFile(new URL(`../desktop/${name}`, import.meta.url), "utf8"));
-  await writeFile(join(bundle, "src/host-service.ts"),
-    'export async function serviceStart(unit: string) { console.log(unit); }');
+    await writeFile(
+      join(source, name),
+      await readFile(new URL(`../desktop/${name}`, import.meta.url), "utf8"),
+    );
+  await writeFile(
+    join(bundle, "src/host-service.ts"),
+    "export async function serviceStart(unit: string) { console.log(unit); }",
+  );
   await stageDesktopSource(source, output);
   const { startHostService } = await import(pathToFileURL(join(output, "host-startup.js")).href);
   let stdout = "";
-  await startHostService(bundle, async (_file: string, args: string[], options: { cwd: string }) => {
-    const result = await promisify(execFile)(process.execPath, args, options);
-    stdout = result.stdout;
-  });
+  await startHostService(
+    bundle,
+    async (_file: string, args: string[], options: { cwd: string }) => {
+      const result = await promisify(execFile)(process.execPath, args, options);
+      stdout = result.stdout;
+    },
+  );
   assert.equal(stdout.trim(), "tot-local.service");
 });
 
@@ -42,11 +51,12 @@ test("classic browser scripts retain JavaScript syntax and globals after type er
 test("offline connection screens carry their artwork without a host or built client", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-offline-screen-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const source = join(directory, "desktop"), output = join(directory, "staged");
+  const source = join(directory, "desktop"),
+    output = join(directory, "staged");
   await mkdir(source);
   await mkdir(join(directory, "public/assets"), { recursive: true });
   await writeFile(join(source, "package.json"), '{"type":"module"}');
-  await writeFile(join(source, "main.ts"), 'export const offline = true;');
+  await writeFile(join(source, "main.ts"), "export const offline = true;");
   await writeFile(join(source, "service-screen.html"), '<img src="service-tot.webp">');
   await writeFile(join(directory, "public/assets/tot-pebble-face.webp"), "existing Tot artwork");
   await stageDesktopSource(source, output);
@@ -95,18 +105,26 @@ test("desktop staging refuses missing runtime imports before producing a package
 test("desktop packages include the updater download helper without the source checkout", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-updater-package-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const source = join(directory, "desktop"), output = join(directory, "output");
+  const source = join(directory, "desktop"),
+    output = join(directory, "output");
   await mkdir(source);
   await mkdir(join(directory, "src"));
   await writeFile(join(source, "package.json"), '{"type":"module","main":"mac-update.js"}');
-  await writeFile(join(source, "mac-update.ts"),
-    'export { writeHashedBody } from "../src/update-download.ts";');
-  await writeFile(join(directory, "src/update-download.ts"),
-    await readFile(new URL("../src/update-download.ts", import.meta.url), "utf8"));
+  await writeFile(
+    join(source, "mac-update.ts"),
+    'export { writeHashedBody } from "../src/update-download.ts";',
+  );
+  await writeFile(
+    join(directory, "src/update-download.ts"),
+    await readFile(new URL("../src/update-download.ts", import.meta.url), "utf8"),
+  );
   await stageDesktopSource(source, output);
   const { writeHashedBody } = await import(pathToFileURL(join(output, "mac-update.js")).href);
   const destination = join(directory, "download");
-  const hash = await writeHashedBody(new Response("Tot").body, destination, { limit: 3, expectedSize: 3 });
+  const hash = await writeHashedBody(new Response("Tot").body, destination, {
+    limit: 3,
+    expectedSize: 3,
+  });
   assert.equal(await readFile(destination, "utf8"), "Tot");
   assert.match(hash, /^[a-f0-9]{64}$/);
 });
@@ -139,33 +157,55 @@ test("desktop packages include the shared browser transport inside their app roo
 test("desktop packages retain host update stage progress without the source checkout", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-host-progress-package-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const source = join(directory, "desktop"), output = join(directory, "output");
+  const source = join(directory, "desktop"),
+    output = join(directory, "output");
   await mkdir(source);
   await mkdir(join(directory, "src/shared"), { recursive: true });
-  await writeFile(join(source, "package.json"), '{"type":"module","main":"host-update-progress.js"}');
+  await writeFile(
+    join(source, "package.json"),
+    '{"type":"module","main":"host-update-progress.js"}',
+  );
   for (const file of ["desktop/host-update-progress.ts", "src/shared/host-update.ts"])
-    await writeFile(join(directory, file), await readFile(new URL(`../${file}`, import.meta.url), "utf8"));
+    await writeFile(
+      join(directory, file),
+      await readFile(new URL(`../${file}`, import.meta.url), "utf8"),
+    );
   await stageDesktopSource(source, output);
-  const { installerProgress } = await import(pathToFileURL(join(output, "host-update-progress.js")).href);
+  const { installerProgress } = await import(
+    pathToFileURL(join(output, "host-update-progress.js")).href
+  );
   const progress: string[] = [];
   installerProgress((line: string) => progress.push(line))("tot-host-stage:backend\n");
-  assert.deepEqual(progress, ["Installing and waiting for the matching Tot backend to become ready."]);
+  assert.deepEqual(progress, [
+    "Installing and waiting for the matching Tot backend to become ready.",
+  ]);
 });
 
 test("desktop packages retain shared update timing and workbench JSON helpers", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-update-timing-package-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
-  const source = join(directory, "desktop"), output = join(directory, "output");
+  const source = join(directory, "desktop"),
+    output = join(directory, "output");
   await mkdir(source);
   await mkdir(join(directory, "src/shared"), { recursive: true });
   await writeFile(join(source, "package.json"), '{"type":"module","main":"host-update-client.js"}');
-  await writeFile(join(source, "host-update-client.ts"),
-    'export { hostReconnectWaitMs } from "../src/update-timing.ts"; export { parseJson } from "./verify-workbench.ts";');
-  await writeFile(join(source, "verify-workbench.ts"), 'export { parseJson } from "../src/shared/json.ts";');
+  await writeFile(
+    join(source, "host-update-client.ts"),
+    'export { hostReconnectWaitMs } from "../src/update-timing.ts"; export { parseJson } from "./verify-workbench.ts";',
+  );
+  await writeFile(
+    join(source, "verify-workbench.ts"),
+    'export { parseJson } from "../src/shared/json.ts";',
+  );
   for (const file of ["update-timing.ts", "shared/json.ts"])
-    await writeFile(join(directory, "src", file), await readFile(new URL(`../src/${file}`, import.meta.url), "utf8"));
+    await writeFile(
+      join(directory, "src", file),
+      await readFile(new URL(`../src/${file}`, import.meta.url), "utf8"),
+    );
   await stageDesktopSource(source, output);
-  const { hostReconnectWaitMs, parseJson } = await import(pathToFileURL(join(output, "host-update-client.js")).href);
+  const { hostReconnectWaitMs, parseJson } = await import(
+    pathToFileURL(join(output, "host-update-client.js")).href
+  );
   assert.equal(hostReconnectWaitMs, 500);
   assert.deepEqual(parseJson('{"ready":true}'), { ready: true });
 });

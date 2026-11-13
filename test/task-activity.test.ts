@@ -11,22 +11,43 @@ import { retainTaskIdentity } from "../src/task-identity.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
 import { StateFeed, type StateProjector } from "../src/state-feed.ts";
 
-test("acceptance keeps the exact user source across steering and derives a stable request id", async t => {
+test("acceptance keeps the exact user source across steering and derives a stable request id", async (t) => {
   const f = fixture(t);
   const original = f.store.all("work", "id=?", "source")[0];
   f.store.put("work", { ...original, request: "this can be closed as well" });
   f.store.put("work", { ...original, id: "earlier", request: "can you close this please ?" });
   const source = f.store.get("work-source:source")!;
   f.store.set("work-source:earlier", { ...source, sessionId: "another-session" });
-  f.store.set("provider-input:earlier", { ...f.store.get("provider-input:source")!, id: "earlier", workId: "earlier" });
-  const input = { ...f.input, action: "accept" as const, requestId: undefined, evidence: "can you close this please ?" };
-  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
+  f.store.set("provider-input:earlier", {
+    ...f.store.get("provider-input:source")!,
+    id: "earlier",
+    workId: "earlier",
+  });
+  const input = {
+    ...f.input,
+    action: "accept" as const,
+    requestId: undefined,
+    evidence: "can you close this please ?",
+  };
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, input),
+    /exact current user evidence/,
+  );
   f.store.set("work-source:earlier", source);
   f.store.put("work", { ...original, id: "earlier", request: input.evidence, run_id: "old-run" });
-  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, input),
+    /exact current user evidence/,
+  );
   f.store.put("work", { ...original, id: "earlier", request: input.evidence });
-  f.store.set("provider-input:source", { ...f.store.get("provider-input:source")!, kind: "notification" } as never);
-  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, input), /exact current user evidence/);
+  f.store.set("provider-input:source", {
+    ...f.store.get("provider-input:source")!,
+    kind: "notification",
+  } as never);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, input),
+    /exact current user evidence/,
+  );
   f.store.set("provider-input:source", { ...f.store.get("provider-input:source")!, kind: "user" });
   const receipt = await updateTaskActivity(f.store, f.t3, f.binding, input);
   assert.equal((receipt as { sourceWorkId?: string }).sourceWorkId, "earlier");
@@ -110,7 +131,7 @@ function fixture(t: test.TestContext) {
   return { store, directory, t3, binding, input, rows };
 }
 
-test("task list and explicit reads supply the exact close-out revision without guessing", async t => {
+test("task list and explicit reads supply the exact close-out revision without guessing", async (t) => {
   const f = fixture(t);
   const { CoordinatorBase } = await import("../src/provider/coordinator-base.ts");
   const coordinator = {
@@ -119,9 +140,11 @@ test("task list and explicit reads supply the exact close-out revision without g
     work: (id: string) => f.store.all("work", "id=?", id)[0],
     source: () => ({ assertCurrent() {} }),
   } as never;
-  const read = () => CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_task_activity", {
-    taskId: f.input.taskId, action: "read",
-  }) as Promise<{ revision: number; statusRevision: number }>;
+  const read = () =>
+    CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_task_activity", {
+      taskId: f.input.taskId,
+      action: "read",
+    }) as Promise<{ revision: number; statusRevision: number }>;
   const first = await read();
   assert.equal(first.revision, 0);
   assert.equal(first.statusRevision, 0);
@@ -133,18 +156,27 @@ test("task list and explicit reads supply the exact close-out revision without g
   const second = await read();
   assert.equal(second.revision, 1);
   assert.equal(second.statusRevision, 0);
-  const page = await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
+  const page = (await CoordinatorBase.prototype.tool.call(coordinator, "session", "tot_tasks", {
     includeHistory: true,
-  }) as { items: Array<{ id: string; revision: number; statusRevision: number }> };
-  const task = page.items.find(item => item.id === f.input.taskId)!;
+  })) as { items: Array<{ id: string; revision: number; statusRevision: number }> };
+  const task = page.items.find((item) => item.id === f.input.taskId)!;
   assert.equal(task.revision, second.revision);
   assert.equal(task.statusRevision, second.statusRevision);
-  await assert.rejects(updateTaskActivity(f.store, f.t3, f.binding, {
-    ...accept, action: "reopen", revision: first.revision, requestId: "stale-reopen",
-  }), /current revision/);
+  await assert.rejects(
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...accept,
+      action: "reopen",
+      revision: first.revision,
+      requestId: "stale-reopen",
+    }),
+    /current revision/,
+  );
   assert.ok(f.store.get(`task-user-acceptance:${f.input.taskId}`));
   await updateTaskActivity(f.store, f.t3, f.binding, {
-    ...accept, action: "reopen", revision: task.revision, requestId: "current-reopen",
+    ...accept,
+    action: "reopen",
+    revision: task.revision,
+    requestId: "current-reopen",
   });
   assert.equal(f.store.get(`task-user-acceptance:${f.input.taskId}`), null);
 });
@@ -639,10 +671,19 @@ test("the task-bar feed publishes a scoped change ending without an unrelated wo
     () => {},
   );
   t.after(() => feed.close());
-  const before = feed.snapshot() as { rev: number; workSummary?: { items: { id: string; state: string }[] } };
-  assert.equal(before.workSummary?.items.find((item: any) => item.id === "readme")?.state, "working");
+  const before = feed.snapshot() as {
+    rev: number;
+    workSummary?: { items: { id: string; state: string }[] };
+  };
+  assert.equal(
+    before.workSummary?.items.find((item: any) => item.id === "readme")?.state,
+    "working",
+  );
   f.store.set("task-change:source", null);
-  const delta = feed.delta(before.rev) as { topics?: string[]; workSummary?: { items: { id: string; state: string }[] } };
+  const delta = feed.delta(before.rev) as {
+    topics?: string[];
+    workSummary?: { items: { id: string; state: string }[] };
+  };
   assert.ok(delta.topics?.includes("workSummary"));
   assert.equal(delta.workSummary?.items.find((item: any) => item.id === "readme")?.state, "held");
   assert.equal(f.store.get("ordered-work")?.items[2].gate, "deferred");
@@ -741,8 +782,11 @@ test("a genuine user confirmation closes a blocked task without machine proofs, 
   assert.deepEqual(f.store.get("provider-outcome:flicker"), oldOutcome);
   assert.deepEqual(f.store.get("workers:flicker"), oldWorkers);
   assert.deepEqual(accepted.shipments, []);
-  const {taskLifecycle}=await import("../src/task-lifecycle.ts");
-  const lifecycle = taskLifecycle(f.store, "flicker") as { completion?: string; releaseIds?: string[] } | null;
+  const { taskLifecycle } = await import("../src/task-lifecycle.ts");
+  const lifecycle = taskLifecycle(f.store, "flicker") as {
+    completion?: string;
+    releaseIds?: string[];
+  } | null;
   assert.equal(lifecycle?.completion, "user-acceptance");
   assert.deepEqual(lifecycle?.releaseIds, []);
   f.store.set("provider-outcome:flicker", {
@@ -864,10 +908,37 @@ test("chat task review pages retained history with observed PR states and commit
     });
   assert.equal(f.rows().filter((row) => row.userAcceptedAt).length, 5);
   const source = f.store.all("work", "id=?", "source")[0];
-  f.store.put("work", {...source,id:"review-pr",request:"Review actual merged code",status:"blocked"});
-  f.store.set("workers:review-pr",[{threadId:"pr-thread",runId:"pr-run",environmentId:"regular",projectId:"tot",status:"completed"}]);
-  retainTaskIdentity(f.store,"review-pr");
-  f.store.set("pull-request-cards",[{id:"github.com/owner/repo#1",workId:"review-pr",host:"github.com",repository:"owner/repo",number:1,url:"https://github.com/owner/repo/pull/1",state:"merged",headCommit:"a".repeat(40),mergeCommit:"b".repeat(40),source:"github_live",checkedAt:new Date().toISOString()}]);
+  f.store.put("work", {
+    ...source,
+    id: "review-pr",
+    request: "Review actual merged code",
+    status: "blocked",
+  });
+  f.store.set("workers:review-pr", [
+    {
+      threadId: "pr-thread",
+      runId: "pr-run",
+      environmentId: "regular",
+      projectId: "tot",
+      status: "completed",
+    },
+  ]);
+  retainTaskIdentity(f.store, "review-pr");
+  f.store.set("pull-request-cards", [
+    {
+      id: "github.com/owner/repo#1",
+      workId: "review-pr",
+      host: "github.com",
+      repository: "owner/repo",
+      number: 1,
+      url: "https://github.com/owner/repo/pull/1",
+      state: "merged",
+      headCommit: "a".repeat(40),
+      mergeCommit: "b".repeat(40),
+      source: "github_live",
+      checkedAt: new Date().toISOString(),
+    },
+  ]);
   const coordinator = {
     store: f.store,
     session: () => ({ ...f.store.get("chat-session:session"), activeInputId: "source" }),
@@ -884,10 +955,12 @@ test("chat task review pages retained history with observed PR states and commit
   })) as Page;
   assert.equal(one.total, 11);
   assert.equal(one.nextOffset, 6);
-  const linked = [...one.items,...two.items].find((item:{id:string})=>item.id === "review-pr");
-  assert.equal(linked.pullRequests[0].state,"merged");
-  assert.deepEqual(linked.commits,["b".repeat(40),"a".repeat(40)]);
-  assert.notEqual(linked.state,"shipped");
+  const linked = [...one.items, ...two.items].find(
+    (item: { id: string }) => item.id === "review-pr",
+  );
+  assert.equal(linked.pullRequests[0].state, "merged");
+  assert.deepEqual(linked.commits, ["b".repeat(40), "a".repeat(40)]);
+  assert.notEqual(linked.state, "shipped");
   assert.equal(
     [...one.items, ...two.items].filter((item: { userAcceptedAt?: string }) => item.userAcceptedAt)
       .length,
@@ -905,9 +978,21 @@ test("dismissal clears a stopped task from the Tasks bar without completing it, 
   const f = fixture(t),
     source = f.store.all("work", "id=?", "source")[0];
   f.store.put("work", { ...source, request: "clean up the old tasks please" });
-  f.store.put("work", { ...source, id: "stale", request: "Old stopped work", status: "blocked", run_id: "old-run" });
+  f.store.put("work", {
+    ...source,
+    id: "stale",
+    request: "Old stopped work",
+    status: "blocked",
+    run_id: "old-run",
+  });
   f.store.set("workers:stale", [
-    { environmentId: "regular", threadId: "worker", runId: "worker-run", projectId: "tot", status: "interrupted" },
+    {
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "worker-run",
+      projectId: "tot",
+      status: "interrupted",
+    },
   ]);
   retainTaskIdentity(f.store, "stale");
   const { taskVisible } = await import("../src/shared/task-presentation.ts");
@@ -935,10 +1020,20 @@ test("dismissal clears a stopped task from the Tasks bar without completing it, 
   });
   assert.equal(taskVisible(row(), Date.now()), true);
   f.store.set("workers:stale", [
-    { environmentId: "regular", threadId: "worker", runId: "worker-run", projectId: "tot", status: "running" },
+    {
+      environmentId: "regular",
+      threadId: "worker",
+      runId: "worker-run",
+      projectId: "tot",
+      status: "running",
+    },
   ]);
   await assert.rejects(
-    updateTaskActivity(f.store, f.t3, f.binding, { ...dismiss, revision: 2, requestId: "dismiss-live" }),
+    updateTaskActivity(f.store, f.t3, f.binding, {
+      ...dismiss,
+      revision: 2,
+      requestId: "dismiss-live",
+    }),
     /active worker/,
   );
 });

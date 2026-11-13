@@ -37,7 +37,8 @@ import {
 import { requestQuestionFocus, toggleAgentBar, useUiState } from "@/state/ui-store";
 
 const MAX_ICONS = 3;
-const runKey = (agent: Agent) => JSON.stringify([agent.environmentId ?? "primary", agent.threadId, agent.runId]);
+const runKey = (agent: Agent) =>
+  JSON.stringify([agent.environmentId ?? "primary", agent.threadId, agent.runId]);
 
 /** The start T3 reported for each exact run is kept when a later partial read omits it. */
 function useStableStarts(agents: Agent[]) {
@@ -401,6 +402,8 @@ export function AgentsPopover() {
   const navigation = useContext(LocalNavigationContext);
   const error = useAgentsError();
   const [open, setOpen] = useState(false);
+  // Cleanup removes both listeners from the same captured iframe documents.
+  // react-doctor-disable-next-line react-doctor/effect-needs-cleanup
   useEffect(() => {
     if (!open) return;
     // The native chat is a same-origin frame, so its pointer events never reach Radix's document listener.

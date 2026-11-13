@@ -42,8 +42,8 @@ try {
   const page = await browser.newPage();
   const errors: string[] = [];
   const pauses: unknown[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  await page.route("**/api/**", route => {
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/**", (route) => {
     if (new URL(route.request().url()).pathname === "/api/agent/stop") {
       pauses.push(route.request().postDataJSON());
       return route.fulfill({ json: { status: "confirmed" } });
@@ -52,7 +52,11 @@ try {
   });
   const artifacts = resolve("/tmp/tot-activity-cards");
   await mkdir(artifacts, { recursive: true });
-  for (const [name, width, height] of [["desktop", 1440, 920], ["phone", 390, 844], ["narrow", 320, 568]] as const) {
+  for (const [name, width, height] of [
+    ["desktop", 1440, 920],
+    ["phone", 390, 844],
+    ["narrow", 320, 568],
+  ] as const) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.goto("http://127.0.0.1:5209/__ui-redesign?activity&active&cold");
@@ -62,8 +66,19 @@ try {
     const sync = page.getByRole("status").filter({ hasText: "Syncing conversation" });
     await sync.waitFor();
     assert.equal(await sync.count(), 1, "one accessible sync announcement");
-    assert.equal(await page.getByText("Syncing conversation", { exact: true }).count(), 0, "no upper sync label");
-    assert.equal(await page.locator("form").getByRole("status").filter({ hasText: "Syncing conversation" }).count(), 1);
+    assert.equal(
+      await page.getByText("Syncing conversation", { exact: true }).count(),
+      0,
+      "no upper sync label",
+    );
+    assert.equal(
+      await page
+        .locator("form")
+        .getByRole("status")
+        .filter({ hasText: "Syncing conversation" })
+        .count(),
+      1,
+    );
     await page.evaluate(() => (window as any).connectionFixture.synchronized());
     const own = page.getByRole("status", { name: "Tot: Tot is working" });
     await own.waitFor();
@@ -71,33 +86,63 @@ try {
     const row = page.locator('[data-slot="composer-activity-row"]');
     const ownBox = await own.boundingBox();
     const promptBox = await page.locator(".tot-composer-main").boundingBox();
-    assert.ok(ownBox && promptBox && ownBox.height === 28 && ownBox.y + ownBox.height <= promptBox.y, "individual card above input");
-    assert.equal(await own.evaluate(el => getComputedStyle(el).borderTopWidth), "1px");
-    assert.notEqual(await page.locator('[data-slot="tot-working-card"]').evaluate(el => getComputedStyle(el).transitionDuration), "0s", "motion-enabled cards retain their entrance/exit transition");
+    assert.ok(
+      ownBox && promptBox && ownBox.height === 28 && ownBox.y + ownBox.height <= promptBox.y,
+      "individual card above input",
+    );
+    assert.equal(await own.evaluate((el) => getComputedStyle(el).borderTopWidth), "1px");
+    assert.notEqual(
+      await page
+        .locator('[data-slot="tot-working-card"]')
+        .evaluate((el) => getComputedStyle(el).transitionDuration),
+      "0s",
+      "motion-enabled cards retain their entrance/exit transition",
+    );
     const project = page.getByRole("button").filter({ hasText: "Working in Project 0" });
     await project.click();
     await page.getByRole("dialog", { name: "Project 0 threads" }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "Project task 0", exact: true }).count(), 1);
+    assert.equal(
+      await page.getByRole("button", { name: "Project task 0", exact: true }).count(),
+      1,
+    );
     await page.getByRole("button", { name: "Project task 0", exact: true }).click();
-    assert.deepEqual(await page.evaluate(() => (window as any).openedThread), { id: "worker-0", environmentId: "worker-env" });
+    assert.deepEqual(await page.evaluate(() => (window as any).openedThread), {
+      id: "worker-0",
+      environmentId: "worker-env",
+    });
     await page.getByRole("button", { name: "Pause Project task 0", exact: true }).first().click();
     await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
-    assert.deepEqual(pauses.at(-1), { threadId: "worker-0", runId: "run-0", environmentId: "worker-env" });
-    const overflow = await row.evaluate(el => el.scrollWidth > el.clientWidth);
+    assert.deepEqual(pauses.at(-1), {
+      threadId: "worker-0",
+      runId: "run-0",
+      environmentId: "worker-env",
+    });
+    const overflow = await row.evaluate((el) => el.scrollWidth > el.clientWidth);
     if (width < 640) {
       assert.ok(overflow, "cards scroll within narrow row");
-      await row.evaluate(el => { el.scrollLeft = el.scrollWidth; });
-      assert.ok(await row.evaluate(el => el.scrollLeft > 0));
+      await row.evaluate((el) => {
+        el.scrollLeft = el.scrollWidth;
+      });
+      assert.ok(await row.evaluate((el) => el.scrollLeft > 0));
     }
     if (overflow) {
-      await row.evaluate(el => { el.scrollLeft = 0; });
+      await row.evaluate((el) => {
+        el.scrollLeft = 0;
+      });
       const bounds = (await row.boundingBox())!;
       await page.mouse.move(bounds.x + bounds.width - 15, bounds.y + bounds.height / 2);
       await page.mouse.down();
-      await page.mouse.move(bounds.x + bounds.width - 115, bounds.y + bounds.height / 2, { steps: 8 });
+      await page.mouse.move(bounds.x + bounds.width - 115, bounds.y + bounds.height / 2, {
+        steps: 8,
+      });
       await page.mouse.up();
-      assert.ok(await row.evaluate(el => el.scrollLeft > 0), "desktop pointer drag scrolls the row");
-      await row.evaluate(el => { el.scrollLeft = 0; });
+      assert.ok(
+        await row.evaluate((el) => el.scrollLeft > 0),
+        "desktop pointer drag scrolls the row",
+      );
+      await row.evaluate((el) => {
+        el.scrollLeft = 0;
+      });
     }
     await page.evaluate(() => {
       const thread = document.querySelector<HTMLElement>('[aria-label="Messages"]')!;
@@ -114,21 +159,44 @@ try {
       }
       thread.scrollTop = thread.scrollHeight;
     });
-    const lastMessage = await page.getByText("Scrolling thread message 29", { exact: true }).boundingBox();
+    const lastMessage = await page
+      .getByText("Scrolling thread message 29", { exact: true })
+      .boundingBox();
     const rowBox = await row.boundingBox();
-    assert.ok(lastMessage && rowBox && lastMessage.y + lastMessage.height <= rowBox.y, "scrolled thread clears the measured activity dock");
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    assert.ok(
+      lastMessage && rowBox && lastMessage.y + lastMessage.height <= rowBox.y,
+      "scrolled thread clears the measured activity dock",
+    );
+    assert.equal(
+      await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
+      false,
+    );
     await page.waitForTimeout(200);
     await page.screenshot({ path: `${artifacts}/${name}.png` });
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.waitForFunction(() => document.querySelector('[data-slot="tot-working-card"]')?.getAttribute("data-motion") === "off");
-    assert.equal(await page.locator('[data-slot="tot-working-card"]').evaluate(el => getComputedStyle(el).transitionDuration), "0s");
-    assert.equal(await project.evaluate(el => getComputedStyle(el).animationName), "none");
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-slot="tot-working-card"]')?.getAttribute("data-motion") ===
+        "off",
+    );
+    assert.equal(
+      await page
+        .locator('[data-slot="tot-working-card"]')
+        .evaluate((el) => getComputedStyle(el).transitionDuration),
+      "0s",
+    );
+    assert.equal(await project.evaluate((el) => getComputedStyle(el).animationName), "none");
     await page.evaluate(() => (window as any).connectionFixture.offline());
     await page.getByRole("status", { name: "Tot: Connection lost" }).waitFor();
-    await page.locator("form").getByRole("status").filter({ hasText: "Reconnecting to Tot" }).waitFor();
+    await page
+      .locator("form")
+      .getByRole("status")
+      .filter({ hasText: "Reconnecting to Tot" })
+      .waitFor();
     assert.equal(await editor.inputValue(), "Retained draft");
-    console.log(`PASS ${name}: single sync, bordered cards, scrolling, controls, errors, retained draft and reduced motion`);
+    console.log(
+      `PASS ${name}: single sync, bordered cards, scrolling, controls, errors, retained draft and reduced motion`,
+    );
   }
   assert.deepEqual(errors, []);
   console.log(`Screenshots ${artifacts}`);

@@ -221,6 +221,8 @@ export class VoiceInputController {
         previousSession?.abandoned;
         previousSession = activeSession
       ) {
+        // The previous audio session must release its microphone before a replacement starts.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await previousSession.released;
         if (!this.isCurrent(operationToken)) return;
       }

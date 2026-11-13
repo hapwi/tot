@@ -381,13 +381,14 @@ function tokenMatches(
     readonly nowMillis: number;
   },
 ): boolean {
+  const allowedScopes = new Set(token.scopes);
   return (
     token.accountId === input.accountId &&
     token.clientId === input.clientId &&
     token.relayUrl === input.relayUrl &&
     token.thumbprint === input.thumbprint &&
     token.expiresAtMillis > input.nowMillis + 5_000 &&
-    input.scopes.every((scope) => token.scopes.includes(scope))
+    input.scopes.every((scope) => allowedScopes.has(scope))
   );
 }
 

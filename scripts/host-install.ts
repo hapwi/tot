@@ -18,7 +18,11 @@ import { DatabaseSync, backup } from "node:sqlite";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
-import { HostUpdateBusyError, type HostInstallResult, type HostInstallStage } from "../src/shared/host-update.ts";
+import {
+  HostUpdateBusyError,
+  type HostInstallResult,
+  type HostInstallStage,
+} from "../src/shared/host-update.ts";
 import { newerVersion } from "../src/desktop-releases.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
 import { prepareDesktopService } from "./desktop-service.ts";
@@ -274,8 +278,10 @@ export async function installHost(
         session.environmentId !== previousInstance.chatEnvironmentId
       )
         throw new Error("The current Tot Chat identity could not be verified for this update.");
-      if ((session.activeInputId || session.activeRunId || session.state !== "idle") &&
-        state.projectExecution !== "tot")
+      if (
+        (session.activeInputId || session.activeRunId || session.state !== "idle") &&
+        state.projectExecution !== "tot"
+      )
         return deferred("Waiting for Tot to finish its current turn.");
     }
   } else {
@@ -387,7 +393,7 @@ export async function installHost(
       } finally {
         db.close();
       }
-      if (!snapshots.some(item => item.path === path)) snapshots.push({ path, backup: copy });
+      if (!snapshots.some((item) => item.path === path)) snapshots.push({ path, backup: copy });
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT")
         throw error;
@@ -559,8 +565,7 @@ export async function installHost(
       else if (switched) await rm(unitPath);
       await serviceReload();
       if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
-      if (nativeStateBefore === "active")
-        await serviceStart("tot-chat.service");
+      if (nativeStateBefore === "active") await serviceStart("tot-chat.service");
       if (
         currentState === "active" ||
         (error instanceof HostUpdateBusyError && previousInstance && originalUnit)

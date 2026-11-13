@@ -1,3 +1,4 @@
+import { needsSearch, pickerCopy } from "@/lib/workbench-add-copy";
 import { useState, type KeyboardEvent } from "react";
 
 import { cn } from "@/lib/utils";
@@ -11,13 +12,7 @@ import {
 } from "@/components/ui/command";
 import { Kbd } from "@/components/ui/kbd";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import {
-  needsSearch,
-  pickerCopy,
-  useAddActions,
-  useAddOptions,
-  type AddAction,
-} from "./add-surface-menu";
+import { useAddActions, useAddOptions, type AddAction } from "./add-surface-menu";
 import { isDirectAdd, runDirect, type AddContext, type AddKey } from "@/lib/workbench";
 
 const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60";

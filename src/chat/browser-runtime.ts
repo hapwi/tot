@@ -53,7 +53,12 @@ if (bridge) {
   );
   const secret = (await readFile(bridge, "utf8")).trim();
   const authorization = `Bearer ${createHmac("sha256", secret).update("tot-desktop-browser-v1").digest("hex")}`;
-  const origin = new URL(process.env.TOT_CHAT_GATEWAY_URL!).origin;
+  let origin: string;
+  try {
+    origin = new URL(process.env.TOT_CHAT_GATEWAY_URL!).origin;
+  } catch (cause) {
+    throw new Error("The Tot browser gateway URL is invalid.", { cause });
+  }
   const headers = { authorization, "content-type": "application/json" };
   const attached = new Map<string, DesktopBrowserKey>();
   const send = async (value: Record<string, unknown>) => {
@@ -104,6 +109,8 @@ if (bridge) {
       /* The host may restart independently; reconnect without restarting the model. */
     }
     channel = undefined;
+    // Detach messages share one browser channel; preserve their order before reconnecting.
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop
     for (const key of attached.values()) await send({ type: "detached", ...key }).catch(() => {});
     attached.clear();
     if (!closed) await delay(1000);

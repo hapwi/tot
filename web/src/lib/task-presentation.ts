@@ -52,4 +52,4 @@ export const taskReference = (item: WorkSummaryItem): TaskReference => ({
 
 /** Preserve plain cleanup reasons from hosts predating structured remaining scope. */
 export const taskRemaining = (item: Pick<WorkSummaryItem, "remaining">) =>
-  item.remaining.map((entry) => typeof entry === "string" ? { title: entry, gate: "" } : entry);
+  item.remaining.map((entry) => (typeof entry === "string" ? { title: entry, gate: "" } : entry));

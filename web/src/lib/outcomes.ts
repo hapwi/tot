@@ -162,7 +162,9 @@ export function taskOutcome(
   const waiting = [
     ...questions.map((input) => input.questions[0]?.question || input.title),
     ...(review ? [review] : []),
-    ...taskRemaining(item).filter((entry) => entry.gate === "check").map((entry) => entry.title),
+    ...taskRemaining(item)
+      .filter((entry) => entry.gate === "check")
+      .map((entry) => entry.title),
   ].filter((text, index, all) => text && all.indexOf(text) === index);
   // A verified shipment is already in the service's label and links; otherwise say plainly that
   // reviewable or merged work has not shipped.
@@ -191,7 +193,9 @@ export function taskOutcome(
           : (item.activity ?? item.result),
     ),
     waiting,
-    remaining: taskRemaining(item).filter((entry) => entry.gate !== "check").map((entry) => entry.title),
+    remaining: taskRemaining(item)
+      .filter((entry) => entry.gate !== "check")
+      .map((entry) => entry.title),
     links: [
       ...item.pullRequests.slice(0, 3).map((pr): OutcomeLink => ({
         kind: "pull-request",

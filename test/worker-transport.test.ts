@@ -220,7 +220,10 @@ test("a failed publish closes the listener so recovery can publish again", async
   await f.transport.starting;
   assert.equal(f.transport.address()?.phase, "listening");
   assert.equal(f.transport.address()?.port, port, "the released port can be published again");
-  assert.equal(JSON.parse(readFileSync(join(directory, "worker-transport.json"), "utf8")).port, port);
+  assert.equal(
+    JSON.parse(readFileSync(join(directory, "worker-transport.json"), "utf8")).port,
+    port,
+  );
 });
 
 test("the browser-facing service has no worker control route, and browsers are never given the credentials", () => {
@@ -241,7 +244,10 @@ test("HTTP-only worker guidance supplies a valid handoff shape and exact evidenc
   const f = fixture(t);
   await f.transport.start();
   const port = f.transport.address()!.port!;
-  const instructions = workerReportingInstructions(f.token, { mcp: false, url: f.transport.address()!.reportUrl });
+  const instructions = workerReportingInstructions(f.token, {
+    mcp: false,
+    url: f.transport.address()!.reportUrl,
+  });
   assert.match(instructions, /result must be "passed", "failed" or "not-run"/);
   assert.match(instructions, /posted.*tot_proof/);
   assert.match(instructions, /proof: \[\]/);
@@ -249,8 +255,12 @@ test("HTTP-only worker guidance supplies a valid handoff shape and exact evidenc
   const example = instructions.match(/Handoff JSON shape: (\{[^\n]+\})/);
   assert.ok(example, "HTTP workers need a copyable JSON shape without MCP discovery");
   const toolsReply = await send(port, "/mcp", { id: 1, method: "tools/list" });
-  const tools = (toolsReply.body.result as { tools: { name: string; description: string }[] }).tools;
-  assert.match(tools.find(tool => tool.name === "tot_report")!.description, /result must be "passed", "failed" or "not-run"/);
+  const tools = (toolsReply.body.result as { tools: { name: string; description: string }[] })
+    .tools;
+  assert.match(
+    tools.find((tool) => tool.name === "tot_report")!.description,
+    /result must be "passed", "failed" or "not-run"/,
+  );
   const body = JSON.parse(example[1]);
   const accepted = await send(port, "/report", body);
   assert.equal(accepted.status, 200);
@@ -265,15 +275,23 @@ test("HTTP handoffs trace check-result and proof-reference 422s without losing a
   const port = f.transport.address()!.port!;
   const report = { capability: f.token, kind: "handoff-ready", summary: "Investigation complete." };
   assert.equal((await send(port, "/report", { ...report, kind: "progress" })).status, 200);
-  const badCheck = await send(port, "/report", { ...report, checks: [{ command: "node --test", result: "pass" }] });
+  const badCheck = await send(port, "/report", {
+    ...report,
+    checks: [{ command: "node --test", result: "pass" }],
+  });
   assert.equal(badCheck.status, 422);
   assert.equal(badCheck.body.error, "Each check result is passed, failed or not-run.");
   const badProof = await send(port, "/report", { ...report, proof: ["screenshot.png"] });
   assert.equal(badProof.status, 422);
-  assert.equal(badProof.body.error, "Proof references must be proof you already showed for this task.");
+  assert.equal(
+    badProof.body.error,
+    "Proof references must be proof you already showed for this task.",
+  );
   const proof = "tot-proof:already-posted";
   f.store.set(`proof-attachment:${proof}`, { taskId: "A", phase: "posted" });
-  const checks = [{ command: "node --test", result: "passed", evidenceItemId: "native-command-item" }];
+  const checks = [
+    { command: "node --test", result: "passed", evidenceItemId: "native-command-item" },
+  ];
   const good = await send(port, "/report", { ...report, checks, proof: [proof] });
   assert.equal(good.status, 200);
   const saved = f.store.get(`worker-handoff:${good.body.receiptId}`);

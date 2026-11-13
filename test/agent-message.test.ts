@@ -8,6 +8,12 @@ test("only messages from another agent fold; human messages and server notificat
   assert.equal(isAgentMessage({ createdBy: "agent", creationSource: "server" }), false);
   assert.equal(isAgentMessage({ createdBy: "user", creationSource: "web" }), false);
   assert.equal(isAgentMessage(null), false);
-  assert.equal(agentMessageSummary("\n# Review finished\n\nThe full handoff is here."), "Review finished");
-  assert.equal(agentMessageSummary("Intended behavior\nRedesign the trainer app UI\n\nRelevant context"), "Redesign the trainer app UI");
+  assert.equal(
+    agentMessageSummary("\n# Review finished\n\nThe full handoff is here."),
+    "Review finished",
+  );
+  assert.equal(
+    agentMessageSummary("Intended behavior\nRedesign the trainer app UI\n\nRelevant context"),
+    "Redesign the trainer app UI",
+  );
 });

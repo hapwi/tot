@@ -96,7 +96,8 @@ export function checkedTaskContract(
         ))) ||
     (value.requiredEvidence.checks === "not-applicable" &&
       value.requiredEvidence.commands !== undefined) ||
-    (value.requiredEvidence.checks === "not-applicable" && !bounded(value.requiredEvidence.reason)) ||
+    (value.requiredEvidence.checks === "not-applicable" &&
+      !bounded(value.requiredEvidence.reason)) ||
     (value.readOnly !== undefined && value.readOnly !== true)
   )
     throw new Error(

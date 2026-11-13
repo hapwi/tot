@@ -1,7 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ActivityPresentation } from "../web/src/lib/chat/activity-presentation.ts";
-const row = { id: "main", title: "Tot", driver: "codex", model: null, label: "Working through it", spinning: true, attention: false, detail: null };
+const row = {
+  id: "main",
+  title: "Tot",
+  driver: "codex",
+  model: null,
+  label: "Working through it",
+  spinning: true,
+  attention: false,
+  detail: null,
+};
 
 test("brief empty updates retain the same card; repeated updates do not postpone removal", () => {
   const view = new ActivityPresentation(700);
@@ -21,7 +30,10 @@ test("real attention updates are immediate and independent jobs retain separate 
   const blocked = { ...row, label: "Needs your answer", attention: true, spinning: false };
   assert.equal(view.update([blocked, { ...row, id: "child" }], 50)[0], blocked);
   assert.equal(view.update([{ ...row, id: "child" }], 100).length, 2);
-  assert.deepEqual(view.update([{ ...row, id: "child" }], 1700).map((item) => item.id), ["child"]);
+  assert.deepEqual(
+    view.update([{ ...row, id: "child" }], 1700).map((item) => item.id),
+    ["child"],
+  );
 });
 
 test("a discovered project favicon updates the retained card without changing its identity", () => {
@@ -31,7 +43,10 @@ test("a discovered project favicon updates the retained card without changing it
   view.update([initial], 0);
   const discovered = { ...initial, project: { ...project, faviconPath: "favicon.svg" } };
   assert.equal(view.update([discovered], 100)[0], discovered);
-  assert.equal(view.update([{ ...discovered, project: { ...discovered.project } }], 200)[0], discovered);
+  assert.equal(
+    view.update([{ ...discovered, project: { ...discovered.project } }], 200)[0],
+    discovered,
+  );
 });
 
 test("control state and elapsed-time bounds refresh when the exact worker run changes", () => {

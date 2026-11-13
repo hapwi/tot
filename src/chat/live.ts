@@ -145,8 +145,18 @@ export class LiveThread {
     if (!item || !item.runId || item.threadId !== this.threadId || !this.runs.has(item.runId))
       return;
     if (!["user_message", "checkpoint"].includes(item.type))
-      this.providerEvent(item.runId, item.startedAt ?? item.updatedAt,
-        ["dynamic_tool", "mcp_tool_call", "command_execution", "web_search", "file_search"].includes(item.type), emit);
+      this.providerEvent(
+        item.runId,
+        item.startedAt ?? item.updatedAt,
+        [
+          "dynamic_tool",
+          "mcp_tool_call",
+          "command_execution",
+          "web_search",
+          "file_search",
+        ].includes(item.type),
+        emit,
+      );
     if (item.type === "assistant_message") {
       this.message(
         {

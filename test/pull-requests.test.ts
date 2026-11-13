@@ -6,7 +6,12 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import type { WorkRow } from "../src/shared/records.ts";
-import { forgetPullRequestCheck, syncPullRequests, githubSnapshot, pullRequestIdentity } from "../src/pull-requests.ts";
+import {
+  forgetPullRequestCheck,
+  syncPullRequests,
+  githubSnapshot,
+  pullRequestIdentity,
+} from "../src/pull-requests.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-pr-")),

@@ -7,7 +7,9 @@ test("clipboard supports item-only screenshots and deduplicates overlapping file
   const duplicate = new File(["image"], "image.png", { type: "image/png" });
   const items = [imageItem(file)];
   assert.deepEqual(clipboardImages(clipboard(items, [])), [file]);
-  assert.deepEqual(await distinctImages(clipboardImages(clipboard(items, [duplicate]))), [duplicate]);
+  assert.deepEqual(await distinctImages(clipboardImages(clipboard(items, [duplicate]))), [
+    duplicate,
+  ]);
   const second = new File(["different"], "Screenshot.png", { type: "image/png" });
   assert.equal((await distinctImages([file, duplicate, second])).length, 2);
   assert.deepEqual(
@@ -43,13 +45,14 @@ function clipboard(
   };
 }
 
-
 test("single-image paste reads no bytes and works without secure-context crypto", async (t) => {
   const file = new File(["actual image content"], "Screenshot.png", { type: "image/png" });
   const original = Object.getOwnPropertyDescriptor(globalThis, "crypto")!;
   Object.defineProperty(globalThis, "crypto", { configurable: true, value: {} });
   t.after(() => Object.defineProperty(globalThis, "crypto", original));
-  file.arrayBuffer = async () => { throw new Error("Preview must not wait for a byte read"); };
+  file.arrayBuffer = async () => {
+    throw new Error("Preview must not wait for a byte read");
+  };
   assert.deepEqual(await distinctImages([file]), [file]);
   const first = new File(["first"], "a.png", { type: "image/png" });
   const other = new File(["other"], "a.png", { type: "image/png" });

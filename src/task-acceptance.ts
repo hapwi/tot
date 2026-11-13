@@ -27,16 +27,18 @@ const active = new Set(["preparing", "queued", "starting", "running", "waiting"]
 const taskGroups = generationCache<Map<string, WorkRow[]>>();
 /** The task's work rows, in the store's order. One grouping per store generation, not one scan of every row per task. */
 export function taskRows(store: ReadStore, taskId: string) {
-  return taskGroups(store, () => {
-    const value = new Map<string, WorkRow[]>();
-    for (const row of store.all("work")) {
-      const id = root(store, row.id);
-      const group = value.get(id);
-      if (group) group.push(row);
-      else value.set(id, [row]);
-    }
-    return value;
-  }).get(taskId) ?? [];
+  return (
+    taskGroups(store, () => {
+      const value = new Map<string, WorkRow[]>();
+      for (const row of store.all("work")) {
+        const id = root(store, row.id);
+        const group = value.get(id);
+        if (group) group.push(row);
+        else value.set(id, [row]);
+      }
+      return value;
+    }).get(taskId) ?? []
+  );
 }
 export function taskAcceptanceScope(store: ReadStore, taskId: string) {
   const rows = taskRows(store, taskId).filter(

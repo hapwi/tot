@@ -7,7 +7,8 @@ import { nativeProjection, nativeThread } from "./fixtures/native-projection.ts"
 
 function fixture(limit = 2) {
   const requests: { environment: string; threadId: string; input: Record<string, unknown> }[] = [];
-  const closed: string[] = [], cancelled: string[] = [];
+  const closed: string[] = [],
+    cancelled: string[] = [];
   const pool = new NativeThreadSessions((environment, threadId) => {
     const key = `${environment}:${threadId}`;
     const rpc = {
@@ -17,8 +18,11 @@ function fixture(limit = 2) {
       },
       close: () => closed.push(key),
     };
-    return new ChatSession(environment, threadId, rpc as never,
-      { getItem: () => null, setItem() {}, removeItem() {} });
+    return new ChatSession(environment, threadId, rpc as never, {
+      getItem: () => null,
+      setItem() {},
+      removeItem() {},
+    });
   }, limit);
   return { pool, requests, closed, cancelled };
 }
@@ -30,10 +34,18 @@ test("native thread switching paints the cached snapshot and resumes its cursor 
     const snapshot = nativeProjection({ thread: nativeThread("worker") });
     first.thread.receive({ kind: "snapshot", projection: snapshot, snapshotSequence: 41 } as never);
     first.thread.receive({ kind: "synchronized" } as never);
-    assert.deepEqual(f.cancelled, ["native:worker"], "hover warms a bounded snapshot and stops streaming");
+    assert.deepEqual(
+      f.cancelled,
+      ["native:worker"],
+      "hover warms a bounded snapshot and stops streaming",
+    );
     const reopened = f.pool.get("native", "worker");
     assert.equal(reopened, first);
-    assert.equal(reopened.getState().projection?.thread.id, "worker", "cached content is available synchronously");
+    assert.equal(
+      reopened.getState().projection?.thread.id,
+      "worker",
+      "cached content is available synchronously",
+    );
     assert.equal(f.requests.at(-1)?.input.afterSequence, 41);
     assert.equal(f.requests.at(-1)?.input.acceptBoundedSnapshot, true);
     const release = f.pool.retain("native", "worker");
@@ -41,7 +53,9 @@ test("native thread switching paints the cached snapshot and resumes its cursor 
     assert.equal(f.cancelled.length, 1, "a visible conversation keeps its live stream");
     release();
     assert.equal(f.cancelled.length, 2);
-  } finally { f.pool.close(); }
+  } finally {
+    f.pool.close();
+  }
 });
 
 test("a mounted thread stays in the cache while other threads pass the limit, and leaves only after release", () => {
@@ -52,12 +66,18 @@ test("a mounted thread stays in the cache while other threads pass the limit, an
     f.pool.get("native", "second");
     f.pool.get("native", "third");
     assert.deepEqual(f.closed, ["native:second"], "a mounted thread is not evicted to make room");
-    assert.equal(f.pool.get("native", "hidden"), hidden, "the same session reopens without a new connection");
+    assert.equal(
+      f.pool.get("native", "hidden"),
+      hidden,
+      "the same session reopens without a new connection",
+    );
     release();
     f.pool.get("native", "fourth");
     f.pool.get("native", "fifth");
     assert.ok(f.closed.includes("native:hidden"), "an unmounted thread may still be evicted");
-  } finally { f.pool.close(); }
+  } finally {
+    f.pool.close();
+  }
 });
 
 test("native thread cache is environment scoped, bounded and never evicts a mounted conversation", () => {
@@ -73,91 +93,175 @@ test("native thread cache is environment scoped, bounded and never evicts a moun
     release();
     f.pool.get("one", "fourth");
     assert.deepEqual(f.closed, ["two:same-id", "one:same-id"]);
-  } finally { f.pool.close(); }
+  } finally {
+    f.pool.close();
+  }
 });
 
 test("a restored conversation paints before the network and starts with its saved replay cursor", async () => {
   const requests: unknown[] = [];
-  const snapshot = { projection: nativeProjection({ thread: nativeThread("worker") }), sequence: 73,
-    history: { cursor: "older-page", hasMore: true, latestLocalTurnOrdinal: 3 } };
-  const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
-    { subscribe: (_name: string, input: unknown) => { requests.push(input); return { cancel() {}, done: new Promise(() => {}) }; }, close() {} } as never,
-    { getItem: () => null, setItem() {}, removeItem() {} }), 6,
-    { load: async () => snapshot as never, save: async () => {} });
+  const snapshot = {
+    projection: nativeProjection({ thread: nativeThread("worker") }),
+    sequence: 73,
+    history: { cursor: "older-page", hasMore: true, latestLocalTurnOrdinal: 3 },
+  };
+  const pool = new NativeThreadSessions(
+    (environment, threadId) =>
+      new ChatSession(
+        environment,
+        threadId,
+        {
+          subscribe: (_name: string, input: unknown) => {
+            requests.push(input);
+            return { cancel() {}, done: new Promise(() => {}) };
+          },
+          close() {},
+        } as never,
+        { getItem: () => null, setItem() {}, removeItem() {} },
+      ),
+    6,
+    { load: async () => snapshot as never, save: async () => {} },
+  );
   try {
     const session = pool.get("native", "worker");
     const release = pool.retain("native", "worker");
     assert.equal(requests.length, 1, "live history starts alongside the display cache");
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.equal(session.getState().projection?.thread.id, "worker");
-    assert.equal(session.getState().status, "synchronizing", "saved history never claims to be live");
-    assert.equal((requests[0] as any).afterSequence, undefined, "the live stream owns its authoritative snapshot");
+    assert.equal(
+      session.getState().status,
+      "synchronizing",
+      "saved history never claims to be live",
+    );
+    assert.equal(
+      (requests[0] as any).afterSequence,
+      undefined,
+      "the live stream owns its authoritative snapshot",
+    );
     assert.equal(session.getState().history.cursor, "older-page");
     release();
-  } finally { pool.close(); }
+  } finally {
+    pool.close();
+  }
 });
 
 test("warming an already-cached thread does not start another subscription", () => {
   const f = fixture();
   try {
     const session = f.pool.get("native", "worker");
-    session.thread.receive({ kind: "snapshot", projection: nativeProjection({ thread: nativeThread("worker") }), snapshotSequence: 5 } as never);
+    session.thread.receive({
+      kind: "snapshot",
+      projection: nativeProjection({ thread: nativeThread("worker") }),
+      snapshotSequence: 5,
+    } as never);
     session.thread.receive({ kind: "synchronized" } as never);
     const count = f.requests.length;
     f.pool.warm("native", "worker");
     f.pool.warm("native", "worker");
     assert.equal(f.requests.length, count);
-  } finally { f.pool.close(); }
+  } finally {
+    f.pool.close();
+  }
 });
 
-test("running conversations retain bounded display history before the run finishes", async t => {
+test("running conversations retain bounded display history before the run finishes", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const saves: { key: string; value: NativeThreadSnapshot }[] = [];
-  const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
-    { subscribe: () => ({ cancel() {}, done: new Promise(() => {}) }), close() {} } as never,
-    { getItem: () => null, setItem() {}, removeItem() {} }), 6,
-    { load: async () => undefined, save: async (key, value) => { saves.push({ key, value }); } });
+  const pool = new NativeThreadSessions(
+    (environment, threadId) =>
+      new ChatSession(
+        environment,
+        threadId,
+        { subscribe: () => ({ cancel() {}, done: new Promise(() => {}) }), close() {} } as never,
+        { getItem: () => null, setItem() {}, removeItem() {} },
+      ),
+    6,
+    {
+      load: async () => undefined,
+      save: async (key, value) => {
+        saves.push({ key, value });
+      },
+    },
+  );
   try {
     const session = pool.get("native", "running");
     const release = pool.retain("native", "running");
-    await new Promise<void>(resolve => setImmediate(resolve));
-    const projection = nativeProjection({ thread: nativeThread("running"), runs: [{ id: "active", status: "running" } as never] });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const projection = nativeProjection({
+      thread: nativeThread("running"),
+      runs: [{ id: "active", status: "running" } as never],
+    });
     session.thread.receive({ kind: "snapshot", projection, snapshotSequence: 81 } as never);
     session.thread.receive({ kind: "synchronized" } as never);
     t.mock.timers.tick(1000);
-    assert.equal(saves.length, 1, "running history is cached without serializing every streaming token");
+    assert.equal(
+      saves.length,
+      1,
+      "running history is cached without serializing every streaming token",
+    );
     assert.equal(saves[0].value.projection, projection);
     assert.equal(saves[0].value.sequence, 81);
     release();
-  } finally { pool.close(); }
+  } finally {
+    pool.close();
+  }
 });
 
 test("a stalled display cache never blocks the live history subscription", () => {
   const requests: unknown[] = [];
-  const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
-    { subscribe: (_name: string, input: unknown) => { requests.push(input); return { cancel() {}, done: new Promise(() => {}) }; }, close() {} } as never,
-    { getItem: () => null, setItem() {}, removeItem() {} }), 6,
-    { load: () => new Promise(() => {}), save: async () => {} });
+  const pool = new NativeThreadSessions(
+    (environment, threadId) =>
+      new ChatSession(
+        environment,
+        threadId,
+        {
+          subscribe: (_name: string, input: unknown) => {
+            requests.push(input);
+            return { cancel() {}, done: new Promise(() => {}) };
+          },
+          close() {},
+        } as never,
+        { getItem: () => null, setItem() {}, removeItem() {} },
+      ),
+    6,
+    { load: () => new Promise(() => {}), save: async () => {} },
+  );
   try {
     const session = pool.get("native", "worker");
     assert.equal(requests.length, 1);
     assert.equal(session.getState().projection, null);
     assert.equal(session.getState().status, "connecting");
-  } finally { pool.close(); }
+  } finally {
+    pool.close();
+  }
 });
 
 test("late display history cannot rewind live content or cross thread and environment boundaries", async () => {
   const loads = new Map<string, (value: NativeThreadSnapshot | undefined) => void>();
-  const pool = new NativeThreadSessions((environment, threadId) => new ChatSession(environment, threadId,
-    { subscribe: () => ({ cancel() {}, done: new Promise(() => {}) }), close() {} } as never,
-    { getItem: () => null, setItem() {}, removeItem() {} }), 6,
-    { load: key => new Promise(resolve => loads.set(key, resolve)), save: async () => {} });
-  const snapshot = (id: string, sequence: number) => ({ projection: nativeProjection({ thread: nativeThread(id) }), sequence,
-    history: { cursor: null, hasMore: false, latestLocalTurnOrdinal: null } });
-  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  const pool = new NativeThreadSessions(
+    (environment, threadId) =>
+      new ChatSession(
+        environment,
+        threadId,
+        { subscribe: () => ({ cancel() {}, done: new Promise(() => {}) }), close() {} } as never,
+        { getItem: () => null, setItem() {}, removeItem() {} },
+      ),
+    6,
+    { load: (key) => new Promise((resolve) => loads.set(key, resolve)), save: async () => {} },
+  );
+  const snapshot = (id: string, sequence: number) => ({
+    projection: nativeProjection({ thread: nativeThread(id) }),
+    sequence,
+    history: { cursor: null, hasMore: false, latestLocalTurnOrdinal: null },
+  });
+  const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
   try {
     const live = pool.get("one", "worker");
-    live.thread.receive({ kind: "snapshot", projection: snapshot("worker", 91).projection, snapshotSequence: 91 } as never);
+    live.thread.receive({
+      kind: "snapshot",
+      projection: snapshot("worker", 91).projection,
+      snapshotSequence: 91,
+    } as never);
     live.thread.receive({ kind: "synchronized" } as never);
     const other = pool.get("two", "worker");
     const switched = pool.get("one", "other");
@@ -170,6 +274,11 @@ test("late display history cannot rewind live content or cross thread and enviro
     assert.equal(other.getState().sequence, 3);
     assert.equal(other.getState().status, "synchronizing");
     assert.equal(switched.getState().projection, null);
-    await assert.rejects(other.thread.dispatch({ threadId: "worker" } as never), /reconnect before sending/);
-  } finally { pool.close(); }
+    await assert.rejects(
+      other.thread.dispatch({ threadId: "worker" } as never),
+      /reconnect before sending/,
+    );
+  } finally {
+    pool.close();
+  }
 });

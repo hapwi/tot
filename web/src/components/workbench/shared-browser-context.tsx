@@ -29,7 +29,10 @@ export function SharedBrowserProvider({
   children: ReactNode;
 }) {
   const browsers = useMemo(
-    () => desktopBridge() ? null : new SharedBrowsers(session.environmentId, session.thread.threadId, session.thread.rpc),
+    () =>
+      desktopBridge()
+        ? null
+        : new SharedBrowsers(session.environmentId, session.thread.threadId, session.thread.rpc),
     [session],
   );
   useEffect(() => {

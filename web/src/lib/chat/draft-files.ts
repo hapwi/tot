@@ -16,10 +16,15 @@ export async function draftFile(
       const transaction = db.transaction("files", operation === "read" ? "readonly" : "readwrite");
       const store = transaction.objectStore("files");
       const key = [scope, id];
-      const request = operation === "read" ? store.get(key) :
-        operation === "write" ? store.put(file, key) : store.delete(key);
+      const request =
+        operation === "read"
+          ? store.get(key)
+          : operation === "write"
+            ? store.put(file, key)
+            : store.delete(key);
       transaction.oncomplete = () => resolve(operation === "read" ? request.result : undefined);
-      transaction.onabort = () => reject(transaction.error ?? new Error("Draft file storage was interrupted."));
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error("Draft file storage was interrupted."));
       transaction.onerror = () => reject(transaction.error);
     });
   } finally {

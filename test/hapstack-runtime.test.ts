@@ -194,7 +194,10 @@ test("managed workflow is injected automatically, carried by native worker calls
   assert.ok(sent[1].arguments.message.startsWith(brief.content), "changed context stays first");
   assert.match(sent[1].arguments.message, /Hapstack remains ON at pinned commit/);
   assert.ok(sent[1].arguments.message.includes(originalPin.commit));
-  assert.ok(!sent[1].arguments.message.includes(originalPin.entryPath), "the full initialization is not repeated");
+  assert.ok(
+    !sent[1].arguments.message.includes(originalPin.entryPath),
+    "the full initialization is not repeated",
+  );
   assert.ok(!sent[1].arguments.message.includes(commit));
   store.set("preferences", { hapstack: false });
   await bridge.call(binding, "t3_thread_send", {
@@ -227,7 +230,10 @@ test("managed workflow is injected automatically, carried by native worker calls
       sentMessage.arguments.message,
       /Do not commit, push, create or merge PRs, update\/restart apps/,
     );
-    assert.match(sentMessage.arguments.message, /Tot owns those delivery actions under user authority/);
+    assert.match(
+      sentMessage.arguments.message,
+      /Tot owns those delivery actions under user authority/,
+    );
     assert.equal(sentMessage.arguments.message.split("Worker handoff\n").length - 1, 1);
   }
   assert.ok(!sent[3].arguments.message.includes("tot-workflow-context"));
@@ -300,7 +306,13 @@ test("fresh worker configuration and changed pins require full initialization", 
 });
 
 test("retained worker pins remain visible without repeating full setup or adding authority", () => {
-  const bundle = { version: "0.5.3", commit: "a".repeat(40), root: "/managed", entryPath: "/managed/skills/hap-mode/SKILL.md", source: "app-managed" as const };
+  const bundle = {
+    version: "0.5.3",
+    commit: "a".repeat(40),
+    root: "/managed",
+    entryPath: "/managed/skills/hap-mode/SKILL.md",
+    source: "app-managed" as const,
+  };
   const pin = { enabled: true as const, bundle };
   const initial = workerWorkflowContext("Implement only this change.", pin, undefined, true);
   assert.match(initial, /apply hap-mode/);
@@ -313,6 +325,13 @@ test("retained worker pins remain visible without repeating full setup or adding
   assert.match(follow, /ordinary chat\/status needs no workflow/);
   assert.match(follow, /never unperformed steps/);
   assert.ok(!follow.includes("tot-workflow-context"));
-  assert.equal(workerWorkflowContext(follow, pin, pin, true), follow, "the compact reminder is idempotent");
-  assert.equal(workerWorkflowContext("Check status.", { enabled: false }, { enabled: false }), "Check status.");
+  assert.equal(
+    workerWorkflowContext(follow, pin, pin, true),
+    follow,
+    "the compact reminder is idempotent",
+  );
+  assert.equal(
+    workerWorkflowContext("Check status.", { enabled: false }, { enabled: false }),
+    "Check status.",
+  );
 });

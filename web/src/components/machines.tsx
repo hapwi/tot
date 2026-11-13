@@ -134,9 +134,9 @@ export function MachineControls({
       )}
       <form onSubmit={connect} className="flex flex-col gap-4">
         <FieldDescription>
-          On the host or any device with chat and control, open Settings → Host & devices →
-          Pair device. Scan its QR code or paste its link. Both devices need Tailscale; the link
-          needs no other approval.
+          On the host or any device with chat and control, open Settings → Host & devices → Pair
+          device. Scan its QR code or paste its link. Both devices need Tailscale; the link needs no
+          other approval.
         </FieldDescription>
         <Field>
           <FieldLabel htmlFor="tot-pairing-link">Pairing link</FieldLabel>
@@ -220,10 +220,17 @@ export function Machines({ children }: { children: ReactNode }) {
     requiresPairing: boolean;
     paired: boolean;
   } | null>(null);
+  // Bootstrap must run before choosing the authenticated machine. Cleanup aborts the probe.
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect
   useEffect(() => {
     if (hosted) return;
+    const controller = new AbortController();
     let active = true;
-    void fetch("/api/device-access", { credentials: "same-origin", redirect: "error" })
+    void fetch("/api/device-access", {
+      credentials: "same-origin",
+      redirect: "error",
+      signal: controller.signal,
+    })
       .then(async (response) =>
         response.ok ? response.json() : { requiresPairing: false, paired: false },
       )
@@ -235,6 +242,7 @@ export function Machines({ children }: { children: ReactNode }) {
       });
     return () => {
       active = false;
+      controller.abort();
     };
   }, []);
   if (!hosted && !deviceAccess)

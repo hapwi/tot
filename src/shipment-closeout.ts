@@ -28,22 +28,32 @@ export function completedShipmentRun(
   if (source?.status !== "completed") return false;
   if (page.thread?.latestRunId === runId) return true;
   const latest = page.recentRuns?.find((run) => run.runId === page.thread?.latestRunId);
-  const sourceOrdinal = source.ordinal, latestOrdinal = latest?.ordinal;
+  const sourceOrdinal = source.ordinal,
+    latestOrdinal = latest?.ordinal;
   if (
     !page.thread?.settled ||
     typeof sourceOrdinal !== "number" ||
     typeof latestOrdinal !== "number" ||
     !Number.isSafeInteger(sourceOrdinal) ||
     !Number.isSafeInteger(latestOrdinal) ||
-    sourceOrdinal < 1 || latestOrdinal <= sourceOrdinal
-  ) return false;
+    sourceOrdinal < 1 ||
+    latestOrdinal <= sourceOrdinal
+  )
+    return false;
   const following = (page.recentRuns ?? [])
-    .filter((run) => typeof run.ordinal === "number" &&
-      run.ordinal > sourceOrdinal && run.ordinal <= latestOrdinal)
+    .filter(
+      (run) =>
+        typeof run.ordinal === "number" &&
+        run.ordinal > sourceOrdinal &&
+        run.ordinal <= latestOrdinal,
+    )
     .sort((a, b) => a.ordinal! - b.ordinal!);
-  return following.length === latestOrdinal - sourceOrdinal &&
-    following.every((run, index) =>
-      run.status === "completed" && run.ordinal === sourceOrdinal + index + 1);
+  return (
+    following.length === latestOrdinal - sourceOrdinal &&
+    following.every(
+      (run, index) => run.status === "completed" && run.ordinal === sourceOrdinal + index + 1,
+    )
+  );
 }
 
 export function shipmentId(

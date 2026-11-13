@@ -285,6 +285,8 @@ describe("htmlRenderFrameHeight", () => {
     expect(readHtmlRenderReference({ ...reference, heights: [[728, "x"]] })?.heights).toBe(
       undefined,
     );
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const copy = readHtmlRenderReference(JSON.parse(JSON.stringify(measured)))!;
     expect(htmlRenderReferencesEqual(measured, copy)).toBe(true);
     expect(htmlRenderReferencesEqual(measured, { ...copy, heights: [[390, 1290]] })).toBe(false);

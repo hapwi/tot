@@ -45,7 +45,8 @@ export function evaluatePullRequestWatch(
   let passedChecks = headMoved ? [] : watch.passedChecks;
   if (detail.checks.length > 0) {
     const failed = detail.checks.filter(isFailedCheck);
-    const newlyFailed = failed.filter((check) => !failedChecks.includes(check.name));
+    const previousFailures = new Set(failedChecks);
+    const newlyFailed = failed.filter((check) => !previousFailures.has(check.name));
     if (newlyFailed.length > 0) changes.push({ kind: "checks-failed", failed: newlyFailed });
     failedChecks = failed.map((check) => check.name);
 
@@ -56,7 +57,8 @@ export function evaluatePullRequestWatch(
     const told = passed && passedChecks.length === 0 ? gateNames : passedChecks;
     // A required job created and finished between two passes is never seen pending. Without
     // required checks, any check counts, and advisory bots keep adding passed ones: no wake.
-    const gateGrew = required.length > 0 && gateNames.some((name) => !told.includes(name));
+    const toldChecks = new Set(told);
+    const gateGrew = required.length > 0 && gateNames.some((name) => !toldChecks.has(name));
     if (passedNow && (!passed || gateGrew)) {
       changes.push({ kind: "checks-passed", count: gate.length, required: required.length > 0 });
     }
@@ -68,10 +70,11 @@ export function evaluatePullRequestWatch(
   const through = Date.parse(watch.remarksThrough);
   const activeAt = (remark: PullRequestComment) => remark.editedAt ?? remark.createdAt;
   // GitHub times are per second, so remarks at the boundary time are told apart by ID.
+  const toldRemarks = new Set(watch.remarkIds);
   const fresh = (remarks ?? []).filter((remark) => {
     const at = Date.parse(activeAt(remark));
     return (
-      (at > through || (at === through && !watch.remarkIds.includes(remark.id))) &&
+      (at > through || (at === through && !toldRemarks.has(remark.id))) &&
       remark.author?.login.toLowerCase() !== own
     );
   });

@@ -236,7 +236,10 @@ export function rememberFact(store: Store, input: unknown) {
  * Removes a fact the user asked Tot to forget, with the journal lines and saved correction that
  * would otherwise bring it back. Its last value stays in memory_revisions, which no turn reads.
  */
-export function forgetFact(store: Store, { projectId = workspace, key }: { projectId?: string; key: string }) {
+export function forgetFact(
+  store: Store,
+  { projectId = workspace, key }: { projectId?: string; key: string },
+) {
   memoryScopes(store, projectId);
   const previous = store.db
     .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
@@ -390,9 +393,17 @@ export function searchPersonalMemory(
     .filter((row) => safeMemoryText(row.text));
 }
 export function memorySearchTerms(query: string) {
-  const terms = [...new Set((query.match(/[\p{L}\p{N}_-]+/gu) ?? []).map(term => term.toLowerCase()))];
-  return terms.filter(term => (term.length > 2 || terms.length === 1) &&
-      !/^(what|when|where|which|about|that|this|with|have|does|did|the|and|for|you|our|was|are|can|please|remember|decide|decided|tell|how)$/i.test(term))
+  const terms = [
+    ...new Set((query.match(/[\p{L}\p{N}_-]+/gu) ?? []).map((term) => term.toLowerCase())),
+  ];
+  return terms
+    .filter(
+      (term) =>
+        (term.length > 2 || terms.length === 1) &&
+        !/^(what|when|where|which|about|that|this|with|have|does|did|the|and|for|you|our|was|are|can|please|remember|decide|decided|tell|how)$/i.test(
+          term,
+        ),
+    )
     .slice(0, 12);
 }
 export function memoryProfile(
@@ -409,15 +420,23 @@ export function memoryProfile(
   const retrieved = searchPersonalMemory(store, { projectId, query, limit: 6 });
   const focused = memorySearchTerms(query).length > 0;
   // An old relevant decision must not disappear behind forty newer unrelated preferences.
-  const matchedFacts = retrieved.filter(row => row.kind === "fact").flatMap(row => {
-    const fact = store.db.prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
-      .get(row.scope, row.entity) as MemoryFactRow | undefined;
-    return fact ? [fact] : [];
-  });
-  const matchedKeys = new Set(matchedFacts.map(row => JSON.stringify([row.scope, row.key])));
-  const candidates = [...matchedFacts, ...factRows.filter(row =>
-    !matchedKeys.has(JSON.stringify([row.scope, row.key])) &&
-    (!focused || (row.scope === workspace && ["profile", "preference"].includes(row.category))))];
+  const matchedFacts = retrieved
+    .filter((row) => row.kind === "fact")
+    .flatMap((row) => {
+      const fact = store.db
+        .prepare("SELECT * FROM memory_facts WHERE scope=? AND key=?")
+        .get(row.scope, row.entity) as MemoryFactRow | undefined;
+      return fact ? [fact] : [];
+    });
+  const matchedKeys = new Set(matchedFacts.map((row) => JSON.stringify([row.scope, row.key])));
+  const candidates = [
+    ...matchedFacts,
+    ...factRows.filter(
+      (row) =>
+        !matchedKeys.has(JSON.stringify([row.scope, row.key])) &&
+        (!focused || (row.scope === workspace && ["profile", "preference"].includes(row.category))),
+    ),
+  ];
   const facts = candidates
     .filter((row) => safeMemoryText(row.value))
     .map((row) => ({
@@ -446,9 +465,15 @@ export function memoryProfile(
       semantic: "not configured; no embedding model/service is installed by Tot",
     },
   };
-  while (focused && JSON.stringify(result).length > budget && result.facts.length > matchedFacts.length) result.facts.pop();
+  while (
+    focused &&
+    JSON.stringify(result).length > budget &&
+    result.facts.length > matchedFacts.length
+  )
+    result.facts.pop();
   while (JSON.stringify(result).length > budget && result.journal.length) result.journal.pop();
-  while (JSON.stringify(result).length > budget && result.retrieved.length > 1) result.retrieved.pop();
+  while (JSON.stringify(result).length > budget && result.retrieved.length > 1)
+    result.retrieved.pop();
   while (JSON.stringify(result).length > budget && result.facts.length) result.facts.pop();
   while (JSON.stringify(result).length > budget && result.retrieved.length) result.retrieved.pop();
   return result;

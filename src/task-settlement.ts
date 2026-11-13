@@ -34,13 +34,20 @@ export function toldTaskStatus(store: Store, id: string, now = new Date().toISOS
       )
       .get(worker.environmentId ?? "", worker.threadId, worker.runId ?? "");
     // Results from before worker reports existed have no report to tell; after a day they count.
-    if (!report) return Boolean(finishedAt(worker)) && Date.parse(now) - finishedAt(worker) >= UNREPORTED_GRACE_MS;
+    if (!report)
+      return (
+        Boolean(finishedAt(worker)) && Date.parse(now) - finishedAt(worker) >= UNREPORTED_GRACE_MS
+      );
     const value = JSON.parse(String(report.value)) as {
       toldAt?: string;
       phase?: string;
       fact?: { phase?: string };
     };
-    return Boolean(value.toldAt || value.fact?.phase === "visible" || ["delivered", "dismissed"].includes(value.phase ?? ""));
+    return Boolean(
+      value.toldAt ||
+      value.fact?.phase === "visible" ||
+      ["delivered", "dismissed"].includes(value.phase ?? ""),
+    );
   });
   return told ? [...ran].sort((a, b) => finishedAt(b) - finishedAt(a))[0]!.status : null;
 }

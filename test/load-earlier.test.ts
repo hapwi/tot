@@ -28,7 +28,11 @@ test("loadEarlier keeps a matching page and drops a stale one without sticking l
     history: { hasOlder: true, cursor: "c1" as string | null },
   };
   const fixture = {
-    getJson(path: string, init: RequestInit | undefined, ApiError: new (message: string, status: number) => Error) {
+    getJson(
+      path: string,
+      init: RequestInit | undefined,
+      ApiError: new (message: string, status: number) => Error,
+    ) {
       if (path.startsWith("/api/state/delta")) {
         if (!delta) throw new ApiError("no delta", 404);
         return delta;
@@ -47,7 +51,11 @@ test("loadEarlier keeps a matching page and drops a stale one without sticking l
             settled = true;
             reject(error);
           };
-          signal?.addEventListener("abort", () => fail(new DOMException("The operation was aborted.", "AbortError")), { once: true });
+          signal?.addEventListener(
+            "abort",
+            () => fail(new DOMException("The operation was aborted.", "AbortError")),
+            { once: true },
+          );
           pendingPages.push({ signal, finish, fail });
         });
       }
@@ -68,17 +76,22 @@ test("loadEarlier keeps a matching page and drops a stale one without sticking l
         );
       if (specifier === "@/hooks/use-outgoing-messages")
         return next(
-          module("export class Outbox { entries = []; pending() { return []; } prune() {} } export const outgoingEcho = () => null;"),
+          module(
+            "export class Outbox { entries = []; pending() { return []; } prune() {} } export const outgoingEcho = () => null;",
+          ),
           context,
         );
       if (specifier === "@/lib/machines")
         return next(
-          module("export const canUseNativeClient = () => false; export const subscribeChanges = () => () => {}; export const machineStorageKey = (key) => key;"),
+          module(
+            "export const canUseNativeClient = () => false; export const subscribeChanges = () => () => {}; export const machineStorageKey = (key) => key;",
+          ),
           context,
         );
       if (specifier === "@/lib/native-bootstrap")
         return next(module("export const openNativeConversation = async () => null;"), context);
-      if (specifier === "@/lib/act-as") return next(module("export const refreshPersonas = () => {};"), context);
+      if (specifier === "@/lib/act-as")
+        return next(module("export const refreshPersonas = () => {};"), context);
       if (specifier.startsWith("@/"))
         return next(pathToFileURL(resolve("web/src", `${specifier.slice(2)}.ts`)).href, context);
       return next(specifier, context);
@@ -127,7 +140,9 @@ test("loadEarlier keeps a matching page and drops a stale one without sticking l
   const settled = (pending: Promise<void>) =>
     Promise.race([
       pending,
-      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error("history.loading stuck")), 500)),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error("history.loading stuck")), 500),
+      ),
     ]);
 
   {

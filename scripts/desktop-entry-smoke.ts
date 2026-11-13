@@ -23,14 +23,16 @@ export async function smokeDesktopEntry(executable: string, desktop: string) {
     }
   });
   try {
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("No desktop fixture listener.");
     const origin = `http://127.0.0.1:${address.port}`;
     const profile = join(directory, "profile");
     await mkdir(profile);
     const harness = join(directory, "entry.mjs");
-    await writeFile(harness, `
+    await writeFile(
+      harness,
+      `
 import { app, dialog, safeStorage } from 'electron';
 app.setPath('appData', ${JSON.stringify(profile)});
 app.disableHardwareAcceleration();
@@ -52,10 +54,13 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 await import(${JSON.stringify(pathToFileURL(join(desktop, "main.js")).href)});
-`);
-    const environment = Object.fromEntries(Object.entries(process.env).filter(
-      ([key]) => !/^(TOT_|T3_|T3CODE_|ELECTRON_RUN_AS_NODE|APPIMAGE|APPDIR)/.test(key),
-    ));
+`,
+    );
+    const environment = Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([key]) => !/^(TOT_|T3_|T3CODE_|ELECTRON_RUN_AS_NODE|APPIMAGE|APPDIR)/.test(key),
+      ),
+    );
     const result = await promisify(execFile)(executable, [harness], {
       env: {
         ...environment,
@@ -73,7 +78,7 @@ await import(${JSON.stringify(pathToFileURL(join(desktop, "main.js")).href)});
     console.log(result.stdout.trim());
   } finally {
     server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await rm(directory, { recursive: true, force: true });
   }
 }

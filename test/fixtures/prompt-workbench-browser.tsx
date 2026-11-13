@@ -96,7 +96,7 @@ function Fixture() {
   return (
     <div className="tot-viewport flex bg-background">
       <main className="tot-conversation-pane relative flex min-w-0 flex-1 flex-col">
-        <header className="tot-shell-header absolute inset-x-0 top-[var(--tot-safe-top)] flex items-start justify-end gap-2 px-3 pt-2.5">
+        <header className="absolute inset-x-0 top-[var(--tot-safe-top)] flex items-start justify-end gap-2 px-3 pt-2.5">
           <button className="size-7" data-chat-header-control>
             Settings
           </button>

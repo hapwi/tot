@@ -42,7 +42,9 @@ function mount(mobile = true, standalone = mobile) {
     visualViewport: viewport,
     CSS: { supports: () => true },
     scrollY: 0,
-    matchMedia: (query: string) => ({ matches: query === "(display-mode: standalone)" ? standalone : mobile }),
+    matchMedia: (query: string) => ({
+      matches: query === "(display-mode: standalone)" ? standalone : mobile,
+    }),
     scrollTo: (_x: number, y: number) => {
       scrolls.push(y);
       window.scrollY = y;
@@ -183,10 +185,13 @@ test("standalone absolute bounds follow document coordinates without forcing foc
   app.document.dispatch("focusout");
   app.frame();
   app.frame();
-  assert.equal(app.styles.has("--tot-viewport-height"), false, "the full CSS document resumes, not the shortened visual height");
+  assert.equal(
+    app.styles.has("--tot-viewport-height"),
+    false,
+    "the full CSS document resumes, not the shortened visual height",
+  );
   app.cleanup();
 });
-
 
 test("blur retains visible bounds until the keyboard finishes dismissing", () => {
   const app = mount();

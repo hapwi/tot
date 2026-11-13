@@ -55,11 +55,12 @@ const flag = (
   falsy: ReadonlyArray<string>,
   invalid: (value: string) => string,
 ) =>
-  Config.schema(
+  { const truthyValues = new Set(truthy);
+return (Config.schema(
     TrimmedLowercase.pipe(Schema.decodeTo(Schema.Literals([...truthy, ...falsy]))),
     name,
   ).pipe(
-    Config.map((value): Flag => ({ value: truthy.includes(value) })),
+    Config.map((value): Flag => ({ value: truthyValues.has(value) })),
     Config.orElse(() =>
       Config.String(name).pipe(
         Config.map((raw): Flag => {
@@ -71,7 +72,8 @@ const flag = (
       ),
     ),
     Config.withDefault<Flag>({ value: undefined }),
-  );
+  ));
+};
 
 // `Config.Boolean`'s literals, which effect does not export on their own.
 const T3CODE_TRUE = ["true", "yes", "on", "1", "y"];

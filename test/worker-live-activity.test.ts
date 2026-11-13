@@ -5,7 +5,11 @@ import { nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
 import type { ChatRun } from "../src/chat/contracts.ts";
 
 type ThreadState = Parameters<typeof workerActivity>[0];
-const state = (status: ChatRun["status"] = "running", type = "", itemStatus = "running"): ThreadState => ({
+const state = (
+  status: ChatRun["status"] = "running",
+  type = "",
+  itemStatus = "running",
+): ThreadState => ({
   status: "live" as const,
   projection: nativeProjection({
     runs: [nativeRun("run", "thread", status)],

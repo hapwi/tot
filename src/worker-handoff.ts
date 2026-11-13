@@ -74,7 +74,8 @@ export function checkedHandoff(
       ? {}
       : { decisions: list(input.decisions, 8, 300, "Decisions") }),
     ...(input.risks === undefined ? {} : { risks: list(input.risks, 8, 300, "Open risks") }),
-    summary: summary.trim().length > 2000 ? `${summary.trim().slice(0, 1999).trimEnd()}…` : summary.trim(),
+    summary:
+      summary.trim().length > 2000 ? `${summary.trim().slice(0, 1999).trimEnd()}…` : summary.trim(),
     changedFiles: list(input.changedFiles, 50, 300, "Changed files"),
     checks: (checks ?? []).slice(0, 20).map((entry) => {
       const check = entry as Record<string, unknown>;

@@ -231,11 +231,22 @@ test("the signature covers the attachments and is unchanged for a message withou
 });
 
 test("persona reply context is signed identically by the service and native backend", () => {
-  const claim = { threadId: "main", messageId: "reply", text: "Make this shorter", role: "user" as const,
-    context: { version: 1 as const, records: [{ kind: "tot-reply", payload: { messageId: "original", quote: "Original reply" } }] } };
+  const claim = {
+    threadId: "main",
+    messageId: "reply",
+    text: "Make this shorter",
+    role: "user" as const,
+    context: {
+      version: 1 as const,
+      records: [{ kind: "tot-reply", payload: { messageId: "original", quote: "Original reply" } }],
+    },
+  };
   const signed = totFactProof(claim, "secret");
   assert.equal(signed, backendFactProof(claim, "secret"));
-  assert.notEqual(signed, backendFactProof({ ...claim, context: { version: 1, records: [] } }, "secret"));
+  assert.notEqual(
+    signed,
+    backendFactProof({ ...claim, context: { version: 1, records: [] } }, "secret"),
+  );
   assert.notEqual(signed, totFactProof({ ...claim, context: undefined }, "secret"));
 });
 

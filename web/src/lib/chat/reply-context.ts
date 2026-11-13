@@ -116,6 +116,9 @@ export const stripReplyLink = (text: string) => text.replace(link, "");
 /** Resolve only the record actually referenced by this message, including after acceptance. */
 export function messageReply(text: string, context: unknown): ReplyRecord | null {
   const reference = link.exec(text)?.[0]?.match(/tot-reply\/([A-Za-z0-9_-]{1,128})\)/)?.[1];
-  if (!reference || !isRecord(context) || context.version !== 1 || !Array.isArray(context.records)) return null;
-  return context.records.map(asReplyRecord).find(record => record?.contextId === reference) ?? null;
+  if (!reference || !isRecord(context) || context.version !== 1 || !Array.isArray(context.records))
+    return null;
+  return (
+    context.records.map(asReplyRecord).find((record) => record?.contextId === reference) ?? null
+  );
 }

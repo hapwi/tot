@@ -65,7 +65,12 @@ test("reading a process returns only the tail of a large log", async (t) => {
 test("a slow command returns at the wait limit without blocking on it", async (t) => {
   const { root, processes } = await fixture(t);
   const started = Date.now();
-  const result = await processes.run({ projectId: "p", cwd: root, command: "sleep 30", waitSeconds: 1 });
+  const result = await processes.run({
+    projectId: "p",
+    cwd: root,
+    command: "sleep 30",
+    waitSeconds: 1,
+  });
   assert.ok(Date.now() - started < 3000);
   assert.equal(result.status, "running");
   processes.command({ action: "stop", id: result.id });
@@ -74,7 +79,13 @@ test("a slow command returns at the wait limit without blocking on it", async (t
 
 test("tot_run drops Tot's own secrets and keeps the user's environment", async (t) => {
   const { root, processes } = await fixture(t);
-  const names = ["TOT_PUSH_PRIVATE_KEY", "TOT_SERVICE_TOKEN", "TOT_RUN_PUBLIC", "SSH_AUTH_SOCK", "GH_TOKEN"];
+  const names = [
+    "TOT_PUSH_PRIVATE_KEY",
+    "TOT_SERVICE_TOKEN",
+    "TOT_RUN_PUBLIC",
+    "SSH_AUTH_SOCK",
+    "GH_TOKEN",
+  ];
   const prior = names.map((name) => [name, process.env[name]] as const);
   t.after(() => {
     for (const [name, value] of prior) {

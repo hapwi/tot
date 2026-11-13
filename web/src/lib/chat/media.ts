@@ -11,8 +11,11 @@ export function chatMediaResource(source: string, threadId: string): Resource | 
       const url = new URL(source);
       if (url.host && url.host !== "localhost") return null;
       path = decodeURIComponent(url.pathname);
-    } catch { return null; }
+    } catch {
+      return null;
+    }
   } else if (/^[a-z][a-z\d+.-]*:/i.test(source) && !/^[a-z]:[\\/]/i.test(source)) return null;
-  if (!path.trim() || /[\x00-\x1f]/.test(path)) return null;
+  if (!path.trim() || Array.from(path).some((character) => character.charCodeAt(0) < 32))
+    return null;
   return { _tag: "media-file", threadId, path };
 }

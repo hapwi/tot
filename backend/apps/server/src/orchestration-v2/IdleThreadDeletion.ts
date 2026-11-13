@@ -7,10 +7,11 @@ export function idleThreadDeletionAllowed(
     subagents: readonly { status: string }[];
   },
 ) {
+  const expected = new Set(expectedRunIds);
   const terminal = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
   return (
     expectedRunIds.length === projection.runs.length &&
-    projection.runs.every((run) => expectedRunIds.includes(run.id) && terminal.has(run.status)) &&
+    projection.runs.every((run) => expected.has(run.id) && terminal.has(run.status)) &&
     projection.runtimeRequests.every((request) => request.status !== "pending") &&
     projection.subagents.every((child) => terminal.has(child.status))
   );

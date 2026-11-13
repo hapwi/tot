@@ -49,10 +49,11 @@ export function encodeOAuthScope(scopes: ReadonlyArray<string>): string {
 
 export function oauthScopeSetEquals(value: string, expectedScopes: ReadonlyArray<string>): boolean {
   const scopes = parseOAuthScope(value);
+  const expected = new Set(expectedScopes);
   return (
     scopes !== null &&
     scopes.length === new Set(expectedScopes).size &&
-    scopes.every((scope) => expectedScopes.includes(scope))
+    scopes.every((scope) => expected.has(scope))
   );
 }
 

@@ -51,7 +51,9 @@ test("project gateway preserves native tools and enforces signed environment, pr
       nativeCalls.push(method);
       if (!nativeValid) throw new Error("revoked");
       return method === "tools/list"
-        ? { tools: [{ name: "native_tool" }, ...(browserCatalog ? [{ name: "preview_open" }] : [])] }
+        ? {
+            tools: [{ name: "native_tool" }, ...(browserCatalog ? [{ name: "preview_open" }] : [])],
+          }
         : { content: [{ type: "text", text: "native result" }] };
     },
   };
@@ -75,11 +77,22 @@ test("project gateway preserves native tools and enforces signed environment, pr
       }),
     },
     store: { get: () => false },
-    nativeMcp: { client: () => native, projectBrowserCall: async (_claims: unknown, _projection: unknown,
-      name: string, _args: unknown, current: () => void, verify: () => Promise<void>) => {
-        current(); await verify(); browserCalls.push(name);
+    nativeMcp: {
+      client: () => native,
+      projectBrowserCall: async (
+        _claims: unknown,
+        _projection: unknown,
+        name: string,
+        _args: unknown,
+        current: () => void,
+        verify: () => Promise<void>,
+      ) => {
+        current();
+        await verify();
+        browserCalls.push(name);
         return { content: [{ type: "text", text: "Exact device browser" }] };
-      } },
+      },
+    },
   } as unknown as T3ChatCoordinator;
   const apps = {
     tools: () => [{ name: "app_fixture_lookup" }],
@@ -130,19 +143,31 @@ test("project gateway preserves native tools and enforces signed environment, pr
   );
   assert.equal(externalCalls, 1);
   browserCatalog = true;
-  const browserNames = (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name);
+  const browserNames = (await request("tools/list")).result.tools.map(
+    (tool: { name: string }) => tool.name,
+  );
   assert.ok(browserNames.includes("tot_browser_open"));
   assert.ok(browserNames.includes("tot_browser_claim"));
   assert.ok(browserNames.includes("tot_browser_release"));
   assert.equal(browserNames.includes("preview_open"), false);
-  assert.equal((await request("tools/call", "tot_browser_open")).result.content[0].text, "Exact device browser");
-  assert.equal((await request("tools/call", "preview_open")).result.content[0].text, "Exact device browser");
+  assert.equal(
+    (await request("tools/call", "tot_browser_open")).result.content[0].text,
+    "Exact device browser",
+  );
+  assert.equal(
+    (await request("tools/call", "preview_open")).result.content[0].text,
+    "Exact device browser",
+  );
   runStatus = "completed";
   assert.equal((await request("tools/call", "tot_browser_open")).result.isError, true);
   runtimeSession = "replacement";
   runStatus = "running";
   assert.equal((await request("tools/call", "tot_browser_open")).result.isError, true);
-  assert.deepEqual(browserCalls, ["tot_browser_open", "preview_open"], "legacy aliases cannot bypass device routing or session checks");
+  assert.deepEqual(
+    browserCalls,
+    ["tot_browser_open", "preview_open"],
+    "legacy aliases cannot bypass device routing or session checks",
+  );
   runtimeSession = "provider-session";
   browserCatalog = false;
   assert.equal(

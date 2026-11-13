@@ -100,6 +100,8 @@ describe("scan cache round trip", () => {
     });
 
     const restored = decodeScanCache(
+      // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+      // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
       JSON.parse(JSON.stringify(encodeScanCache(original))),
       TEST_FORMAT_MAP,
     );
@@ -121,6 +123,8 @@ describe("scan cache round trip", () => {
     };
 
     expect(
+      // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+      // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
       decodeScanCache(JSON.parse(JSON.stringify(poisoned)), TEST_FORMAT_MAP).has("/a.jsonl"),
     ).toBe(false);
   });
@@ -133,6 +137,8 @@ describe("scan cache round trip", () => {
     };
 
     expect(
+      // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+      // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
       decodeScanCache(JSON.parse(JSON.stringify(poisoned)), TEST_FORMAT_MAP).has("/a.jsonl"),
     ).toBe(false);
   });
@@ -146,6 +152,8 @@ describe("scan cache round trip", () => {
     };
 
     expect(
+      // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+      // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
       decodeScanCache(JSON.parse(JSON.stringify(poisoned)), TEST_FORMAT_MAP).has("/a.jsonl"),
     ).toBe(false);
   });
@@ -154,6 +162,8 @@ describe("scan cache round trip", () => {
     const encoded = encodeScanCache(cacheWith([["/a.jsonl", 100, [record()]]]));
     const previous = { ...encoded, version: 3 };
 
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     expect(decodeScanCache(JSON.parse(JSON.stringify(previous)), TEST_FORMAT_MAP).size).toBe(0);
   });
 
@@ -200,6 +210,8 @@ describe("scan cache round trip", () => {
       files: { ...encoded.files, "/bad.jsonl": { s: "nope", m: 1, p: "claude", r: [] } },
     };
 
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const restored = decodeScanCache(JSON.parse(JSON.stringify(withJunk)), TEST_FORMAT_MAP);
     expect([...restored.keys()]).toEqual(["/good.jsonl"]);
   });
@@ -208,6 +220,8 @@ describe("scan cache round trip", () => {
     const encoded = encodeScanCache(cacheWith([["/a.jsonl", 100, [record()]]]));
     const poisoned = { ...encoded, models: [1] };
 
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     expect(decodeScanCache(JSON.parse(JSON.stringify(poisoned)), TEST_FORMAT_MAP).size).toBe(0);
   });
 
@@ -226,6 +240,8 @@ describe("scan cache round trip", () => {
       },
     };
 
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const restored = decodeScanCache(JSON.parse(JSON.stringify(poisoned)), TEST_FORMAT_MAP);
     expect(restored.has("/a.jsonl")).toBe(false);
   });

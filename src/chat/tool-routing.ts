@@ -9,10 +9,12 @@ export function projectRegistrationTool(tool: McpTool): McpTool {
       "Register an authorized project in Tot's project list at its exact absolute host workspaceRoot. Set createWorkspaceRootIfMissing:true to create that folder. Reuse an existing registration; never omit the path or guess a different folder. Use this tool, not browser-only HTTP endpoints. Implementation then uses Tot's bound project worker.",
     inputSchema: {
       ...tool.inputSchema,
-      required: [...new Set([
-        ...(Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : []),
-        "workspaceRoot",
-      ])],
+      required: [
+        ...new Set([
+          ...(Array.isArray(tool.inputSchema?.required) ? tool.inputSchema.required : []),
+          "workspaceRoot",
+        ]),
+      ],
     },
   };
 }
@@ -39,7 +41,7 @@ export function projectTool(tool: McpTool): McpTool {
     tool.name === "t3_thread_send"
       ? "Steer or continue the existing accepted project worker. Use mode:'auto', its exact threadId and only the changed instruction; no new brief or conversation dump. Retains task ownership and permission gates. Pass label, a 3–8 word name for this change, so the task list shows what is in progress. New independent work uses tot_prepare_brief then worker_t3_thread_launch."
       : tool.name === "t3_thread_launch"
-        ? "Start an accepted project assignment in one call: pass project (its name) and brief (intendedBehavior, context, acceptanceCriteria). No project lookup or separate tot_prepare_brief needed; projectId and briefId still work. If newer messages concern another request, select the original pending owner with tot_requests read then focus at its current revision before launching. Inherit settings unless the user selects a target. Related follow-ups use worker_t3_thread_send; private research/host checks use delegate_task. If the user wants something done after the change (open the page, run a command), pass it as then; Tot gives it back to you with the result. A task can have several threads at once, on any providers: when the user asks a different provider (\"ask Claude to…\"), launch a new thread with that provider's modelSelection instead of stopping or reusing the current thread. New threads use the project checkout on top of earlier changes, so the preview shows the combined result. If another writer owns that checkout, the launch queues until it finishes. Do not create worktrees just to bypass the queue. Use isolated worktrees only when explicitly authorized; retain integration and cleanup as unfinished work until verified. A finished worker does not authorize a merge."
+        ? 'Start an accepted project assignment in one call: pass project (its name) and brief (intendedBehavior, context, acceptanceCriteria). No project lookup or separate tot_prepare_brief needed; projectId and briefId still work. If newer messages concern another request, select the original pending owner with tot_requests read then focus at its current revision before launching. Inherit settings unless the user selects a target. Related follow-ups use worker_t3_thread_send; private research/host checks use delegate_task. If the user wants something done after the change (open the page, run a command), pass it as then; Tot gives it back to you with the result. A task can have several threads at once, on any providers: when the user asks a different provider ("ask Claude to…"), launch a new thread with that provider\'s modelSelection instead of stopping or reusing the current thread. New threads use the project checkout on top of earlier changes, so the preview shows the combined result. If another writer owns that checkout, the launch queues until it finishes. Do not create worktrees just to bypass the queue. Use isolated worktrees only when explicitly authorized; retain integration and cleanup as unfinished work until verified. A finished worker does not authorize a merge.'
         : `Project tool. ${tool.description ?? ""}`;
   return { ...tool, name: `worker_${tool.name}`, description };
 }

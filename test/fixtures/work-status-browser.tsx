@@ -101,8 +101,11 @@ function Fixture() {
             value={
               {
                 work: () => dispatch({ type: "open", surface: surfaces.work(task.id) }),
-                thread: (_id: string, _env: string | null, agent?: Parameters<typeof surfaces.agent>[0]) =>
-                  dispatch({ type: "open", surface: surfaces.agent(agent!) }),
+                thread: (
+                  _id: string,
+                  _env: string | null,
+                  agent?: Parameters<typeof surfaces.agent>[0],
+                ) => dispatch({ type: "open", surface: surfaces.agent(agent!) }),
               } as never
             }
           >

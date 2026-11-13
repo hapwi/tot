@@ -486,9 +486,10 @@ export const make = Effect.gen(function* () {
             ];
           }
 
+          const grantScopes = new Set(grant.scopes);
           if (
             input?.requestedScopes !== undefined &&
-            !input.requestedScopes.some((scope) => grant.scopes.includes(scope))
+            !input.requestedScopes.some((scope) => grantScopes.has(scope))
           ) {
             return [
               {
@@ -593,9 +594,10 @@ export const make = Effect.gen(function* () {
         return yield* new BootstrapCredentialProofKeyMismatchError({});
       }
 
+      const matchingScopes = new Set(matching.value.scopes);
       if (
         input?.requestedScopes !== undefined &&
-        !input.requestedScopes.some((scope) => matching.value.scopes.includes(scope))
+        !input.requestedScopes.some((scope) => matchingScopes.has(scope))
       ) {
         return yield* new BootstrapCredentialScopeNotGrantedError({});
       }

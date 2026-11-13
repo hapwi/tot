@@ -14,7 +14,13 @@ type EngineOptions = {
 import type { T3 } from "./t3.ts";
 import { botName } from "./bot-name.ts";
 import { holdsDispatch } from "./runtime-transition.ts";
-import { sourceClient, assertWorker, workerEnvironment, retainedSource, isTotSource } from "./connections.ts";
+import {
+  sourceClient,
+  assertWorker,
+  workerEnvironment,
+  retainedSource,
+  isTotSource,
+} from "./connections.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
@@ -327,9 +333,11 @@ ${preferences?.hapstack === false ? "Hapstack is disabled." : `Workflow pin for 
       return false;
     // Serialize coordinator turns, not their project workers. A status question can
     // run while A waits for its worker without stealing A's run identity.
-    const ordered = this.store.statement(
-      "SELECT id, coordinator_id, status, run_id FROM work WHERE coordinator_id=? ORDER BY created_at,rowid",
-    ).all(work.coordinator_id) as Pick<WorkRow, "id" | "coordinator_id" | "status" | "run_id">[];
+    const ordered = this.store
+      .statement(
+        "SELECT id, coordinator_id, status, run_id FROM work WHERE coordinator_id=? ORDER BY created_at,rowid",
+      )
+      .all(work.coordinator_id) as Pick<WorkRow, "id" | "coordinator_id" | "status" | "run_id">[];
     const index = ordered.findIndex((w) => w.id === work.id);
     return !ordered.some(
       (other, i: number) =>
@@ -347,9 +355,11 @@ ${preferences?.hapstack === false ? "Hapstack is disabled." : `Workflow pin for 
       entry?.dependsOn?.some((id) => queue.find((item) => item.id === id)?.status !== "completed")
     )
       return false;
-    const ordered = this.store.statement(
-      "SELECT id, coordinator_id, status, run_id FROM work WHERE coordinator_id=? ORDER BY created_at,rowid",
-    ).all(work.coordinator_id) as Pick<WorkRow, "id" | "coordinator_id" | "status" | "run_id">[];
+    const ordered = this.store
+      .statement(
+        "SELECT id, coordinator_id, status, run_id FROM work WHERE coordinator_id=? ORDER BY created_at,rowid",
+      )
+      .all(work.coordinator_id) as Pick<WorkRow, "id" | "coordinator_id" | "status" | "run_id">[];
     return !ordered
       .slice(
         0,
@@ -955,8 +965,7 @@ ${request}`;
       });
       this.store.set(`prompt-context:${clientId}`, prepared.snapshot);
       this.store.set(`work-environment:${clientId}`, sourceEnvironment);
-      if (workerEnv != null)
-        this.store.set(`work-worker-environment:${clientId}`, workerEnv);
+      if (workerEnv != null) this.store.set(`work-worker-environment:${clientId}`, workerEnv);
       const migration = this.store.get("runtime-migration");
       const handoff = this.store.get("provider-handoff");
       if (handoff?.phase === "awaiting-ack")
@@ -1396,6 +1405,8 @@ ${request}`;
         )
           throw new Error("A retained assignment still has active or unverifiable work.");
       }
+      // Verification can change task ownership; re-read the stop and source gates after each result.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       if (assessment.status === "completed") await this.checkVerifier?.verifyTask(original.id);
       if (
         this.store.get(`stop:${work.id}`) ||
@@ -2241,7 +2252,11 @@ ${request}`;
       this.store.set(key, true);
       if (target.threadId !== work.thread_id) {
         const completedAt = stamp();
-        rememberStoppedAgent(this.store, { ...target, status: confirmed.runStatus, completedAt }, "stop");
+        rememberStoppedAgent(
+          this.store,
+          { ...target, status: confirmed.runStatus, completedAt },
+          "stop",
+        );
         this.store.set(
           `workers:${work.id}`,
           this.store

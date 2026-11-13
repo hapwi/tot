@@ -1,56 +1,20 @@
+import type { BrowserReference } from "@/lib/chat/browser-references";
+import { keyedEntries } from "@/lib/keyed-entries";
 // Presentation adapted from T3 Code's composer preview-annotation context (MIT),
 // apps/web/src/components/composerContextPresentation.tsx.
 // Copyright (c) 2026 T3 Tools Inc. See ../../lib/chat/LICENSE.t3.
 import { MousePointerClickIcon, RotateCwIcon, XIcon } from "@/components/icons";
 import { isRecord } from "../../../../src/shared/json.ts";
-import type { DraftPhoto } from "@/components/composer-attachments";
 import { ImageView } from "@/components/chat-media";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-
-/** One browser annotation and the screenshot attachments that belong only to it. */
-export type BrowserReference = {
-  record: Record<string, unknown>;
-  annotationId: string | null;
-  screenshots: DraftPhoto[];
-};
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 const count = (value: unknown) => (typeof value === "number" && value > 0 ? value : 0);
 const plural = (value: number, noun: string) => `${value} ${noun}${value === 1 ? "" : "s"}`;
 const clip = (value: string, max: number) =>
   value.length > max ? `${value.slice(0, max - 1)}…` : value;
-
-export const isBrowserReference = (record: unknown): record is Record<string, unknown> =>
-  isRecord(record) && record.kind === "preview-annotation";
-
-/** The annotation a screenshot was captured for, from the exact name the composer gives it. */
-export function screenshotAnnotationId(name: string) {
-  return /^annotation-(.+)\.(?:png|webp|jpe?g)$/i.exec(name)?.[1] ?? null;
-}
-
-/**
- * Pairs each annotation record with its screenshots by exact annotation ID. An ID shared by more
- * than one record is ambiguous, so its screenshots stay ordinary attachments.
- */
-export function browserReferences(records: unknown[], photos: DraftPhoto[]) {
-  const annotations = records.filter(isBrowserReference);
-  const ids = annotations.map((record) => text(record.annotationId) || null);
-  const unique = (id: string | null) => id && ids.indexOf(id) === ids.lastIndexOf(id);
-  const references: BrowserReference[] = annotations.map((record, index) => {
-    const annotationId = ids[index];
-    return {
-      record,
-      annotationId,
-      screenshots: unique(annotationId)
-        ? photos.filter((photo) => screenshotAnnotationId(photo.name) === annotationId)
-        : [],
-    };
-  });
-  const linked = new Set(references.flatMap((item) => item.screenshots.map((photo) => photo.id)));
-  return { references, linked };
-}
 
 function elementName(element: Record<string, unknown>) {
   const tag = text(element.tagName).toLowerCase();
@@ -127,12 +91,12 @@ export function BrowserReferences({
       aria-label="Browser references"
       className="m-0 flex max-h-32 w-full min-w-0 list-none flex-wrap gap-2 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-0"
     >
-      {references.map((reference, index) => (
-        <li key={reference.annotationId ?? index} className="contents">
+      {keyedEntries(references.map((reference) => reference.record)).map(({ key }, index) => (
+        <li key={key} className="contents">
           <BrowserReferenceCard
-            reference={reference}
+            reference={references[index]}
             sending={sending}
-            onRemove={() => onRemove(reference)}
+            onRemove={() => onRemove(references[index])}
             onRetry={onRetry}
           />
         </li>

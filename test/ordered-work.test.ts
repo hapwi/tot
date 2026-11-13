@@ -301,7 +301,10 @@ test("reordering and cancellation change the next action without dropping deferr
       ["first", "ask"],
     ],
   );
-  assert.throws(() => f.update([task("first", "check")]), /Keep unfinished scope and retained history/);
+  assert.throws(
+    () => f.update([task("first", "check")]),
+    /Keep unfinished scope and retained history/,
+  );
   assert.equal(orderedWork(f.store).items.length, 3);
 });
 
@@ -535,7 +538,13 @@ test("the live tool saves exact user ordering idempotently; notification authori
     /current user/,
   );
   const saved = await f.chat.tool("chat", "tot_followthrough", {});
-  assert.ok(saved && typeof saved === "object" && "items" in saved && Array.isArray(saved.items) && saved.items.every(isRecord));
+  assert.ok(
+    saved &&
+      typeof saved === "object" &&
+      "items" in saved &&
+      Array.isArray(saved.items) &&
+      saved.items.every(isRecord),
+  );
   assert.equal(saved.items[0].gate, "check");
 });
 
@@ -666,7 +675,10 @@ test("authoritative policy and generated compatibility files retain bounded orde
 
 test("a task absent from the ordered plan points to task controls without a global paging repair", (t) => {
   const f = fixture(t);
-  assert.throws(() => readOrderedWork(f.store, undefined, "ordinary-task"), /not in the ordered plan.*tot_task_activity.*Do not page or replace/);
+  assert.throws(
+    () => readOrderedWork(f.store, undefined, "ordinary-task"),
+    /not in the ordered plan.*tot_task_activity.*Do not page or replace/,
+  );
 });
 
 test("managed workflow startup fits task context without dropping saved approval gates", async (t) => {

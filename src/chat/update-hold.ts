@@ -6,8 +6,9 @@ type Hold = { sourceCommit: string; version: string };
 export async function releaseUpdateHold(baseDir: string, expected: Hold) {
   const file = updateHoldFile(baseDir);
   let saved: Hold;
-  try { saved = JSON.parse(await readFile(file, "utf8")); }
-  catch (error) {
+  try {
+    saved = JSON.parse(await readFile(file, "utf8"));
+  } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return;
     throw error;
   }
@@ -18,9 +19,11 @@ export async function releaseUpdateHold(baseDir: string, expected: Hold) {
 export async function retainUpdateHold(baseDir: string, expected: Hold) {
   const file = updateHoldFile(baseDir);
   await mkdir(join(baseDir, "runtime"), { recursive: true, mode: 0o700 });
-  try { await writeFile(file, JSON.stringify(expected), { mode: 0o600, flag: "wx" }); }
-  catch (error) {
-    if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EEXIST") throw error;
+  try {
+    await writeFile(file, JSON.stringify(expected), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EEXIST")
+      throw error;
     const saved = JSON.parse(await readFile(file, "utf8"));
     if (saved.sourceCommit !== expected.sourceCommit || saved.version !== expected.version)
       throw new Error("Another host update owns the saved execution hold.");

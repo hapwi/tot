@@ -121,12 +121,7 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
   }, [epoch]);
   const view = snapshot.phase === "ready" ? snapshot.view : null;
   const finished = Object.values(outcomes).filter((item) => item.outcome === "succeeded").length;
-  const settled =
-    view !== null &&
-    requested.length === 0 &&
-    Object.keys(outcomes).length > 0 &&
-    Object.values(outcomes).every((item) => item.outcome === "succeeded") &&
-    !view.providers.some(updateActive);
+  const settled = deriveProviderUpdateNoticeSettled(view, requested, Object, outcomes);
   useEffect(() => {
     if (!settled) return;
     const timer = setTimeout(() => {
@@ -137,13 +132,9 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
   if (!view) return null;
 
   const prompts = noticeRows(view.host.environmentId, view.providers, dismissed, seen);
-  const engaged = view.providers.filter(
-    (row) =>
-      updateActive(row) ||
-      requested.some((r) => r.instanceId === row.instanceId) ||
-      outcomes[row.instanceId],
-  );
-  const shown = view.providers.filter((row) => prompts.includes(row) || engaged.includes(row));
+  const engaged = deriveProviderUpdateNoticeEngaged(view, requested, outcomes);
+  const visible = new Set([...prompts, ...engaged]);
+  const shown = view.providers.filter((row) => visible.has(row));
   if (shown.length === 0) return null;
 
   const working = shown.some(
@@ -151,21 +142,15 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
   );
   const failed = shown.some((row) => outcomes[row.instanceId]?.outcome === "failed");
   const single = shown.length === 1 ? shown[0] : null;
-  const title = working
-    ? single
-      ? `Updating ${single.name}`
-      : "Updating providers"
-    : failed
-      ? single
-        ? `${single.name} update failed`
-        : "Provider update failed"
-      : engaged.length === shown.length && finished > 0 && !prompts.length
-        ? single
-          ? `${single.name} updated`
-          : "Providers updated"
-        : single?.latestVersion
-          ? `${single.name} ${versionLabel(single.latestVersion)} available`
-          : "Provider updates available";
+  const title = deriveProviderUpdateNoticeTitle(
+    working,
+    single,
+    failed,
+    engaged,
+    shown,
+    finished,
+    prompts,
+  );
   const eligible = updatable(shown, requested);
   const outdatedShown = shown.filter(outdated).length;
   const manual = shown.filter((row) => !row.canUpdate && !updateActive(row));
@@ -231,27 +216,12 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
   }
 
   const hostName = view.host.name;
-  const context = manual.length
-    ? manual
-        .map(
-          (row) =>
-            `${row.name}: ${row.versionMessage ?? "Update with the app or tool that installed it."}`,
-        )
-        .join(" ")
-    : single?.version
-      ? `${versionLabel(single.version)} on ${hostName}`
-      : `On ${hostName}`;
-  const singleBusy =
-    single !== null &&
-    (updateActive(single) || requested.some((r) => r.instanceId === single.instanceId));
+  const context = deriveProviderUpdateNoticeContext(manual, single, hostName);
+  const singleBusy = deriveProviderUpdateNoticeSingleBusy(single, requested);
   const singleOutcome = single ? outcomes[single.instanceId]?.outcome : undefined;
   const singleAction = single !== null && outdatedAction(single, false, singleOutcome);
 
-  const tone = failed
-    ? "text-destructive"
-    : !working && finished > 0 && !prompts.length
-      ? "text-(--tot-settled)"
-      : "text-foreground";
+  const tone = deriveProviderUpdateNoticeTone(failed, working, finished, prompts);
   return (
     <div
       role="status"
@@ -260,10 +230,7 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
       className="fixed top-[calc(3.5rem+var(--tot-safe-top,0px))] right-4 z-50 flex w-[21rem] max-w-[calc(100vw-2rem)] flex-col gap-3 rounded-xl border border-border bg-popover p-3 text-popover-foreground shadow-lg"
     >
       <div className="flex items-start gap-2.5">
-        <span
-          aria-hidden
-          className={`tot-card-tile size-8 ${tone}`}
-        >
+        <span aria-hidden className={`tot-card-tile size-8 ${tone}`}>
           {failed ? (
             <TriangleAlertIcon className="size-4" />
           ) : single ? (
@@ -272,29 +239,18 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
             <DownloadIcon className="size-4" />
           )}
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <p className="text-sm leading-5 font-medium break-words">{title}</p>
-          {!working && !failed && !singleOutcome && (
-            <p
-              className={`text-xs text-muted-foreground tabular-nums ${manual.length ? "break-words" : "truncate"}`}
-              title={`On ${hostName}`}
-            >
-              {single?.version && single.latestVersion && !manual.length ? (
-                <span className="inline-flex items-center gap-1">
-                  {versionLabel(single.version)}
-                  <ArrowRightIcon aria-label="to" className="size-3 opacity-60" />
-                  <span className="font-medium text-foreground">
-                    {versionLabel(single.latestVersion)}
-                  </span>
-                  <span className="opacity-60">·</span>
-                  {hostName}
-                </span>
-              ) : (
-                context
-              )}
-            </p>
-          )}
-        </div>
+        <ProviderUpdateNoticeDetails
+          sectionState={{
+            title,
+            working,
+            failed,
+            singleOutcome,
+            manual,
+            hostName,
+            single,
+            context,
+          }}
+        />
         {!working && (
           <Button
             variant="ghost"
@@ -359,19 +315,17 @@ export function ProviderUpdateNotice({ onOpenSettings }: { onOpenSettings: () =>
         >
           Provider settings
         </Button>
-        <div className="flex flex-wrap justify-end gap-1.5">
-          {(eligible.length >= 2 || starting) && (
-            <Button size="sm" disabled={starting} onClick={() => void updateAll()}>
-              {starting ? (
-                <Spinner data-icon="inline-start" />
-              ) : (
-                <DownloadIcon data-icon="inline-start" />
-              )}
-              {starting ? "Updating…" : updateAllLabel(eligible.length, outdatedShown)}
-            </Button>
-          )}
-          {single && singleAction && action(single)}
-        </div>
+        <ProviderUpdateNoticeDetails2
+          sectionState={{
+            eligible,
+            starting,
+            updateAll,
+            outdatedShown,
+            single,
+            singleAction,
+            action,
+          }}
+        />
       </div>
     </div>
   );
@@ -382,3 +336,200 @@ function outdatedAction(row: ProviderRow, busy: boolean, outcome: string | undef
   return busy || outcome === "failed" || updateCandidate(row);
 }
 
+function deriveProviderUpdateNoticeTone(
+  failed: boolean,
+  working: boolean,
+  finished: number,
+  prompts: ProviderRow[],
+): "text-destructive" | "text-(--tot-settled)" | "text-foreground" {
+  return failed
+    ? "text-destructive"
+    : !working && finished > 0 && !prompts.length
+      ? "text-(--tot-settled)"
+      : "text-foreground";
+}
+
+function deriveProviderUpdateNoticeSingleBusy(
+  single: ProviderRow | null,
+  requested: import("@/lib/provider-store").Requested[],
+): boolean {
+  return (
+    single !== null &&
+    (updateActive(single) || requested.some((r) => r.instanceId === single.instanceId))
+  );
+}
+
+function deriveProviderUpdateNoticeContext(
+  manual: ProviderRow[],
+  single: ProviderRow | null,
+  hostName: string,
+): string {
+  return manual.length
+    ? manual
+        .map(
+          (row) =>
+            `${row.name}: ${row.versionMessage ?? "Update with the app or tool that installed it."}`,
+        )
+        .join(" ")
+    : single?.version
+      ? `${versionLabel(single.version)} on ${hostName}`
+      : `On ${hostName}`;
+}
+
+function deriveProviderUpdateNoticeTitle(
+  working: boolean,
+  single: ProviderRow | null,
+  failed: boolean,
+  engaged: ProviderRow[],
+  shown: ProviderRow[],
+  finished: number,
+  prompts: ProviderRow[],
+): string {
+  return working
+    ? single
+      ? `Updating ${single.name}`
+      : "Updating providers"
+    : failed
+      ? single
+        ? `${single.name} update failed`
+        : "Provider update failed"
+      : engaged.length === shown.length && finished > 0 && !prompts.length
+        ? single
+          ? `${single.name} updated`
+          : "Providers updated"
+        : single?.latestVersion
+          ? `${single.name} ${versionLabel(single.latestVersion)} available`
+          : "Provider updates available";
+}
+
+function deriveProviderUpdateNoticeEngaged(
+  view: {
+    available: true;
+    refreshing?: boolean;
+    refreshError?: string;
+    host: { name: string; environmentId: string };
+    updateChecks: boolean;
+    lastCheckedAt: string | null;
+    drivers: string[];
+    providers: ProviderRow[];
+  },
+  requested: import("@/lib/provider-store").Requested[],
+  outcomes: Record<
+    string,
+    {
+      outcome: import("../../../src/shared/provider-maintenance.ts").UpdateOutcome;
+      version: string;
+    }
+  >,
+): ProviderRow[] {
+  return view.providers.filter(
+    (row) =>
+      updateActive(row) ||
+      requested.some((r) => r.instanceId === row.instanceId) ||
+      outcomes[row.instanceId],
+  );
+}
+
+function deriveProviderUpdateNoticeSettled(
+  view: {
+    available: true;
+    refreshing?: boolean;
+    refreshError?: string;
+    host: { name: string; environmentId: string };
+    updateChecks: boolean;
+    lastCheckedAt: string | null;
+    drivers: string[];
+    providers: ProviderRow[];
+  } | null,
+  requested: import("@/lib/provider-store").Requested[],
+  Object: ObjectConstructor,
+  outcomes: Record<
+    string,
+    {
+      outcome: import("../../../src/shared/provider-maintenance.ts").UpdateOutcome;
+      version: string;
+    }
+  >,
+): boolean {
+  return (
+    view !== null &&
+    requested.length === 0 &&
+    Object.keys(outcomes).length > 0 &&
+    Object.values(outcomes).every((item) => item.outcome === "succeeded") &&
+    !view.providers.some(updateActive)
+  );
+}
+
+function ProviderUpdateNoticeDetails({
+  sectionState,
+}: {
+  sectionState: {
+    title: ReturnType<typeof deriveProviderUpdateNoticeTitle>;
+    working: boolean;
+    failed: boolean;
+    singleOutcome: import("../../../src/shared/provider-maintenance.ts").UpdateOutcome | undefined;
+    manual: ProviderRow[];
+    hostName: string;
+    single: ProviderRow | null;
+    context: ReturnType<typeof deriveProviderUpdateNoticeContext>;
+  };
+}) {
+  const { title, working, failed, singleOutcome, manual, hostName, single, context } = sectionState;
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <p className="text-sm leading-5 font-medium break-words">{title}</p>
+      {!working && !failed && !singleOutcome && (
+        <p
+          className={`text-xs text-muted-foreground tabular-nums ${manual.length ? "break-words" : "truncate"}`}
+          title={`On ${hostName}`}
+        >
+          {single?.version && single.latestVersion && !manual.length ? (
+            <span className="inline-flex items-center gap-1">
+              {versionLabel(single.version)}
+              <ArrowRightIcon aria-label="to" className="size-3 opacity-60" />
+              <span className="font-medium text-foreground">
+                {versionLabel(single.latestVersion)}
+              </span>
+              <span className="opacity-60">·</span>
+              {hostName}
+            </span>
+          ) : (
+            context
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ProviderUpdateNoticeDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    eligible: ReturnType<typeof updatable>;
+    starting: boolean;
+    updateAll: () => Promise<void>;
+    outdatedShown: number;
+    single: ProviderRow | null;
+    singleAction: boolean;
+    action: (row: ProviderRow, size?: "sm" | "xs") => import("react").JSX.Element;
+  };
+}) {
+  const { eligible, starting, updateAll, outdatedShown, single, singleAction, action } =
+    sectionState;
+  return (
+    <div className="flex flex-wrap justify-end gap-1.5">
+      {(eligible.length >= 2 || starting) && (
+        <Button size="sm" disabled={starting} onClick={() => void updateAll()}>
+          {starting ? (
+            <Spinner data-icon="inline-start" />
+          ) : (
+            <DownloadIcon data-icon="inline-start" />
+          )}
+          {starting ? "Updating…" : updateAllLabel(eligible.length, outdatedShown)}
+        </Button>
+      )}
+      {single && singleAction && action(single)}
+    </div>
+  );
+}

@@ -65,20 +65,12 @@ export function WorkerUpdateCard({
   const projects = useKnownProjects();
   const projectRecord = project ? projects.find((item) => item.title === project) : undefined;
   const unreported = !narrative && update.unreported;
-  const Icon = update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;
+  const Icon = deriveWorkerUpdateCardIcon(update, unreported);
   const result = narrative || update.result;
-  const summary = unreported
-    ? `The worker stopped before reporting a result. Its last note: “${update.result}”`
-    : narrative
-      ? plainSummary(narrative)
-      : update.summary;
+  const summary = deriveWorkerUpdateCardSummary(unreported, update, narrative);
   // Details earn their place only when they hold more than the summary already shows.
-  const hasDetails = !unreported && result.trim() !== (summary ?? "").trim();
-  const tone = update.failed
-    ? "text-destructive"
-    : unreported
-      ? "text-muted-foreground"
-      : "text-(--tot-settled)";
+  const hasDetails = deriveWorkerUpdateCardHasDetails(unreported, result, summary);
+  const tone = deriveWorkerUpdateCardTone(update, unreported);
   const status = update.failed ? "Needs attention" : unreported ? "No result" : "Finished";
   return (
     <Collapsible
@@ -158,4 +150,51 @@ export function WorkerUpdateCard({
       </CollapsibleContent>
     </Collapsible>
   );
+}
+
+function deriveWorkerUpdateCardTone(
+  update: WorkerUpdate,
+  unreported: boolean,
+): "text-destructive" | "text-muted-foreground" | "text-(--tot-settled)" {
+  return update.failed
+    ? "text-destructive"
+    : unreported
+      ? "text-muted-foreground"
+      : "text-(--tot-settled)";
+}
+
+function deriveWorkerUpdateCardHasDetails(
+  unreported: boolean,
+  result: string,
+  summary: string | null,
+): boolean {
+  return !unreported && result.trim() !== (summary ?? "").trim();
+}
+
+function deriveWorkerUpdateCardSummary(
+  unreported: boolean,
+  update: WorkerUpdate,
+  narrative: string | undefined,
+): string | null {
+  return unreported
+    ? `The worker stopped before reporting a result. Its last note: “${update.result}”`
+    : narrative
+      ? plainSummary(narrative)
+      : update.summary;
+}
+
+function deriveWorkerUpdateCardIcon(
+  update: WorkerUpdate,
+  unreported: boolean,
+): import("react").ForwardRefExoticComponent<
+  Omit<
+    import("react").SVGProps<SVGSVGElement> & {
+      size?: number | string;
+      absoluteStrokeWidth?: boolean;
+    },
+    "ref"
+  > &
+    import("react").RefAttributes<SVGSVGElement>
+> {
+  return update.failed ? CircleXIcon : unreported ? CircleDashedIcon : CircleCheckIcon;
 }

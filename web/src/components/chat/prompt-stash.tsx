@@ -85,6 +85,28 @@ export function PromptStash({
   onRestore: (entry: StashedPrompt) => void;
   onError: (message: string) => void;
 }) {
+  return (
+    <PromptStashContent
+      {...usePromptStashController({ canSave, onSave, onSaved, saveRef, onRestore, onError })}
+    />
+  );
+}
+
+function usePromptStashController({
+  canSave,
+  onSave,
+  onSaved,
+  saveRef,
+  onRestore,
+  onError,
+}: {
+  canSave: boolean;
+  onSave: () => Promise<Omit<StashedPrompt, "id" | "createdAt">>;
+  onSaved: (entry: StashedPrompt) => void;
+  saveRef: RefObject<(() => Promise<void>) | null>;
+  onRestore: (entry: StashedPrompt) => void;
+  onError: (message: string) => void;
+}) {
   const key = machineStorageKey("t3code:prompt-stash:v2");
   const [entries, setEntries] = useState<StashedPrompt[]>(() => {
     try {
@@ -216,11 +238,41 @@ export function PromptStash({
     };
   }, [save, saveRef]);
   const full = entries.length >= 20;
+
+  return {
+    busy,
+    canSave,
+    changeOpen,
+    entries,
+    full,
+    list,
+    notice,
+    open,
+    remove,
+    restore,
+    rows,
+    save,
+    shortcut,
+  };
+}
+
+function PromptStashContent({
+  busy,
+  canSave,
+  changeOpen,
+  entries,
+  full,
+  list,
+  notice,
+  open,
+  remove,
+  restore,
+  rows,
+  save,
+  shortcut,
+}: ReturnType<typeof usePromptStashController>) {
   return (
-    <Popover
-      open={open}
-      onOpenChange={changeOpen}
-    >
+    <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -405,10 +457,7 @@ export function PromptStash({
           </p>
         )}
         {notice && (
-          <p
-            role="alert"
-            className="border-t border-border px-3 py-2 text-xs text-destructive"
-          >
+          <p role="alert" className="border-t border-border px-3 py-2 text-xs text-destructive">
             {notice}
           </p>
         )}

@@ -246,6 +246,8 @@ export function createVcsEnvironmentAtoms<R, E>(
    * cached page atom and collapsing paginated ref lists mid-scroll.
    */
   const listRefsFamily = Atom.family((key: string) => {
+    // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+    // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
     const [environmentId, input] = JSON.parse(key) as [EnvironmentId, VcsListRefsInput];
     return runtime
       .atom((get) => {

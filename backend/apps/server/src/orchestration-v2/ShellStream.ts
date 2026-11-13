@@ -161,12 +161,13 @@ export function shellStreamItemFromEnrichmentRefresh(input: {
   const resolvedRepositoryIdentityRoots = [
     ...new Set(input.changes.map((change) => change.workspaceRoot)),
   ];
+  const resolvedRoots = new Set(resolvedRepositoryIdentityRoots);
   return {
     kind: "snapshot",
     snapshot: {
       ...input.snapshot,
       projects: input.snapshot.projects.filter((project) =>
-        resolvedRepositoryIdentityRoots.includes(project.workspaceRoot),
+        resolvedRoots.has(project.workspaceRoot),
       ),
       threads: [],
       archivedThreads: [],
@@ -186,6 +187,7 @@ export function shellStreamItemsFromInitialSnapshot(input: {
   if (input.resolvedRepositoryIdentityRoots.length === 0) {
     return [authoritative];
   }
+  const resolvedRoots = new Set(input.resolvedRepositoryIdentityRoots);
   return [
     authoritative,
     {
@@ -193,7 +195,7 @@ export function shellStreamItemsFromInitialSnapshot(input: {
       snapshot: {
         ...input.snapshot,
         projects: input.snapshot.projects.filter((project) =>
-          input.resolvedRepositoryIdentityRoots.includes(project.workspaceRoot),
+          resolvedRoots.has(project.workspaceRoot),
         ),
         threads: [],
         archivedThreads: [],

@@ -492,6 +492,8 @@ const capture = async (
       timeout: Math.max(1, deadline - Date.now() - 2_000),
     }),
   );
+  // Password readings bracket the screenshot and tree; the second read must happen afterwards.
+  // react-doctor-disable-next-line react-doctor/server-sequential-independent-await
   const after = await measure("passwordsAfter", () => read(before));
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
@@ -500,13 +502,14 @@ const capture = async (
   // A frame that didn't answer both times, such as one that crashed, can only hold values the
   // tree shows if the tree shows its content.
   const unread = readers.flatMap((reader, i) => (after[i] ? [] : reader.frames));
+  const unreadFrames = new Set(unread);
   const filled = /^\s*- iframe (?:\[active\] )?\[ref=(\S+?)\].*:$/gm;
   for (const [, ref] of unread.length ? tree.matchAll(filled) : []) {
     const iframe = await input.page.locator(`aria-ref=${ref}`).elementHandle({ timeout: 2_000 });
     if (!iframe) throw pageChanged();
     const frame = await iframe.contentFrame();
     void iframe.dispose().catch(constVoid);
-    if (frame && unread.includes(frame)) throw tooBusy();
+    if (frame && unreadFrames.has(frame)) throw tooBusy();
   }
   const [page, data] = await pageAndScreenshot;
   // Native captures are resized after readback; report their actual PNG dimensions.
@@ -542,7 +545,11 @@ const capture = async (
       : {
           confirmations: confirm.map((term) => ({
             term,
+            // This is substring matching on masked text, not an array lookup.
+            // react-doctor-disable-next-line react-doctor/js-set-map-lookups
             visibleText: maskedVisible.includes(term) ? ("found" as const) : ("not-found-in-scanned-text" as const),
+            // Substring matching must preserve phrase matches in the masked accessibility text.
+            // react-doctor-disable-next-line react-doctor/js-set-map-lookups
             accessibilityTree: maskedTree.includes(term)
               ? ("found" as const)
               : ("not-found-in-scanned-text" as const),

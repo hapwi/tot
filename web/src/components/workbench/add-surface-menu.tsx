@@ -1,3 +1,4 @@
+import { needsSearch, pickerCopy } from "@/lib/workbench-add-copy";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowLeftIcon,
@@ -9,7 +10,15 @@ import {
 } from "@/components/icons";
 
 import type { Project } from "@/lib/api";
-import { isDirectAdd, runDirect, surfaces, workAreaEntryVisible, mobileWorkbenchQuery, type AddContext, type AddKey } from "@/lib/workbench";
+import {
+  isDirectAdd,
+  runDirect,
+  surfaces,
+  workAreaEntryVisible,
+  mobileWorkbenchQuery,
+  type AddContext,
+  type AddKey,
+} from "@/lib/workbench";
 import { isScratch } from "@/lib/scratch-project";
 import { useDiscoveryProjects } from "@/state/selectors";
 import { useUiState } from "@/state/ui-store";
@@ -86,31 +95,12 @@ export function useAddActions(context: AddContext): AddAction[] {
       reason: null,
     },
   ];
-  return actions.filter(action => workAreaEntryVisible(action.key, mobile));
+  return actions.filter((action) => workAreaEntryVisible(action.key, mobile));
 }
 
 /** A short list is quicker to scan than to search, so search appears only for longer lists. */
-export const needsSearch = (count: number) => count > 10;
 
 /** What each action asks the person to choose, shared by the tab menu and the launcher. */
-export function pickerCopy(key: AddKey) {
-  switch (key) {
-    case "browser":
-      return {
-        title: "Open a browser for…",
-        placeholder: "Search projects…",
-        empty: "No project matches.",
-      };
-    case "project":
-      return {
-        title: "Open which project?",
-        placeholder: "Search projects…",
-        empty: "No project matches.",
-      };
-    default:
-      return { title: "Choose", placeholder: "Search…", empty: "Nothing matches." };
-  }
-}
 
 /** The choices behind an action that needs one (a project), or null when it opens at once. */
 export function useAddOptions(key: AddKey, context: AddContext): AddOption[] | null {
@@ -316,8 +306,12 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
   const restoreTriggerFocus = useRef(true);
   useEffect(() => {
     if (!open) return;
-    const pointer = () => { restoreTriggerFocus.current = false; };
-    const keyboard = () => { restoreTriggerFocus.current = true; };
+    const pointer = () => {
+      restoreTriggerFocus.current = false;
+    };
+    const keyboard = () => {
+      restoreTriggerFocus.current = true;
+    };
     document.addEventListener("pointerdown", pointer, true);
     document.addEventListener("keydown", keyboard, true);
     return () => {
@@ -356,8 +350,12 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
             className="shrink-0"
             aria-label="Add to work area"
             aria-keyshortcuts="Control+Shift+T Meta+Shift+T"
-            onPointerDown={() => { restoreTriggerFocus.current = false; }}
-            onKeyDown={() => { restoreTriggerFocus.current = true; }}
+            onPointerDown={() => {
+              restoreTriggerFocus.current = false;
+            }}
+            onKeyDown={() => {
+              restoreTriggerFocus.current = true;
+            }}
           >
             <PlusIcon />
           </Button>
@@ -386,8 +384,12 @@ export function AddSurfaceMenu({ context }: { context: AddContext }) {
               className="shrink-0"
               aria-label="Add to work area"
               aria-keyshortcuts="Control+Shift+T Meta+Shift+T"
-              onPointerDown={() => { restoreTriggerFocus.current = false; }}
-              onKeyDown={() => { restoreTriggerFocus.current = true; }}
+              onPointerDown={() => {
+                restoreTriggerFocus.current = false;
+              }}
+              onKeyDown={() => {
+                restoreTriggerFocus.current = true;
+              }}
             >
               <PlusIcon />
             </Button>

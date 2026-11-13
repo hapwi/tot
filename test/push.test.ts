@@ -460,7 +460,11 @@ test("real subscription routes preserve auth, origin, request-header and paired-
   // The web build writes both manifests; a source-only checkout serves the fallback page.
   const built = existsSync(new URL("../dist/manifest-light.webmanifest", import.meta.url));
   if (!built) t.diagnostic("No web build: manifest HEAD checks skipped.");
-  for (const path of ["/", "/code/", ...(built ? ["/manifest.webmanifest", "/manifest-light.webmanifest"] : [])]) {
+  for (const path of [
+    "/",
+    "/code/",
+    ...(built ? ["/manifest.webmanifest", "/manifest-light.webmanifest"] : []),
+  ]) {
     const head = await fetch(`${origin}${path}`, { method: "HEAD" });
     assert.equal(head.status, 200, `HEAD ${path}`);
     assert.equal((await head.arrayBuffer()).byteLength, 0);
@@ -761,13 +765,15 @@ test("a current worker needs-input report alerts once through needs-human, never
   assert.equal(focused.sent.length, 0);
 });
 
-
-test("notification target discovery skips provider history and rechecks exact worker ownership", t => {
+test("notification target discovery skips provider history and rechecks exact worker ownership", (t) => {
   const f = fixture(t);
   const read = t.mock.method(f.store, "all");
   assert.equal(f.push.targets().length, 1);
-  assert.equal(read.mock.calls.filter(call => call.arguments[0] === "work").length, 0,
-    "notification checks must not materialize every historical prompt and activity");
+  assert.equal(
+    read.mock.calls.filter((call) => call.arguments[0] === "work").length,
+    0,
+    "notification checks must not materialize every historical prompt and activity",
+  );
   f.store.set("stopped-run:run", { stopped: true });
   assert.equal(f.push.targets().length, 0, "a newly stopped run is removed immediately");
 });

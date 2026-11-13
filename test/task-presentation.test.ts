@@ -65,20 +65,50 @@ test("failure stays red while blocked work continues", () => {
 });
 
 test("an active outcome label gives the compact reference a specific name", () => {
-  assert.equal(taskReference({ ...task, current: "Redesign trainer app UI" }).title, "Redesign trainer app UI");
+  assert.equal(
+    taskReference({ ...task, current: "Redesign trainer app UI" }).title,
+    "Redesign trainer app UI",
+  );
   assert.equal(taskReference({ ...task, current: null }).title, task.title);
 });
 
 test("compact task labels distinguish actual review, input and provider gates", () => {
-  assert.equal(taskListStatus({ ...task, review: { kind: "device-check", needs: "Check the Mac" } }).label, "Waiting for review");
+  assert.equal(
+    taskListStatus({ ...task, review: { kind: "device-check", needs: "Check the Mac" } }).label,
+    "Waiting for review",
+  );
   assert.equal(taskListStatus({ ...task, state: "needs-input" }).label, "Waiting for you");
   assert.equal(taskListStatus({ ...task, state: "budget-wait" }).label, "Provider limit");
-  assert.equal(taskListStatus(task).label, "Blocked", "an actual blocker must not become a review badge");
-  assert.equal(taskListStatus({ ...task, state: "failed", label: "Failed", review: { kind: "review", needs: "Review" } }).label, "Failed");
+  assert.equal(
+    taskListStatus(task).label,
+    "Blocked",
+    "an actual blocker must not become a review badge",
+  );
+  assert.equal(
+    taskListStatus({
+      ...task,
+      state: "failed",
+      label: "Failed",
+      review: { kind: "review", needs: "Review" },
+    }).label,
+    "Failed",
+  );
 });
 
 test("a task marked for review shows as working while new work runs on it", () => {
-  const reviewed = { ...task, state: "ready-to-test", label: "In review", statusOverride: true, blocked: false } as unknown as WorkSummaryItem;
-  assert.deepEqual(taskListStatus({ ...reviewed, isWorking: true }), { state: "working", label: "Working" });
-  assert.deepEqual(taskListStatus({ ...reviewed, isWorking: false }), { state: "ready-to-test", label: "In review" });
+  const reviewed = {
+    ...task,
+    state: "ready-to-test",
+    label: "In review",
+    statusOverride: true,
+    blocked: false,
+  } as unknown as WorkSummaryItem;
+  assert.deepEqual(taskListStatus({ ...reviewed, isWorking: true }), {
+    state: "working",
+    label: "Working",
+  });
+  assert.deepEqual(taskListStatus({ ...reviewed, isWorking: false }), {
+    state: "ready-to-test",
+    label: "In review",
+  });
 });

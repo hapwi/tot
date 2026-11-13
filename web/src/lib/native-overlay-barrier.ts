@@ -5,7 +5,9 @@ export class NativeOverlayBarrier {
   private open = false;
   private generation = 0;
   private changed: (pending: boolean) => void;
-  constructor(changed: (pending: boolean) => void) { this.changed = changed; }
+  constructor(changed: (pending: boolean) => void) {
+    this.changed = changed;
+  }
   get pending() {
     return this.open && this.waiting.size > 0;
   }

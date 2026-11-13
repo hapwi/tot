@@ -117,23 +117,19 @@ function authorizedProject(store: WorkbenchStore, projectId: string | null) {
   const connection = store.get("connection"),
     discovery = store.get("discovery");
   const project = discovery?.projects?.find((project) => project.id === projectId);
-  const remote = store
-    .get("environment-registry")
-    ?.remotes.some((entry) =>
-      store
-        .get(`discovery:${entry.slot}` as `discovery:env-${string}`)
-        ?.projects.some((saved) => {
-          if (saved.id !== projectId) return false;
-          // Import preserves the old T3 catalog for exact historical execution references.
-          // A disabled, same-host registration of Tot's exact folder is not a remote checkout.
-          const importedLocal =
-            connection?.owner === "tot" &&
-            !entry.enabled &&
-            localWorkerConnection(store.get(`connection:${entry.slot}`)) &&
-            project?.workspaceRoot === saved.workspaceRoot;
-          return !importedLocal;
-        }),
-    );
+  const remote = store.get("environment-registry")?.remotes.some((entry) =>
+    store.get(`discovery:${entry.slot}` as `discovery:env-${string}`)?.projects.some((saved) => {
+      if (saved.id !== projectId) return false;
+      // Import preserves the old T3 catalog for exact historical execution references.
+      // A disabled, same-host registration of Tot's exact folder is not a remote checkout.
+      const importedLocal =
+        connection?.owner === "tot" &&
+        !entry.enabled &&
+        localWorkerConnection(store.get(`connection:${entry.slot}`)) &&
+        project?.workspaceRoot === saved.workspaceRoot;
+      return !importedLocal;
+    }),
+  );
   if (remote)
     fail(
       "This project is on another computer or has an ambiguous checkout. Its files, Git changes and changelog are not available in Tot.",
@@ -594,6 +590,8 @@ async function mapLimit<T, R>(items: T[], limit: number, map: (item: T) => Promi
     Array.from({ length: Math.min(limit, items.length) }, async () => {
       while (next < items.length) {
         const index = next++;
+        // This is one worker of mapLimit; serial iteration enforces its explicit concurrency bound.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         results[index] = await map(items[index]);
       }
     }),
@@ -899,9 +897,8 @@ export async function changedProjects(store: WorkbenchStore) {
     unavailable,
     nonGit,
     truncated:
-      discovery.projects.filter(
-        (project) => !isScratchWorkspace(project.workspaceRoot),
-      ).length > 100,
+      discovery.projects.filter((project) => !isScratchWorkspace(project.workspaceRoot)).length >
+      100,
     scope: "working-tree",
   };
 }

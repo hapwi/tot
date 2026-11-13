@@ -236,6 +236,8 @@ describe("Pi MCP tool exposure", () => {
       assert.strictEqual(bridge.transports.at(-1)?.signal, controller.signal);
       assert.equal(bridge.transports.at(-1)?.url, "http://fixture.invalid/mcp");
       assert.equal(bridge.transports.at(-1)?.authorization, "Bearer fixture-token");
+      // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+      // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
       assert.deepEqual(JSON.parse(JSON.stringify(bridge.requests.at(-1))), {
         jsonrpc: "2.0",
         id: 3,

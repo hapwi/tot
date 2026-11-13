@@ -6,7 +6,7 @@
 // LegendList keeps the view pinned to the end only while live follow is on. Any gesture that can
 // actually move the viewport away from the end turns follow off, so new messages never steal the
 // reader's place. Scrolling back within the re-arm band, or sending a message, turns it on again.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   LegendListRef,
   LegendListState,
@@ -60,7 +60,9 @@ export function useTimelineFollow(viewKey?: string, ready = true, smoothFollow =
   const leftByGesture = useRef(false);
   const smoothScrolling = useRef(false);
   const smoothFollowRef = useRef(smoothFollow);
-  smoothFollowRef.current = smoothFollow;
+  useLayoutEffect(() => {
+    smoothFollowRef.current = smoothFollow;
+  }, [smoothFollow]);
 
   const setFollowing = useCallback((value: boolean) => {
     followRef.current = value;

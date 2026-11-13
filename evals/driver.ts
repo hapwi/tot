@@ -134,6 +134,7 @@ export class DevTot {
 
   async state() {
     const response = await fetch(`${this.origin}/api/state`);
+    if (!response.ok) throw new Error(`State read failed: ${response.status}`);
     return response.json();
   }
 

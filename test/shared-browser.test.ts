@@ -149,13 +149,20 @@ test("web browser lists and events do not import another desktop's tabs", async 
   );
 });
 
-
 test("a disconnected subscription cannot resurrect a closed tab with a late list", async (t) => {
   let end!: () => void;
   let reply!: (value: unknown) => void;
   const rpc = {
-    request: () => new Promise((resolve) => { reply = resolve; }),
-    subscribe: () => ({ cancel() {}, done: new Promise<void>((resolve) => { end = resolve; }) }),
+    request: () =>
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    subscribe: () => ({
+      cancel() {},
+      done: new Promise<void>((resolve) => {
+        end = resolve;
+      }),
+    }),
   } as unknown as ChatRpc;
   const store = new SharedBrowsers("host", "parent", rpc);
   t.after(() => store.stop());
@@ -176,7 +183,10 @@ test("one thread's server epoch change refreshes the other threads instead of cl
   f.store.receive(event(tab("parent", "keep"), 1));
   f.store.receive(event(tab("child", "also"), 1));
   assert.deepEqual(
-    f.store.getState().tabs.map((item) => item.tabId).sort(),
+    f.store
+      .getState()
+      .tabs.map((item) => item.tabId)
+      .sort(),
     ["also", "keep"],
   );
   const listed: string[] = [];
@@ -196,7 +206,10 @@ test("one thread's server epoch change refreshes the other threads instead of cl
   await tick();
   assert.deepEqual(listed, ["child"]);
   assert.deepEqual(
-    f.store.getState().tabs.map((item) => item.tabId).sort(),
+    f.store
+      .getState()
+      .tabs.map((item) => item.tabId)
+      .sort(),
     ["fresh-child", "next"],
   );
   assert.equal(published.includes(0), false);
@@ -220,7 +233,10 @@ test("host and remote clients share exact tabs and reconcile closure after recon
   } as unknown as ChatRpc;
   const host = new SharedBrowsers("host", "parent", rpc);
   const remote = new SharedBrowsers("host", "parent", rpc);
-  t.after(() => { host.stop(); remote.stop(); });
+  t.after(() => {
+    host.stop();
+    remote.stop();
+  });
   host.start();
   remote.start();
   await tick();
@@ -231,7 +247,14 @@ test("host and remote clients share exact tabs and reconcile closure after recon
   await tick();
   sessions = [];
   revision++;
-  const closed = { type: "closed", threadId: "parent", tabId: "shared", serverEpoch: "one", revision, createdAt: "now" } as BrowserEvent;
+  const closed = {
+    type: "closed",
+    threadId: "parent",
+    tabId: "shared",
+    serverEpoch: "one",
+    revision,
+    createdAt: "now",
+  } as BrowserEvent;
   streams[0].event(closed);
   t.mock.timers.tick(1500);
   await tick();

@@ -175,7 +175,9 @@ const reads = new Set([
   "/api/memory",
 ]);
 const readablePath = (path: string) =>
-  reads.has(path) || path === "/api/push" || path.startsWith("/api/desktop-updates/") ||
+  reads.has(path) ||
+  path === "/api/push" ||
+  path.startsWith("/api/desktop-updates/") ||
   /^\/api\/work\/[^/]+$/.test(path);
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
@@ -442,10 +444,7 @@ export class Pairing {
       )
         reject(401, "Approve this device with an invitation from your Tot host.");
       const scope =
-        req.method === "GET" &&
-        readablePath(url.pathname)
-          ? "read"
-          : writes[url.pathname];
+        req.method === "GET" && readablePath(url.pathname) ? "read" : writes[url.pathname];
       if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
         reject(403, "This device has not been approved for this action.");
       const token = this.cookieToken(req)!;
@@ -526,10 +525,7 @@ export class Pairing {
       return null;
     }
     const scope =
-      req.method === "GET" &&
-      readablePath(url.pathname)
-        ? "read"
-        : writes[url.pathname];
+      req.method === "GET" && readablePath(url.pathname) ? "read" : writes[url.pathname];
     if (!scope || !["GET", "POST"].includes(req.method ?? "") || !device.scopes.includes(scope))
       reject(403, "This device has not been approved for this action.");
     this.deviceCookie(res, device, token!);

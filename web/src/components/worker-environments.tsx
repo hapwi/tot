@@ -124,6 +124,16 @@ export function WorkerEnvironments({
   manage: boolean;
   onError: (message: string) => void;
 }) {
+  return <WorkerEnvironmentsContent {...useWorkerEnvironmentsController({ manage, onError })} />;
+}
+
+function useWorkerEnvironmentsController({
+  manage,
+  onError,
+}: {
+  manage: boolean;
+  onError: (message: string) => void;
+}) {
   const [view, setView] = useState<EnvironmentsView | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -185,6 +195,8 @@ export function WorkerEnvironments({
       if (epoch === machineEpoch())
         onError(error instanceof Error ? error.message : "The host did not confirm this change.");
     } finally {
+      // This finally resets only its own host; a newer host owns its loading state.
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
       if (epoch === machineEpoch()) setBusy(false);
     }
   }
@@ -245,6 +257,50 @@ export function WorkerEnvironments({
     });
   }
 
+  return {
+    action,
+    adding,
+    approvalHint,
+    authorize,
+    busy,
+    endpoint,
+    label,
+    load,
+    manage,
+    now,
+    removing,
+    sendStream,
+    setAdding,
+    setEndpoint,
+    setLabel,
+    setRemoving,
+    submit,
+    unsupported,
+    view,
+  };
+}
+
+function WorkerEnvironmentsContent({
+  action,
+  adding,
+  approvalHint,
+  authorize,
+  busy,
+  endpoint,
+  label,
+  load,
+  manage,
+  now,
+  removing,
+  sendStream,
+  setAdding,
+  setEndpoint,
+  setLabel,
+  setRemoving,
+  submit,
+  unsupported,
+  view,
+}: ReturnType<typeof useWorkerEnvironmentsController>) {
   if (unsupported)
     return (
       <SettingsSection title="Worker computers">
@@ -260,7 +316,7 @@ export function WorkerEnvironments({
   const pending = view?.pending.filter((entry) => !known.has(entry.slot)) ?? [];
   const local = view?.local;
   const localEnv = view?.environments.find((env) => env.kind === "local");
-  const readyRemotes = remotes.filter((env) => env.enabled && env.connected && !env.unavailable);
+  const readyRemotes = deriveWorkerEnvironmentsContentReadyRemotes(remotes);
 
   return (
     <SettingsSection
@@ -298,29 +354,8 @@ export function WorkerEnvironments({
       {!manage && <SettingsRow title="View only" description={READ_ONLY} />}
 
       {local && (
-        <SettingsRow
-          title="Tot host"
-          description={
-            local.enabled
-              ? `Runs new project work here${localEnv ? ` (${plural(localEnv.projectCount, "project")})` : ""}. Turn off to use only the computers below; existing runs stay here.`
-              : readyRemotes.length
-                ? "Off. New project work runs only on the computers below. Tot Chat and existing runs stay here."
-                : "Off. Turn on a connected computer below before starting new project work."
-          }
-          control={
-            <Switch
-              aria-label="Run new project work on the Tot host"
-              checked={local.enabled}
-              disabled={busy || !manage}
-              title={manage ? undefined : READ_ONLY}
-              onCheckedChange={(enabled) =>
-                void action(async () => {
-                  await post("/api/environments/local", { enabled });
-                  await load();
-                })
-              }
-            />
-          }
+        <WorkerEnvironmentsContentSettingsRow
+          sectionState={{ local, localEnv, readyRemotes, busy, manage, action, load }}
         />
       )}
 
@@ -492,5 +527,54 @@ export function WorkerEnvironments({
         );
       })}
     </SettingsSection>
+  );
+}
+
+function deriveWorkerEnvironmentsContentReadyRemotes(
+  remotes: EnvironmentView[],
+): EnvironmentView[] {
+  return remotes.filter((env) => env.enabled && env.connected && !env.unavailable);
+}
+
+function WorkerEnvironmentsContentSettingsRow({
+  sectionState,
+}: {
+  sectionState: {
+    local: NonNullable<Parameters<typeof WorkerEnvironmentsContent>[0]["view"]>["local"];
+    localEnv: EnvironmentView | undefined;
+    readyRemotes: ReturnType<typeof deriveWorkerEnvironmentsContentReadyRemotes>;
+    busy: Parameters<typeof WorkerEnvironmentsContent>[0]["busy"];
+    manage: Parameters<typeof WorkerEnvironmentsContent>[0]["manage"];
+    action: Parameters<typeof WorkerEnvironmentsContent>[0]["action"];
+    load: Parameters<typeof WorkerEnvironmentsContent>[0]["load"];
+  };
+}) {
+  const { local, localEnv, readyRemotes, busy, manage, action, load } = sectionState;
+  if (!local) return null;
+  return (
+    <SettingsRow
+      title="Tot host"
+      description={
+        local.enabled
+          ? `Runs new project work here${localEnv ? ` (${plural(localEnv.projectCount, "project")})` : ""}. Turn off to use only the computers below; existing runs stay here.`
+          : readyRemotes.length
+            ? "Off. New project work runs only on the computers below. Tot Chat and existing runs stay here."
+            : "Off. Turn on a connected computer below before starting new project work."
+      }
+      control={
+        <Switch
+          aria-label="Run new project work on the Tot host"
+          checked={local.enabled}
+          disabled={busy || !manage}
+          title={manage ? undefined : READ_ONLY}
+          onCheckedChange={(enabled) =>
+            void action(async () => {
+              await post("/api/environments/local", { enabled });
+              await load();
+            })
+          }
+        />
+      }
+    />
   );
 }

@@ -15,6 +15,8 @@ const EXIT_MS = 180;
 export function useLingeringCard(visible: boolean, animate: boolean) {
   const [mounted, setMounted] = useState(visible);
   const [open, setOpen] = useState(visible && !animate);
+  // Both branches cancel their frame or timers, including the delayed exit timer.
+  // react-doctor-disable-next-line react-doctor/effect-needs-cleanup
   useLayoutEffect(() => {
     if (visible) {
       setMounted(true);
@@ -28,7 +30,10 @@ export function useLingeringCard(visible: boolean, animate: boolean) {
       if (animate) exit = setTimeout(() => setMounted(false), EXIT_MS);
       else setMounted(false);
     }, HANDOFF_MS);
-    return () => { clearTimeout(handoff); clearTimeout(exit); };
+    return () => {
+      clearTimeout(handoff);
+      clearTimeout(exit);
+    };
   }, [visible, animate]);
   return { mounted, open };
 }
@@ -98,7 +103,9 @@ export function WorkingCard({
           >
             {label}
           </span>
-          {since !== null && <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />}
+          {since !== null && (
+            <AgentElapsed status="running" startedAt={new Date(since).toISOString()} />
+          )}
         </div>
       </div>
     </div>

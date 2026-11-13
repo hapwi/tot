@@ -116,8 +116,14 @@ test("completion reads the accepted legacy environment while preserving check ev
   const legacy = { connection: () => ({ environmentId: "regular" }), call: f.t3.call.bind(f.t3) };
   t.mock.method(f.t3, "connection", () => ({ environmentId: "native" }));
   f.t3.roles = { workerEnvironmentClient: () => legacy } as never;
-  t.mock.method(f.t3, "call", async () => { throw new Error("Wrong environment"); });
-  const assess = () => f.chat.tool("session", "tot_outcome", { status: "completed", evidence: "Exact checked result" });
+  t.mock.method(f.t3, "call", async () => {
+    throw new Error("Wrong environment");
+  });
+  const assess = () =>
+    f.chat.tool("session", "tot_outcome", {
+      status: "completed",
+      evidence: "Exact checked result",
+    });
   await assess();
   assert.equal(f.store.get("provider-outcome:task")?.status, "completed");
   f.store.set("stopped-run:worker-run", true);
@@ -272,27 +278,64 @@ test("every worker must satisfy its own evidence policy; a reviewed part uses on
 for (const stoppedDuringRead of [false, true]) {
   test(`report readiness verifies in the same tool call and preserves a concurrent stop: ${stoppedDuringRead}`, async (t) => {
     const f = fixture(t);
-    saveHandoff(f.store, f.ref, { summary: "Result", changedFiles: [], checks: passed, unfinished: [], proof: [] });
+    saveHandoff(f.store, f.ref, {
+      summary: "Result",
+      changedFiles: [],
+      checks: passed,
+      unfinished: [],
+      proof: [],
+    });
     f.store.put("work", { ...f.work, id: "control", run_id: "control-run" });
     f.store.set("provider-input:control", { workId: "control" });
     f.store.set("work-source:control", { sessionId: "session" });
-    f.store.set("worker-report:result", { event: { ...f.ref, update: { kind: "completed" } }, phase: "pending" } as never);
-    f.store.set("worker-control:control", { workId: "task", threadId: "worker", runId: "worker-run", reportKey: "worker-report:result" } as never);
+    f.store.set("worker-report:result", {
+      event: { ...f.ref, update: { kind: "completed" } },
+      phase: "pending",
+    } as never);
+    f.store.set("worker-control:control", {
+      workId: "task",
+      threadId: "worker",
+      runId: "worker-run",
+      reportKey: "worker-report:result",
+    } as never);
     t.mock.method(f.chat, "session", () => ({ activeInputId: "control" }));
     let reads = 0;
     f.chat.checkVerifier = new TaskCheckVerifier(f.store, async () => {
       reads++;
       if (stoppedDuringRead) f.store.set("stop:task", true);
-      return { thread: { id: "worker", projectId: "project" }, runs: [{ id: "worker-run", status: "completed" }], turnItems: [{ id: "check", type: "command_execution", threadId: "worker", runId: "worker-run", input: "focused check", status: "completed", exitCode: 0 }] };
+      return {
+        thread: { id: "worker", projectId: "project" },
+        runs: [{ id: "worker-run", status: "completed" }],
+        turnItems: [
+          {
+            id: "check",
+            type: "command_execution",
+            threadId: "worker",
+            runId: "worker-run",
+            input: "focused check",
+            status: "completed",
+            exitCode: 0,
+          },
+        ],
+      };
     });
-    const call = () => f.chat.tool("session", "tot_task_update", { kind: "review", status: "local-review", summary: "Ready to review" });
+    const call = () =>
+      f.chat.tool("session", "tot_task_update", {
+        kind: "review",
+        status: "local-review",
+        summary: "Ready to review",
+      });
     if (stoppedDuringRead) {
       await assert.rejects(call(), /exact accepted worker/);
       assert.equal(f.store.get("worker-report:result")?.phase, "pending");
     } else {
       assert.ok(await call());
       assert.ok(await call());
-      assert.equal(reads, 1, "the readiness call needs no separate model tool call or repeated read");
+      assert.equal(
+        reads,
+        1,
+        "the readiness call needs no separate model tool call or repeated read",
+      );
       assert.equal(f.store.get("worker-report:result")?.phase, "prepared");
     }
   });

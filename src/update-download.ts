@@ -9,7 +9,11 @@ export const downloadStallMs = 60_000;
 export class DownloadBodyError extends Error {
   readonly reason: "oversized" | "truncated";
   constructor(reason: "oversized" | "truncated") {
-    super(reason === "oversized" ? "The release download exceeds its recorded size." : "The release download was cut short.");
+    super(
+      reason === "oversized"
+        ? "The release download exceeds its recorded size."
+        : "The release download was cut short.",
+    );
     this.reason = reason;
   }
 }
@@ -30,8 +34,7 @@ export async function writeHashedBody(
   const counter = new Transform({
     transform(chunk: Buffer, _encoding, done) {
       size += chunk.length;
-      if (size > options.limit)
-        return done(new DownloadBodyError("oversized"));
+      if (size > options.limit) return done(new DownloadBodyError("oversized"));
       hash.update(chunk);
       options.onChunk?.(size);
       done(null, chunk);

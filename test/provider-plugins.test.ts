@@ -69,7 +69,10 @@ test("explicit refresh reads changed native state instead of the cached listing"
   const f = await pluginFixture("codex");
   t.after(f.cleanup);
   const original = await f.manager.list("fixture");
-  assert.equal(original.entries.some((entry) => entry.kind === "plugin"), false);
+  assert.equal(
+    original.entries.some((entry) => entry.kind === "plugin"),
+    false,
+  );
   f.setInstalled(true);
   assert.equal(await f.manager.list("fixture"), original);
   const refreshed = await f.manager.list("fixture", false, true);
@@ -91,7 +94,10 @@ test("host permission, active work, invalid scope, stale profile and identifiers
   t.after(f.cleanup);
   const request = await f.request();
   await assert.rejects(f.manager.change(request, false), /host computer/);
-  await assert.rejects(f.manager.change({ ...request, scope: "project" } as never, true), /user-scope/);
+  await assert.rejects(
+    f.manager.change({ ...request, scope: "project" } as never, true),
+    /user-scope/,
+  );
   f.setBusy(true);
   await assert.rejects(f.manager.change(request, true), /current work/);
   f.setBusy(false);
@@ -520,11 +526,10 @@ test("Muse discovery retains installed packages beside available marketplace ent
   assert.equal(view.entries.find((e) => e.id === "another@fixture")?.state, "available");
 });
 
-
 test("existing Codex account apps are listed read-only without install or login", async (t) => {
   const f = await pluginFixture("codex");
   t.after(f.cleanup);
-  f.manager.host.codexApps = async launch => {
+  f.manager.host.codexApps = async (launch) => {
     assert.equal(launch.env.CODEX_HOME, join(f.home, "profile"));
     return [
       { id: "connector_drive", runtimeName: "Google Drive", enabled: true, callable: true },
@@ -532,14 +537,28 @@ test("existing Codex account apps are listed read-only without install or login"
     ];
   };
   const view = await f.manager.list("fixture");
-  assert.deepEqual(view.entries.filter(entry => entry.kind === "app").map(entry => ({
-    id: entry.id, state: entry.state, callable: entry.runtimeCallable, actions: entry.actions,
-  })), [
-    { id: "connector_drive", state: "configured", callable: true, actions: [] },
-    { id: "connector_disabled", state: "disabled", callable: false, actions: [] },
-  ]);
-  assert.ok(f.calls.every(call => call.args[1] === "list"), "discovery runs no account mutations");
-  assert.ok(!f.calls.some(call => call.args.includes("marketplace")), "installed view skips optional catalog decoration");
+  assert.deepEqual(
+    view.entries
+      .filter((entry) => entry.kind === "app")
+      .map((entry) => ({
+        id: entry.id,
+        state: entry.state,
+        callable: entry.runtimeCallable,
+        actions: entry.actions,
+      })),
+    [
+      { id: "connector_drive", state: "configured", callable: true, actions: [] },
+      { id: "connector_disabled", state: "disabled", callable: false, actions: [] },
+    ],
+  );
+  assert.ok(
+    f.calls.every((call) => call.args[1] === "list"),
+    "discovery runs no account mutations",
+  );
+  assert.ok(
+    !f.calls.some((call) => call.args.includes("marketplace")),
+    "installed view skips optional catalog decoration",
+  );
 });
 
 test("installed Codex packages use cached display metadata and exact-name app artwork without claiming setup failed", async (t) => {
@@ -548,35 +567,59 @@ test("installed Codex packages use cached display metadata and exact-name app ar
   f.setInstalled(true);
   const root = join(f.home, "profile/plugins/cache/fixture/sample/1.0.0/.codex-plugin");
   await mkdir(root, { recursive: true });
-  await writeFile(join(root, "plugin.json"), JSON.stringify({ name: "sample", interface: { displayName: "Sample Product", shortDescription: "Provider maintained" } }));
+  await writeFile(
+    join(root, "plugin.json"),
+    JSON.stringify({
+      name: "sample",
+      interface: { displayName: "Sample Product", shortDescription: "Provider maintained" },
+    }),
+  );
   const run = f.manager.host.run!;
-  f.manager.host.run = async command => {
+  f.manager.host.run = async (command) => {
     const raw = await run(command);
     if (command.args[1] !== "list" || command.args.includes("--help")) return raw;
     const value = JSON.parse(raw);
-    value.installed = value.installed.map((row: Record<string, unknown>) => ({ ...row, authPolicy: "ON_INSTALL" }));
+    value.installed = value.installed.map((row: Record<string, unknown>) => ({
+      ...row,
+      authPolicy: "ON_INSTALL",
+    }));
     return JSON.stringify(value);
   };
-  f.manager.host.codexApps = async () => [{ id: "connected-app", runtimeName: "Sample Product", name: "Sample Product", icon: "https://example.com/logo.png", enabled: false, callable: false }];
+  f.manager.host.codexApps = async () => [
+    {
+      id: "connected-app",
+      runtimeName: "Sample Product",
+      name: "Sample Product",
+      icon: "https://example.com/logo.png",
+      enabled: false,
+      callable: false,
+    },
+  ];
   const view = await f.manager.list("fixture");
-  const plugin = view.entries.find(entry => entry.kind === "plugin")!;
+  const plugin = view.entries.find((entry) => entry.kind === "plugin")!;
   assert.equal(plugin.id, "sample@fixture");
   assert.equal(plugin.name, "Sample Product");
   assert.equal(plugin.icon, "https://example.com/logo.png");
   assert.equal(plugin.state, "installed");
   assert.ok(!plugin.setupRequired);
-  assert.equal(view.entries.find(entry => entry.kind === "app")?.state, "disabled");
-  assert.ok(f.calls.every(call => call.args[1] === "list"));
+  assert.equal(view.entries.find((entry) => entry.kind === "app")?.state, "disabled");
+  assert.ok(f.calls.every((call) => call.args[1] === "list"));
 });
 
 test("unavailable Codex account discovery preserves plugins and reports the failure", async (t) => {
   const f = await pluginFixture("codex");
   t.after(f.cleanup);
   f.setInstalled(true);
-  f.manager.host.codexApps = async () => { throw new Error("private native error"); };
+  f.manager.host.codexApps = async () => {
+    throw new Error("private native error");
+  };
   const view = await f.manager.list("fixture");
-  assert.ok(view.entries.some(entry => entry.id === "sample@fixture" && entry.state === "installed"));
+  assert.ok(
+    view.entries.some((entry) => entry.id === "sample@fixture" && entry.state === "installed"),
+  );
   assert.match(view.notice, /Connected Codex apps could not be read/);
-  assert.ok(view.warnings?.some(warning => warning.includes("Connected Codex apps could not be read")));
+  assert.ok(
+    view.warnings?.some((warning) => warning.includes("Connected Codex apps could not be read")),
+  );
   assert.doesNotMatch(JSON.stringify(view), /private native error/);
 });

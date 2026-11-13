@@ -53,10 +53,20 @@ test("a plain message in a new run is not attributed, and a user message never i
 
 test("old message references use the current name without changing their exact task identity", () => {
   const run = "run:thread:names:ordinal:20";
-  const text = attachTaskReference("I have started the changes.", { ...task, title: "Build a complete" });
+  const text = attachTaskReference("I have started the changes.", {
+    ...task,
+    title: "Build a complete",
+  });
   references.rememberTotTask(message("a-current-title", run, "assistant", text));
-  references.setTotTaskContext([{ reference: { ...task, title: "Redesign trainer app UI" },
-    status: "working", working: true, label: "Working", runs: [run] }]);
+  references.setTotTaskContext([
+    {
+      reference: { ...task, title: "Redesign trainer app UI" },
+      status: "working",
+      working: true,
+      label: "Working",
+      runs: [run],
+    },
+  ]);
   const value = references.liveTotTask(text, run, "a-current-title")!;
   assert.equal(value.reference.title, "Redesign trainer app UI");
   assert.equal(value.reference.taskId, task.taskId);

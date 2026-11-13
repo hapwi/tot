@@ -44,7 +44,8 @@ function boot(saved: string | null, systemDark: boolean, unavailable = false, ph
       head: { append() {} },
       createElement: () => ({}),
       querySelectorAll: () => metas.map(element),
-      querySelector: (query: string) => element(query.includes("status-bar") ? statusBar : manifest),
+      querySelector: (query: string) =>
+        element(query.includes("status-bar") ? statusBar : manifest),
     },
   });
   return { root, metas, manifest, classes, statusBar };

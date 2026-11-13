@@ -100,6 +100,8 @@ export async function listTranscriptFiles(
     }
     for (const entry of entries) {
       const child = NodePath.join(dir, entry.name);
+      // Walk the transcript tree with one filesystem operation in flight to bound directory I/O.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       if (entry.isDirectory()) await walk(child);
       else if (fileName !== undefined ? entry.name === fileName : entry.name.endsWith(".jsonl")) {
         candidates.push(child);

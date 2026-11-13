@@ -18,7 +18,7 @@ export async function cleanupRemoteBranch(
     !/^[a-f0-9]{40}$/.test(expectedHead) ||
     !branch ||
     branch.startsWith("-") ||
-    /[\s~^:?*\[\\]/.test(branch)
+    /[\s~^:?*[\\]/.test(branch)
   )
     throw new Error("Choose an exact branch and inspected head.");
   const git = (...args: string[]) => run("git", ["--no-optional-locks", "-C", root, ...args]);
@@ -29,8 +29,11 @@ export async function cleanupRemoteBranch(
       "Remote cleanup requires a verified GitHub origin; other remotes are retained.",
     );
   const fetchUrl = await git("remote", "get-url", "origin");
-  const fetchMatch = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(fetchUrl);
-  if (fetchMatch?.[1] !== match[1]) throw new Error("Fetch and push destinations differ; remote branch retained.");
+  const fetchMatch = /^(?:https:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+?)(?:\.git)?$/.exec(
+    fetchUrl,
+  );
+  if (fetchMatch?.[1] !== match[1])
+    throw new Error("Fetch and push destinations differ; remote branch retained.");
   const repo = match[1]!;
   const gh = (...args: string[]) => run("gh", [...args, "--repo", repo]);
   const advertised = await git("ls-remote", "--symref", "origin", "HEAD", `refs/heads/${branch}`);
@@ -73,6 +76,8 @@ export async function cleanupRemoteBranch(
     throw new Error("No exact merged PR into the default branch verifies this remote head.");
   for (const selector of ["--base", "--head"])
     if (
+      // A malformed gh --json result must throw and abort deletion; the cleanup caller retains the branch.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       JSON.parse(
         await gh(
           "pr",

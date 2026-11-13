@@ -20,11 +20,17 @@ export function ChatAttachment({
     return (
       <div className="aspect-[3/2] w-full max-w-[36rem] overflow-hidden rounded-lg border border-border/80 bg-background/70">
         {url ? (
-          <ImageView url={url} alt={attachment.name}
+          <ImageView
+            url={url}
+            alt={attachment.name}
             className="block size-full cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            imageClassName="block size-full object-contain" />
+            imageClassName="block size-full object-contain"
+          />
         ) : (
-          <span role="status" className="flex size-full items-center justify-center px-2 text-center text-xs text-muted-foreground">
+          <span
+            role="status"
+            className="flex size-full items-center justify-center px-2 text-center text-xs text-muted-foreground"
+          >
             {error ?? "Loading image…"}
           </span>
         )}

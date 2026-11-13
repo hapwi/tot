@@ -239,9 +239,7 @@ export function TasksMenu() {
             </section>
           ))}
           {!active.length && (
-            <p className="px-3 py-5 text-center text-ui-xs text-muted-foreground">
-              No open tasks.
-            </p>
+            <p className="px-3 py-5 text-center text-ui-xs text-muted-foreground">No open tasks.</p>
           )}
         </div>
         {done.length > 0 && (
@@ -300,61 +298,63 @@ export function WorkSummary({ children }: { children?: ReactNode }) {
       className="tot-activity-dock pointer-events-auto mx-1 grid shrink-0 text-xs"
     >
       <div className="min-h-0 overflow-hidden">
-      <div
-        data-slot="composer-activity-row"
-        data-dragging={dragging || undefined}
-        onPointerDownCapture={(event) => {
-          suppressClick.current = false;
-          if (
-            event.pointerType !== "mouse" ||
-            event.button !== 0 ||
-            event.metaKey ||
-            event.ctrlKey ||
-            event.altKey ||
-            event.shiftKey
-          )
-            return;
-          if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
-          drag.current = {
-            pointerId: event.pointerId,
-            x: event.clientX,
-            scrollLeft: event.currentTarget.scrollLeft,
-            moved: false,
-          };
-        }}
-        onPointerMoveCapture={(event) => {
-          const current = drag.current;
-          if (!current || current.pointerId !== event.pointerId) return;
-          if (!(event.buttons & 1)) {
-            finishDrag(event);
-            return;
-          }
-          const distance = event.clientX - current.x;
-          if (!current.moved) {
-            if (Math.abs(distance) < 5) return;
-            current.moved = true;
-            suppressClick.current = true;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            setDragging(true);
-          }
-          event.preventDefault();
-          event.currentTarget.scrollLeft = current.scrollLeft - distance;
-        }}
-        onPointerUpCapture={finishDrag}
-        onPointerCancelCapture={finishDrag}
-        onLostPointerCapture={finishDrag}
-        onClickCapture={(event) => {
-          if (!suppressClick.current) return;
-          suppressClick.current = false;
-          if (event.detail === 0) return;
-          event.preventDefault();
-          event.stopPropagation();
-        }}
-        onDragStart={(event) => event.preventDefault()}
-        className="flex h-8 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-      >
-        {children}
-      </div>
+        {/* Drag suppression ignores keyboard clicks (detail === 0); children remain the controls. */}
+        {/* react-doctor-disable-next-line react-doctor/click-events-have-key-events */}
+        <div
+          data-slot="composer-activity-row"
+          data-dragging={dragging || undefined}
+          onPointerDownCapture={(event) => {
+            suppressClick.current = false;
+            if (
+              event.pointerType !== "mouse" ||
+              event.button !== 0 ||
+              event.metaKey ||
+              event.ctrlKey ||
+              event.altKey ||
+              event.shiftKey
+            )
+              return;
+            if (event.currentTarget.scrollWidth <= event.currentTarget.clientWidth) return;
+            drag.current = {
+              pointerId: event.pointerId,
+              x: event.clientX,
+              scrollLeft: event.currentTarget.scrollLeft,
+              moved: false,
+            };
+          }}
+          onPointerMoveCapture={(event) => {
+            const current = drag.current;
+            if (!current || current.pointerId !== event.pointerId) return;
+            if (!(event.buttons & 1)) {
+              finishDrag(event);
+              return;
+            }
+            const distance = event.clientX - current.x;
+            if (!current.moved) {
+              if (Math.abs(distance) < 5) return;
+              current.moved = true;
+              suppressClick.current = true;
+              event.currentTarget.setPointerCapture(event.pointerId);
+              setDragging(true);
+            }
+            event.preventDefault();
+            event.currentTarget.scrollLeft = current.scrollLeft - distance;
+          }}
+          onPointerUpCapture={finishDrag}
+          onPointerCancelCapture={finishDrag}
+          onLostPointerCapture={finishDrag}
+          onClickCapture={(event) => {
+            if (!suppressClick.current) return;
+            suppressClick.current = false;
+            if (event.detail === 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+          }}
+          onDragStart={(event) => event.preventDefault()}
+          className="flex h-8 min-w-0 cursor-grab flex-nowrap items-center gap-1.5 overflow-x-auto overflow-y-hidden py-0.5 overscroll-x-contain select-none data-[dragging=true]:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        >
+          {children}
+        </div>
       </div>
     </section>
   );

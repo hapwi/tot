@@ -29,14 +29,22 @@ export function controlScope(store: ReadStore, workId: string) {
   if (!source || !session || session.epoch !== source.epoch) return null;
   let workIds: string[];
   if (kind === "provider-control") {
-    workIds = [...new Set(controlMembers(store.get(`worker-control:${workId}`)).map((member) => member.workId))];
+    workIds = [
+      ...new Set(
+        controlMembers(store.get(`worker-control:${workId}`)).map((member) => member.workId),
+      ),
+    ];
   } else {
     const reviewRun = store.get(`chat-request-control:${workId}`);
     // Scope is which requests the check is about. Holds and stops are enforced by each action.
-    workIds = (store.get(`chat-request-review:${session.id}:${reviewRun}`)?.workIds ?? []).filter((id) => {
-      const row = store.get(`chat-retained-request:${id}`);
-      return row?.status === "pending" && row.sessionId === session.id && row.epoch === session.epoch;
-    });
+    workIds = (store.get(`chat-request-review:${session.id}:${reviewRun}`)?.workIds ?? []).filter(
+      (id) => {
+        const row = store.get(`chat-retained-request:${id}`);
+        return (
+          row?.status === "pending" && row.sessionId === session.id && row.epoch === session.epoch
+        );
+      },
+    );
   }
   return { workIds, parentSessionId: session.id, parentEpoch: session.epoch };
 }

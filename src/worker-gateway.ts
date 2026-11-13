@@ -18,16 +18,25 @@ const TOOLS = [
   {
     name: "tot_report",
     description:
-      'Send Tot a short typed report for this assignment. kind "progress": useful progress (summary). kind "needs-input": a question only the user can answer (question, optional summary for context); keep working on what you can. kind "handoff-ready", the default, before your final message: summary, changed files, checks, unfinished work and proof ids. You get a durable receipt, and repeating the same report returns the same receipt. A report is only your description: it answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task and authorizes no commit, push, pull request, shipping or other action. Tot confirms completion from T3\'s own run status. ' + HANDOFF_FIELDS,
+      'Send Tot a short typed report for this assignment. kind "progress": useful progress (summary). kind "needs-input": a question only the user can answer (question, optional summary for context); keep working on what you can. kind "handoff-ready", the default, before your final message: summary, changed files, checks, unfinished work and proof ids. You get a durable receipt, and repeating the same report returns the same receipt. A report is only your description: it answers no pending request, grants no approval, lifts no hold or stop, cannot complete the task and authorizes no commit, push, pull request, shipping or other action. Tot confirms completion from T3\'s own run status. ' +
+      HANDOFF_FIELDS,
     inputSchema: {
       type: "object",
       properties: {
         capability,
-        threadId: { type: "string", description: "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability." },
+        threadId: {
+          type: "string",
+          description:
+            "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability.",
+        },
         kind: { enum: ["progress", "needs-input", "handoff-ready"] },
         summary: { type: "string", minLength: 1, maxLength: 2000 },
         question: { type: "string" },
-        changedFiles: { type: "array", items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" }, maxItems: 50 },
+        changedFiles: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" },
+          maxItems: 50,
+        },
         checks: {
           type: "array",
           maxItems: 20,
@@ -50,14 +59,27 @@ const TOOLS = [
             additionalProperties: false,
           },
         },
-        unfinished: { type: "array", items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" }, maxItems: 20 },
-        decisions: { type: "array", items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" }, maxItems: 8 },
-        risks: { type: "array", items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" }, maxItems: 8 },
+        unfinished: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" },
+          maxItems: 20,
+        },
+        decisions: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" },
+          maxItems: 8,
+        },
+        risks: {
+          type: "array",
+          items: { type: "string", minLength: 1, maxLength: 300, pattern: "^[^\\r\\n]+$" },
+          maxItems: 8,
+        },
         proof: {
           type: "array",
           items: { type: "string" },
           maxItems: 8,
-          description: "Exact posted IDs returned by tot_proof for this task. Use [] if none; never paths, URLs or command IDs.",
+          description:
+            "Exact posted IDs returned by tot_proof for this task. Use [] if none; never paths, URLs or command IDs.",
         },
       },
       required: ["capability"],
@@ -72,7 +94,11 @@ const TOOLS = [
       type: "object",
       properties: {
         capability,
-        threadId: { type: "string", description: "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability." },
+        threadId: {
+          type: "string",
+          description:
+            "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability.",
+        },
         paths: { type: "array", items: { type: "string" }, minItems: 1, maxItems: 4 },
         caption: { type: "string" },
         prUrl: { type: "string" },
@@ -147,7 +173,12 @@ export class WorkerGateway {
             args.capability,
             args.threadId,
           );
-          return { ...reported, verification: checked.phase, runStatus: checked.runStatus, checkEvidence: checked.checks };
+          return {
+            ...reported,
+            verification: checked.phase,
+            runStatus: checked.runStatus,
+            checkEvidence: checked.checks,
+          };
         }
       }
       return reported;

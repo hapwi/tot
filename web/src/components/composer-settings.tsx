@@ -18,7 +18,6 @@ import {
 } from "@/components/ui/select";
 import { useSettingQueue } from "@/hooks/use-setting-queue";
 import { Switch } from "@/components/ui/switch";
-import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { usePreferences } from "@/components/preferences";
 import { useChatModelMeta } from "@/state/selectors";
@@ -36,8 +35,31 @@ type ComposerSettingsProps = {
   onChanged: () => void;
 };
 
-
 export function ComposerSettings({
+  locked,
+  inline = false,
+  dockedEffort = false,
+  triggerLabel,
+  canReconcile,
+  onError,
+  onChanged,
+}: ComposerSettingsProps) {
+  return (
+    <ComposerSettingsContent
+      {...useComposerSettingsController({
+        locked,
+        inline,
+        dockedEffort,
+        triggerLabel,
+        canReconcile,
+        onError,
+        onChanged,
+      })}
+    />
+  );
+}
+
+function useComposerSettingsController({
   locked,
   inline = false,
   dockedEffort = false,
@@ -90,10 +112,15 @@ export function ComposerSettings({
   );
   const model = provider?.models.find((m) => m.id === selection?.modelId);
   const ceiling = state.discovery?.runtimeMode;
-  const accessModes =
-    !coordinator && selection ? allowedRuntimeModes(provider?.runtimeModes, state.coordinator?.backend === "tot-t3" ? undefined : ceiling) : [];
+  const accessModes = deriveComposerSettingsControllerAccessModes(
+    coordinator,
+    selection,
+    provider,
+    state,
+    ceiling,
+  );
   const access = selection?.runtimeMode ?? ceiling;
-  const options = coordinator ? [] : (model?.options ?? []);
+  const options = deriveComposerSettingsControllerOptions(coordinator, model);
   const selectionKey = JSON.stringify([
     state.instanceId,
     selection?.providerId,
@@ -162,55 +189,157 @@ export function ComposerSettings({
 
   const optionsDisabled = Boolean(locked) || busy !== null;
   const reasoning = options.find((option) => /effort|reason/i.test(`${option.id} ${option.label}`));
-  const reasoningLabel = !dockedEffort && reasoning?.type === "select"
-    ? reasoning.options.find((choice) => choice.id === values[reasoning.id])?.label
-    : undefined;
-  const content = (<>
-    {!inline && <header className="flex items-center gap-2 border-b px-3 py-3">
-      {provider ? <ProviderIcon driverKind={provider.driverKind} /> : <SlidersHorizontalIcon className="size-4 text-muted-foreground" />}
-      <span className="truncate text-sm font-medium">{compactModelLabel(model?.label ?? model?.id ?? "Conversation controls")}</span>
-    </header>}
-    {locked && <p className="px-3 pt-3 text-xs leading-relaxed text-muted-foreground">{locked}</p>}
-    <div className="flex flex-col gap-4 p-3">
-      {options.filter(option => !dockedEffort || option !== reasoning).map(option => {
-        const id = `composer-option-${option.id}`;
-        return <section key={option.id} className="flex flex-col gap-2">
-          <label htmlFor={id} className="text-xs text-muted-foreground">{option.label}</label>
-          {option.type === "boolean" ? <Switch id={id} checked={values[option.id] === true} disabled={optionsDisabled}
-            onCheckedChange={value => setOption(option.id, value)} /> :
-            <Select value={String(values[option.id] ?? "")} disabled={optionsDisabled} onValueChange={value => setOption(option.id, value)}>
-              <SelectTrigger id={id} size="sm" aria-label={option.label} className="w-full text-xs"><SelectValue /></SelectTrigger>
-              <SelectContent position="popper" align="end"><SelectGroup>{option.options.map(choice => <SelectItem key={choice.id} value={choice.id} title={choice.description ?? undefined}>{choice.label}</SelectItem>)}</SelectGroup></SelectContent>
-            </Select>}
-        </section>;
-      })}
-      {accessModes.length > 0 && <section aria-label="Access" className="flex flex-col gap-2">
-        <label htmlFor="composer-access" className="text-xs text-muted-foreground">Access</label>
-        <Select value={accessValue ?? ""} disabled={optionsDisabled} onValueChange={setAccess}>
-          <SelectTrigger id="composer-access" size="sm" aria-label="Execution access" className="w-full text-xs"><SelectValue /></SelectTrigger>
-          <SelectContent position="popper" align="end"><SelectGroup>{accessModes.map(mode => <SelectItem key={mode} value={mode}>{runtimeModeLabel(mode)}</SelectItem>)}</SelectGroup></SelectContent>
-        </Select>
-        {accessValue && <p className="text-xs leading-relaxed text-muted-foreground">{runtimeModeConfig[accessValue]?.description}</p>}
-      </section>}
-      <section aria-label="Workflow" className="border-t border-border pt-3">
-        <label htmlFor="composer-hapstack" className="flex items-center justify-between gap-3 text-xs">
-          <span className="flex items-center gap-2"><img src="/assets/brands/hapstack.png" alt="" className="size-4 object-contain" />Hapstack</span>
-          <Switch id="composer-hapstack" checked={workflow.value} disabled={busy !== null} onCheckedChange={setHapstack} />
-        </label>
-      </section>
-      {(saving || canReconcile) && <div className="flex flex-col items-start gap-2">
-        {saving && <p role="status" className="text-xs text-muted-foreground">Saving…</p>}
-        {canReconcile && <Button variant="ghost" size="xs" className="-ml-2 text-muted-foreground" disabled={busy !== null || saving} onClick={() => void reconcile()}><RefreshCwIcon />Reconcile activity</Button>}
-      </div>}
-    </div>
-  </>);
-  if (inline) return <div className="min-h-0" data-composer-controls>{content}</div>;
+  const reasoningLabel = deriveComposerSettingsControllerReasoningLabel(
+    dockedEffort,
+    reasoning,
+    values,
+  );
+  const content = (
+    <>
+      {!inline && <ComposerSettingsControllerHeader sectionState={{ provider, model }} />}
+      {locked && (
+        <p className="px-3 pt-3 text-xs leading-relaxed text-muted-foreground">{locked}</p>
+      )}
+      <div className="flex flex-col gap-4 p-3">
+        {options
+          .filter((option) => !dockedEffort || option !== reasoning)
+          .map((option) => {
+            const id = `composer-option-${option.id}`;
+            return (
+              <section key={option.id} className="flex flex-col gap-2">
+                <label htmlFor={id} className="text-xs text-muted-foreground">
+                  {option.label}
+                </label>
+                {option.type === "boolean" ? (
+                  <Switch
+                    id={id}
+                    checked={values[option.id] === true}
+                    disabled={optionsDisabled}
+                    onCheckedChange={(value) => setOption(option.id, value)}
+                  />
+                ) : (
+                  <Select
+                    value={String(values[option.id] ?? "")}
+                    disabled={optionsDisabled}
+                    onValueChange={(value) => setOption(option.id, value)}
+                  >
+                    <SelectTrigger
+                      id={id}
+                      size="sm"
+                      aria-label={option.label}
+                      className="w-full text-xs"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent position="popper" align="end">
+                      <SelectGroup>
+                        {option.options.map((choice) => (
+                          <SelectItem
+                            key={choice.id}
+                            value={choice.id}
+                            title={choice.description ?? undefined}
+                          >
+                            {choice.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                )}
+              </section>
+            );
+          })}
+        {accessModes.length > 0 && (
+          <section aria-label="Access" className="flex flex-col gap-2">
+            <label htmlFor="composer-access" className="text-xs text-muted-foreground">
+              Access
+            </label>
+            <Select value={accessValue ?? ""} disabled={optionsDisabled} onValueChange={setAccess}>
+              <SelectTrigger
+                id="composer-access"
+                size="sm"
+                aria-label="Execution access"
+                className="w-full text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper" align="end">
+                <SelectGroup>
+                  {accessModes.map((mode) => (
+                    <SelectItem key={mode} value={mode}>
+                      {runtimeModeLabel(mode)}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            {accessValue && (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {runtimeModeConfig[accessValue]?.description}
+              </p>
+            )}
+          </section>
+        )}
+        <section aria-label="Workflow" className="border-t border-border pt-3">
+          <label
+            htmlFor="composer-hapstack"
+            className="flex items-center justify-between gap-3 text-xs"
+          >
+            <span className="flex items-center gap-2">
+              <img src="/assets/brands/hapstack.png" alt="" className="size-4 object-contain" />
+              Hapstack
+            </span>
+            <Switch
+              id="composer-hapstack"
+              checked={workflow.value}
+              disabled={busy !== null}
+              onCheckedChange={setHapstack}
+            />
+          </label>
+        </section>
+        {(saving || canReconcile) && (
+          <ComposerSettingsControllerDetails
+            sectionState={{ saving, canReconcile, busy, reconcile }}
+          />
+        )}
+      </div>
+    </>
+  );
+
+  return {
+    accessValue,
+    changeOpen,
+    content,
+    dockedEffort,
+    inline,
+    open,
+    reasoningLabel,
+    triggerLabel,
+  };
+}
+
+function ComposerSettingsContent({
+  accessValue,
+  changeOpen,
+  content,
+  dockedEffort,
+  inline,
+  open,
+  reasoningLabel,
+  triggerLabel,
+}: ReturnType<typeof useComposerSettingsController>) {
+  if (inline)
+    return (
+      <div className="min-h-0" data-composer-controls>
+        {content}
+      </div>
+    );
   return (
     <Popover open={open} onOpenChange={changeOpen}>
       <PopoverTrigger asChild>
         <InputGroupButton
           size="icon-sm"
-          className="tot-composer-settings w-auto gap-1.5 rounded-md px-1.5 text-xs font-normal"
+          className="w-auto gap-1.5 rounded-md px-1.5 text-xs font-normal"
           aria-label="Run settings"
           title="Run settings"
         >
@@ -236,5 +365,94 @@ export function ComposerSettings({
         {content}
       </PopoverContent>
     </Popover>
+  );
+}
+
+function deriveComposerSettingsControllerReasoningLabel(
+  dockedEffort: boolean,
+  reasoning: import("@/lib/api").ModelOption | undefined,
+  values: import("@/lib/api").ModelOptionValues,
+): string | undefined {
+  return !dockedEffort && reasoning?.type === "select"
+    ? reasoning.options.find((choice) => choice.id === values[reasoning.id])?.label
+    : undefined;
+}
+
+function deriveComposerSettingsControllerOptions(
+  coordinator: import("@/lib/api").CoordinatorStatus | null,
+  model: import("@/lib/api").Model | undefined,
+): import("@/lib/api").ModelOption[] {
+  return coordinator ? [] : (model?.options ?? []);
+}
+
+function deriveComposerSettingsControllerAccessModes(
+  coordinator: import("@/lib/api").CoordinatorStatus | null,
+  selection: import("@/lib/api").Selection | null,
+  provider: import("@/lib/api").Provider | undefined,
+  state: import("../state/tot-store").Meta,
+  ceiling: string | undefined,
+): string[] {
+  return !coordinator && selection
+    ? allowedRuntimeModes(
+        provider?.runtimeModes,
+        state.coordinator?.backend === "tot-t3" ? undefined : ceiling,
+      )
+    : [];
+}
+
+function ComposerSettingsControllerHeader({
+  sectionState,
+}: {
+  sectionState: {
+    provider: import("@/lib/api").Provider | undefined;
+    model: import("@/lib/api").Model | undefined;
+  };
+}) {
+  const { provider, model } = sectionState;
+  return (
+    <header className="flex items-center gap-2 border-b px-3 py-3">
+      {provider ? (
+        <ProviderIcon driverKind={provider.driverKind} />
+      ) : (
+        <SlidersHorizontalIcon className="size-4 text-muted-foreground" />
+      )}
+      <span className="truncate text-sm font-medium">
+        {compactModelLabel(model?.label ?? model?.id ?? "Conversation controls")}
+      </span>
+    </header>
+  );
+}
+
+function ComposerSettingsControllerDetails({
+  sectionState,
+}: {
+  sectionState: {
+    saving: boolean;
+    canReconcile: Parameters<typeof useComposerSettingsController>[0]["canReconcile"];
+    busy: string | null;
+    reconcile: () => Promise<void>;
+  };
+}) {
+  const { saving, canReconcile, busy, reconcile } = sectionState;
+  return (
+    <div className="flex flex-col items-start gap-2">
+      {saving && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Saving…
+        </p>
+      )}
+      {canReconcile && (
+        <Button
+          variant="ghost"
+          size="xs"
+          className="-ml-2 text-muted-foreground"
+          disabled={busy !== null || saving}
+          onClick={() => void reconcile()}
+        >
+          <RefreshCwIcon />
+          Reconcile activity
+        </Button>
+      )}
+    </div>
   );
 }

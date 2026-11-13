@@ -446,11 +446,18 @@ export function workAreaEntryVisible(kind: string, mobile: boolean) {
 }
 
 export function visibleWorkbench(state: WorkbenchState, mobile: boolean): WorkbenchState {
-  const list = state.surfaces.filter(surface => workAreaEntryVisible(surface.kind, mobile));
+  const list = state.surfaces.filter((surface) => workAreaEntryVisible(surface.kind, mobile));
   if (list.length === state.surfaces.length) return state;
-  const activeId = list.some(surface => surface.id === state.activeId) ? state.activeId : list.at(-1)?.id ?? null;
-  return { ...state, surfaces: list, activeId, open: state.open && activeId !== null,
-    recent: state.recent.filter(id => list.some(surface => surface.id === id)) };
+  const activeId = list.some((surface) => surface.id === state.activeId)
+    ? state.activeId
+    : (list.at(-1)?.id ?? null);
+  return {
+    ...state,
+    surfaces: list,
+    activeId,
+    open: state.open && activeId !== null,
+    recent: state.recent.filter((id) => list.some((surface) => surface.id === id)),
+  };
 }
 
 /** Browser is independent of projects; project tools keep their own picker. */

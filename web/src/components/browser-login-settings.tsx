@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import { ChevronDownIcon } from "@/components/icons";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { AppIcon } from "@/components/app-icon";
@@ -46,7 +46,7 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
   const [error, setError] = useState("");
   const busy = status?.import.status === "reading" || status?.import.status === "writing";
 
-  async function refresh() {
+  async function refresh(current = () => true) {
     if (!bridge) return;
     setLoading(true);
     setError("");
@@ -55,20 +55,28 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
         bridge({ type: "status" }),
         bridge({ type: "sources" }),
       ]);
+      if (!current()) return;
       setStatus(next);
       setSources(found);
       setSelection((previous) =>
         found.some((s) => s.profiles.some((p) => `${s.id}/${p.id}` === previous)) ? previous : "",
       );
     } catch {
-      setError("Browser settings could not be read. Reopen Settings and try again.");
+      if (current()) setError("Browser settings could not be read. Reopen Settings and try again.");
     } finally {
-      setLoading(false);
+      // This finally resets only the still-current request.
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
+      if (current()) setLoading(false);
     }
   }
+  const initialRefresh = useEffectEvent((current: () => boolean) => refresh(current));
   useEffect(() => {
-    if (active) void refresh();
-  }, [active]);
+    let stopped = false;
+    if (active) void initialRefresh(() => !stopped);
+    return () => {
+      stopped = true;
+    };
+  }, [active, bridge]);
   useEffect(() => {
     if (!active || !bridge || !busy) return;
     let stopped = false;
@@ -120,7 +128,7 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
   const [sourceId, profileId] = selection.split("/");
   const source = sources.find((s) => s.id === sourceId);
   const progress = status?.import;
-  const result = progress && "result" in progress ? progress.result : null;
+  const result = deriveBrowserLoginSettingsResult(progress);
   const frozen = busy || loading;
   return (
     <SettingsSection title="Browser sessions">
@@ -187,30 +195,11 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
                 ))}
               </RadioGroupPrimitive.Root>
             )}
-            {source && source.profiles.length > 1 && (
-              <div className="flex flex-col gap-2">
-                <p id="cookie-import-profile" className="text-xs text-muted-foreground">
-                  {source.name} profile
-                </p>
-                <RadioGroupPrimitive.Root
-                  aria-labelledby="cookie-import-profile"
-                  value={profileId ?? ""}
-                  disabled={frozen}
-                  onValueChange={(next) => setSelection(`${source.id}/${next}`)}
-                  className="flex flex-wrap gap-2"
-                >
-                  {source.profiles.map((p) => (
-                    <RadioGroupPrimitive.Item
-                      key={p.id}
-                      value={p.id}
-                      className={cn(choiceClass, "h-8 px-3 text-sm")}
-                    >
-                      {p.name}
-                    </RadioGroupPrimitive.Item>
-                  ))}
-                </RadioGroupPrimitive.Root>
-              </div>
-            )}
+            {
+              <BrowserLoginSettingsDetails3
+                sectionState={{ source, profileId, frozen, setSelection }}
+              />
+            }
             {!loading && !sources.length && (
               <p className="text-sm text-muted-foreground">
                 No supported local browser profiles were found. Sign in directly in Tot or refresh
@@ -262,53 +251,10 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
                 </ul>
               </CollapsibleContent>
             </Collapsible>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                disabled={
-                  !profileId ||
-                  busy ||
-                  loading ||
-                  Boolean(source?.unavailable) ||
-                  status?.storage.status !== "protected"
-                }
-                onClick={() => void start()}
-              >
-                Import cookies
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy || loading}
-                onClick={() => void refresh()}
-              >
-                {loading ? "Discovering…" : "Refresh profiles"}
-              </Button>
-              {busy && (
-                <Button variant="outline" size="sm" onClick={() => void cancel()}>
-                  Cancel import
-                </Button>
-              )}
-            </div>
-            <div role="status" aria-live="polite" className="text-sm empty:hidden">
-              {progress?.status === "reading" &&
-                "Waiting for confirmation or reading the source cookie store…"}
-              {progress?.status === "writing" &&
-                `Importing ${progress.processed} of ${progress.total} cookies…`}
-              {progress?.status === "failed" && importFailureMessage[progress.reason]}
-              {progress?.status === "complete" && "Import complete. "}
-              {progress?.status === "cancelled" &&
-                "Import cancelled. Cookies already copied remain in Tot. "}
-              {result && (
-                <p>
-                  {result.imported} copied, {result.skipped} skipped, {result.failed} rejected.
-                  {!result.persisted && " Copies have not been confirmed saved to disk."}
-                </p>
-              )}
-              {result?.warnings.map((reason) => (
-                <p key={reason}>{importFailureMessage[reason]}</p>
-              ))}
-            </div>
+            <BrowserLoginSettingsDetails2
+              sectionState={{ profileId, busy, loading, source, status, start, refresh, cancel }}
+            />
+            <BrowserLoginSettingsDetails sectionState={{ progress, result }} />
             {error && (
               <p role="alert" className="text-sm text-destructive">
                 {error}
@@ -318,5 +264,125 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
         </>
       )}
     </SettingsSection>
+  );
+}
+
+function deriveBrowserLoginSettingsResult(
+  progress: import("../../../desktop/browser-login-types.ts").CookieImportState | undefined,
+): import("../../../desktop/browser-login-types.ts").CookieImportCounts | null {
+  return progress && "result" in progress ? progress.result : null;
+}
+
+function BrowserLoginSettingsDetails({
+  sectionState,
+}: {
+  sectionState: {
+    progress: import("../../../desktop/browser-login-types.ts").CookieImportState | undefined;
+    result: ReturnType<typeof deriveBrowserLoginSettingsResult>;
+  };
+}) {
+  const { progress, result } = sectionState;
+  return (
+    <div role="status" aria-live="polite" className="text-sm empty:hidden">
+      {progress?.status === "reading" &&
+        "Waiting for confirmation or reading the source cookie store…"}
+      {progress?.status === "writing" &&
+        `Importing ${progress.processed} of ${progress.total} cookies…`}
+      {progress?.status === "failed" && importFailureMessage[progress.reason]}
+      {progress?.status === "complete" && "Import complete. "}
+      {progress?.status === "cancelled" &&
+        "Import cancelled. Cookies already copied remain in Tot. "}
+      {result && (
+        <p>
+          {result.imported} copied, {result.skipped} skipped, {result.failed} rejected.
+          {!result.persisted && " Copies have not been confirmed saved to disk."}
+        </p>
+      )}
+      {result?.warnings.map((reason) => (
+        <p key={reason}>{importFailureMessage[reason]}</p>
+      ))}
+    </div>
+  );
+}
+
+function BrowserLoginSettingsDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    profileId: string;
+    busy: boolean;
+    loading: boolean;
+    source: BrowserImportSource | undefined;
+    status: BrowserLoginStatus | null;
+    start: () => Promise<void>;
+    refresh: (current?: () => boolean) => Promise<void>;
+    cancel: () => Promise<void>;
+  };
+}) {
+  const { profileId, busy, loading, source, status, start, refresh, cancel } = sectionState;
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button
+        size="sm"
+        disabled={
+          !profileId ||
+          busy ||
+          loading ||
+          Boolean(source?.unavailable) ||
+          status?.storage.status !== "protected"
+        }
+        onClick={() => void start()}
+      >
+        Import cookies
+      </Button>
+      <Button variant="outline" size="sm" disabled={busy || loading} onClick={() => void refresh()}>
+        {loading ? "Discovering…" : "Refresh profiles"}
+      </Button>
+      {busy && (
+        <Button variant="outline" size="sm" onClick={() => void cancel()}>
+          Cancel import
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function BrowserLoginSettingsDetails3({
+  sectionState,
+}: {
+  sectionState: {
+    source: BrowserImportSource;
+    profileId: string;
+    frozen: boolean;
+    setSelection: import("react").Dispatch<import("react").SetStateAction<string>>;
+  };
+}) {
+  const { source, profileId, frozen, setSelection } = sectionState;
+  return (
+    source &&
+    source.profiles.length > 1 && (
+      <div className="flex flex-col gap-2">
+        <p id="cookie-import-profile" className="text-xs text-muted-foreground">
+          {source.name} profile
+        </p>
+        <RadioGroupPrimitive.Root
+          aria-labelledby="cookie-import-profile"
+          value={profileId ?? ""}
+          disabled={frozen}
+          onValueChange={(next) => setSelection(`${source.id}/${next}`)}
+          className="flex flex-wrap gap-2"
+        >
+          {source.profiles.map((p) => (
+            <RadioGroupPrimitive.Item
+              key={p.id}
+              value={p.id}
+              className={cn(choiceClass, "h-8 px-3 text-sm")}
+            >
+              {p.name}
+            </RadioGroupPrimitive.Item>
+          ))}
+        </RadioGroupPrimitive.Root>
+      </div>
+    )
   );
 }

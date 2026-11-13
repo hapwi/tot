@@ -3,9 +3,12 @@ export function assertReleaseSource(
   sha: string,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const local = env.GITHUB_ACTIONS !== "true" &&
-    env.TOT_LOCAL_RELEASE_TAG === tag && env.TOT_LOCAL_RELEASE_COMMIT === sha &&
-    /^v\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(tag) && /^[a-f0-9]{40}$/.test(sha);
+  const local =
+    env.GITHUB_ACTIONS !== "true" &&
+    env.TOT_LOCAL_RELEASE_TAG === tag &&
+    env.TOT_LOCAL_RELEASE_COMMIT === sha &&
+    /^v\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(tag) &&
+    /^[a-f0-9]{40}$/.test(sha);
   if (local) return;
   const tagged = env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === `refs/tags/${tag}`;
   const requested =

@@ -88,7 +88,10 @@ function fixture(
       request: async (tag: string, payload: unknown, opts: unknown) => {
         calls.push({ tag, payload, options: opts });
         if (failure && tag === "server.updateProvider") throw failure;
-        return { providers: tag === "server.refreshProviders" ? options.checkedProviders ?? providers : providers };
+        return {
+          providers:
+            tag === "server.refreshProviders" ? (options.checkedProviders ?? providers) : providers,
+        };
       },
     },
     hostName: "linux-host",
@@ -110,16 +113,35 @@ const ready = (view: ProviderMaintenanceView) => {
 };
 
 test("update results use Tot branding and clear a stale warning after the installer channel is current", async () => {
-  const updateState = { status: "unchanged", startedAt: null, finishedAt: null, output: "up to date",
-    message: "Update command completed, but T3 Code still detects an outdated provider version." };
+  const updateState = {
+    status: "unchanged",
+    startedAt: null,
+    finishedAt: null,
+    output: "up to date",
+    message: "Update command completed, but T3 Code still detects an outdated provider version.",
+  };
   const behind = ready(await fixture([native("claudeAgent", { updateState })]).maintenance.view());
   assert.match(behind.providers[0]!.update!.message!, /Tot still detects/);
   assert.doesNotMatch(behind.providers[0]!.update!.message!, /T3 Code/);
-  const current = ready(await fixture([native("claudeAgent", { updateState }, {
-    status: "current", latestVersion: "2.1.300", currentVersion: "2.1.300", canUpdate: true,
-  })]).maintenance.view());
+  const current = ready(
+    await fixture([
+      native(
+        "claudeAgent",
+        { updateState },
+        {
+          status: "current",
+          latestVersion: "2.1.300",
+          currentVersion: "2.1.300",
+          canUpdate: true,
+        },
+      ),
+    ]).maintenance.view(),
+  );
   assert.equal(current.providers[0]!.behindLatest, false);
-  assert.equal(current.providers[0]!.update!.message, "Already up to date for this provider's update channel.");
+  assert.equal(
+    current.providers[0]!.update!.message,
+    "Already up to date for this provider's update channel.",
+  );
 });
 
 test("rows carry the exact instance, versions and kept settings", async () => {
@@ -152,8 +174,16 @@ test("a check never installs and honors the host's own spacing and toggle", asyn
   assert.equal(ready(await off.maintenance.check(true)).updateChecks, false);
   assert.equal(off.calls.length, 0);
   assert.equal(ready(await off.maintenance.check(false)).updateChecks, false);
-  assert.deepEqual(off.calls.map(call => call.tag), ["server.refreshProviders"]);
-  assert.equal(off.calls.some(call => call.tag === "server.updateSettings" || call.tag === "server.updateProvider"), false);
+  assert.deepEqual(
+    off.calls.map((call) => call.tag),
+    ["server.refreshProviders"],
+  );
+  assert.equal(
+    off.calls.some(
+      (call) => call.tag === "server.updateSettings" || call.tag === "server.updateProvider",
+    ),
+    false,
+  );
 });
 
 test("manual checks remain visible with automatic checks off and expire when the installed version changes", async () => {
@@ -173,7 +203,10 @@ test("a recent automatic check cannot suppress the first manual check after auto
   await f.maintenance.check(true);
   options.checks = false;
   assert.equal(ready(await f.maintenance.check(false)).updateChecks, false);
-  assert.deepEqual(f.calls.map(call => call.tag), ["server.refreshProviders", "server.refreshProviders"]);
+  assert.deepEqual(
+    f.calls.map((call) => call.tag),
+    ["server.refreshProviders", "server.refreshProviders"],
+  );
 });
 
 test("Update runs the native update for exactly the clicked instance and version", async () => {
@@ -462,12 +495,13 @@ test("implicit bootstrap migration waits for idle and changes only the launcher"
   );
 });
 
-
 test("settings return saved provider status while a readiness probe is pending", async () => {
   const { maintenance, calls } = fixture();
   const original = maintenance.host.rpc.request;
   let finish!: () => void;
-  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
   maintenance.host.rpc.request = async (...args) => {
     if (args[0] === "server.refreshProviders") await pending;
     return original(...args);
@@ -478,17 +512,18 @@ test("settings return saved provider status while a readiness probe is pending",
   assert.equal(calls.length, 0, "readiness probe has not completed");
   finish();
   await pending;
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(ready(await maintenance.view()).refreshing, false);
   assert.equal(calls.length, 1);
 });
 
-
 test("a failed background status probe reports that the visible provider status is saved", async () => {
   const { maintenance } = fixture();
-  maintenance.host.rpc.request = async () => { throw new Error("private native failure"); };
+  maintenance.host.rpc.request = async () => {
+    throw new Error("private native failure");
+  };
   assert.equal(ready(await maintenance.view()).providers[0]!.instanceId, "claudeAgent");
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   const view = ready(await maintenance.view());
   assert.equal(view.refreshing, false);
   assert.match(view.refreshError!, /Saved status is shown/);

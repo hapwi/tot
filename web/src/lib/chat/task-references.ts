@@ -70,7 +70,9 @@ export function liveTotTask(text: string, runId?: string | null, messageId?: str
       (best, run) => (!best || runOrdinal(run) > runOrdinal(best) ? run : best),
       null,
     );
-  return task ? { reference: live?.reference ?? task, live: live && latest === runId ? live : null } : null;
+  return task
+    ? { reference: live?.reference ?? task, live: live && latest === runId ? live : null }
+    : null;
 }
 const processed = new Map<string, string>();
 const assistantTasks = new Map<string, { reference: TaskReference | null; inherit: boolean }>();

@@ -10,17 +10,29 @@ import { runtimeSource } from "../src/runtime-source.ts";
 const root = resolve(import.meta.dirname, "..");
 const electronPath = join(root, "node_modules/electron/path.txt");
 const executable = existsSync(electronPath)
-  ? join(root, "node_modules/electron/dist", readFileSync(electronPath, "utf8").trim()) : null;
+  ? join(root, "node_modules/electron/dist", readFileSync(electronPath, "utf8").trim())
+  : null;
 
-test("Mac window geometry survives two real Electron launches", {
-  skip: process.platform !== "darwin" ? "Mac-only launch verification" : !executable && "Electron runtime is not installed",
-  timeout: 45000,
-}, async t => {
-  const directory = await mkdtemp(join(tmpdir(), "tot-mac-window-"));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  await mkdir(join(directory, "profile"));
-  await writeFile(join(directory, "window-state.mjs"), runtimeSource(await readFile(join(root, "desktop/window-state.ts"), "utf8")));
-  await writeFile(join(directory, "main.mjs"), `
+test(
+  "Mac window geometry survives two real Electron launches",
+  {
+    skip:
+      process.platform !== "darwin"
+        ? "Mac-only launch verification"
+        : !executable && "Electron runtime is not installed",
+    timeout: 45000,
+  },
+  async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "tot-mac-window-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    await mkdir(join(directory, "profile"));
+    await writeFile(
+      join(directory, "window-state.mjs"),
+      runtimeSource(await readFile(join(root, "desktop/window-state.ts"), "utf8")),
+    );
+    await writeFile(
+      join(directory, "main.mjs"),
+      `
 import { app, BrowserWindow, screen } from 'electron';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { readWindowState, initialWindowState, rememberWindowState } from './window-state.mjs';
@@ -50,18 +62,26 @@ app.whenReady().then(async () => {
  });
  await window.loadURL('data:text/html,<title>Tot window placement fixture</title><body>Window placement fixture</body>');
 }).catch(error => { console.error(error); app.exit(1); });
-`);
-  for (const phase of ["save", "restore"]) {
-    const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-    const child = spawn(executable!, [join(directory, "main.mjs"), phase], { env });
-    let output = "";
-    child.stdout.on("data", chunk => output += chunk);
-    child.stderr.on("data", chunk => output += chunk);
-    t.after(() => { if (child.exitCode === null) child.kill(); });
-    const code = await new Promise((resolve, reject) => { child.on("error", reject); child.on("exit", resolve); });
-    assert.equal(code, 0, `${phase}: ${output}`);
-  }
-  const actual = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
-  const expected = JSON.parse(await readFile(join(directory, "expected.json"), "utf8"));
-  for (const key of ["x", "y", "width", "height"]) assert.equal(actual[key], expected[key]);
-});
+`,
+    );
+    for (const phase of ["save", "restore"]) {
+      const env = { ...process.env };
+      delete env.ELECTRON_RUN_AS_NODE;
+      const child = spawn(executable!, [join(directory, "main.mjs"), phase], { env });
+      let output = "";
+      child.stdout.on("data", (chunk) => (output += chunk));
+      child.stderr.on("data", (chunk) => (output += chunk));
+      t.after(() => {
+        if (child.exitCode === null) child.kill();
+      });
+      const code = await new Promise((resolve, reject) => {
+        child.on("error", reject);
+        child.on("exit", resolve);
+      });
+      assert.equal(code, 0, `${phase}: ${output}`);
+    }
+    const actual = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+    const expected = JSON.parse(await readFile(join(directory, "expected.json"), "utf8"));
+    for (const key of ["x", "y", "width", "height"]) assert.equal(actual[key], expected[key]);
+  },
+);
