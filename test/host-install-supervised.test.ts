@@ -206,14 +206,7 @@ test("the first supervised install moves a systemd host under the app and clears
   assert.equal(receipt.instanceId, "same-instance");
   assert.deepEqual(await readdir(join(f.home, "systemd")), [], "legacy units and copies removed");
   assert.deepEqual(await readdir(join(f.base, "releases")), ["0.17.0-aaaaaaaaaaaa"]);
-  assert.equal((await readdir(join(f.base, "backups"))).length, 1);
-  assert.equal(
-    await readFile(
-      join(f.base, "backups", (await readdir(join(f.base, "backups")))[0], "host-service"),
-      "utf8",
-    ),
-    "legacy host unit",
-  );
+  await assert.rejects(readdir(join(f.base, "backups")), "a finished install keeps no backups");
 });
 
 test("a failed move restarts the systemd host and keeps its units", async (t) => {

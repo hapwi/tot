@@ -47,7 +47,7 @@ mkdir "$TMPDIR/updater-child"
   await assert.rejects(access(stdout.trim()), { code: "ENOENT" });
 });
 
-test("launcher migration repairs only the exact managed legacy image and preserves a backup", async (t) => {
+test("launcher migration repairs only the exact managed legacy image and leaves no copies", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tot-launcher-repair-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const launcher = join(root, "launcher"),
@@ -59,8 +59,7 @@ test("launcher migration repairs only the exact managed legacy image and preserv
   assert.equal(repairAppImageLauncher(launcher, image + "other", cache), false);
   assert.equal(repairAppImageLauncher(launcher, image, cache), true);
   assert.equal(await readFile(launcher, "utf8"), appImageLauncher(image, cache));
-  const backup = (await readdir(root)).find((name) => name.startsWith("launcher.backup-"))!;
-  assert.equal(await readFile(join(root, backup), "utf8"), legacy);
+  assert.deepEqual(await readdir(root), ["launcher"]);
   assert.equal(repairAppImageLauncher(launcher, image, cache), false);
   await writeFile(launcher, "#!/bin/sh\n# custom launcher\n");
   assert.equal(repairAppImageLauncher(launcher, image, cache), false);
