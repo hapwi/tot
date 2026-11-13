@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Stop the host from freezing for seconds at a time, which disconnected the app and showed "Reconnecting to Tot" mid-work. Every state refresh looked up each finished worker's report by reading every stored report, and checked each dismissed or accepted task by scanning every work row. Reports now have an index and task rows are grouped once per change. On a copy of a real host database these checks dropped from about 22 seconds to under 0.2 seconds.
+
 ## 0.16.2 - 2026-11-13
 
 Published as [`v0.16.2`](https://github.com/hapwi/tot/releases/tag/v0.16.2) from `aa770870b463cdef86c3ffcb869e93061833de47` using native local builds. GitHub release ID `443842195` is Latest stable with twelve verified assets, including both native build receipts. Publication does not install or restart either app.
