@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.17.0
+
 - Organize Tasks into Active, Up next, Scheduled and Resolved, with an always-available add action, readable decisions and retained result history. Selecting a task opens its details; scheduled work shows the same Tot-owned routines with pause/resume controls.
 - Bring exact worker reports, changed files, independently verified checks, posted proof, risks and unfinished work together in task review. PR heads are captured with new reports and later pushes mark those reports stale; older or unbound evidence stays explicitly unverified. Detailed evidence loads only when a task is opened.
 - Configure per-task reactions to CI, review, conflict and PR-state changes: wake Tot, keep as context or ignore. A durable daily ceiling bounds automatic follow-through. Tot-owned event routines add repository, branch and task filters, deduplication, burst grouping, daily run caps and per-routine authenticated webhooks without granting extra action authority.
