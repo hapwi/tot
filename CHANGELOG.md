@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.17.3
+## 0.17.3 - 2026-11-13
+
+Published as [`v0.17.3`](https://github.com/hapwi/tot/releases/tag/v0.17.3) from `7e0853df070d52f3fcfe3f268313a78f3eb2513d` using native local builds. GitHub release ID `444782347` is Latest stable with twelve verified assets, including both native build receipts. The Mac app is Developer ID signed, notarized and stapled; both platforms passed asset verification and started their packaged host, native backend and desktop entry with isolated state. Publication did not install or restart either machine.
 
 - Show Tot as working only for its foreground turn. Workers and personas keep their own activity cards while a delegated parent waits for completion. Shared runtime guidance requires an accepted dispatch before claiming work started, durable retention of deferred steps, and ending the foreground turn after a handoff.
 
