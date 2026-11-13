@@ -6,6 +6,8 @@
 
 - Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
 
+- Stop host updates from keeping every earlier copy. A successful install now deletes earlier host releases, earlier install backups (each held a full database copy) and engine copies the new install no longer uses. One Linux host had about 132 GB of these.
+
 - Stop Mac updates from keeping every old copy of Tot. A successful update now deletes the app it replaced, a new download removes any earlier unpacked download, and Tot clears leftover update folders and earlier app copies beside `Tot.app` when it starts, unless the last update failed. The Mac install script also removes the copy it replaces.
 
 ## 0.16.3 - 2026-11-13

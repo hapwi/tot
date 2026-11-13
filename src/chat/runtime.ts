@@ -4,6 +4,8 @@ import { updatePauseRuns } from "./update-pause.ts";
 import { sourceIdentity } from "../source-identity.ts";
 import {
   serviceFile,
+  supervisorDirectory,
+  supervisorSpecText,
   serviceStart,
   serviceStop,
   serviceReload,
@@ -271,8 +273,27 @@ export class TotChatRuntime {
       "--port",
       String(port),
     ];
-    const text =
-      process.platform === "darwin"
+    const supervisedEnvironment = {
+      HOME: homedir(),
+      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      TOT_CHAT_INSTRUCTIONS_FILE: instructionsFile,
+      TOT_CHAT_GATEWAY_URL: chatGatewayUrl(),
+      TOT_CHAT_GATEWAY_SECRET_FILE: secretFile,
+      ...(providerSource?.local === true &&
+      providerSource.environmentId === this.store.get("connection")?.environmentId &&
+      providerSource.credentialsDirectory
+        ? { TOT_CHAT_PROVIDER_CREDENTIALS_DIR: providerSource.credentialsDirectory }
+        : {}),
+    };
+    const text = supervisorDirectory()
+      ? supervisorSpecText({
+          args,
+          cwd: workspace,
+          environment: supervisedEnvironment,
+          restart: "on-failure",
+          restartSec: 3,
+        })
+      : process.platform === "darwin"
         ? launchAgent({
             unit,
             args,
@@ -335,7 +356,7 @@ export class TotChatRuntime {
         }
       }
       await serviceStop(unit);
-      await writeFile(`${unitPath}.backup-${Date.now()}`, previous, { mode: 0o600, flag: "wx" });
+      await writeFile(`${unitPath}.backup`, previous, { mode: 0o600 });
       await writeFile(unitPath, text, { mode: 0o600 });
       await serviceReload();
     }
