@@ -2153,14 +2153,15 @@ const stopThread = chatProvider.live.subscribe((frame) => {
 const heartbeat = setInterval(() => {
   for (const response of clients) writeEvent(response, ": heartbeat\n\n");
 }, 25000);
-// Recovery and reconciliation only react to Tot's own data, so they run when it has changed since
-// their last pass, plus a 30s heartbeat for anything external. Their own writes do not count.
+// Recovery and reconciliation only react to Tot's own task data, so they run when it has changed
+// since their last pass, plus a 30s heartbeat for anything external. Their own writes do not count,
+// and neither do transport cursors or push receipts, which move constantly while workers stream.
 let reconciledRevision = -1;
 let reconciledAt = 0;
 let reconciling = false;
 const reconcile = async () => {
   if (reconciling) return;
-  if (store.readRevision === reconciledRevision && Date.now() - reconciledAt < 30_000) return;
+  if (store.taskReadRevision === reconciledRevision && Date.now() - reconciledAt < 30_000) return;
   reconciling = true;
   try {
     await Promise.allSettled([
@@ -2178,7 +2179,7 @@ const reconcile = async () => {
       Promise.resolve().then(() => retireUnsentControls(store)),
     ]);
   } finally {
-    reconciledRevision = store.readRevision;
+    reconciledRevision = store.taskReadRevision;
     reconciledAt = Date.now();
     reconciling = false;
   }
