@@ -4,7 +4,9 @@
 
 - Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
 
-Candidate: 0.16.3
+## 0.16.3 - 2026-11-13
+
+Published as [`v0.16.3`](https://github.com/hapwi/tot/releases/tag/v0.16.3) from `fe9c16e0c5ff0a71c3bc407ca02e8957aa438b26` using native local builds. GitHub release ID `443993262` is Latest stable with twelve verified assets, including both native build receipts. At the user's request, the Linux host was then updated to 0.16.3 through its host updater; the Mac app was not updated.
 
 - Keep project icons on task cards, the task list and the work area. One failed icon request while the host was restarting showed the folder icon for the rest of the session and erased the saved icon. Failed icons now retry on their own and keep any icon already shown. Activity cards also find their project's icon when a worker doesn't report its environment.
 - Remove leftovers. On start, the host deletes records from the private background thread that was removed earlier, about 23 MB on a real host. The backend drops T3's empty web, desktop, mobile and marketing app stubs, their 16 dependency patches and 1,445 locked packages, and T3's desktop, CLI-archive, npm, mobile and Discord release scripts; Tot builds and releases the server with its own scripts. The full backend typecheck now passes.
