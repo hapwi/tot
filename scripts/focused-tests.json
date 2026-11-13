@@ -1,4 +1,6 @@
 [
+  "test/host-install-linux.test.ts",
+  "test/settings-update.test.ts",
   "test/coordinator-policy.test.ts",
   "test/project-routing.test.ts",
   "test/native-worker-continuation.test.ts",

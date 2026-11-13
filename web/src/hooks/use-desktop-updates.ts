@@ -1,8 +1,17 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import { desktopBridge } from "@/lib/workbench-bridge";
 
 export type UpdateStep = "check" | "download" | "release" | "install" | "downloading";
+export type UpdateAction = Exclude<UpdateStep, "downloading"> | "host";
+
+export const updateLabels: Record<UpdateStep, string> = {
+  check: "Check for updates",
+  download: "Download update",
+  release: "Open download",
+  install: "Install and restart",
+  downloading: "Downloading…",
+};
 
 /** The one action the header offers, or null when nothing is waiting on the user. */
 export function updateStep(state: UpdateState | null): UpdateStep | null {
@@ -19,11 +28,45 @@ export function updateStep(state: UpdateState | null): UpdateStep | null {
   return null;
 }
 
+/**
+ * The action both the header and Settings present. A pending host update comes first because
+ * installing this app waits for the host; while it runs, nothing else may start.
+ */
+export function updateControl(state: UpdateState): {
+  action: UpdateAction | null;
+  label: string;
+} {
+  const host = state.hostUpdate;
+  if (host)
+    return host.phase === "waiting"
+      ? { action: null, label: "Updating Tot…" }
+      : { action: "host", label: host.phase === "error" ? "Retry Tot update" : "Update Tot" };
+  if (state.phase === "checking") return { action: null, label: "Checking…" };
+  const step = updateStep(state);
+  if (step === "downloading") return { action: null, label: updateLabels.downloading };
+  const label = state.phase === "error" ? "Try again" : updateLabels[step ?? "check"];
+  return { action: step ?? "check", label };
+}
+
+// One action error for every surface, so a failure started from the header also shows in Settings.
+let actionError: string | null = null;
+const errorListeners = new Set<() => void>();
+function setActionError(next: string | null) {
+  if (actionError === next) return;
+  actionError = next;
+  for (const listener of errorListeners) listener();
+}
+function subscribeActionError(listener: () => void) {
+  errorListeners.add(listener);
+  return () => errorListeners.delete(listener);
+}
+const readActionError = () => actionError;
+
 /** Desktop update state from the running app; the host's version never decides what this app offers. */
 export function useDesktopUpdates() {
   const bridge = desktopBridge();
   const [state, setState] = useState<UpdateState | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const error = useSyncExternalStore(subscribeActionError, readActionError, readActionError);
   useEffect(() => {
     if (!bridge?.updates) return;
     let alive = true;
@@ -35,7 +78,7 @@ export function useDesktopUpdates() {
     );
     const unsubscribe = bridge.subscribeUpdates?.((next) => {
       setState(next);
-      setError(null);
+      setActionError(null);
     });
     return () => {
       alive = false;
@@ -43,12 +86,12 @@ export function useDesktopUpdates() {
     };
   }, [bridge]);
   const run = useCallback(
-    async (action: "check" | "download" | "install" | "release" | "host") => {
+    async (action: UpdateAction) => {
       try {
-        setError(null);
+        setActionError(null);
         setState(await bridge!.updates!(action));
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "The update failed. Try again.");
+        setActionError(cause instanceof Error ? cause.message : "The update failed. Try again.");
       }
     },
     [bridge],

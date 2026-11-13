@@ -9,7 +9,13 @@ import {
   TriangleAlertIcon,
 } from "@/components/icons";
 import type { UpdateState } from "../../../desktop/updates.ts";
-import { updateStep, useDesktopUpdates, type UpdateStep } from "@/hooks/use-desktop-updates";
+import {
+  updateControl,
+  updateLabels as labels,
+  updateStep,
+  useDesktopUpdates,
+  type UpdateStep,
+} from "@/hooks/use-desktop-updates";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { useProviders } from "@/lib/provider-store";
@@ -22,14 +28,6 @@ import {
   versionLabel,
   type ProviderRow,
 } from "../../../src/shared/provider-maintenance.ts";
-
-const labels: Record<UpdateStep, string> = {
-  check: "Check for updates",
-  download: "Download update",
-  release: "Open download",
-  install: "Install and restart",
-  downloading: "Downloading…",
-};
 
 export function updateTitle(state: UpdateState, step: UpdateStep) {
   if (state.phase === "error" && step === "check") return "Check for updates";
@@ -401,7 +399,7 @@ export function DesktopUpdateButton({
                   className="w-full"
                   onClick={act}
                 >
-                  {state.phase === "error" ? "Try again" : labels[step]}
+                  {updateControl(state).label}
                 </Button>
               )}
               {updateNote(state, step) && (
@@ -430,9 +428,9 @@ export function DesktopUpdateButton({
                 {hostUpdate.phase === "waiting" &&
                   "You can keep using Tot; it will retry automatically."}
               </p>
-              {hostUpdate.phase !== "waiting" && (
+              {state && updateControl(state).action === "host" && (
                 <Button variant="outline" size="sm" onClick={() => void run("host")}>
-                  {hostUpdate.phase === "error" ? "Retry Tot update" : "Update Tot"}
+                  {updateControl(state).label}
                 </Button>
               )}
             </section>

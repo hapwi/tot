@@ -250,10 +250,19 @@ export async function installHost(
     // updateBoundary below repeats the authoritative checks after intake stops, closing the race
     // with a new message arriving during preparation.
     if (previousInstance.chatEnvironmentId) {
-      const status = await fetch(`${origin}/api/host-update-boundary`, {
+      let status = await fetch(`${origin}/api/host-update-boundary`, {
         redirect: "error",
         signal: AbortSignal.timeout(5000),
       });
+      // Older installed hosts expose this identity/session through their native state view.
+      // Only a missing route permits fallback; authorization and server errors remain failures.
+      if (status.status === 404) {
+        await status.body?.cancel();
+        status = await fetch(`${origin}/api/state?messages=1&native=1`, {
+          redirect: "error",
+          signal: AbortSignal.timeout(5000),
+        });
+      }
       if (!status.ok)
         throw new Error("The current host could not confirm its chat update boundary.");
       const view = await status.json();
