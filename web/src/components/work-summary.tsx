@@ -346,7 +346,7 @@ export function TasksMenu() {
             <TabsContent
               key={name}
               value={name}
-              className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] min-h-48 overflow-y-auto overscroll-contain px-2 pb-3"
+              className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] min-h-48 flex-none overflow-y-auto overscroll-contain px-2 pb-3"
             >
               {name === "Resolved" ? (
                 <ul>
@@ -429,7 +429,7 @@ export function TasksMenu() {
           ))}
           <TabsContent
             value="Scheduled"
-            className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] overflow-y-auto overscroll-contain px-4 pb-4"
+            className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] flex-none overflow-y-auto overscroll-contain px-4 pb-4"
           >
             <ScheduledTasks onAdd={addTask} />
           </TabsContent>

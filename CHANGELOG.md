@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix the Tasks panel growing past the window instead of scrolling. The task list's flex sizing overrode its height limit, so a long Active or Up next list could not be scrolled.
 - Fix a host crash loop after 0.17.0. A pull request change on a cancelled or stopped task that belonged to the main conversation threw while scheduling a wake, which stopped the host on every tick; such changes are now skipped, and a failure in scheduled task events no longer stops the host.
 - Fix the first launch of 0.17.0 on a host still running its systemd or launchd services: the move under the app failed before starting because it read the app's service spec before creating it.
 
