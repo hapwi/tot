@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Tot's host no longer asks the backend for a fresh copy of the whole thread list every five seconds while the app is open. It keeps one live thread-list subscription, like T3 Code, and serves the worker list from it. On a large install each copy cost the backend about 0.8 seconds.
+
+- Leftover worker checkouts that cleanup keeps for the same reason, such as uncommitted changes, are checked less often each time, up to once an hour, instead of every five minutes with a fetch and a backend scan each time.
+
 - A change you send while Tot is replying no longer lets the live turn act on an earlier task after Tot recorded that task's outcome, or on a message whose ownership moved. Tot also no longer refuses to resend a brief it prepared again after its first send with "Prepared content has ambiguous source or track identities".
 
 - Tot's first reply after a restart or update no longer waits 20–30 seconds. Tot's own Codex home shared your Codex session history but not Codex's index of it, so each cold start re-indexed every session first (about 5 GB on one machine). Tot's main chat and personas now share that index, as T3 Code's own Codex homes do. Memories and logs stay Tot's own.

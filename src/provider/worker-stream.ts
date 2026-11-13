@@ -30,9 +30,54 @@ import type { T3 } from "../t3.ts";
 import type { T3ToolOutput } from "../shared/t3-contracts.ts";
 import type { ChatMethods } from "../shared/chat-contracts.ts";
 import type { AgentInventory } from "../agents.ts";
-type PublicRead = "server.getConfig" | "orchestration.getThreadProjection" | "orchestration.subscribeShell";
-type PublicOutput<K extends PublicRead> = K extends "orchestration.subscribeShell"
-  ? AgentInventory : ChatMethods[K]["output"];
+type PublicRead = "server.getConfig" | "orchestration.getThreadProjection";
+type PublicOutput<K extends PublicRead> = ChatMethods[K]["output"];
+/** A quiet live thread list is re-followed: the backend pings an open subscription. */
+const INVENTORY_SILENCE_MS = 90_000;
+type InventoryThread = AgentInventory["threads"][number];
+export type LiveInventory = {
+  socket: WebSocket | null;
+  grantId: string | undefined;
+  environmentId: string | undefined;
+  /** Pending until the first snapshot arrives; null once the list is live. */
+  ready: Promise<AgentInventory> | null;
+  lastFrameAt: number;
+  snapshot: AgentInventory | null;
+  projects: AgentInventory["projects"];
+  threads: Map<string, InventoryThread>;
+  archivedThreads: Map<string, InventoryThread>;
+  cached: AgentInventory | null;
+  view(): AgentInventory;
+};
+
+/** Applies one shell subscription event to the live thread list. */
+export function applyShellEvent(live: LiveInventory, value: unknown) {
+  if (!isRecord(value)) return;
+  if (value.kind === "snapshot") {
+    const snapshot = value.snapshot as AgentInventory;
+    if (!Array.isArray(snapshot?.threads) || !Array.isArray(snapshot?.archivedThreads))
+      throw new Error("The public T3 inventory returned a different identity.");
+    live.snapshot = snapshot;
+    live.projects = snapshot.projects;
+    live.threads = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+    live.archivedThreads = new Map(snapshot.archivedThreads.map((thread) => [thread.id, thread]));
+  } else if (!live.snapshot) return;
+  else if (value.kind === "thread.updated") {
+    const thread = value.thread as InventoryThread;
+    const [into, from] = value.location === "archive"
+      ? [live.archivedThreads, live.threads] : [live.threads, live.archivedThreads];
+    from.delete(thread.id);
+    into.set(thread.id, thread);
+  } else if (value.kind === "thread.removed") {
+    (value.location === "archive" ? live.archivedThreads : live.threads).delete(String(value.threadId));
+  } else if (value.kind === "project.updated") {
+    const project = value.project as AgentInventory["projects"][number];
+    live.projects = [...live.projects.filter((item) => item.id !== project.id), project];
+  } else if (value.kind === "project.removed") {
+    live.projects = live.projects.filter((item) => item.id !== value.projectId);
+  } else return;
+  live.cached = null;
+}
 import {
   AutonomousCoordination,
   assertWriterAvailable,
@@ -256,15 +301,111 @@ export class WorkerStream {
       (value) => value.thread?.id === threadId,
     );
   }
-  agentInventory() {
-    return this.publicRead("orchestration.subscribeShell", {}, value =>
-      Array.isArray(value?.threads) && Array.isArray(value?.archivedThreads));
+  /**
+   * The environment's thread list, kept current by one live shell subscription like T3's own
+   * client. A fresh snapshot per read made the backend rebuild a long thread list every poll.
+   */
+  agentInventory(): Promise<AgentInventory> {
+    const live = this.inventory;
+    const auth = this.store.get(this.authKey);
+    if (
+      live &&
+      (live.grantId !== auth?.grantId ||
+        live.environmentId !== this.worker.connection()?.environmentId ||
+        (live.ready === null && Date.now() - live.lastFrameAt > INVENTORY_SILENCE_MS))
+    )
+      this.stopInventory();
+    else if (live) return live.ready ?? Promise.resolve(live.view());
+    return this.followInventory();
   }
-  async publicRead<K extends PublicRead>(
-    tag: K,
-    payload: ChatMethods[K]["input"],
-    valid: (value: PublicOutput<K>) => boolean,
-  ): Promise<PublicOutput<K>> {
+  private inventory: LiveInventory | null = null;
+  private followInventory(): Promise<AgentInventory> {
+    let settle!: { resolve: (value: AgentInventory) => void; reject: (error: unknown) => void };
+    const ready = new Promise<AgentInventory>((resolve, reject) => (settle = { resolve, reject }));
+    const auth = this.store.get(this.authKey);
+    const live: LiveInventory = {
+      socket: null,
+      grantId: auth?.grantId,
+      environmentId: auth?.environmentId,
+      ready,
+      lastFrameAt: Date.now(),
+      projects: [],
+      threads: new Map(),
+      archivedThreads: new Map(),
+      snapshot: null,
+      cached: null,
+      view() {
+        if (!this.snapshot) throw new Error("The thread list has not arrived.");
+        return (this.cached ??= {
+          ...this.snapshot,
+          projects: this.projects,
+          threads: [...this.threads.values()],
+          archivedThreads: [...this.archivedThreads.values()],
+        });
+      },
+    };
+    this.inventory = live;
+    const end = (error: unknown) => {
+      if (this.inventory === live) this.inventory = null;
+      live.socket?.close();
+      if (live.ready) settle.reject(error);
+    };
+    const timer = setTimeout(() => end(new Error("Public T3 state was not confirmed.")), 15000);
+    void this.publicSocket().then(
+      (socket) => {
+        if (this.inventory !== live) return socket.close();
+        live.socket = socket;
+        socket.addEventListener("open", () =>
+          socket.send(
+            JSON.stringify({ _tag: "Request", id: "1", tag: "orchestration.subscribeShell", payload: {}, headers: [] }),
+          ),
+        );
+        socket.addEventListener("message", (event) => {
+          try {
+            live.lastFrameAt = Date.now();
+            if (typeof event.data !== "string" || Buffer.byteLength(event.data) > 4 * 1024 * 1024)
+              throw new Error("Public T3 state exceeds the frame bound.");
+            const frame: unknown = JSON.parse(event.data);
+            if (!isRecord(frame)) throw new Error("Invalid worker frame envelope.");
+            if (frame._tag === "Ping") return socket.send(JSON.stringify({ _tag: "Pong" }));
+            if (frame._tag === "Exit" && frame.requestId === "1")
+              return end(new Error("The public T3 thread list ended."));
+            if (frame._tag !== "Chunk" || frame.requestId !== "1" || !Array.isArray(frame.values)) return;
+            for (const value of frame.values) applyShellEvent(live, value);
+            if (live.ready && live.snapshot) {
+              if (this.worker.connection()?.environmentId !== live.environmentId)
+                throw new Error("The public T3 inventory returned a different identity.");
+              clearTimeout(timer);
+              live.ready = null;
+              settle.resolve(live.view());
+            }
+          } catch (error) {
+            clearTimeout(timer);
+            end(error);
+          }
+        });
+        socket.addEventListener("error", () => {
+          clearTimeout(timer);
+          end(new Error("The public T3 read connection failed."));
+        });
+        socket.addEventListener("close", () => {
+          clearTimeout(timer);
+          end(new Error("The public T3 read connection closed before confirmation."));
+        });
+      },
+      (error) => {
+        clearTimeout(timer);
+        end(error);
+      },
+    );
+    return ready;
+  }
+  private stopInventory() {
+    const live = this.inventory;
+    this.inventory = null;
+    live?.socket?.close();
+  }
+  private async publicSocket() {
     const auth = this.store.get(this.authKey),
       connection = this.worker.connection();
     if (!auth || !this.view().authenticated || auth.endpoint !== connection?.endpoint)
@@ -289,8 +430,16 @@ export class WorkerStream {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("wsTicket", ticket.ticket);
     url.searchParams.set("orchestrationProtocol", "2");
+    return new WebSocket(url);
+  }
+  async publicRead<K extends PublicRead>(
+    tag: K,
+    payload: ChatMethods[K]["input"],
+    valid: (value: PublicOutput<K>) => boolean,
+  ): Promise<PublicOutput<K>> {
+    const auth = this.store.get(this.authKey)!;
+    const socket = await this.publicSocket();
     return new Promise<PublicOutput<K>>((resolve, reject) => {
-      const socket = new WebSocket(url);
       const finish = (error: unknown, value?: PublicOutput<K>) => {
         clearTimeout(timer);
         socket.close();
@@ -312,15 +461,6 @@ export class WorkerStream {
           if (!isRecord(frame)) throw new Error("Invalid worker frame envelope.");
           if (frame._tag === "Ping") {
             socket.send(JSON.stringify({ _tag: "Pong" }));
-            return;
-          }
-          if (tag === "orchestration.subscribeShell" && frame._tag === "Chunk" && frame.requestId === "1") {
-            const event = Array.isArray(frame.values) && frame.values.find(value => isRecord(value) && value.kind === "snapshot");
-            if (!isRecord(event)) return;
-            const value = event.snapshot as PublicOutput<K>;
-            if (this.worker.connection()?.environmentId !== auth.environmentId || !valid(value))
-              throw new Error("The public T3 inventory returned a different identity.");
-            finish(null, value);
             return;
           }
           if (frame._tag !== "Exit" || frame.requestId !== "1") return;
@@ -2063,6 +2203,7 @@ export class WorkerStream {
   }
   close() {
     this.closed = true;
+    this.stopInventory();
     if (this.retryTimer) clearTimeout(this.retryTimer);
     for (const socket of this.sockets.values()) socket.close();
     this.sockets.clear();

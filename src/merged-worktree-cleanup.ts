@@ -9,7 +9,17 @@ import { errorMessage } from "./shared/json.ts";
 
 type Target = import("./shared/managed-worktree-cleanup.ts").ManagedWorktreeCleanup;
 type Pending = { environmentId: string; target: Target };
-type Receipt = { outcome: "removed" | "kept" | "failed"; reason: string; checkedAt: number; localRemoved?: boolean };
+type Receipt = {
+  outcome: "removed" | "kept" | "failed";
+  reason: string;
+  checkedAt: number;
+  localRemoved?: boolean;
+  /** Consecutive checks that kept the checkout for the same reason. */
+  repeats?: number;
+};
+/** A checkout kept again for the same reason waits longer each time, up to an hour. */
+export const recheckAfterMs = (receipt: Pick<Receipt, "repeats">) =>
+  Math.min(300_000 * 2 ** (receipt.repeats ?? 0), 3_600_000);
 const sha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
@@ -115,7 +125,7 @@ export class MergedWorktreeCleanup {
       const previous = store.get<Receipt>(key);
       if (
         previous?.outcome === "removed" ||
-        (previous && Date.now() - previous.checkedAt < 300_000)
+        (previous && Date.now() - previous.checkedAt < recheckAfterMs(previous))
       )
         return;
       const saved = store.get<Pending[]>("managed-closeout-pending", []);
@@ -152,6 +162,8 @@ export class MergedWorktreeCleanup {
       } catch (error) {
         receipt = { outcome: "kept", reason: errorMessage(error), checkedAt: Date.now() };
       }
+      if (receipt.outcome !== "removed" && previous?.outcome === receipt.outcome && previous.reason === receipt.reason)
+        receipt.repeats = (previous.repeats ?? 0) + 1;
       if (receipt.outcome === "removed" || /^worktree removed;/i.test(receipt.reason))
         for (const id of target.threadIds)
           store.set(`merged-worker-closeout:${environmentId}:${id}`, {

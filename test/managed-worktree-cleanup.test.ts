@@ -8,7 +8,7 @@ import { Store } from "../src/store.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { CoordinatorBase } from "../src/provider/coordinator-base.ts";
 import { cleanupManagedWorktree, cleanupManagedRemoteBranch } from "../src/managed-worktree-cleanup.ts";
-import { MergedWorktreeCleanup, inspectCheckout } from "../src/merged-worktree-cleanup.ts";
+import { MergedWorktreeCleanup, inspectCheckout, recheckAfterMs } from "../src/merged-worktree-cleanup.ts";
 
 function fixture(t: test.TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "tot-managed-closeout-"));
@@ -178,6 +178,41 @@ test("advancing main does not bypass the bounded retry for unchanged blocked wor
   delivery = "c".repeat(40);
   await service.reconcile();
   assert.equal(f.calls.length, 1);
+});
+
+test("a checkout kept again for the same reason is rechecked less often, up to an hour", async t => {
+  const f = fixture(t);
+  f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "Has uncommitted changes (3 files)" } as never;
+  const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
+    status: "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  const service = new MergedWorktreeCleanup(f.store, { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
+    projects: [{ id: "project", workspaceRoot: "/repo" }] }) } as never, () => {},
+    async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit }));
+  const receipt = () => f.store.db.prepare("SELECT key, value FROM settings WHERE key GLOB 'merged-worktree-cleanup:*'")
+    .get() as { key: string; value: string };
+  const age = (ms: number) => {
+    const { key, value } = receipt();
+    f.store.set(key as never, { ...JSON.parse(value), checkedAt: Date.now() - ms } as never);
+  };
+  await service.reconcile();
+  assert.equal(f.calls.length, 1);
+  assert.equal(recheckAfterMs(JSON.parse(receipt().value)), 300_000);
+  age(300_001);
+  await service.reconcile();
+  assert.equal(f.calls.length, 2);
+  assert.equal(JSON.parse(receipt().value).repeats, 1);
+  age(300_001);
+  await service.reconcile();
+  assert.equal(f.calls.length, 2, "the same outcome now waits ten minutes");
+  age(600_001);
+  await service.reconcile();
+  assert.equal(f.calls.length, 3);
+  assert.equal(recheckAfterMs({ repeats: 9 }), 3_600_000);
+  // A different reason starts the cadence again.
+  f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "Has uncommitted changes (4 files)" } as never;
+  age(3_600_001);
+  await service.reconcile();
+  assert.equal(JSON.parse(receipt().value).repeats, undefined);
 });
 
 test("automatic closeout retries a retained target after checkout and bindings disappear", async (t) => {
