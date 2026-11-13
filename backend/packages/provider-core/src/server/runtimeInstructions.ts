@@ -79,7 +79,9 @@ const APP_REFERENCES = "App references. A t3_context record of kind tot-app iden
 
 export function totChatApplicationInstructions(workspace?: string | null, threadId?: string): string {
   const role = totRoleInstructions(workspace, threadId);
-  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${BROWSER_INTERACTION}\n\n${APP_REFERENCES}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${role}` : role;
+  const coordinator = isTotConversationWorkspace(workspace) &&
+    (!threadId || /^(tot-chat|tot-background):/.test(threadId));
+  return process.env.TOT_CHAT_GATEWAY_URL ? `${PROVIDER_TOOLS}\n\n${BROWSER_INTERACTION}\n\n${APP_REFERENCES}\n\n${TOT_RESULT_CARD_GUIDANCE}\n\n${coordinator ? `${HANDOFFS}\n\n` : ""}${role}` : role;
 }
 
 function totRoleInstructions(
@@ -101,7 +103,7 @@ function totRoleInstructions(
   const text = readFileSync(path, "utf8");
   if (!text.trim() || Buffer.byteLength(text) > 12000)
     throw new Error("Tot Chat instructions exceed their supported bound.");
-  return `${text}\n\n${HANDOFFS}`;
+  return text;
 }
 
 /**
