@@ -37,6 +37,7 @@ import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
 import { backgroundUpdateChecks } from "./update-checks.ts";
+import { ImageMenu, imageSaveName } from "./image-menu.ts";
 import {
   ReleaseDownloads,
   createDirectLinuxUpdater,
@@ -1166,8 +1167,24 @@ async function start() {
     window.webContents.on("dom-ready", () => {
       void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
     });
-  // Same object as session.defaultSession. Keep this app's file link; cancel other sites.
-  window.webContents.session.on("will-download", (event, item) => {
+  const imageMenu = new ImageMenu(() => {
+    dialog.showErrorBox("Image could not be saved", "Try saving the image again.");
+  });
+  const appContents = window.webContents;
+  appContents.on("context-menu", (_event, params) => {
+    const items = imageMenu.items(appContents, params);
+    if (items.length && window && !window.isDestroyed())
+      Menu.buildFromTemplate(items).popup({ window });
+  });
+  // Blob-backed chat images require a one-use grant from the user's native Save image action.
+  window.webContents.session.on("will-download", (event, item, contents) => {
+    if (imageMenu.consume(item.getURL(), contents)) {
+      item.setSaveDialogOptions({
+        title: "Save image",
+        defaultPath: join(app.getPath("downloads"), imageSaveName(item.getMimeType())),
+      });
+      return;
+    }
     if (!downloadAllowed(item.getURL(), [origin])) event.preventDefault();
   });
   window.webContents.setWindowOpenHandler(({ url }) => {

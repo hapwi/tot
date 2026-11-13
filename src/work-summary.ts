@@ -313,7 +313,7 @@ function buildWorkSummary(
   includeResultSummaries = false,
 ) {
   const store = lifecycleSnapshot(source);
-  const researchByWork = researchTasks(store);
+  const { children: researchByWork, retained: retainedByWork } = researchTasks(store);
   const discovery = store.get("discovery"),
     providers = discovery?.providers ?? [];
   const projects = new Map((discovery?.projects ?? []).map((project) => [project.id, project]));
@@ -453,9 +453,11 @@ function buildWorkSummary(
     const goal = store.get(`goal:${group.id}`);
     const workers = group.rows.flatMap((row) => row.workers);
     const research = group.rows.flatMap((row) => researchByWork.get(row.id) ?? []);
+    const retained = group.rows.flatMap((row) => retainedByWork.get(row.id) ?? []);
     if (
       !workers.length &&
       !research.length &&
+      !retained.length &&
       !store.get(`task-identity:${group.id}`) &&
       !((goal?.version ?? 0) > 0)
     )
@@ -587,8 +589,15 @@ function buildWorkSummary(
       (part: { state: string }) => part.state === "blocked",
     );
     if (!workers.length && !research.length && !["held", "needs-input"].includes(state)) {
-      state = "queued";
-      label = "Queued";
+      state =
+        retained.length && retained.every((row) => row.status === "addressed")
+          ? "done"
+          : retained.length && retained.every((row) => row.status === "cancelled")
+            ? "held"
+            : retained.some((row) => row.status === "blocked")
+              ? "blocked"
+              : "queued";
+      label = { done: "Done", held: "Stopped", blocked: "Blocked", queued: "Queued" }[state];
     }
     if (!workers.length && research.length && !["held", "needs-input"].includes(state)) {
       if (research.some((child) => ACTIVE_WORKER.has(child.status))) {
@@ -710,7 +719,7 @@ function buildWorkSummary(
           .sort()
           .at(-1) ??
         latestReport?.at ??
-        (research.length ? owner.updated_at : null))
+        (research.length || retained.length ? owner.updated_at : null))
       : null;
     const updatedAt = group.rows.reduce(
       (latest, row) => (row.updated_at > latest ? row.updated_at : latest),
@@ -721,7 +730,8 @@ function buildWorkSummary(
         !FINISHED.has(state) &&
         (bound.some((entry: { gate: string }) => entry.gate !== "deferred") ||
           cleanup ||
-          research.length > 0);
+          research.length > 0 ||
+          retained.length > 0);
     if (
       !includeHistory &&
       !ALWAYS.has(state) &&

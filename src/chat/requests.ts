@@ -243,6 +243,7 @@ export function settleRequests(
   runId: string,
   status: string,
   newUserTurn = false,
+  childResultDelivered = false,
 ) {
   const group = requests(store, session).filter((row) => row.runId === runId);
   for (let row of group) {
@@ -293,7 +294,9 @@ export function settleRequests(
   if (status !== "completed") return;
   // A fresh genuine user turn gives unfinished requests one new continuation opportunity.
   // Replayed terminal events and internal-only turns cannot generate a self-sustaining loop.
-  const carryPending = newUserTurn && group.length > 0;
+  // A verified child-result turn can unblock a separately retained next step. Queue one
+  // request check in that step's own scope; the child notification never gains its authority.
+  const carryPending = (newUserTurn && group.length > 0) || childResultDelivered;
   const pending = requests(store, session)
     .filter((row) => row.runId === runId || carryPending)
     .filter((row) => {

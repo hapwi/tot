@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
-import { requests } from "../src/chat/requests.ts";
+import { requests, settleRequests } from "../src/chat/requests.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeRun } from "./fixtures/native-projection.ts";
@@ -688,6 +688,43 @@ test("three requests survive a question during follow-through and a restart whil
     restarted.close();
     reopened.close();
   }
+});
+
+test("a child-result turn queues one check for an independently retained next step", async (t) => {
+  const { store, chat, session, overlap, finish, control } = fixture(t);
+  overlap();
+  finish();
+  const old = store.get("chat-request-review:session:run")!;
+  store.set("chat-request-review:session:run", { ...old, phase: "sent" });
+  store.set("chat-retained-request:first", {
+    ...store.get("chat-retained-request:first")!,
+    status: "addressed",
+    reason: "Research delivered",
+  });
+  settleRequests(store, session, "completion-run", "completed", false, true);
+  const queued = store.get("chat-request-review:session:completion-run");
+  assert.deepEqual(queued?.workIds, ["second"]);
+  const sent = await control();
+  await chat.requestToolCall("session", { action: "focus", workId: "second", revision: 1 });
+  assert.equal(store.get(`chat-request-focus:${sent.work.id}`)?.workId, "second");
+  settleRequests(store, session, "completion-run", "completed", false, true);
+  assert.equal(store.get("chat-request-review:session:completion-run")?.phase, "sent");
+  assert.equal(store.get("chat-retained-request:second")?.status, "pending");
+});
+
+test("completion-triggered checks never resume a stopped retained next step", (t) => {
+  const { store, chat, session, overlap, finish } = fixture(t);
+  overlap();
+  finish();
+  store.set("chat-request-review:session:run", {
+    ...store.get("chat-request-review:session:run")!,
+    phase: "sent",
+  });
+  store.set("stop:first", { requestedAt: "2026-10-22" } as never);
+  store.set("stop:second", { requestedAt: "2026-10-22" } as never);
+  settleRequests(store, session, "completion-run", "completed", false, true);
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get("chat-retained-request:second")?.status, "pending");
 });
 
 test("a pure internal follow-through turn cannot rearm itself indefinitely", async (t) => {

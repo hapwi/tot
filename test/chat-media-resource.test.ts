@@ -67,6 +67,29 @@ test("a screenshot file link in an assistant reply becomes an image on the ownin
   assert.equal(tree.children[0].children[0].value, "Here’s the ");
 });
 
+test("an image followed by its download link produces one preview and keeps the link", () => {
+  const image = { type: "image", url: "/tmp/Tot launch.png", alt: "Tot launch" };
+  const link = {
+    type: "link",
+    url: "file:///tmp/Tot%20launch.png",
+    children: [{ type: "text", value: "Download the image" }],
+  };
+  const other = {
+    type: "link",
+    url: "/different/Tot launch.png",
+    children: [{ type: "text", value: "Another image" }],
+  };
+  const tree = { type: "root", children: [image, link, other] };
+  inlineChatImageLinks()(tree);
+  assert.deepEqual(tree.children[0], image);
+  assert.deepEqual(tree.children[1], link);
+  assert.equal(
+    tree.children[2]?.type,
+    "image",
+    "matching filenames in different folders stay distinct",
+  );
+});
+
 test("image-link projection preserves web links, documents, code and already linked images", () => {
   const tree = {
     type: "root",
