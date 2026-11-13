@@ -119,6 +119,9 @@ export class PersonaThreads {
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
   private attention = new Map<string, "approval" | "question">();
+  // The engine names each thread the way T3 Code's sidebar does; the menu shows those names.
+  private titles = new Map<string, string>();
+  private titling = new Set<string>();
   private imageGenerations = new Map<string, ActiveImageGeneration[]>();
 
   constructor(main: T3ChatCoordinator, actAs: ActAs) {
@@ -151,13 +154,31 @@ export class PersonaThreads {
     return Boolean(this.starting.get(id)) || this.pending(id).length > 0;
   }
 
+  private remember(threadId: string, projection: unknown) {
+    const title = (projection as { thread?: { title?: unknown } } | null)?.thread?.title;
+    if (typeof title === "string" && title.trim()) this.titles.set(threadId, title.trim());
+  }
+  /** The engine's thread title, fetched once in the background when it is not known yet. */
+  private threadTitle(threadId: string) {
+    const known = this.titles.get(threadId);
+    if (known || this.titling.has(threadId)) return known;
+    this.titling.add(threadId);
+    void Promise.resolve()
+      .then(() => this.main.rpc.request("orchestration.getThreadProjection", { threadId }))
+      .then((projection) => this.remember(threadId, projection))
+      .catch(() => {})
+      .finally(() => this.titling.delete(threadId));
+    return undefined;
+  }
+
   activity(id: string) {
     const pending = this.pending(id);
     const threads = this.actAs.threadIdsOf(id).map((threadId) => ({
       threadId,
       title:
+        this.threadTitle(threadId) ??
         pending.find((item) => item.threadId === threadId)?.title ??
-        (threadId === this.actAs.threadOf(id) ? "Main thread" : "Independent thread"),
+        (threadId === this.actAs.threadOf(id) ? "Main conversation" : "Side conversation"),
       working: pending.some((item) => item.threadId === threadId),
       startedAt:
         pending.find((item) => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
@@ -351,6 +372,7 @@ export class PersonaThreads {
       const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
         threadId,
       });
+      this.remember(threadId, projection);
       const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
       const messageId = sourceMessageId
         ? `persona:${createHash("sha256")
@@ -421,6 +443,7 @@ export class PersonaThreads {
     const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
       threadId,
     });
+    this.remember(threadId, projection);
     const messages = itemsOf(projection)
       .filter(
         (item) =>

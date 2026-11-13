@@ -215,11 +215,7 @@ function PersonaActivityCard({
                     root.attention ? "text-(--tot-waiting)" : "text-muted-foreground",
                   )}
                 >
-                  {root.attention
-                    ? "Waiting for your response"
-                    : root.working
-                      ? "Working"
-                      : "Previous work"}
+                  {root.attention ? "Waiting for your response" : root.working ? "Working" : "Idle"}
                 </span>
               </button>
             ))}
@@ -450,7 +446,7 @@ function derivePersonaActivityCardRoots(
       ? [
           {
             threadId: persona.threadId,
-            title: "Main thread",
+            title: "Main conversation",
             working: persona.working,
             attention: persona.attention,
             startedAt: persona.startedAt,
