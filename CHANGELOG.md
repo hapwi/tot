@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.17.2
+
 - Name persona threads by their engine titles, as T3 Code's sidebar does, instead of the raw text of the latest message or "Independent thread". Idle threads say Idle instead of "Previous work".
 - Fix agents and personas failing to open browser pages since 0.16. Tabs Tot opens for an agent are marked as Tot-requested, which requires a request identity the agent path never supplied, so every opening failed with "A stable Tot preview request identity is required."
 - Give each Tasks tab its own empty state with an icon, what belongs there and one next step, and show older tasks only on Resolved. "Load more tasks" no longer appears on Active, Up next or empty lists.
