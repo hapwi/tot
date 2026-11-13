@@ -1,4 +1,5 @@
 [
+  "test/mac-direct-update.test.ts",
   "test/host-install-supervised.test.ts",
   "test/host-prune.test.ts",
   "test/service-supervisor.test.ts",
