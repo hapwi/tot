@@ -860,7 +860,7 @@ export class NativeMcp {
         );
       if (!accepted)
         throw new Error(
-          "Native sends require this request's accepted research child; project work uses worker_t3_thread_send.",
+          "The follow-up was not sent: this request has no accepted receipt for that research child. No existing work was stopped. Use tot_requests read/focus to select the child's original request, then send to that exact child. Project work uses worker_t3_thread_send.",
         );
     }
     if (name === "task_status") return this.retainedResult(claims, args, binding);
