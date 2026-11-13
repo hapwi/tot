@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
+
 Candidate: 0.16.3
 
 - Keep project icons on task cards, the task list and the work area. One failed icon request while the host was restarting showed the folder icon for the rest of the session and erased the saved icon. Failed icons now retry on their own and keep any icon already shown. Activity cards also find their project's icon when a worker doesn't report its environment.
