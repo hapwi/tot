@@ -47,7 +47,8 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   const policy = providerInstructions(store);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
-  assert.match(text, /Acknowledge action requests and follow-ups briefly before tools/);
+  assert.match(text, /Reuse what this chat established; fetch only what's missing/);
+  assert.match(text, /Quick lookups need no preamble; announce only longer work/);
   assert.match(text, /signals intent, not worker acceptance or delivery/);
   assert.match(text, /After dispatch, avoid another acknowledgement/);
   assert.doesNotMatch(text, /Dispatch first, reply once|Reply once per turn, after tools/);

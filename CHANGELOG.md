@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot answers quick questions directly instead of announcing "I'll check…" before every lookup, reuses what the conversation already established, and fetches only what is missing. It still says what it is starting before longer work such as project threads.
+
 Candidate: 0.17.2
 
 - Name persona threads by their engine titles, as T3 Code's sidebar does, instead of the raw text of the latest message or "Independent thread". Idle threads say Idle instead of "Previous work".
