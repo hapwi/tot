@@ -236,33 +236,25 @@ const MessageItem = memo(function MessageItem({
   );
   const foldedReport = Boolean(report);
   return (
-    <div
-      className={cn("group/message pt-3", personaId && "border-l border-border pl-4")}
-      data-chat-message={item.id}
-    >
-      {!outcomes.length && !report && <MessageTask item={item} text={text} />}
-      {personaId && <PersonaByline id={personaId} />}
-      {
-        <MessageItemPersonaSetupReply
-          sectionState={{ foldedReport, setup, personaId, setupPersona, body }}
-        />
-      }
-      {report && !outcomes.length && (
-        <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
-          {body}
-        </EarlierReport>
-      )}
-      {showResults && !streaming && <MessageResults item={item} />}
-      {!streaming &&
-        outcomes.map((taskId, index) => (
-          <MessageOutcome key={taskId} taskId={taskId}>
-            {foldedReport && index === 0 ? body : undefined}
-          </MessageOutcome>
-        ))}
-      {visibleText && (
-        <MessageItemDetails sectionState={{ streaming, visibleText, item, pending, session }} />
-      )}
-    </div>
+    <MessageItemDetails2
+      sectionState={{
+        personaId,
+        item,
+        outcomes,
+        report,
+        text,
+        foldedReport,
+        setup,
+        setupPersona,
+        body,
+        replyToItem,
+        showResults,
+        streaming,
+        visibleText,
+        pending,
+        session,
+      }}
+    />
   );
 });
 
@@ -531,13 +523,11 @@ export function DirectTimeline({
           onLoad={onListLoad}
           initialScrollOffset={initialScrollOffset}
           initialScrollAtEnd={initialScrollOffset === undefined}
-          maintainScrollAtEnd={
-            following && state.optimistic.length === 0
-              ? smoothFollow
-                ? MAINTAIN_SCROLL_AT_END_SMOOTH
-                : MAINTAIN_SCROLL_AT_END
-              : false
-          }
+          maintainScrollAtEnd={timelineFollowOptions(
+            following,
+            state.optimistic.length,
+            smoothFollow,
+          )}
           maintainScrollAtEndThreshold={1}
           maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
           onScroll={onScroll}
@@ -826,4 +816,78 @@ function syncTimelineTaskContext(
         role: item.type === "user_message" ? "user" : "assistant",
         text: item.text,
       });
+}
+
+function timelineFollowOptions(following: boolean, optimisticCount: number, smooth: boolean) {
+  if (!following || optimisticCount !== 0) return false;
+  return smooth ? MAINTAIN_SCROLL_AT_END_SMOOTH : MAINTAIN_SCROLL_AT_END;
+}
+
+function MessageItemDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    personaId: ReturnType<typeof messageContent>["personaId"];
+    item: Parameters<typeof MessageItem>[0]["item"];
+    outcomes: Parameters<typeof MessageItem>[0]["outcomes"];
+    report: ReturnType<typeof parseTaskReport>;
+    text: ReturnType<typeof messageContent>["text"];
+    foldedReport: boolean;
+    setup: Parameters<typeof MessageItem>[0]["setup"];
+    setupPersona: Parameters<typeof MessageItem>[0]["setupPersona"];
+    body: import("react").JSX.Element;
+    replyToItem: () => void;
+    showResults: Parameters<typeof MessageItem>[0]["showResults"];
+    streaming: boolean;
+    visibleText: ReturnType<typeof messageContent>["visibleText"];
+    pending: boolean;
+    session: NonNullable<ReturnType<typeof useDirectChat>>;
+  };
+}) {
+  const {
+    personaId,
+    item,
+    outcomes,
+    report,
+    text,
+    foldedReport,
+    setup,
+    setupPersona,
+    body,
+    replyToItem,
+    showResults,
+    streaming,
+    visibleText,
+    pending,
+    session,
+  } = sectionState;
+  return (
+    <div
+      className={cn("group/message pt-3", personaId && "border-l border-border pl-4")}
+      data-chat-message={item.id}
+    >
+      {!outcomes.length && !report && <MessageTask item={item} text={text} />}
+      {personaId && <PersonaByline id={personaId} />}
+      {
+        <MessageItemPersonaSetupReply
+          sectionState={{ foldedReport, setup, personaId, setupPersona, body }}
+        />
+      }
+      {report && !outcomes.length && (
+        <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
+          {body}
+        </EarlierReport>
+      )}
+      {showResults && !streaming && <MessageResults item={item} />}
+      {!streaming &&
+        outcomes.map((taskId, index) => (
+          <MessageOutcome key={taskId} taskId={taskId}>
+            {foldedReport && index === 0 ? body : undefined}
+          </MessageOutcome>
+        ))}
+      {visibleText && (
+        <MessageItemDetails sectionState={{ streaming, visibleText, item, pending, session }} />
+      )}
+    </div>
+  );
 }

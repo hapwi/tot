@@ -351,7 +351,7 @@ function BrowserLoginSettingsDetails3({
   sectionState,
 }: {
   sectionState: {
-    source: BrowserImportSource;
+    source: BrowserImportSource | undefined;
     profileId: string;
     frozen: boolean;
     setSelection: import("react").Dispatch<import("react").SetStateAction<string>>;

@@ -1271,137 +1271,33 @@ function ComposerInput({
 }) {
   const {
     active,
-    appOpen,
-    appOptions,
-    appPick,
-    attach,
-    attachments,
     blocked,
     busy,
     canStash,
-    chooseApp,
-    chooseSlash,
-    dismissApps,
     draft,
     dragging,
     editorRef,
     fileInput,
-    flushDraft,
     invoked,
     invokedPersona,
-    mentionApps,
     messageReady,
-    mobile,
     onError,
     onStashed,
-    pasteAsTextUntil,
     photos,
-    prefs,
     readingFiles,
     ready,
     restoreStash,
     savePrompt,
     selectedApps,
-    send,
-    setAppIndex,
-    setCaret,
-    setDismissedSlash,
     setInvoked,
-    setSlashIndex,
     shell,
-    slashOptions,
-    slashPick,
-    slashToken,
     stash,
     state,
     stop,
     stopping,
-    update,
     working,
   } = viewState;
 
-  const handleKeyDown: import("react").KeyboardEventHandler<HTMLTextAreaElement> = (event) => {
-    if (appOpen && event.key === "Escape") {
-      event.preventDefault();
-      dismissApps();
-      return;
-    }
-    if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
-      event.preventDefault();
-      setAppIndex(
-        (appOptions.indexOf(appPick) + (event.key === "ArrowDown" ? 1 : -1) + appOptions.length) %
-          appOptions.length,
-      );
-      return;
-    }
-    if (appOpen && appPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
-      event.preventDefault();
-      chooseApp(appPick);
-      return;
-    }
-    if (
-      appOpen &&
-      (mentionApps.loading || mentionApps.error) &&
-      event.key === "Enter" &&
-      !event.shiftKey
-    ) {
-      event.preventDefault();
-      return;
-    }
-    if (isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform)))
-      pasteAsTextUntil.current = Date.now() + 1000;
-    if (slashPick && event.key === "Escape") {
-      event.preventDefault();
-      setDismissedSlash(`${slashToken!.index}:${slashToken![2]}`);
-      return;
-    }
-    if (
-      invoked &&
-      event.key === "Backspace" &&
-      event.currentTarget.selectionStart === 0 &&
-      event.currentTarget.selectionEnd === 0
-    ) {
-      event.preventDefault();
-      setInvoked(null);
-      return;
-    }
-    if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
-      event.preventDefault();
-      const at = slashOptions.indexOf(slashPick) + (event.key === "ArrowDown" ? 1 : -1);
-      setSlashIndex((at + slashOptions.length) % slashOptions.length);
-      return;
-    }
-    if (slashPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
-      event.preventDefault();
-      chooseSlash(slashPick.id);
-      return;
-    }
-    if (composerEnterSubmits(event.nativeEvent, mobile)) {
-      event.preventDefault();
-      void send();
-    }
-  };
-
-  const handlePaste: import("react").ClipboardEventHandler<HTMLTextAreaElement> = (event) => {
-    if (busy) return;
-    const clipboardFiles = [...event.clipboardData.files];
-    const files = clipboardFiles.length ? clipboardFiles : clipboardImages(event.clipboardData);
-    if (files.length) {
-      event.preventDefault();
-      void attach(files);
-    } else if (
-      attachments.foldPastedText(
-        event.clipboardData.getData("text/plain"),
-        {
-          start: event.currentTarget.selectionStart,
-          end: event.currentTarget.selectionEnd,
-        },
-        Date.now() < pasteAsTextUntil.current,
-        draft,
-      )
-    )
-      event.preventDefault();
-  };
   return (
     <InputGroup
       data-chat-composer-main-surface
@@ -1409,29 +1305,7 @@ function ComposerInput({
       className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
     >
       <ComposerDropTarget dragging={dragging} />
-      <label htmlFor="composer" className="sr-only">
-        Message {prefs.nickname || "Tot"}
-      </label>
-      <InputGroupTextarea
-        id="composer"
-        data-testid="composer-editor"
-        ref={editorRef}
-        value={draft}
-        readOnly={busy}
-        onChange={(event) => {
-          update(event.target.value);
-          setCaret(event.target.selectionStart);
-        }}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-        onBlur={flushDraft}
-        rows={1}
-        enterKeyHint={mobile ? "enter" : "send"}
-        maxLength={30000}
-        placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
-        className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-      />
+      <ComposerEditor viewState={viewState} />
       <ComposerToolbar
         leading={
           invoked && <ComposerInputDetails sectionState={{ invokedPersona, invoked, setInvoked }} />
@@ -1755,5 +1629,149 @@ function ComposerInputDetails({
         <XIcon />
       </Button>
     </span>
+  );
+}
+
+function ComposerEditor({
+  viewState,
+}: {
+  viewState: ReturnType<typeof useDirectComposerController>;
+}) {
+  const {
+    appOpen,
+    appOptions,
+    appPick,
+    attach,
+    attachments,
+    busy,
+    chooseApp,
+    chooseSlash,
+    dismissApps,
+    draft,
+    editorRef,
+    flushDraft,
+    invoked,
+    mentionApps,
+    mobile,
+    pasteAsTextUntil,
+    prefs,
+    send,
+    setAppIndex,
+    setCaret,
+    setDismissedSlash,
+    setInvoked,
+    setSlashIndex,
+    slashOptions,
+    slashPick,
+    slashToken,
+    update,
+  } = viewState;
+  const handleKeyDown: import("react").KeyboardEventHandler<HTMLTextAreaElement> = (event) => {
+    if (appOpen && event.key === "Escape") {
+      event.preventDefault();
+      dismissApps();
+      return;
+    }
+    if (appOpen && appPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      setAppIndex(
+        (appOptions.indexOf(appPick) + (event.key === "ArrowDown" ? 1 : -1) + appOptions.length) %
+          appOptions.length,
+      );
+      return;
+    }
+    if (appOpen && appPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
+      event.preventDefault();
+      chooseApp(appPick);
+      return;
+    }
+    if (
+      appOpen &&
+      (mentionApps.loading || mentionApps.error) &&
+      event.key === "Enter" &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      return;
+    }
+    if (isPasteAsTextShortcut(event.nativeEvent, /Mac|iPhone|iPad/.test(navigator.platform)))
+      pasteAsTextUntil.current = Date.now() + 1000;
+    if (slashPick && event.key === "Escape") {
+      event.preventDefault();
+      setDismissedSlash(`${slashToken!.index}:${slashToken![2]}`);
+      return;
+    }
+    if (
+      invoked &&
+      event.key === "Backspace" &&
+      event.currentTarget.selectionStart === 0 &&
+      event.currentTarget.selectionEnd === 0
+    ) {
+      event.preventDefault();
+      setInvoked(null);
+      return;
+    }
+    if (slashPick && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const at = slashOptions.indexOf(slashPick) + (event.key === "ArrowDown" ? 1 : -1);
+      setSlashIndex((at + slashOptions.length) % slashOptions.length);
+      return;
+    }
+    if (slashPick && (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey))) {
+      event.preventDefault();
+      chooseSlash(slashPick.id);
+      return;
+    }
+    if (composerEnterSubmits(event.nativeEvent, mobile)) {
+      event.preventDefault();
+      void send();
+    }
+  };
+  const handlePaste: import("react").ClipboardEventHandler<HTMLTextAreaElement> = (event) => {
+    if (busy) return;
+    const clipboardFiles = [...event.clipboardData.files];
+    const files = clipboardFiles.length ? clipboardFiles : clipboardImages(event.clipboardData);
+    if (files.length) {
+      event.preventDefault();
+      void attach(files);
+    } else if (
+      attachments.foldPastedText(
+        event.clipboardData.getData("text/plain"),
+        {
+          start: event.currentTarget.selectionStart,
+          end: event.currentTarget.selectionEnd,
+        },
+        Date.now() < pasteAsTextUntil.current,
+        draft,
+      )
+    )
+      event.preventDefault();
+  };
+  return (
+    <>
+      <label htmlFor="composer" className="sr-only">
+        Message {prefs.nickname || "Tot"}
+      </label>
+      <InputGroupTextarea
+        id="composer"
+        data-testid="composer-editor"
+        ref={editorRef}
+        value={draft}
+        readOnly={busy}
+        onChange={(event) => {
+          update(event.target.value);
+          setCaret(event.target.selectionStart);
+        }}
+        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onBlur={flushDraft}
+        rows={1}
+        enterKeyHint={mobile ? "enter" : "send"}
+        maxLength={30000}
+        placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
+        className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+      />
+    </>
   );
 }

@@ -231,12 +231,12 @@ export function backgroundActivity(input: {
         : !candidates.length && !agent.environmentId && byId.length === 1
           ? byId[0]
           : agent.projectId && agent.projectTitle
-          ? {
-              id: agent.projectId,
-              title: agent.projectTitle,
-              environmentId: agent.environmentId ?? undefined,
-            }
-          : undefined;
+            ? {
+                id: agent.projectId,
+                title: agent.projectTitle,
+                environmentId: agent.environmentId ?? undefined,
+              }
+            : undefined;
     const state = presentation(
       agent.status,
       agent.role === "research" ? "Research" : agent.title,

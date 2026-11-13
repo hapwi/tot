@@ -222,36 +222,8 @@ function useWelcomeController({ name, onError, onChanged, onSuggest }: WelcomePr
 }
 
 function WelcomeContent(viewState: ReturnType<typeof useWelcomeController>) {
-  const {
-    advance,
-    busy,
-    choice,
-    error,
-    furthest,
-    model,
-    name,
-    needsSetup,
-    onSuggest,
-    other,
-    projectImport,
-    provider,
-    ready,
-    reasoning,
-    reasoningValue,
-    recommended,
-    refresh,
-    report,
-    rows,
-    setDraft,
-    setEffort,
-    setProjectImport,
-    setStep,
-    snapshot,
-    stage,
-    start,
-    step,
-    steps,
-  } = viewState;
+  const { busy, error, furthest, name, onSuggest, projectImport, setStep, stage, step, steps } =
+    viewState;
 
   if (stage === "ready") return <ConversationStart name={name} onSuggest={onSuggest} />;
   return (
@@ -286,73 +258,7 @@ function WelcomeContent(viewState: ReturnType<typeof useWelcomeController>) {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      {step === 1 ? (
-        <WelcomeContentDetails
-          sectionState={{ report, projectImport, setProjectImport, setStep, advance }}
-        />
-      ) : step === 2 ? (
-        <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
-          <p className="text-sm leading-relaxed text-muted-foreground">
-            Tailscale gives Tot a private address on your network. Keep this host running, install
-            Tailscale on your other devices, then pair them below.
-          </p>
-          <HostConnections onError={report} onboarding />
-          <div className="flex items-center gap-3">
-            <Button variant="ghost" disabled={busy} onClick={() => setStep(1)}>
-              Back
-            </Button>
-            <Button className="ml-auto" disabled={busy} onClick={() => void start()}>
-              {busy && <Spinner data-icon="inline-start" />}
-              {busy ? "Preparing Tot…" : "Start using Tot"}
-            </Button>
-          </div>
-          <Button variant="link" size="sm" disabled={busy} onClick={() => void start()}>
-            Keep it local for now
-          </Button>
-        </div>
-      ) : needsSetup ? (
-        <div className="flex flex-col items-start gap-4 rounded-2xl border border-border bg-card p-5">
-          <div className="flex flex-col gap-1">
-            <h2 className="font-medium">Start your Tot host</h2>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              Tot will check the providers installed on this computer and reuse their existing
-              sign-ins.
-            </p>
-          </div>
-          <Button disabled={busy} onClick={() => void refresh()}>
-            {busy && <Spinner data-icon="inline-start" />}
-            {busy ? "Preparing Tot…" : "Set up Tot"}
-          </Button>
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
-          <WelcomeContentFieldSet
-            sectionState={{ busy, refresh, ready, choice, setDraft, setEffort, rows, snapshot }}
-          />
-          {
-            <WelcomeContentFieldGroup
-              sectionState={{
-                provider,
-                model,
-                recommended,
-                setDraft,
-                setEffort,
-                reasoning,
-                reasoningValue,
-                busy,
-                choice,
-                advance,
-              }}
-            />
-          }
-          {other.length > 0 && <ProviderSetupOptions viewState={viewState} />}
-          {snapshot.phase === "error" && (
-            <p role="status" className="text-sm text-muted-foreground">
-              Provider sign-ins could not be checked. Check again to retry.
-            </p>
-          )}
-        </div>
-      )}
+      <WelcomeSetupStep viewState={viewState} />
       {step !== 1 && (
         <footer className="mx-auto max-w-sm text-center text-xs leading-relaxed text-balance text-muted-foreground">
           Sign-ins stay on your Tot host. Your other devices connect to the same Tot.
@@ -750,5 +656,106 @@ function WelcomeContentFieldGroup({
         </Button>
       </FieldGroup>
     )
+  );
+}
+
+function WelcomeSetupStep({ viewState }: { viewState: ReturnType<typeof useWelcomeController> }) {
+  const {
+    advance,
+    busy,
+    choice,
+    model,
+    needsSetup,
+    other,
+    projectImport,
+    provider,
+    ready,
+    reasoning,
+    reasoningValue,
+    recommended,
+    refresh,
+    report,
+    rows,
+    setDraft,
+    setEffort,
+    setProjectImport,
+    setStep,
+    snapshot,
+    start,
+    step,
+  } = viewState;
+
+  if (step === 1)
+    return (
+      <WelcomeContentDetails
+        sectionState={{ report, projectImport, setProjectImport, setStep, advance }}
+      />
+    );
+  if (step === 2)
+    return (
+      <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
+        <p className="text-sm leading-relaxed text-muted-foreground">
+          Tailscale gives Tot a private address on your network. Keep this host running, install
+          Tailscale on your other devices, then pair them below.
+        </p>
+        <HostConnections onError={report} onboarding />
+        <div className="flex items-center gap-3">
+          <Button variant="ghost" disabled={busy} onClick={() => setStep(1)}>
+            Back
+          </Button>
+          <Button className="ml-auto" disabled={busy} onClick={() => void start()}>
+            {busy && <Spinner data-icon="inline-start" />}
+            {busy ? "Preparing Tot…" : "Start using Tot"}
+          </Button>
+        </div>
+        <Button variant="link" size="sm" disabled={busy} onClick={() => void start()}>
+          Keep it local for now
+        </Button>
+      </div>
+    );
+  if (needsSetup)
+    return (
+      <div className="flex flex-col items-start gap-4 rounded-2xl border border-border bg-card p-5">
+        <div className="flex flex-col gap-1">
+          <h2 className="font-medium">Start your Tot host</h2>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            Tot will check the providers installed on this computer and reuse their existing
+            sign-ins.
+          </p>
+        </div>
+        <Button disabled={busy} onClick={() => void refresh()}>
+          {busy && <Spinner data-icon="inline-start" />}
+          {busy ? "Preparing Tot…" : "Set up Tot"}
+        </Button>
+      </div>
+    );
+  return (
+    <div className="flex flex-col gap-5 rounded-2xl border border-border bg-card p-5">
+      <WelcomeContentFieldSet
+        sectionState={{ busy, refresh, ready, choice, setDraft, setEffort, rows, snapshot }}
+      />
+      {
+        <WelcomeContentFieldGroup
+          sectionState={{
+            provider,
+            model,
+            recommended,
+            setDraft,
+            setEffort,
+            reasoning,
+            reasoningValue,
+            busy,
+            choice,
+            advance,
+          }}
+        />
+      }
+      {other.length > 0 && <ProviderSetupOptions viewState={viewState} />}
+      {snapshot.phase === "error" && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Provider sign-ins could not be checked. Check again to retry.
+        </p>
+      )}
+    </div>
   );
 }

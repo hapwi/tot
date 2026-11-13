@@ -259,7 +259,9 @@ export class MergedWorktreeCleanup {
       ) {
         const reason = "Owner is active or has pending work.";
         // Rewriting an unchanged status every pass would invalidate every task read for nothing.
-        if (store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`)?.reason !== reason)
+        if (
+          store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`)?.reason !== reason
+        )
           store.set(`managed-closeout-status:${environmentId}:${path}`, {
             outcome: "kept",
             reason,

@@ -268,7 +268,7 @@ function ProjectSettingsImportSection({
   sectionState,
 }: {
   sectionState: {
-    onboarding: Parameters<typeof ProjectSettings>[0]["onboarding"];
+    onboarding: NonNullable<Parameters<typeof ProjectSettings>[0]["onboarding"]>;
     connecting: boolean;
     busy: boolean;
     view: Projects | undefined;
@@ -379,8 +379,8 @@ function ProjectSettingsButton2({
   sectionState,
 }: {
   sectionState: {
-    view: Projects;
-    onboarding: Parameters<typeof ProjectSettings>[0]["onboarding"];
+    view: Projects | undefined;
+    onboarding: NonNullable<Parameters<typeof ProjectSettings>[0]["onboarding"]>;
     connecting: boolean;
     busy: boolean;
     setAdding: import("react").Dispatch<import("react").SetStateAction<boolean>>;

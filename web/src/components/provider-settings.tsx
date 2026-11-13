@@ -168,41 +168,14 @@ function ProviderItem({
     >
       <ProviderItemDetails2 sectionState={{ row, chip, busy, running, run }} />
 
-      {(needsSignIn ||
-        (row.message && row.status !== "ready" && row.enabled) ||
-        outdated(row) ||
-        running ||
-        error ||
-        (!running && state && (state.status === "failed" || state.status === "unchanged")) ||
-        (!running && outcome === "succeeded")) && (
-        <div className="flex flex-col gap-1 px-4 pb-3 text-xs text-muted-foreground">
-          {needsSignIn && (
-            <p className="text-(--tot-waiting)">
-              Sign in with {row.name}’s own CLI on the Tot host, then refresh.
-            </p>
-          )}
-          {row.message && row.status !== "ready" && row.enabled && (
-            <p>{row.message.replace("T3 Code settings", "Tot settings")}</p>
-          )}
-          {outdated(row) && (
-            <p className="text-foreground">
-              Update available: {versionLabel(row.latestVersion!)}
-              {!row.canUpdate &&
-                `. ${row.versionMessage ?? "Update it with the app or tool that installed it."}`}
-              {row.incompatible && ". It is not compatible with this Tot Chat build yet."}
-            </p>
-          )}
-          {running && (
-            <p className="flex items-center gap-1.5">
-              <Spinner className="size-3" />
-              {starting && !updateActive(row) ? "Starting the update" : updateProgress(row)}
-            </p>
-          )}
-          {<ProviderItemDetails3 sectionState={{ running, state }} />}
-          {!running && outcome === "succeeded" && <p>Updated.</p>}
-          {error && <p className="text-destructive">{error}</p>}
-        </div>
-      )}
+      <ProviderStatusNotes
+        row={row}
+        needsSignIn={needsSignIn}
+        running={running}
+        starting={starting}
+        outcome={outcome}
+        error={error}
+      />
 
       {row.enabled && (
         <ProviderItemDetails
@@ -742,5 +715,72 @@ function ProviderItemDetails3({
         )}
       </div>
     )
+  );
+}
+
+function providerNoteVisibility(
+  row: ProviderRow,
+  needsSignIn: boolean,
+  running: boolean,
+  outcome: string | undefined,
+  error: string | null,
+) {
+  const flags = {
+    signIn: needsSignIn,
+    message: Boolean(row.message && row.status !== "ready" && row.enabled),
+    outdated: outdated(row),
+    running,
+    result:
+      !running &&
+      Boolean(row.update && (row.update.status === "failed" || row.update.status === "unchanged")),
+    updated: !running && outcome === "succeeded",
+    error: Boolean(error),
+  };
+  return { ...flags, any: Object.values(flags).some(Boolean) };
+}
+function ProviderStatusNotes({
+  row,
+  needsSignIn,
+  running,
+  starting,
+  outcome,
+  error,
+}: {
+  row: ProviderRow;
+  needsSignIn: boolean;
+  running: boolean;
+  starting: boolean;
+  outcome: string | undefined;
+  error: string | null;
+}) {
+  const state = row.update;
+  const flags = providerNoteVisibility(row, needsSignIn, running, outcome, error);
+  if (!flags.any) return null;
+  return (
+    <div className="flex flex-col gap-1 px-4 pb-3 text-xs text-muted-foreground">
+      {flags.signIn && (
+        <p className="text-(--tot-waiting)">
+          Sign in with {row.name}’s own CLI on the Tot host, then refresh.
+        </p>
+      )}
+      {flags.message && <p>{row.message!.replace("T3 Code settings", "Tot settings")}</p>}
+      {flags.outdated && (
+        <p className="text-foreground">
+          Update available: {versionLabel(row.latestVersion!)}
+          {!row.canUpdate &&
+            `. ${row.versionMessage ?? "Update it with the app or tool that installed it."}`}
+          {row.incompatible && ". It is not compatible with this Tot Chat build yet."}
+        </p>
+      )}
+      {running && (
+        <p className="flex items-center gap-1.5">
+          <Spinner className="size-3" />
+          {starting && !updateActive(row) ? "Starting the update" : updateProgress(row)}
+        </p>
+      )}
+      {<ProviderItemDetails3 sectionState={{ running, state }} />}
+      {flags.updated && <p>Updated.</p>}
+      {error && <p className="text-destructive">{error}</p>}
+    </div>
   );
 }
