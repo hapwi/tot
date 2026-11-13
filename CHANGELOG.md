@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.16.2
+
 - Updating a host with many finished tasks no longer stalls it. A conversation task could be closed by its told worker results and reopened for assessment on every pass, so the 0.16.1 host spent its first minute rewriting the same tasks and never answered, and the update was rolled back. Both checks now use one rule, so each task is closed once.
 - When a host update is rolled back because the new host never answered, the error now says so instead of reporting a version or identity mismatch.
 
