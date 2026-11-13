@@ -185,17 +185,23 @@ test("a checkout kept again for the same reason is rechecked less often, up to a
   f.result.entries[0] = { path: f.target.path, outcome: "kept", reason: "Has uncommitted changes (3 files)" } as never;
   const thread = { id: "thread", projectId: "project", branch: "feature", worktreePath: f.target.path,
     status: "completed", activeRunId: null, pendingRuntimeRequest: null, pendingBackgroundTasks: [] };
+  let inspections = 0;
   const service = new MergedWorktreeCleanup(f.store, { shellSnapshot: async () => ({ threads: [thread], archivedThreads: [],
     projects: [{ id: "project", workspaceRoot: "/repo" }] }) } as never, () => {},
-    async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit }));
+    async () => (inspections++, { expectedHead: f.target.expectedHead, deliveredCommit: f.target.deliveredCommit }));
   const receipt = () => f.store.db.prepare("SELECT key, value FROM settings WHERE key GLOB 'merged-worktree-cleanup:*'")
     .get() as { key: string; value: string };
+  // The receipt and the checkout's status are written together, so they age together.
   const age = (ms: number) => {
-    const { key, value } = receipt();
-    f.store.set(key as never, { ...JSON.parse(value), checkedAt: Date.now() - ms } as never);
+    for (const { key, value } of f.store.db.prepare(
+      "SELECT key, value FROM settings WHERE key GLOB 'merged-worktree-cleanup:*' OR key GLOB 'managed-closeout-status:*'",
+    ).all() as { key: string; value: string }[])
+      f.store.set(key as never, { ...JSON.parse(value), checkedAt: Date.now() - ms } as never);
   };
   await service.reconcile();
   assert.equal(f.calls.length, 1);
+  await service.reconcile();
+  assert.equal(inspections, 1, "Git is not asked again while the checkout waits out its recheck");
   assert.equal(recheckAfterMs(JSON.parse(receipt().value)), 300_000);
   age(300_001);
   await service.reconcile();

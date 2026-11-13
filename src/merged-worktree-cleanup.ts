@@ -218,15 +218,27 @@ export class MergedWorktreeCleanup {
             thread.pendingBackgroundTasks?.length,
         )
       ) {
-        store.set(`managed-closeout-status:${environmentId}:${path}`, {
-          outcome: "kept",
-          reason: "Owner is active or has pending work.",
-          checkedAt: Date.now(),
-        });
+        const reason = "Owner is active or has pending work.";
+        // Rewriting an unchanged status every pass would invalidate every task read for nothing.
+        if (store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`)?.reason !== reason)
+          store.set(`managed-closeout-status:${environmentId}:${path}`, {
+            outcome: "kept",
+            reason,
+            checkedAt: Date.now(),
+          });
         continue;
       }
       if (visited.has(path)) continue;
       visited.add(path);
+      // A checkout checked recently waits out its backoff before Git is asked again: inspection
+      // fetches the delivery remote, and every inactive checkout was otherwise fetched each minute.
+      const status = store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`);
+      if (
+        status &&
+        status.reason !== "Owner is active or has pending work." &&
+        (status.outcome === "removed" || Date.now() - status.checkedAt < recheckAfterMs(status))
+      )
+        continue;
       const commits = await this.inspect(project.workspaceRoot, path).catch(() => null);
       if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) {
         const retained = pending.find(

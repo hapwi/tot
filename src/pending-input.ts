@@ -218,11 +218,16 @@ export class PendingInputs {
       };
     return values;
   }
-  records() {
-    return this.store.get("pending-input-records", []);
+  private recordsCache?: { revision: number; values: PendingInputRecord[] };
+  /** Parsed once per store change; polling reads it for every target thread. Treat it as read-only. */
+  records(): readonly PendingInputRecord[] {
+    const revision = this.store.readRevision;
+    if (this.recordsCache?.revision !== revision)
+      this.recordsCache = { revision, values: this.store.get("pending-input-records", []) };
+    return this.recordsCache.values;
   }
   save(record: PendingInputRecord) {
-    const records = this.records();
+    const records = [...this.records()];
     const index = records.findIndex((r) => r.key === record.key);
     if (index < 0) records.push(record);
     else records[index] = record;
