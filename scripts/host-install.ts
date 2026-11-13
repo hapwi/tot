@@ -8,6 +8,7 @@ import {
   readlink,
   rm,
   chmod,
+  readdir,
 } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -33,6 +34,8 @@ import {
   serviceReload,
   serviceStatus,
   launchAgent,
+  supervisorDirectory,
+  supervisorSpecText,
 } from "../src/host-service.ts";
 import { fileURLToPath } from "node:url";
 
@@ -127,7 +130,13 @@ export async function installHost(
   const receipt = receiptText ? JSON.parse(receiptText) : null;
   const unitPath = serviceFile("tot-local.service");
   const originalUnit = await optional(unitPath);
-  const currentState = await serviceStatus("tot-local.service");
+  // The first install under the app's supervisor moves the host off its systemd or launchd unit.
+  const supervised = supervisorDirectory() !== null;
+  const legacyUnitPath = serviceFile("tot-local.service", process.platform, home, null);
+  const legacyNativeUnitPath = serviceFile("tot-chat.service", process.platform, home, null);
+  const legacyUnit = supervised && !originalUnit ? await optional(legacyUnitPath) : null;
+  const legacy = legacyUnit ? null : undefined;
+  const currentState = await serviceStatus("tot-local.service", legacy);
   if (
     receipt &&
     (receipt.sourceCommit === metadata.sourceCommit ||
@@ -156,7 +165,12 @@ export async function installHost(
     workerEnvironmentId: string | null;
   } | null = null;
   let port = receipt?.port ?? 4317;
-  if (originalUnit) {
+  if (legacyUnit && receipt) {
+    if (hash(legacyUnit) !== receipt.unitSha256)
+      throw new Error("The installed host service was customized. It has been preserved.");
+    envText = (await optional(join(base, "host.env"))) ?? "";
+    servicePath = receipt.servicePath;
+  } else if (originalUnit) {
     if (receipt) {
       if (hash(originalUnit) !== receipt.unitSha256)
         throw new Error("The installed host service was customized. It has been preserved.");
@@ -338,8 +352,11 @@ export async function installHost(
   const suffix = `${metadata.version}-${Date.now()}`;
   const backups = join(base, "backups", suffix);
   await mkdir(backups, { recursive: true, mode: 0o700 });
-  if (originalUnit)
-    await writeFile(join(backups, "host-service"), originalUnit, { mode: 0o600, flag: "wx" });
+  if (originalUnit ?? legacyUnit)
+    await writeFile(join(backups, "host-service"), (originalUnit ?? legacyUnit)!, {
+      mode: 0o600,
+      flag: "wx",
+    });
   if (configBefore)
     await writeFile(join(backups, "host.env"), configBefore, { mode: 0o600, flag: "wx" });
   const node = join(destination, "bin/node");
@@ -351,14 +368,22 @@ export async function installHost(
     TOT_DATA_DIR: dataDir,
     TOT_PORT: String(port),
     TOT_HOST_RELEASE: "1",
+    ...(supervised ? { TOT_SUPERVISOR: supervisorDirectory()! } : {}),
     ...Object.fromEntries(
       ["XDG_CONFIG_HOME", "XDG_DATA_HOME"]
         .filter((key) => process.env[key])
         .map((key) => [key, process.env[key]!]),
     ),
   };
-  const text =
-    process.platform === "darwin"
+  const text = supervised
+    ? supervisorSpecText({
+        args,
+        cwd: destination,
+        environment,
+        restart: "on-failure",
+        restartSec: 2,
+      })
+    : process.platform === "darwin"
       ? launchAgent({
           unit: "tot-local.service",
           args,
@@ -379,7 +404,8 @@ export async function installHost(
   let heldBackend: string | null = null;
   const nativeUnitPath = serviceFile("tot-chat.service");
   const nativeUnitBefore = await optional(nativeUnitPath);
-  const nativeStateBefore = await serviceStatus("tot-chat.service");
+  const legacyNativeUnit = legacyUnit ? await optional(legacyNativeUnitPath) : null;
+  const nativeStateBefore = await serviceStatus("tot-chat.service", legacy);
   const snapshots: { path: string; backup: string | null }[] = [];
   const privateFiles: { path: string; text: string | null }[] = [];
   const snapshot = async (path: string, name: string) => {
@@ -404,8 +430,8 @@ export async function installHost(
     if ((await optional(unitPath)) !== originalUnit)
       throw new Error("The host service changed during preparation.");
     progress("stopping");
-    if (originalUnit || currentState === "active" || process.platform === "darwin")
-      await serviceStop("tot-local.service");
+    if (originalUnit || legacyUnit || currentState === "active" || process.platform === "darwin")
+      await serviceStop("tot-local.service", legacy);
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     store = new Store(dataDir);
     const runtime = new TotChatRuntime(store, dataDir, destination);
@@ -415,7 +441,13 @@ export async function installHost(
       await retainUpdateHold(heldBackend, metadata);
     }
     if (store.get("chat-t3-runtime") && store.get("coordinator-backend") === "tot-t3")
-      await runtime.updateBoundary(store.get("chat-t3-runtime"), { pauseActive: true });
+      await (legacyUnit
+        ? withoutSupervisor(() =>
+            runtime.updateBoundary(store!.get("chat-t3-runtime"), { pauseActive: true }),
+          )
+        : runtime.updateBoundary(store.get("chat-t3-runtime"), { pauseActive: true }));
+    // The paused legacy engine must not hold its port when the supervised one starts.
+    if (legacyUnit) await serviceStop("tot-chat.service", null);
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     const savedRuntime = store.get("chat-t3-runtime");
     const backendData = savedRuntime?.baseDir ?? join(dataDir, "chat/backend-data");
@@ -434,6 +466,7 @@ export async function installHost(
     runtimeAttempted = true;
     progress("backend");
     await runtime.install({ update: store.get("coordinator-backend") === "tot-t3" });
+    const installedRuntime = store.get("chat-t3-runtime");
     store.db.close();
     store = null;
     await mkdir(dirname(unitPath), { recursive: true });
@@ -526,6 +559,14 @@ export async function installHost(
       { mode: 0o600 },
     );
     if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
+    if (legacyUnit) await removeLegacyUnits(legacyUnitPath, legacyNativeUnitPath);
+    // Only what this install runs on and its own backups are kept; earlier copies are just disk.
+    await pruneHostLeftovers({
+      base,
+      destination,
+      backups,
+      runtime: installedRuntime,
+    }).catch(() => {});
     progress("ready");
     return {
       origin,
@@ -565,12 +606,14 @@ export async function installHost(
       else if (switched) await rm(unitPath);
       await serviceReload();
       if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
-      if (nativeStateBefore === "active") await serviceStart("tot-chat.service");
+      if (nativeStateBefore === "active" || (legacyUnit && legacyNativeUnit))
+        await serviceStart("tot-chat.service", legacy);
       if (
         currentState === "active" ||
+        legacyUnit ||
         (error instanceof HostUpdateBusyError && previousInstance && originalUnit)
       )
-        await serviceStart("tot-local.service");
+        await serviceStart("tot-local.service", legacy);
     } catch (rollbackError) {
       throw new AggregateError(
         [error, rollbackError],
@@ -582,6 +625,63 @@ export async function installHost(
     throw error;
   }
 }
+async function withoutSupervisor<T>(work: () => Promise<T>) {
+  const previous = process.env.TOT_SUPERVISOR;
+  delete process.env.TOT_SUPERVISOR;
+  try {
+    return await work();
+  } finally {
+    if (previous !== undefined) process.env.TOT_SUPERVISOR = previous;
+  }
+}
+
+/** The systemd or launchd units the app's supervisor replaced, and their saved copies. */
+async function removeLegacyUnits(...units: string[]) {
+  for (const unit of units) {
+    await rm(unit, { force: true });
+    const directory = dirname(unit);
+    const name = unit.slice(directory.length + 1);
+    for (const entry of await readdir(directory).catch(() => []))
+      if (entry.startsWith(`${name}.backup-`) || entry.startsWith(`${name}.next-`))
+        await rm(join(directory, entry), { force: true });
+  }
+  await serviceReload(null);
+}
+
+/**
+ * Deletes earlier host releases, earlier install backups and engine copies the installed runtime
+ * no longer uses. Each update used to leave all of these behind.
+ */
+export async function pruneHostLeftovers(input: {
+  base: string;
+  destination: string;
+  backups: string;
+  runtime?: { distribution?: string; executable?: string } | null;
+}) {
+  const keep = new Set([resolve(input.destination), resolve(input.backups)]);
+  for (const folder of ["releases", "backups"]) {
+    const parent = join(input.base, folder);
+    for (const entry of await readdir(parent).catch(() => [])) {
+      const path = resolve(parent, entry);
+      if (!keep.has(path)) await rm(path, { recursive: true, force: true });
+    }
+  }
+  const distribution = input.runtime?.distribution;
+  if (distribution) {
+    const runtimes = dirname(distribution);
+    for (const entry of await readdir(runtimes).catch(() => []))
+      if (resolve(runtimes, entry) !== resolve(distribution))
+        await rm(join(runtimes, entry), { recursive: true, force: true });
+  }
+  const executable = input.runtime?.executable;
+  if (executable) {
+    const owned = dirname(executable);
+    for (const entry of await readdir(owned).catch(() => []))
+      if (entry.startsWith("tot-chat-launcher-") && resolve(owned, entry) !== resolve(executable))
+        await rm(join(owned, entry), { force: true });
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = await installHost(undefined, (stage) => {
     process.stderr.write(`tot-host-stage:${stage}\n`);

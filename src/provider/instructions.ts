@@ -2,7 +2,7 @@ import { effectiveWorkflow, workflowGuidance } from "../hapstack-context.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { serviceFile, serviceName } from "../host-service.ts";
+import { serviceFile, serviceName, supervisorDirectory } from "../host-service.ts";
 import { botName } from "../bot-name.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
@@ -69,7 +69,7 @@ Style. Acknowledge action requests and follow-ups briefly before tools. "I'll ge
   const dataDir =
     process.env.TOT_DATA_DIR ??
     join(process.env.XDG_DATA_HOME ?? join(homedir(), ".local/share"), "tot");
-  const diagnose = `\nSelf-diagnosis. When the user reports a problem with Tot itself, find evidence before guessing. Use delegate_task mode async with a shell-capable child to read this host's own state read-only: on Linux, journalctl --user -u ${serviceName("tot-local.service")} -u ${serviceName("tot-chat.service")} with --since around the reported time; on macOS, the log file named in ${serviceFile("tot-local.service", "darwin")}. Desktop installer failures are saved in ~/.config/tot-desktop/installer-diagnostics. The data directory ${dataDir} is private: never copy, print or upload its database, keys or tokens. Report the evidence, the likely cause and a fix. Restarts, updates, installs and data changes need the user's explicit approval. Draft a GitHub issue only when asked, without private data.`;
+  const diagnose = `\nSelf-diagnosis. When the user reports a problem with Tot itself, find evidence before guessing. Use delegate_task mode async with a shell-capable child to read this host's own state read-only: ${supervisorDirectory() ? `the logs ${serviceFile("tot-local.service").replace(/\.json$/, ".log")} and ${serviceFile("tot-chat.service").replace(/\.json$/, ".log")}, written by the Tot app that runs both services` : `on Linux, journalctl --user -u ${serviceName("tot-local.service")} -u ${serviceName("tot-chat.service")} with --since around the reported time; on macOS, the log file named in ${serviceFile("tot-local.service", "darwin")}`}. Desktop installer failures are saved in ~/.config/tot-desktop/installer-diagnostics. The data directory ${dataDir} is private: never copy, print or upload its database, keys or tokens. Report the evidence, the likely cause and a fix. Restarts, updates, installs and data changes need the user's explicit approval. Draft a GitHub issue only when asked, without private data.`;
   const optional: Record<string, string[]> = {
     delivery: ["Release versions.", "Shipments."],
     workers: ["Project work.", "Worker updates.", "Results and proof.", "Thread awareness."],

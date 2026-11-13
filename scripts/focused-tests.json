@@ -1,4 +1,7 @@
 [
+  "test/host-install-supervised.test.ts",
+  "test/host-prune.test.ts",
+  "test/service-supervisor.test.ts",
   "test/host-install-linux.test.ts",
   "test/agent-inventory-live.test.ts",
   "test/web-project-icons.test.ts",
