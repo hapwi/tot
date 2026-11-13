@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.16.1
+## 0.16.1 - 2026-11-13
+
+Published as [`v0.16.1`](https://github.com/hapwi/tot/releases/tag/v0.16.1) from `27c6c12a314a4f1b8277b9d0c194edc7003f8adc` using native local builds. GitHub release ID `443819007` is Latest stable with twelve verified assets, including both native build receipts. Publication does not install or restart either app.
 
 - Updating an older Tot host uses its supported chat-state check when the newer update-boundary endpoint is unavailable.
 - A failed restart keeps the verified download. Background checks no longer turn "Restart failed" back into a new download, so Try again installs the same update.
