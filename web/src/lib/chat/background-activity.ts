@@ -62,7 +62,7 @@ export function personaThreadAgents(
     }
     if (!added) break;
   }
-  return [...matches.values()];
+  return [...matches.values()].filter((agent) => active.has(agent.status) || agent.attention);
 }
 
 /** Remove only a leading project label, keeping the saved thread title intact. */

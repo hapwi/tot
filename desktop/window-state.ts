@@ -87,13 +87,14 @@ export function rememberWindowState(window: BrowserWindow, file: string, initial
     clearTimeout(timer);
     timer = setTimeout(save, 500);
   };
-  window.once("ready-to-show", () => {
-    if (window.isDestroyed()) return;
+  const show = () => {
+    if (ready || window.isDestroyed()) return;
     if (initial.maximized) window.maximize();
     if (initial.fullscreen) window.setFullScreen(true);
     window.show();
     ready = true;
-  });
+  };
+  window.once("ready-to-show", show);
   // Each event is registered by name so Electron's overloads type-check.
   window.on("move", schedule);
   window.on("resize", schedule);
@@ -103,4 +104,5 @@ export function rememberWindowState(window: BrowserWindow, file: string, initial
   window.on("leave-full-screen", schedule);
   window.on("close", save);
   window.once("closed", () => clearTimeout(timer));
+  return show;
 }

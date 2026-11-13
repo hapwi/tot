@@ -151,6 +151,29 @@ test("unsigned Mac updates remain manual and a mismatched feed cannot install", 
   assert.equal((await mismatch.updates.check()).phase, "error");
   assert.throws(() => mismatch.updates.install());
 });
+test("background checks retry errors even when a recent answer is cached", async () => {
+  let calls = 0;
+  const updates = new DesktopUpdates({
+    version: "0.17.2",
+    origin: "http://127.0.0.1:4317",
+    automatic: false,
+    now: () => 1000,
+    emit: () => {},
+    createUpdater: async () => {
+      throw new Error("No update offered");
+    },
+    fetch: async () => {
+      calls++;
+      if (calls === 2) throw new TypeError("fetch failed");
+      return Response.json({ available: false });
+    },
+  });
+  await updates.check({ background: true });
+  assert.equal((await updates.check()).phase, "error");
+  assert.equal((await updates.check({ background: true })).phase, "current");
+  assert.equal(calls, 3);
+});
+
 test("background checks reuse offered and recent answers; failed downloads retry without a new check", async () => {
   let now = 0;
   let calls = 0;

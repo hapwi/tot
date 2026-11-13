@@ -1,6 +1,7 @@
 import { WebContentsView, ipcMain, type BrowserWindow } from "electron";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join } from "node:path";
+import type { ServiceScreenState } from "./types.ts";
 
 const directory = fileURLToPath(new URL(".", import.meta.url));
 ipcMain.on("tot:service-screen-id", (event) => {
@@ -15,6 +16,7 @@ export function createServiceScreen(
     change: () => Promise<void>;
     openTailscale?: () => Promise<void>;
     hidden: () => void;
+    ready: () => void;
   },
 ) {
   const view = new WebContentsView({
@@ -31,7 +33,8 @@ export function createServiceScreen(
   const page = pathToFileURL(join(directory, "service-screen.html")).href;
   const channel = `tot:service-screen:${view.webContents.id}`;
   let shown = false;
-  let state = {
+  let loaded = false;
+  let state: ServiceScreenState = {
     origin: options.origin,
     checking: true,
     error: "",
@@ -56,7 +59,7 @@ export function createServiceScreen(
     )
       throw new Error("Connection recovery is only available in its local screen.");
     if (action === undefined) return state;
-    if (!shown) return;
+    if (!shown || state.updating) return;
     if (action === "retry") options.retry();
     else if (action === "change") await options.change();
     else if (action === "tailscale" && options.openTailscale) {
@@ -75,6 +78,10 @@ export function createServiceScreen(
   view.webContents.on("will-navigate", (event) => event.preventDefault());
   view.webContents.on("will-redirect", (event) => event.preventDefault());
   view.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  view.webContents.once("did-finish-load", () => {
+    loaded = true;
+    if (shown) options.ready();
+  });
   void view.webContents.loadURL(page).catch(console.error);
   window.on("resize", front);
   return {
@@ -82,13 +89,20 @@ export function createServiceScreen(
       return shown;
     },
     front,
-    show(next: { checking: boolean; error?: string }) {
-      state = { ...state, checking: next.checking, error: next.error ?? state.error };
+    show(next: { checking: boolean; error?: string; updating?: boolean; detail?: string }) {
+      state = {
+        ...state,
+        updating: false,
+        detail: undefined,
+        ...next,
+        error: next.error ?? state.error,
+      };
       const entering = !shown;
       shown = true;
       front();
       if (entering) view.setVisible(true);
       publish();
+      if (loaded) options.ready();
     },
     hide() {
       if (!shown) return;

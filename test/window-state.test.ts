@@ -80,11 +80,15 @@ test("close flushes normal bounds rather than maximized or minimized display bou
       shown = true;
     },
   });
-  rememberWindowState(window as never, file, { ...saved, maximized: true });
+  const show = rememberWindowState(window as never, file, { ...saved, maximized: true });
   assert.equal(shown, false);
+  show(); // A painted local progress view can show the shell before the host document is ready.
+  assert.equal(shown, true);
+  maximized = false;
   window.emit("ready-to-show");
   assert.equal(shown, true);
-  assert.equal(maximized, true);
+  assert.equal(maximized, false, "loading the host does not restore window state a second time");
+  maximized = true;
   window.emit("resize");
   window.emit("close");
   assert.deepEqual(readWindowState(file), { ...saved, maximized: true });

@@ -1,6 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { personaStatus } from "../web/src/lib/persona-presentation.ts";
+import { personaActivityThreads, personaStatus } from "../web/src/lib/persona-presentation.ts";
+
+test("live persona menus hide idle history and retain active conversations and pending responses", () => {
+  const persona = {
+    id: "fantasy",
+    name: "Fantasy Manager",
+    command: "fantasy-manager",
+    threads: [
+      { threadId: "unused", title: "Old chat", working: false },
+      { threadId: "working", title: "Review lineup", working: true },
+      { threadId: "question", working: false, attention: "question" as const },
+    ],
+  };
+  assert.deepEqual(
+    personaActivityThreads(persona).map((thread) => thread.threadId),
+    ["working", "question"],
+  );
+  assert.deepEqual(
+    personaActivityThreads({ ...persona, working: true, threads: [persona.threads[0]!] }),
+    [],
+    "a stale aggregate working flag does not keep an idle card visible",
+  );
+  assert.deepEqual(personaActivityThreads({ ...persona, threads: [], threadId: "idle" }), []);
+  assert.equal(
+    personaActivityThreads({ ...persona, threads: [], threadId: "active", working: true })[0]
+      ?.threadId,
+    "active",
+  );
+});
 
 test("an idle saved conversation is ready rather than still running", () => {
   assert.deepEqual(personaStatus({ working: false, threads: [{ working: false }] }), {

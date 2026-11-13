@@ -1,3 +1,17 @@
+import type { PersonaSummary, PersonaThreadSummary } from "./act-as.ts";
+
+/** Saved idle conversations belong in history, not the live activity menu. */
+export function personaActivityThreads(
+  persona: Pick<PersonaSummary, "threads" | "threadId" | "working" | "attention" | "startedAt">,
+): PersonaThreadSummary[] {
+  const threads = persona.threads?.length
+    ? persona.threads
+    : persona.threadId
+      ? [{ ...persona, threadId: persona.threadId, title: "Main conversation" }]
+      : [];
+  return threads.filter((thread) => thread.working || thread.attention);
+}
+
 type PersonaActivity = {
   working?: boolean;
   attention?: "approval" | "question";

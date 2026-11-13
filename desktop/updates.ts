@@ -208,6 +208,7 @@ export class DesktopUpdates {
     if (options.background) {
       const now = (this.options.now ?? Date.now)();
       if (
+        this.state.phase !== "error" &&
         this.state.checkedAt !== undefined &&
         now - this.state.checkedAt < BACKGROUND_CHECK_MIN_AGE_MS
       )

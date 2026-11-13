@@ -12,8 +12,11 @@ const render = (state: ServiceScreenState) => {
       : tailscale
         ? "Check that Tailscale is connected and your Tot host is online. We’ll reconnect automatically."
         : "Check your connection and make sure your Tot host is online. We’ll reconnect automatically.";
-  element("status").textContent = state.checking ? "Checking connection…" : "Waiting for your host";
+  element("title").textContent = state.updating ? "Updating Tot" : "Connecting to Tot";
+  element("status").textContent =
+    state.detail || (state.checking ? "Checking connection…" : "Waiting for your host");
   element<HTMLButtonElement>("retry").disabled = state.checking;
+  element<HTMLButtonElement>("change").disabled = Boolean(state.updating);
   element("tailscale").hidden = !state.canOpenTailscale;
   element("retry").classList.toggle("primary", !state.canOpenTailscale);
   element("details").hidden = !state.error;
