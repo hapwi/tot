@@ -34,6 +34,7 @@ function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-inventory-"));
   const store = new Store(directory);
   t.after(() => {
+    stream.close();
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
@@ -53,7 +54,14 @@ function fixture(t: test.TestContext) {
     setImmediate(() => socket.open());
     return socket;
   });
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  // Waits for the subscription to reach the expected socket count and send its request, not a fixed delay.
+  const settle = async (count = sockets.length || 1) => {
+    const deadline = Date.now() + 5000;
+    while (!(sockets.length >= count && sockets[count - 1]!.sent.length)) {
+      if (Date.now() > deadline) throw new Error(`No subscription request on socket ${count}.`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  };
   return { store, stream, sockets, settle };
 }
 
@@ -87,7 +95,7 @@ test("the worker list follows one live thread-list subscription instead of a sna
   // A closed subscription is followed again on the next read.
   sockets[0]!.close();
   const again = stream.agentInventory();
-  await settle();
+  await settle(2);
   assert.equal(sockets.length, 2);
   sockets[1]!.chunk({
     kind: "snapshot",
@@ -107,7 +115,7 @@ test("a new read grant or stream shutdown ends the live thread list", async (t) 
   await first;
   store.set(stream.authKey, { ...store.get(stream.authKey)!, grantId: "renewed" });
   const renewed = stream.agentInventory();
-  await settle();
+  await settle(2);
   assert.equal(sockets[0]!.closed, true);
   assert.equal(sockets.length, 2);
   stream.close();
