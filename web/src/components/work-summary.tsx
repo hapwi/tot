@@ -13,6 +13,8 @@ import {
   CirclePauseIcon,
   ListChecksIcon,
   MessageCircleQuestionIcon,
+  ArchiveIcon,
+  SparklesIcon,
 } from "@/components/icons";
 
 import { getJson, type WorkSummaryItem, type WorkSummaryState } from "@/lib/api";
@@ -23,6 +25,7 @@ import {
   EmptyTitle,
   EmptyDescription,
   EmptyContent,
+  EmptyMedia,
 } from "@/components/ui/empty";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ScheduledTasks } from "@/components/tasks-scheduled";
@@ -231,6 +234,70 @@ function taskTab(item: WorkSummaryItem) {
     ? "Up next"
     : "Active";
 }
+const TAB_EMPTY = {
+  Active: {
+    icon: SparklesIcon,
+    title: "All clear",
+    description:
+      "Nothing needs you and nothing is running. Ask Tot to take something on and it appears here.",
+  },
+  "Up next": {
+    icon: ListChecksIcon,
+    title: "Nothing waiting",
+    description: "Tasks lined up behind current work, or held until you say go, wait here.",
+  },
+  Resolved: {
+    icon: ArchiveIcon,
+    title: "No finished tasks yet",
+    description: "Finished tasks stay here with their results and changes.",
+  },
+} as const;
+/** One quiet, centered state per tab: what belongs here, and the one useful next step. */
+function TaskTabEmpty({
+  tab,
+  loading,
+  onAdd,
+  onOlder,
+}: {
+  tab: keyof typeof TAB_EMPTY;
+  loading: boolean;
+  onAdd: () => void;
+  onOlder?: () => void;
+}) {
+  const copy = TAB_EMPTY[tab];
+  const Icon = copy.icon;
+  return (
+    <Empty className="h-full min-h-56 gap-4 border-0 p-6">
+      <EmptyHeader className="gap-1.5">
+        <EmptyMedia variant="icon" className="mb-1 size-10 rounded-xl text-muted-foreground">
+          {loading ? (
+            <Loader2Icon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
+          ) : (
+            <Icon aria-hidden className="size-4" />
+          )}
+        </EmptyMedia>
+        <EmptyTitle className="text-sm">{loading ? "Loading tasks…" : copy.title}</EmptyTitle>
+        {!loading && (
+          <EmptyDescription className="max-w-72 text-ui">{copy.description}</EmptyDescription>
+        )}
+      </EmptyHeader>
+      {!loading && (tab !== "Resolved" || onOlder) && (
+        <EmptyContent>
+          {tab === "Resolved" ? (
+            <Button variant="ghost" size="sm" onClick={onOlder}>
+              Show older tasks
+            </Button>
+          ) : (
+            <Button variant="secondary" size="sm" onClick={onAdd}>
+              <PlusIcon aria-hidden />
+              Add a task
+            </Button>
+          )}
+        </EmptyContent>
+      )}
+    </Empty>
+  );
+}
 export function TasksMenu() {
   const allItems = useWorkSummary();
   const open = useUiState((state) => state.workSummaryOpen);
@@ -273,6 +340,18 @@ export function TasksMenu() {
       items: selected.filter((item) => group.states.includes(taskListStatus(item).state)),
     }))
     .filter((group) => group.items.length);
+  const loadOlder = () => {
+    if (history.next === null) return;
+    setLoading(true);
+    getJson<TaskHistory>(`/api/tasks?offset=${history.next}`)
+      .then((data) =>
+        setHistory((prior) => ({ items: [...prior.items, ...data.items], next: data.next })),
+      )
+      .catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : "Could not load more tasks."),
+      )
+      .finally(() => setLoading(false));
+  };
   const needsYou = active.some((item) => taskListStatus(item).state === "needs-input");
   const addTask = () => {
     closeWorkSummary();
@@ -369,60 +448,21 @@ export function TasksMenu() {
                 ))
               )}
               {!selected.length && (
-                <Empty className="min-h-56">
-                  <EmptyHeader>
-                    <EmptyTitle>
-                      {loading
-                        ? "Loading tasks…"
-                        : name === "Resolved"
-                          ? "No resolved tasks yet"
-                          : name === "Up next"
-                            ? "Nothing lined up yet"
-                            : "Nothing active yet"}
-                    </EmptyTitle>
-                    <EmptyDescription>
-                      {name === "Resolved"
-                        ? "Completed work stays here so you can return to its results."
-                        : "Work Tot takes on for you will show up here."}
-                    </EmptyDescription>
-                  </EmptyHeader>
-                  {name !== "Resolved" && (
-                    <EmptyContent>
-                      <Button variant="secondary" size="sm" onClick={addTask}>
-                        Add a task
-                      </Button>
-                    </EmptyContent>
-                  )}
-                </Empty>
+                <TaskTabEmpty
+                  tab={name}
+                  loading={loading}
+                  onOlder={name === "Resolved" && history.next !== null ? loadOlder : undefined}
+                  onAdd={addTask}
+                />
               )}
               {error && (
                 <p role="alert" className="px-2 py-2 text-xs text-destructive">
                   {error}
                 </p>
               )}
-              {history.next !== null && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={loading}
-                  onClick={() => {
-                    setLoading(true);
-                    getJson<TaskHistory>(`/api/tasks?offset=${history.next}`)
-                      .then((data) =>
-                        setHistory((prior) => ({
-                          items: [...prior.items, ...data.items],
-                          next: data.next,
-                        })),
-                      )
-                      .catch((reason: unknown) =>
-                        setError(
-                          reason instanceof Error ? reason.message : "Could not load more tasks.",
-                        ),
-                      )
-                      .finally(() => setLoading(false));
-                  }}
-                >
-                  Load more tasks
+              {name === "Resolved" && selected.length > 0 && history.next !== null && (
+                <Button variant="ghost" size="sm" disabled={loading} onClick={loadOlder}>
+                  {loading ? "Loading…" : "Show older tasks"}
                 </Button>
               )}
             </TabsContent>

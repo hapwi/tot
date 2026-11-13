@@ -1446,7 +1446,8 @@ async function start() {
         .filter((tab) => !tab.view.webContents.isDestroyed())
         .map((tab) => ({ id: tab.state.id, wc: tab.view.webContents })),
     create: async (url, key) => {
-      await createTab({ url, origin: "tot", activate: false }, key);
+      // Tot-opened tabs need a request identity; each agent opening is its own request.
+      await createTab({ url, origin: "tot", activate: false, requestId: randomUUID() }, key);
       const tab = [...tabs.values()].find(
         (tab) => tab.browserKey?.threadId === key.threadId && tab.browserKey?.tabId === key.tabId,
       );

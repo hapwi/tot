@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix agents and personas failing to open browser pages since 0.16. Tabs Tot opens for an agent are marked as Tot-requested, which requires a request identity the agent path never supplied, so every opening failed with "A stable Tot preview request identity is required."
+- Give each Tasks tab its own empty state with an icon, what belongs there and one next step, and show older tasks only on Resolved. "Load more tasks" no longer appears on Active, Up next or empty lists.
+
 - Fix signed Mac updates. Electron's updater needs `app-update.yml` in the app's Resources, which the Mac packaging did not write, so 0.17.0 and 0.17.1 failed with "ENOENT … app-update.yml". The Mac build now writes it before signing, the app writes its own copy if the bundle lacks one, and release verification refuses a Mac app without it. Macs on 0.17.0 or 0.17.1 need this release installed once by hand.
 
 ## 0.17.1 - 2026-11-13
