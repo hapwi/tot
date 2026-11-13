@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep project icons on task cards, the task list and the work area. One failed icon request while the host was restarting showed the folder icon for the rest of the session and erased the saved icon. Failed icons now retry on their own and keep any icon already shown. Activity cards also find their project's icon when a worker doesn't report its environment.
 - Remove leftovers. On start, the host deletes records from the private background thread that was removed earlier, about 23 MB on a real host. The backend drops T3's empty web, desktop, mobile and marketing app stubs, their 16 dependency patches and 1,445 locked packages, and T3's desktop, CLI-archive, npm, mobile and Discord release scripts; Tot builds and releases the server with its own scripts. The full backend typecheck now passes.
 - Close requests whose tasks already finished. A request kept open for its task closed only when its own chat turn ended, so a task finished later, or dismissed from the Tasks bar, left its request pending forever. A real host had 387 of these, and every unfinished-request check listed them all. Requests now close once their task is dismissed, accepted, or finished with every result told; that host drops to 32.
 - Cut the host's background CPU further. The Tasks summary is built once per change instead of on every read (about 1 second each time on a real host database, now reused), task grouping and focused-scope reservations are derived once per change, and the 5-second recovery pass no longer reruns just because connection cursors moved.
