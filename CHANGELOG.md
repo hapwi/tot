@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Opening Tot, reconnecting and refreshing the thread list no longer cost the backend most of a second. The thread list scanned every run in the database once per thread, looking for a pending secret request; it now reads only active runs, as T3 Code does. On an install with 188 threads the query went from about 650 ms to 52 ms, with identical results, and other database work no longer waits behind it.
+
 - Tot's host no longer asks the backend for a fresh copy of the whole thread list every five seconds while the app is open. It keeps one live thread-list subscription, like T3 Code, and serves the worker list from it. On a large install each copy cost the backend about 0.8 seconds.
 
 - Leftover worker checkouts that cleanup keeps for the same reason, such as uncommitted changes, are checked less often each time, up to once an hour, instead of every five minutes with a fetch and a backend scan each time.
