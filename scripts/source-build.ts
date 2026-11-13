@@ -31,6 +31,7 @@ export async function stageDesktopSource(source: string, output: string): Promis
           .replaceAll("../src/shared/host-update.ts", "./host-update.ts")
           .replaceAll("../src/update-download.ts", "./update-download.ts")
           .replaceAll("../src/update-timing.ts", "./update-timing.ts")
+          .replaceAll("../src/host-service.ts", "./host-service.ts")
           .replaceAll("../src/shared/json.ts", "./json.ts"),
       ),
     );
@@ -59,6 +60,7 @@ export async function stageDesktopSource(source: string, output: string): Promis
   }
   for (const [entry, shared, target] of [
     ["host-update-client.ts", "update-timing.ts", "update-timing.js"],
+    ["service-supervisor.ts", "host-service.ts", "host-service.js"],
     ["verify-workbench.ts", "shared/json.ts", "json.js"],
   ]) {
     if ((await readdir(source)).includes(entry))

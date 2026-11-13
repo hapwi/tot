@@ -21,6 +21,8 @@ import {
   Menu,
   safeStorage,
   screen,
+  Tray,
+  nativeImage,
 } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1345,8 +1347,10 @@ async function start() {
   });
   window.on("close", (event) => {
     if (hostingHere && !lifecycle.canCloseMainWindow()) {
+      // Hosting keeps running in the tray, so other devices stay connected and work continues.
       event.preventDefault();
-      app.quit();
+      window?.hide();
+      showHostingTray();
     }
   });
   window.on("closed", () => {
@@ -1614,15 +1618,32 @@ async function start() {
     });
   }
 }
+let tray: Tray | null = null;
+function showWindow() {
+  if (!window || window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+function showHostingTray() {
+  if (tray) return;
+  const image = nativeImage.createFromPath(join(directory, "icon.png")).resize({ width: 18 });
+  if (process.platform === "darwin") image.setTemplateImage(false);
+  tray = new Tray(image);
+  tray.setToolTip("Tot is running");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Open Tot", click: showWindow },
+      { type: "separator" },
+      { label: "Quit Tot", click: () => app.quit() },
+    ]),
+  );
+  tray.on("click", showWindow);
+}
 if (!locked) app.quit();
 else {
-  app.on("second-instance", () => {
-    if (window) {
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-    }
-  });
+  app.on("second-instance", showWindow);
+  app.on("activate", showWindow);
   app
     .whenReady()
     .then(async () => {
