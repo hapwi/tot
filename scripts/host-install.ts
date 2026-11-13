@@ -99,7 +99,6 @@ export async function installHost(
   HostInstallResult & {
     reusedState?: boolean;
     instanceId?: string;
-    backups?: string;
   }
 > {
   if (!((process.platform === "linux" && process.arch === "x64") || process.platform === "darwin"))
@@ -548,7 +547,6 @@ export async function installHost(
           dataDir,
           servicePath,
           environment: preservedEnvironment,
-          backups,
           instanceId: state.instanceId,
           chatEnvironmentId: state.chatEnvironmentId,
           workerEnvironmentId: state.workerEnvironmentId,
@@ -560,20 +558,15 @@ export async function installHost(
     );
     if (heldBackend) await releaseUpdateHold(heldBackend, metadata);
     if (legacyUnit) await removeLegacyUnits(legacyUnitPath, legacyNativeUnitPath);
-    // Only what this install runs on and its own backups are kept; earlier copies are just disk.
-    await pruneHostLeftovers({
-      base,
-      destination,
-      backups,
-      runtime: installedRuntime,
-    }).catch(() => {});
+    // The backups only let a failed install restore the previous state. Once this install has
+    // succeeded, they and every earlier copy are just disk; keep only what this install runs on.
+    await pruneHostLeftovers({ base, destination, runtime: installedRuntime }).catch(() => {});
     progress("ready");
     return {
       origin,
       version: metadata.version,
       reusedState: Boolean(previousInstance),
       instanceId: typeof state.instanceId === "string" ? state.instanceId : undefined,
-      backups,
     };
   } catch (error) {
     progress("restoring");
@@ -649,23 +642,19 @@ async function removeLegacyUnits(...units: string[]) {
 }
 
 /**
- * Deletes earlier host releases, earlier install backups and engine copies the installed runtime
+ * Deletes earlier host releases, every install backup and engine copies the installed runtime
  * no longer uses. Each update used to leave all of these behind.
  */
 export async function pruneHostLeftovers(input: {
   base: string;
   destination: string;
-  backups: string;
   runtime?: { distribution?: string; executable?: string } | null;
 }) {
-  const keep = new Set([resolve(input.destination), resolve(input.backups)]);
-  for (const folder of ["releases", "backups"]) {
-    const parent = join(input.base, folder);
-    for (const entry of await readdir(parent).catch(() => [])) {
-      const path = resolve(parent, entry);
-      if (!keep.has(path)) await rm(path, { recursive: true, force: true });
-    }
-  }
+  await rm(join(input.base, "backups"), { recursive: true, force: true });
+  const releases = join(input.base, "releases");
+  for (const entry of await readdir(releases).catch(() => []))
+    if (resolve(releases, entry) !== resolve(input.destination))
+      await rm(join(releases, entry), { recursive: true, force: true });
   const distribution = input.runtime?.distribution;
   if (distribution) {
     const runtimes = dirname(distribution);

@@ -16,7 +16,7 @@
 
 - Run Tot's server and engine inside the app, as T3 Code runs its backend, instead of as separate systemd or launchd services. Closing the window while this computer hosts Tot keeps it running in the tray, so other devices stay connected and work continues; Quit stops everything. The first launch moves an existing host off its services with the same data, port and identity, and puts the services back if the move fails. Service logs are written beside the app's supervisor in `tot-host/supervisor`.
 
-- Stop host updates from keeping every earlier copy. A successful install now deletes earlier host releases, earlier install backups (each held a full database copy) and engine copies the new install no longer uses. One Linux host had about 132 GB of these.
+- Stop updates from keeping copies. A successful host install now deletes its own database backups (they only exist to undo a failed install), earlier host releases and engine copies it no longer uses; one Linux host had tens of gigabytes of these. Desktop installs and launcher repairs no longer save a copy of the launcher and menu entry each time.
 
 - Stop Mac updates from keeping every old copy of Tot. A successful update now deletes the app it replaced, a new download removes any earlier unpacked download, and Tot clears leftover update folders and earlier app copies beside `Tot.app` when it starts, unless the last update failed. The Mac install script also removes the copy it replaces.
 

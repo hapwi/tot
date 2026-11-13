@@ -28,7 +28,6 @@ export function repairAppImageLauncher(launcher: string, image: string, cache: s
   }
   if (previous !== legacyAppImageLauncher(image)) return false;
   const suffix = randomUUID();
-  writeFileSync(`${launcher}.backup-${suffix}`, previous, { mode: 0o700 });
   const staged = `${launcher}.next-${suffix}`;
   writeFileSync(staged, appImageLauncher(image, cache), { mode: 0o755 });
   renameSync(staged, launcher);

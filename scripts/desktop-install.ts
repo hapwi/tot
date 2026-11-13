@@ -89,7 +89,6 @@ export async function installDesktop({
         activation:
           "Client installed only. Choose Host on this computer or connect to an existing host in onboarding. Existing services and data are unchanged.",
       };
-  if (previous) await writeFile(`${launcher}.backup-${suffix}`, previous, { mode: 0o700 });
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
   const staged = `${launcher}.next-${suffix}`;
   await writeFile(
@@ -104,7 +103,6 @@ export async function installDesktop({
   );
   await chmod(staged, 0o755);
   await rename(staged, launcher);
-  if (oldEntry) await writeFile(`${entry}.backup-${suffix}`, oldEntry, { mode: 0o600 });
   const desktopValue = (value: string) =>
     value
       .replaceAll("\\", "\\\\")

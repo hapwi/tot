@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pruneHostLeftovers } from "../scripts/host-install.ts";
 
-test("a finished install keeps only its release, its backup and the engine it runs", async () => {
+test("a finished install keeps only its release and the engine it runs, and no backups", async () => {
   const root = await mkdtemp(join(tmpdir(), "tot-prune-"));
   const base = join(root, "tot-host");
   const owned = join(root, "tot/chat");
@@ -26,7 +26,6 @@ test("a finished install keeps only its release, its backup and the engine it ru
   await pruneHostLeftovers({
     base,
     destination: join(base, "releases/0.16.3-bbb"),
-    backups: join(base, "backups/0.16.3-2"),
     runtime: {
       distribution: join(owned, "runtimes/current"),
       executable: join(owned, "tot-chat-launcher-current"),
@@ -34,7 +33,7 @@ test("a finished install keeps only its release, its backup and the engine it ru
   });
 
   assert.deepEqual(await readdir(join(base, "releases")), ["0.16.3-bbb"]);
-  assert.deepEqual(await readdir(join(base, "backups")), ["0.16.3-2"]);
+  await assert.rejects(readdir(join(base, "backups")));
   assert.deepEqual(await readdir(join(owned, "runtimes")), ["current"]);
   assert.deepEqual((await readdir(owned)).toSorted(), [
     "backend-data",
@@ -52,7 +51,6 @@ test("without a runtime record, engine files are left alone", async () => {
   await pruneHostLeftovers({
     base,
     destination: join(base, "releases/a"),
-    backups: join(base, "backups/b"),
   });
   assert.deepEqual(await readdir(join(base, "releases")), ["a"]);
 });
