@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.16.1
+
 - Updating an older Tot host uses its supported chat-state check when the newer update-boundary endpoint is unavailable.
 - A failed restart keeps the verified download. Background checks no longer turn "Restart failed" back into a new download, so Try again installs the same update.
 - Settings and the top-right updater show the same status and offer the same action, including the host update retry. Installation is disabled in both while the host update runs.
