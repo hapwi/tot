@@ -23,7 +23,11 @@ export function adoptRestartedRun(store: Store, environmentId: string, run: Chat
     if (store.get("ordered-work")?.items.some(item => item.workId &&
       (store.get(`work-goal:${item.workId}`) ?? item.workId) === goal && item.gate !== "continue")) continue;
     const workers = store.get(`workers:${work.id}`, []);
-    if (workers.some(worker => worker.environmentId === environmentId && worker.threadId === run.threadId && worker.runId === previous))
+    const continued = workers.some(worker => worker.environmentId === environmentId && worker.threadId === run.threadId && worker.runId === previous);
+    // A task settled by its stopped runs reopens when the native runtime continues one of them.
+    if (continued && ["interrupted", "cancelled"].includes(work.status))
+      store.put("work", { ...work, status: "waiting_for_workers", error: null });
+    if (continued)
       store.set(`workers:${work.id}`, workers.map(worker =>
         worker.environmentId === environmentId && worker.threadId === run.threadId && worker.runId === previous
           ? { ...worker, previousRunId: previous, runId: run.id, status: run.status,

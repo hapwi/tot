@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { settleToldTasks } from "../src/task-settlement.ts";
+import { adoptRestartedRun } from "../src/chat/restart-ownership.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-settlement-"));
@@ -65,6 +66,40 @@ for (const [name, setup] of [
   test(`a task keeps waiting when ${name}`, (t) => {
     const f = fixture(t);
     setup(f);
-    assert.equal(settleToldTasks(f.store), 0);
+    assert.equal(settleToldTasks(f.store, "2026-11-12T09:30:00Z"), 0);
     assert.equal(f.status(), "waiting_for_workers");
   });
+
+test("a task whose runs were all stopped takes the last stop's status once no restart can continue it", (t) => {
+  const f = fixture(t);
+  f.store.set("workers:task", [f.worker("a", "cancelled", "2026-11-12T08:00:00Z"), f.worker("b", "interrupted", "2026-11-12T09:00:00Z")]);
+  assert.equal(settleToldTasks(f.store, "2026-11-12T09:59:00Z"), 0, "a restart may still continue it");
+  assert.equal(settleToldTasks(f.store, "2026-11-12T10:00:00Z"), 1);
+  assert.equal(f.status(), "interrupted");
+});
+
+test("a result from before worker reports existed counts as told after a day", (t) => {
+  const f = fixture(t);
+  f.store.set("workers:task", [f.worker("a", "completed", "2026-11-12T09:00:00Z")]);
+  assert.equal(settleToldTasks(f.store, "2026-11-13T08:59:00Z"), 0);
+  assert.equal(settleToldTasks(f.store, "2026-11-13T09:00:00Z"), 1);
+  assert.equal(f.status(), "completed");
+  // A result that has a report still waits until Tot told it.
+  const g = fixture(t);
+  g.store.set("workers:task", [g.worker("a", "completed", "2026-11-12T09:00:00Z")]);
+  g.report("a", "completed", false);
+  assert.equal(settleToldTasks(g.store, "2026-11-20T00:00:00Z"), 0);
+});
+
+test("a restart that continues a stopped worker run reopens its settled task", (t) => {
+  const f = fixture(t);
+  f.store.set("workers:task", [f.worker("a", "interrupted", "2026-11-12T09:00:00Z")]);
+  settleToldTasks(f.store, "2026-11-12T10:00:00Z");
+  assert.equal(f.status(), "interrupted");
+  adoptRestartedRun(f.store, "env", {
+    id: "a2", threadId: "worker", status: "running", restartContinuationOfRunId: "a",
+    userMessageId: "message:restart-continuation:a",
+  } as never);
+  assert.equal(f.status(), "waiting_for_workers");
+  assert.equal(f.store.get("workers:task")![0]!.runId, "a2");
+});
