@@ -4,6 +4,8 @@
 
 Candidate: 0.17.3
 
+- Show Tot as working only for its foreground turn. Workers and personas keep their own activity cards while a delegated parent waits for completion. Shared runtime guidance requires an accepted dispatch before claiming work started, durable retention of deferred steps, and ending the foreground turn after a handoff.
+
 - Keep a generated image's Download link as a link when that same image is already shown. The link is no longer converted into a second full image preview.
 
 - Add native Copy image and Save image as actions to chat images, including expanded previews and blob-backed generated images. Saving prompts for a destination and keeps the original image bytes.

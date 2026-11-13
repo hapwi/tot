@@ -29,6 +29,7 @@ import {
   activityWorking,
   groupBackgroundActivity,
   personaThreadAgents,
+  waitingForDelegation,
   type BackgroundActivityItem,
 } from "@/lib/chat/background-activity";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -666,7 +667,7 @@ function chatActivityRows({
     chatStatus: chat?.status ?? "connecting",
     agentsLive,
     coordinator:
-      run || local
+      !waitingForDelegation(run) && (run || local)
         ? {
             id: session!.thread.threadId,
             title: name,

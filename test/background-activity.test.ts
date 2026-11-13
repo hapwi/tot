@@ -8,6 +8,7 @@ import {
   backgroundActivity,
   groupBackgroundActivity,
   personaThreadAgents,
+  waitingForDelegation,
 } from "../web/src/lib/chat/background-activity.ts";
 import type { ChatSubagent } from "../src/chat/contracts.ts";
 import type { Agent } from "../web/src/lib/api.ts";
@@ -70,11 +71,31 @@ test("persona work does not display Tot as working unless Tot has independent ac
     personas: true,
   });
   const rows = backgroundActivity({ ...input, children: [], agents: [agent()] });
-  assert.deepEqual(activityWorking({ ...idle, rows }), { tot: true, personas: true });
+  assert.deepEqual(activityWorking({ ...idle, rows }), { tot: false, personas: true });
   assert.deepEqual(activityWorking({ ...idle, rows, personas: [] }), {
-    tot: true,
+    tot: false,
     personas: false,
   });
+});
+
+test("Tot rests after delegation while the child keeps its own working card", () => {
+  const rows = backgroundActivity(input);
+  assert.ok(rows.some((row) => row.spinning));
+  assert.equal(activityWorking({ foregroundWorking: false, rows, personas: [] }).tot, false);
+  assert.equal(activityWorking({ foregroundWorking: true, rows, personas: [] }).tot, true);
+  assert.equal(
+    waitingForDelegation({ status: "waiting", delegatedCompletion: { disposition: "open" } }),
+    true,
+  );
+  assert.equal(
+    waitingForDelegation({ status: "running", delegatedCompletion: { disposition: "open" } }),
+    false,
+  );
+  assert.equal(
+    waitingForDelegation({ status: "waiting" }),
+    false,
+    "an approval wait is a different state",
+  );
 });
 
 test("persona attention does not animate work or hide independent Tot activity", () => {

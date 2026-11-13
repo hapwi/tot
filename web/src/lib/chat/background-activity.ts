@@ -19,22 +19,33 @@ export type BackgroundActivityItem = {
   agent?: Agent;
 };
 
-/** Persona execution belongs to its own card; Tot retains its independent worker activity. */
+/** Worker and persona execution belong to their own cards, independent of Tot's foreground turn. */
 export function activityWorking(input: {
   foregroundWorking: boolean;
   rows: readonly BackgroundActivityItem[];
   personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads">[];
 }) {
   return {
-    tot:
-      input.foregroundWorking ||
-      input.rows.some((row) => !row.id.startsWith("coordinator:") && row.spinning),
+    tot: input.foregroundWorking,
     personas: input.personas.some((persona) =>
       persona.threads?.length
         ? persona.threads.some((thread) => thread.working && !thread.attention)
         : persona.working && !persona.attention,
     ),
   };
+}
+
+/** A parked parent waits for the engine's completion event; it is not generating a reply. */
+export function waitingForDelegation(
+  run:
+    | {
+        status: string;
+        delegatedCompletion?: { disposition: string } | null;
+      }
+    | null
+    | undefined,
+) {
+  return run?.status === "waiting" && run.delegatedCompletion?.disposition === "open";
 }
 
 /** Follow native parent links within one environment; never group by persona names. */
