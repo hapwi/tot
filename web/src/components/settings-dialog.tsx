@@ -24,7 +24,7 @@ import { settingsSources, useSetting } from "@/lib/settings-data";
 import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
-import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
+import { updateControl, updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
 import {
   planStatus,
   startUpdateEverything,
@@ -655,8 +655,7 @@ export function AppUpdateSection({ active }: { active: boolean }) {
       </SettingsSection>
     );
   const step = updateStep(state);
-  const hostBusy = state.hostUpdate?.phase === "waiting";
-  const busy = state.phase === "checking" || step === "downloading" || hostBusy;
+  const control = updateControl(state);
   const checked = state.checkedAt
     ? ` · checked ${relativeTime(new Date(state.checkedAt).toISOString())}`
     : "";
@@ -677,13 +676,6 @@ export function AppUpdateSection({ active }: { active: boolean }) {
             : state.phase === "current"
               ? `Up to date${checked}`
               : "Not checked yet.");
-  const actionLabel = state.phase === "error" ? "Try again" : {
-    download: "Download",
-    release: "Open download",
-    install: "Install and restart",
-    downloading: "Downloading…",
-    check: "Check for updates",
-  }[step ?? "check"];
   return (
     <SettingsSection title="This app">
       <SettingsRow
@@ -697,7 +689,14 @@ export function AppUpdateSection({ active }: { active: boolean }) {
         }
         description={
           <>
-            <span role="status" className={cn((error || state.phase === "error" || state.hostUpdate?.phase === "error") && "text-destructive")}>
+            <span
+              role="status"
+              className={cn(
+                (error || state.hostUpdate?.phase === "error" ||
+                  (!state.hostUpdate && state.phase === "error")) &&
+                  "text-destructive",
+              )}
+            >
               {status}
             </span>
             <span className="block">Stable release channel.</span>
@@ -707,10 +706,10 @@ export function AppUpdateSection({ active }: { active: boolean }) {
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
-            onClick={() => step !== "downloading" && void run(step ?? "check")}
+            disabled={!control.action}
+            onClick={() => control.action && void run(control.action)}
           >
-            {hostBusy ? "Updating host…" : actionLabel}
+            {control.label}
           </Button>
         }
       />

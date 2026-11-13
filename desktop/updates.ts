@@ -184,8 +184,18 @@ export class DesktopUpdates {
           : "The Tot update failed. Try again.",
     });
   }
+  /** A verified download stays installable after a failed restart, so a retry does not download again. */
+  get installable() {
+    return (
+      this.downloaded &&
+      (this.state.phase === "ready" ||
+        (this.state.phase === "error" && this.state.errorContext === "install"))
+    );
+  }
   async check(options: { background?: boolean } = {}) {
-    if (["checking", "downloading", "ready"].includes(this.state.phase)) return this.state;
+    // Checking would discard a retained download; focus and polling checks must not undo "Restart failed".
+    if (["checking", "downloading", "ready"].includes(this.state.phase) || this.installable)
+      return this.state;
     if (options.background) {
       const now = (this.options.now ?? Date.now)();
       if (

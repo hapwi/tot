@@ -1404,8 +1404,8 @@ async function start() {
           throw new Error(
             "The hosting app cannot install this exact release automatically. Its existing version is preserved.",
           );
-        if (state.phase !== "ready") await updates.download();
-        if (updates.state.phase !== "ready")
+        if (!updates.installable) await updates.download();
+        if (!updates.installable)
           throw new Error(updates.state.error ?? "The host app download did not complete.");
         await reportHostUpdate({ requestId, phase: "installing", detail: "Saving eligible threads before restarting the hosting app." });
         const result = await updates.install();

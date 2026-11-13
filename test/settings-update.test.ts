@@ -31,7 +31,7 @@ test("Settings reports the desktop install failure and waits for the same host u
       load(id) {
         const hook = fileURLToPath(new URL("../web/src/hooks/use-desktop-updates.ts", import.meta.url));
         if (id === hook)
-          return `export { updateStep } from ${JSON.stringify(`${hook}?actual`)};
+          return `export * from ${JSON.stringify(`${hook}?actual`)};
             export function useDesktopUpdates() { return {supported:true,state:globalThis.__totSettingsUpdate.state,error:null,run:async()=>{}}; }`;
       },
     }],
@@ -49,8 +49,21 @@ test("Settings reports the desktop install failure and waits for the same host u
     const waiting = render();
     assert.match(waiting, /Waiting for the hosting computer to restart\./);
     assert.match(waiting, /disabled=""/);
-    assert.match(waiting, /Updating host…/);
+    assert.match(waiting, /Updating Tot…/);
     assert.doesNotMatch(waiting, /could not confirm/);
+    // The header offers the host retry for a failed host update; Settings offers the same action.
+    fixture.state = { ...fixture.state, hostUpdate: {
+      phase: "error", version: "0.16.0", reason: "The host app and backend did not confirm the requested version.",
+    } };
+    const hostFailed = render();
+    assert.match(hostFailed, /did not confirm the requested version/);
+    assert.match(hostFailed, /Retry Tot update/);
+    assert.doesNotMatch(hostFailed, /disabled=""/);
+    const { updateControl } = await server.ssrLoadModule("/src/hooks/use-desktop-updates.ts");
+    assert.deepEqual(updateControl(fixture.state), { action: "host", label: "Retry Tot update" });
+    assert.deepEqual(updateControl({ ...fixture.state, hostUpdate: undefined }), {
+      action: "install", label: "Try again",
+    });
   } finally {
     Reflect.deleteProperty(globalThis, "__totSettingsUpdate");
     if (oldWindow) Object.defineProperty(globalThis, "window", oldWindow);

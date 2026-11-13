@@ -396,6 +396,26 @@ test("refused preparation does not replace the app and restores the host exactly
   assert.match(state.error!, /continuation is disabled/);
 });
 
+test("a failed restart keeps the verified download; later checks do not discard it", async () => {
+  let attempts = 0;
+  const f = fixture(true, async () => {
+    if (++attempts === 1) throw Error("The current host could not confirm its chat update boundary.");
+  });
+  await f.updates.check();
+  await f.updates.download();
+  const failed = await f.updates.install();
+  assert.equal(failed.phase, "error");
+  assert.equal(failed.errorContext, "install");
+  assert.equal(f.updates.installable, true);
+  const checked = await f.updates.check();
+  assert.equal(checked.phase, "error");
+  assert.equal(checked.errorContext, "install");
+  assert.equal(checked.version, "0.4.0-alpha.11");
+  await f.updates.install();
+  assert.equal(attempts, 2);
+  assert.equal(f.updater.installed, true);
+});
+
 test("app replacement failure restores a paused host and retains both failures if recovery fails", async () => {
   for (const restoreFails of [false, true]) {
     const events: string[] = [];
