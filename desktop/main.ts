@@ -39,6 +39,7 @@ import { downloadMacDelta } from "./mac-differential.ts";
 import {
   consumeMacUpdateResult,
   macUpdateSupport,
+  removeStaleMacUpdates,
   stageMacUpdate,
   startMacUpdateHelper,
   type StagedMacUpdate,
@@ -835,6 +836,8 @@ async function start() {
   const macUnavailable = macApp ? await macUpdateSupport(macApp) : null;
   if (macApp) {
     const failure = await consumeMacUpdateResult(macUpdates);
+    // A failed update can leave the only good copy in a backup, so keep backups until one succeeds.
+    void removeStaleMacUpdates(macApp, { backups: !failure });
     if (failure)
       void dialog.showMessageBox({
         type: "warning",

@@ -21,6 +21,7 @@ import {
   consumeMacUpdateResult,
   macAssetNames,
   parseChecksums,
+  removeStaleMacUpdates,
   stageMacUpdate,
   verifyArchiveEntries,
   verifyBundleTree,
@@ -138,7 +139,10 @@ async function fixture(
 
 test("a verified release is staged beside the app without touching the installed app", async () => {
   const f = await fixture();
+  const earlier = join(f.applications, ".Tot-update-earlier");
+  await mkdir(join(earlier, "Tot.app"), { recursive: true });
   const staged = await f.stage();
+  await assert.rejects(stat(earlier), "an earlier unpacked download is removed");
   assert.equal(staged.app, join(staged.stage, "Tot.app"));
   assert.equal(await readFile(join(f.appPath, "Contents/Info.plist"), "utf8"), "old");
   assert.equal(await readFile(join(staged.app, "Contents/Info.plist"), "utf8"), "new");
@@ -329,19 +333,36 @@ async function swap(
   };
 }
 
-test("the helper waits for Tot's exact process, swaps atomically, keeps a backup and relaunches the new app", async () => {
+test("the helper swaps atomically, relaunches the new app and drops the old copy", async () => {
   const r = await swap();
   assert.equal(r.code, 0);
   assert.ok(r.elapsed >= 500);
   assert.equal(await readFile(join(r.app, "id"), "utf8"), "new");
-  assert.equal(await readFile(join(r.backup, "id"), "utf8"), "old");
+  await assert.rejects(stat(r.backup));
   assert.equal(await readFile(r.launched, "utf8"), "new");
   assert.equal((await readFile(r.result, "utf8")).trim(), "ok");
   assert.equal(await consumeMacUpdateResult(r.root), null);
   await assert.rejects(stat(r.result));
   await assert.rejects(stat(r.stagedir));
-  assert.ok((await stat(r.oldBackup)).isDirectory(), "previous backups remain available");
+  assert.ok((await stat(r.oldBackup)).isDirectory(), "the helper leaves earlier copies alone");
   assert.ok((await stat(r.manual)).isDirectory());
+});
+
+test("startup keeps only the installed app and unrelated folders", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tot-stale-"));
+  const app = join(root, "Tot.app");
+  const stale = [".Tot-update-a1", "Tot.app.update-backup-1", "Tot.app.backup-20261102"];
+  const kept = ["Tot.app", "Other.app", "Other.app.backup-1", ".Other-update-1"];
+  for (const name of [...stale, ...kept])
+    await mkdir(join(root, name, "Contents"), { recursive: true });
+  await writeFile(join(root, "Tot.app.backup-note"), "a file, not an app copy");
+
+  await removeStaleMacUpdates(app, { backups: false });
+  const left = (await readdir(root)).filter((name) => stale.includes(name));
+  assert.deepEqual(left.toSorted(), stale.slice(1).toSorted());
+
+  await removeStaleMacUpdates(app, { backups: true });
+  assert.deepEqual((await readdir(root)).toSorted(), [...kept, "Tot.app.backup-note"].toSorted());
 });
 
 test("the helper changes nothing and reopens the old app when the staged update is missing", async () => {

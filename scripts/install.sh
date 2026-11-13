@@ -171,6 +171,8 @@ if [ "$target" = darwin-arm64 ]; then
     mv "$destination" "$backup"
   fi
   mv "$stage/Tot.app" "$destination"
+  # Only the installed app is kept; the replaced copy was a matching Tot build.
+  if [ -n "$backup" ]; then rm -rf -- "$backup"; backup=; fi
   printf 'Installed %s. Open it in Finder and choose Host on this computer or Connect to existing Tot.\n' "$destination"
   printf 'Signing: %s. Notarization: %s. Mac launch and Gatekeeper acceptance are unverified. No macOS security settings were changed.\n' "$(manifest_value signing)" "$(manifest_value notarization)"
 else

@@ -6,6 +6,8 @@
 
 - Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
 
+- Stop Mac updates from keeping every old copy of Tot. A successful update now deletes the app it replaced, a new download removes any earlier unpacked download, and Tot clears leftover update folders and earlier app copies beside `Tot.app` when it starts, unless the last update failed. The Mac install script also removes the copy it replaces.
+
 ## 0.16.3 - 2026-11-13
 
 Published as [`v0.16.3`](https://github.com/hapwi/tot/releases/tag/v0.16.3) from `fe9c16e0c5ff0a71c3bc407ca02e8957aa438b26` using native local builds. GitHub release ID `443993262` is Latest stable with twelve verified assets, including both native build receipts. At the user's request, the Linux host was then updated to 0.16.3 through its host updater; the Mac app was not updated.
