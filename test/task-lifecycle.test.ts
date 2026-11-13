@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { TaskLifecycle, taskLifecycle } from "../src/task-lifecycle.ts";
+import { TaskLifecycle, taskCleanups, taskLifecycle } from "../src/task-lifecycle.ts";
 import { workSummary } from "../src/work-summary.ts";
 import { ensureGoal, goalView } from "../src/goal-progress.ts";
 import { syncPullRequests } from "../src/pull-requests.ts";
@@ -168,8 +168,9 @@ test("historical releases gain no new cleanup obligation until explicitly tracke
     releaseId: "release", required: true, status: "pending", candidates: [],
     reason: "Explicit cleanup requested.", nextAction: "Inspect its exact scope.",
   });
-  assert.equal(f.summary().find((item) => item.id === "historical")!.state, "blocked");
-  assert.equal(f.summary().find((item) => item.id === "historical")!.reason, "Explicit cleanup requested.");
+  // Verified delivery stays shipped; the explicit closeout is tracked on its own.
+  assert.equal(f.summary().find((item) => item.id === "historical")!.state, "shipped");
+  assert.equal(taskCleanups(f.store, "historical")[0]?.reason, "Explicit cleanup requested.");
 });
 
 test("a registered delivery attempt keeps cleanup required even without an inventory receipt", (t) => {
@@ -181,9 +182,8 @@ test("a registered delivery attempt keeps cleanup required even without an inven
     source: {environmentId: "regular", threadId: "new-delivery", runId: "run-new-delivery", itemId: "item-new-delivery"},
     registeredAt: new Date().toISOString(),
   }]);
-  const task = f.summary().find((item) => item.id === "new-delivery")!;
-  assert.equal(task.state, "blocked");
-  assert.match(task.reason!, /Cleanup inventory pending/);
+  assert.equal(f.summary().find((item) => item.id === "new-delivery")!.state, "shipped");
+  assert.match(taskCleanups(f.store, "new-delivery")[0]?.reason ?? "", /Cleanup inventory pending/);
   assert.equal(f.store.get("shipment-cleanup:release"), null);
 });
 
@@ -232,7 +232,8 @@ test("partial shipment never closes cleanup and one canonical owner retains it a
   });
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship"), null);
-  assert.equal(f.summary().find((item) => item.id === "ship")!.state, "blocked");
+  assert.equal(f.summary().find((item) => item.id === "ship")!.state, "shipped");
+  assert.equal(taskCleanups(f.store, "ship")[0]?.reason, "Scoped managed removal is unavailable.");
   await f.service.command(
     f.command("cleanup", { action: "assign-cleanup", releaseIds: ["release"] }),
   );

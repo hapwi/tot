@@ -28,6 +28,7 @@ export function absorbedRequests(store: ReadStore, sourceWorkId: string): string
         origin.epoch !== source.epoch ||
         origin.threadId !== source.threadId ||
         origin.environmentId !== source.environmentId ||
+        (origin.primaryMessageId ?? origin.messageId) !== input.messageId ||
         store.get(`stop:${work.id}`) ||
         store.get(`stopped-run:${input.runId}`)
       )

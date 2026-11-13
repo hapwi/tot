@@ -2985,7 +2985,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ) &&
             !completedBySource &&
             !completedPendingRequest &&
-            !absorbedRequest &&
+            // An earlier message's turn can end before its change is handed off; once Tot has
+            // recorded its outcome, it is assessed and no longer open to the live turn.
+            !(absorbedRequest && currentTarget.status === "completed" && !outcome) &&
             !taskControl &&
             !retainedAssessment)
         )

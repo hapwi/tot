@@ -38,8 +38,15 @@ test("released host source loads host links without the development checkout", a
   const replied = once(child, "message");
   child.send!({ id: "package-check", action: "stop" });
   const [reply] = await Promise.race([replied, exited.then(() => { throw Error(diagnostic); })]);
-  assert.deepEqual(reply, { id: "package-check", kind: "result", value: null });
-  assert.equal((await exited)[0], 0, diagnostic);
+  // With no recorded instance the helper refuses to stop anything, so no service is touched.
+  assert.deepEqual(reply, {
+    id: "package-check",
+    kind: "error",
+    message: "Error: The hosting app has no recorded Tot instance to stop.",
+  });
+  // Disconnecting retries the same refused stop, so the helper exits as failed without touching a service.
+  child.disconnect();
+  assert.equal((await exited)[0], 1, diagnostic);
 });
 
 test("an installed local host opens and recovers by starting its service without installing an upgrade", async (t) => {

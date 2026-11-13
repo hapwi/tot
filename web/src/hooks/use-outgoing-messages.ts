@@ -98,10 +98,11 @@ export type DurableView = {
 export class Outbox {
   entries: OutgoingMessage[];
   private readonly requests = new Map<string, Promise<void>>();
-  constructor(
-    private readonly durable: () => DurableView,
-    private readonly onChange: () => void,
-  ) {
+  private readonly durable: () => DurableView;
+  private readonly onChange: () => void;
+  constructor(durable: () => DurableView, onChange: () => void) {
+    this.durable = durable;
+    this.onChange = onChange;
     this.entries = savedOutgoing(machineStorageKey("tot:outgoingMessages"));
   }
 

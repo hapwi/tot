@@ -140,7 +140,7 @@ test("browser observation reports original omission and literal confirm scope", 
   assert.equal(evaluations, beforeInvalid);
 
   const start = httpSource.indexOf("export const MAX_SNAPSHOT_TEXT_BYTES");
-  const end = httpSource.indexOf("export class PreviewScreenshotSaveError");
+  const end = httpSource.indexOf("export class PreviewCaptureMissingError");
   const metadataApi = compile(
     httpSource.slice(start, end).replace("export const MAX_SNAPSHOT_TEXT_BYTES", "const MAX_SNAPSHOT_TEXT_BYTES"),
     "boundSnapshotMetadata",

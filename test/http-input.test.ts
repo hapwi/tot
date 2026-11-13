@@ -26,6 +26,17 @@ const route = {
   workId: "work",
   coordinatorRunId: "source-run",
   threadId: "same-worker",
+  contract: {
+    version: 1,
+    workId: "work",
+    projectId: "project",
+    workspaceRoot: "/workspace",
+    goal: "Keep the accepted context",
+    scope: ["src/example.ts"],
+    constraints: ["Preserve accepted scope."],
+    doneWhen: ["The accepted context is kept."],
+    requiredEvidence: { checks: "required" },
+  },
   coordination: {
     key: "focused-track",
     files: ["src/example.ts"],

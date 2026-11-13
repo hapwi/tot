@@ -424,6 +424,17 @@ export function preparedBriefForMessage(store: Store, message: string): Develope
     const brief = store.get(row.key as `developer-brief:${string}`)!;
     matches.set(JSON.stringify(brief), brief);
   }
+  // Preparing the same brief again after its scope moved on (for example once its first dispatch
+  // recorded a worker) saves a second copy that differs only in scopeBasis. That is one brief:
+  // use the copy prepared against the current scope.
+  const briefs = [...matches.values()];
+  const identity = ({ scopeBasis: _, ...rest }: DeveloperBrief) => JSON.stringify(rest);
+  if (briefs.length > 1 && briefs.every((brief) => identity(brief) === identity(briefs[0]!))) {
+    const current = briefs.find(
+      (brief) => brief.scopeBasis === preparedBriefScope(store, brief.assignmentWorkId, brief.feedbackIds),
+    );
+    if (current) return current;
+  }
   if (matches.size > 1)
     throw new Error(
       "Prepared content has ambiguous source or track identities. Prepare a distinct brief again.",

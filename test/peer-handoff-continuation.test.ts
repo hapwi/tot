@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
-import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
+import { nativeMessage, nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
@@ -51,7 +51,7 @@ async function fixture(t: test.TestContext) {
       }),
     );
   input("original", "Finish UI acceptance, then await integration.");
-  t.mock.method(chat.rpc, "request", async () => nativeProjection({ runs: [run] }));
+  t.mock.method(chat.rpc, "request", async () => nativeProjection({ runs: [run], thread: nativeThread("thread", { runtimeMode: "full-access" }) }));
   const thread = {
     threadId: "owner",
     projectId: "project",

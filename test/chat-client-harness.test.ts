@@ -297,7 +297,7 @@ test("a brief tracks the user's questions apart from the change and returns them
   const brief = prepareDeveloperBrief(store, source, { ...input, questions });
   // The worker answers current behavior first and reports answers while it implements.
   assert.match(brief.message, /User questions to answer\n- Can an admin change the fee amount\?/);
-  assert.match(brief.message, /"progress" report as soon as you have them, then continue the implementation/);
+  assert.match(brief.message, /Answer in this native thread as soon as you have the findings, then continue the implementation/);
   assert.ok(brief.message.indexOf("User questions to answer") < brief.message.indexOf("Intended behavior"));
   assert.deepEqual(store.get("task-questions:policy")?.questions, questions);
   assert.throws(
