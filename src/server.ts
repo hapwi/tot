@@ -1,4 +1,8 @@
 import { keepIdleConnections } from "./http-keepalive.ts";
+import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
+import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { workSummary } from "./work-summary.ts";
+import { taskReviewEvidence } from "./task-review.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
 import type { ChatMessage } from "./chat/contracts.ts";
 import { PrivateThreadSettlement } from "./chat/thread-settlement.ts";
@@ -80,7 +84,7 @@ import { ProjectRouter, projectOwner } from "./project-routing.ts";
 import { recordRelease } from "./releases.ts";
 import { ShipmentSettlement } from "./shipment-settlement.ts";
 import { ShipmentCleanup } from "./shipment-cleanup.ts";
-import { TaskLifecycle } from "./task-lifecycle.ts";
+import { TaskLifecycle, taskRows } from "./task-lifecycle.ts";
 import { recordReleaseCoverage } from "./release-coverage.ts";
 import { localExecutables } from "./t3.ts";
 import { Engine, terminal } from "./engine.ts";
@@ -488,6 +492,9 @@ provider.stream = workerStream;
 nativeProvider.autonomy = workerStream.autonomy;
 chatProvider.autonomy = workerStream.autonomy;
 taskLifecycle.autonomy = workerStream.autonomy;
+workerStream.autonomy.onPullRequestEvent = (event) => {
+  routines.observe(event);
+};
 // Read once at boot, so the UI reports the version of the code actually running, not the checkout's latest edit.
 const servicePackage = objectJson(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -626,6 +633,28 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? "/", origin);
   const nativeView = url.searchParams.get("native") === "1" && chatProvider.active();
   try {
+    const routineHook = /^\/hooks\/routines\/([a-zA-Z0-9-]+)$/.exec(url.pathname);
+    if (routineHook) {
+      if (req.method !== "POST") return json(res, 405, { error: "Use POST." });
+      if (!verifyRoutineWebhook(store, routineHook[1], req.headers.authorization))
+        return json(res, 401, { error: "Invalid webhook key." });
+      const input = await body(req, 32000);
+      if (typeof input.id !== "string" || !input.id || input.id.length > 200)
+        return json(res, 400, { error: "Provide a stable event id for deduplication." });
+      const trigger = routines.list().find((routine) => routine.id === routineHook[1])?.schedule;
+      const runs = routines.observe(
+        {
+          id: input.id,
+          kind: "webhook",
+          repository: typeof input.repository === "string" ? input.repository : "",
+          branch: typeof input.branch === "string" ? input.branch : undefined,
+          taskId: trigger?.type === "event" ? trigger.taskId : undefined,
+          data: input.data,
+        },
+        routineHook[1],
+      );
+      return json(res, 202, { runs });
+    }
     if (url.pathname === "/oauth/apps/callback" && req.method === "GET") {
       const page = oauthCallbackPage();
       res.writeHead(200, {
@@ -1065,6 +1094,27 @@ const server = createServer(async (req, res) => {
           200,
           routines.command(input, `device:${access.device?.deviceId ?? "local"}`),
         );
+      }
+      if (url.pathname === "/api/tasks/events") {
+        if (!deviceControls || typeof input.taskId !== "string")
+          return json(res, 403, { error: "Task event settings require full control access." });
+        return json(res, 200, configureTaskEvents(store, input.taskId, input.policy));
+      }
+      if (url.pathname === "/api/routines/webhook") {
+        if (
+          !deviceControls ||
+          typeof input.id !== "string" ||
+          !routines
+            .list()
+            .some(
+              (routine) =>
+                routine.id === input.id &&
+                routine.schedule.type === "event" &&
+                routine.schedule.event === "webhook",
+            )
+        )
+          return json(res, 403, { error: "Choose a webhook routine with full control access." });
+        return json(res, 200, rotateRoutineWebhook(store, input.id));
       }
       if (url.pathname === "/api/host-app-update") {
         if (input.action === "controller") {
@@ -2151,6 +2201,30 @@ const server = createServer(async (req, res) => {
       const history = url.searchParams.get("history");
       if (history) return json(res, 200, routines.history(history));
       return json(res, 200, routines.view(url.searchParams.get("includeHistory") === "1"));
+    }
+    if (url.pathname === "/api/tasks") {
+      const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+      const taskId = url.searchParams.get("taskId");
+      const items = workSummary(store, pendingInputs.view(), Date.now(), true, true).items.filter(
+        (task) => !taskId || task.id === taskId || task.workIds.includes(taskId),
+      );
+      return json(res, 200, {
+        items: items.slice(offset, offset + 50),
+        next: offset + 50 < items.length ? offset + 50 : null,
+      });
+    }
+    if (url.pathname === "/api/tasks/events") {
+      const taskId = url.searchParams.get("taskId");
+      if (!taskId) return json(res, 400, { error: "Choose a task." });
+      return json(res, 200, taskEventSettings(store, taskId));
+    }
+    if (url.pathname === "/api/tasks/review") {
+      const taskId = url.searchParams.get("taskId");
+      if (!taskId) return json(res, 400, { error: "Choose a task." });
+      const rows = taskRows(store, taskId);
+      const ids = [...new Set([taskId, ...rows.map((row) => row.id)])];
+      const workers = rows.flatMap((row) => store.get(`workers:${row.id}`, []));
+      return json(res, 200, taskReviewEvidence(store, ids, workers));
     }
     if (url.pathname === "/api/media") {
       const media = readMedia(

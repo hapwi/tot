@@ -884,7 +884,10 @@ export class TaskLifecycle {
         !["device", "decision", "user-test"].includes(input.review.kind) ||
         typeof input.review.needs !== "string" ||
         !input.review.needs.trim() ||
-        input.review.needs.length > 1000
+        input.review.needs.length > 1000 ||
+        (input.review.recommendation !== undefined &&
+          (typeof input.review.recommendation !== "string" ||
+            input.review.recommendation.length > 1000))
       )
         throw new Error(
           "An unresolved review needs an exact result and specific device check, decision or user test.",

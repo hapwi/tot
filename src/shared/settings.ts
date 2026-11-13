@@ -844,7 +844,7 @@ export interface Settings {
     runtimeAssessment?: number;
     workersBasis?: string;
     completion?: string | null;
-    review?: { kind: string; needs: string } | null;
+    review?: { kind: string; needs: string; recommendation?: string } | null;
     source?: WorkSource | null;
     assessedAt?: string;
     results?: TerminalProof[];

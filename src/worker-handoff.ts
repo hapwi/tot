@@ -27,6 +27,8 @@ export interface HandoffReceipt {
   digest: string;
   handoff: WorkerHandoff;
   savedAt: string;
+  /** Live PR heads observed when this exact result was saved; absent on older receipts. */
+  reviewHeads?: Record<string, string>;
 }
 export type HandoffState = "handoff-ready" | "confirmed-by-native-terminal" | "delivered";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -117,6 +119,22 @@ export function saveHandoff(
     ...ref,
     digest,
     handoff,
+    reviewHeads: Object.fromEntries(
+      store
+        .get("pull-request-cards", [])
+        .filter(
+          (card) =>
+            card.source === "github_live" &&
+            card.headCommit &&
+            ((card.linkedThreadId === ref.threadId &&
+              card.linkedEnvironmentId === ref.environmentId) ||
+              card.associations?.some(
+                (link) =>
+                  link.threadId === ref.threadId && link.environmentId === ref.environmentId,
+              )),
+        )
+        .map((card) => [card.id, card.headCommit!]),
+    ),
     savedAt: new Date().toISOString(),
   };
   store.transaction(() => {

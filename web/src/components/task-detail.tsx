@@ -14,12 +14,20 @@ import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { StateMark } from "@/components/work-summary";
 import { ProviderIcon } from "@/components/provider-icon";
 import { ProjectFavicon } from "@/components/agent-task";
-import { useDiscoveryProjects, useAgentList, useStoreSelector } from "@/state/selectors";
+import {
+  useDiscoveryProjects,
+  useAgentList,
+  useStoreSelector,
+  usePendingInputs,
+} from "@/state/selectors";
 import { useWarmThread } from "@/hooks/use-native-thread";
 import { knownThreadAgent } from "@/lib/native-thread-agent";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Button } from "@/components/ui/button";
 import { keyedItems } from "@/lib/list-keys";
+import { TaskReview } from "@/components/task-review";
+import { TaskEvents } from "@/components/task-events";
+import { requestQuestionFocus } from "@/state/ui-store";
 
 const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60";
 
@@ -89,6 +97,45 @@ function TaskOutlook({ task }: { task: WorkSummaryItem }) {
         </p>
       )}
     </div>
+  );
+}
+
+function TaskDecisions({ task }: { task: WorkSummaryItem }) {
+  const pending = usePendingInputs().filter(
+    (input) =>
+      input.status === "pending" &&
+      task.threads.some(
+        (thread) =>
+          thread.threadId === input.threadId &&
+          (!thread.environmentId || thread.environmentId === input.environmentId),
+      ),
+  );
+  if (!pending.length && !task.review) return null;
+  return (
+    <Section title="Needs you">
+      {task.review && (
+        <div className="flex flex-col gap-1.5">
+          <p className="text-ui">{task.review.needs}</p>
+          {task.review.recommendation && (
+            <p className="text-ui text-muted-foreground">
+              Tot recommends: {task.review.recommendation}
+            </p>
+          )}
+        </div>
+      )}
+      {pending.map((input) => (
+        <div key={input.key} className="flex flex-col gap-2">
+          {input.questions.map((question) => (
+            <p key={question.id} className="text-ui">
+              {question.question}
+            </p>
+          ))}
+          <Button variant="secondary" size="sm" onClick={() => requestQuestionFocus(input.key)}>
+            Answer question
+          </Button>
+        </div>
+      ))}
+    </Section>
   );
 }
 
@@ -308,9 +355,12 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
             </span>
           </div>
           <TaskOutlook task={task} />
+          <TaskDecisions task={task} />
+          <TaskReview key={`review:${task.id}`} task={task} />
           <TaskRemaining remaining={task.remaining} />
           <TaskThreads task={task} />
           <TaskDelivery task={task} />
+          <TaskEvents key={`events:${task.id}`} taskId={task.id} />
           <TaskDetails task={task} />
         </div>
       </div>

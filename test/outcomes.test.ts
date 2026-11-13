@@ -71,6 +71,22 @@ const question = (threadId = "worker-1"): PendingInput => ({
   firstSeenAt: "2026-10-25T10:00:00.000Z",
 });
 
+test("a catch-up includes the decision recommendation and drops it after resolution", () => {
+  const review = item({
+    state: "ready-to-test",
+    review: {
+      kind: "decision",
+      needs: "Keep the old heading?",
+      recommendation: "Use the shorter heading.",
+    },
+  });
+  assert.deepEqual(taskOutcome(review)!.waiting, [
+    "Keep the old heading?",
+    "Tot recommends: Use the shorter heading.",
+  ]);
+  assert.deepEqual(taskOutcome({ ...review, state: "done", review: null })!.waiting, []);
+});
+
 test("review-ready work is never described as shipped", () => {
   const outcome = taskOutcome(
     item({

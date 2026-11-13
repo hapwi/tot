@@ -12,8 +12,109 @@ import { Pairing, pairingCommand } from "../src/pairing.ts";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { connectBrowserDuplex } from "../src/shared/browser-duplex.ts";
+import { RoutineScheduler } from "../src/routines.ts";
 
 const frontend = "https://approved.example";
+
+test("task event APIs enforce device grants and routine webhooks authenticate and dedupe", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-task-event-api-"));
+  const store = new Store(directory);
+  store.put("work", {
+    id: "task",
+    project_id: "fixture",
+    coordinator_id: "tot",
+    request: "Fix it",
+    prompt: "",
+    status: "waiting_for_workers",
+    created_at: "2026-11-13",
+    updated_at: "2026-11-13",
+  });
+  const scheduler = new RoutineScheduler(store, {
+    ready: () => false,
+    start: async () => {},
+    inspect: () => ({ status: "pending", error: null }),
+  });
+  const routine = scheduler.command(
+    {
+      action: "create",
+      clientRequestId: "webhook",
+      title: "Webhook fixture",
+      prompt: "Summarize the event; do not change anything.",
+      timeZone: "America/Phoenix",
+      schedule: { type: "event", event: "webhook", maxRunsPerDay: 2 },
+    },
+    "fixture",
+  ) as { id: string };
+  store.close();
+  const host = await instance(directory, "events");
+  t.after(async () => {
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { record: reader } = await pair(host, "read"),
+    { record: owner } = await pair(host, "control");
+  for (const path of [
+    "/api/tasks",
+    "/api/tasks/events?taskId=task",
+    "/api/tasks/review?taskId=task",
+  ])
+    assert.equal((await call(host, path, { record: reader })).status, 200);
+  const policy = {
+    responses: { checks: "context", review: "react", conflict: "ignore", state: "context" },
+    maxReactionsPerDay: 2,
+  };
+  assert.equal(
+    (
+      await call(host, "/api/tasks/events", {
+        record: reader,
+        method: "POST",
+        body: { taskId: "task", policy },
+      })
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await call(host, "/api/tasks/events", {
+        record: owner,
+        method: "POST",
+        body: { taskId: "task", policy },
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await call(host, "/api/routines/webhook", {
+        record: reader,
+        method: "POST",
+        body: { id: routine.id },
+      })
+    ).status,
+    403,
+  );
+  const response = await call(host, "/api/routines/webhook", {
+    record: owner,
+    method: "POST",
+    body: { id: routine.id },
+  });
+  assert.equal(response.status, 200);
+  const { path, secret } = (await response.json()) as { path: string; secret: string };
+  const send = (authorization?: string) =>
+    call(host, path, {
+      method: "POST",
+      body: { id: "delivery-1", data: { message: "A fictional failure" } },
+      headers: authorization ? { Authorization: authorization } : {},
+    });
+  assert.equal((await send()).status, 401);
+  assert.equal((await send("Bearer wrong")).status, 401);
+  const first = await send(`Bearer ${secret}`);
+  assert.equal(first.status, 202);
+  const body = await first.json();
+  assert.deepEqual(await (await send(`Bearer ${secret}`)).json(), body);
+  const list = await (await call(host, "/api/routines", { record: reader })).text();
+  assert.ok(!list.includes(secret));
+});
 async function freePort() {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

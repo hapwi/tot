@@ -1,3 +1,5 @@
+import { observeTaskEvents, type TaskEventKind } from "./task-events.ts";
+import type { RoutineEvent } from "./routine-events.ts";
 import { pendingUpdateRun } from "./chat/restart-ownership.ts";
 import { generationCache } from "./generation-cache.ts";
 import { taskChangeCurrent } from "./task-change.ts";
@@ -620,6 +622,7 @@ export function taskWakes(store: Pick<Store, "db">, workIds: string[]): DurableW
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 export class AutonomousCoordination {
+  onPullRequestEvent?: (event: RoutineEvent) => void;
   readonly store: Store;
   readonly environment: () => string | undefined;
   readonly clock: () => number;
@@ -736,7 +739,11 @@ export class AutonomousCoordination {
           id: string;
           title?: string;
           state?: string;
-          checks?: unknown;
+          checks?: { failed?: number; pending?: number };
+          headCommit?: string | null;
+          repository?: string;
+          headBranch?: string | null;
+          url?: string;
           review?: string | null;
           mergeState?: string | null;
           workId?: string;
@@ -749,9 +756,11 @@ export class AutonomousCoordination {
       // A review decision or a conflict is news too. Cards with neither keep their earlier identity.
       const conflict = card.mergeState === "DIRTY";
       const identity = digest(
-        card.review || conflict
-          ? [card.id, card.state, card.checks, card.review ?? null, conflict]
-          : [card.id, card.state, card.checks],
+        card.headCommit
+          ? [card.id, card.headCommit, card.state, card.checks, card.review ?? null, conflict]
+          : card.review || conflict
+            ? [card.id, card.state, card.checks, card.review ?? null, conflict]
+            : [card.id, card.state, card.checks],
       );
       const links: { workId?: string; threadId?: string; environmentId?: string }[] = [
         {
@@ -776,7 +785,20 @@ export class AutonomousCoordination {
         );
         const key =
           `task-pr-event:${digest([canonicalTaskId(this.store, link.workId), card.id])}` as const;
-        const prior = this.store.get<{ identity: string; revision: number } | string>(key);
+        const prior = this.store.get<
+          | {
+              identity: string;
+              revision: number;
+              snapshot?: {
+                state?: string;
+                checks?: unknown;
+                review?: string | null;
+                conflict: boolean;
+                headCommit?: string | null;
+              };
+            }
+          | string
+        >(key);
         if ((typeof prior === "string" ? prior : prior?.identity) === identity) continue;
         const revision = (prior && typeof prior === "object" ? prior.revision : 0) + 1;
         const request = {
@@ -791,9 +813,8 @@ export class AutonomousCoordination {
         };
         if (owner) {
           if (!["completed", "failed"].includes(owner.status)) continue;
-          this.schedule({ ...request, threadId: owner.threadId, runId: owner.runId });
         } else {
-          // Tot Chat's own thread is shared by every task: only an explicit link names the task.
+          // The shared conversation needs an explicit task link and its exact live session.
           if (!isExplicitLink(this.store, card.id, link.workId)) continue;
           try {
             const session = this.coordinatorSession();
@@ -802,12 +823,61 @@ export class AutonomousCoordination {
               (link.environmentId ?? card.linkedEnvironmentId) !== session.environmentId
             )
               continue;
-            this.schedule(request);
           } catch {
             continue;
           }
         }
-        this.store.set(key, { identity, revision });
+        const current = {
+          state: card.state,
+          checks: card.checks,
+          review: card.review,
+          conflict,
+          headCommit: card.headCommit,
+        };
+        const previous = prior && typeof prior === "object" ? prior.snapshot : undefined;
+        const kinds = (["checks", "review", "conflict", "state"] as TaskEventKind[]).filter(
+          (kind) =>
+            !previous ||
+            JSON.stringify(previous[kind]) !== JSON.stringify(current[kind]) ||
+            (kind === "checks" && previous.headCommit !== current.headCommit),
+        );
+        const wake = this.store.transaction(() => {
+          const response = observeTaskEvents(
+            this.store,
+            link.workId!,
+            card.id,
+            kinds,
+            request.reason,
+            this.clock(),
+          );
+          const scheduled = response.react
+            ? this.schedule(
+                owner ? { ...request, threadId: owner.threadId, runId: owner.runId } : request,
+              )
+            : null;
+          this.store.set(key, { identity, revision, snapshot: current });
+          return scheduled;
+        });
+        if (wake && wake.phase !== "held" && card.repository) {
+          const events = [
+            ...(kinds.includes("checks") && (card.checks?.failed ?? 0) > 0
+              ? ["ci-failed" as const]
+              : []),
+            ...(kinds.includes("review") && card.review ? ["review-changed" as const] : []),
+            ...(kinds.includes("conflict") && conflict ? ["conflict" as const] : []),
+            ...(kinds.includes("state") ? ["pr-state" as const] : []),
+          ];
+          for (const kind of events)
+            this.onPullRequestEvent?.({
+              id: digest([key, identity, revision, kind]),
+              kind,
+              repository: card.repository,
+              branch: card.headBranch ?? undefined,
+              taskId: canonicalTaskId(this.store, link.workId),
+              prUrl: card.url,
+              data: current,
+            });
+        }
       }
     }
   }

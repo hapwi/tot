@@ -4,6 +4,7 @@ import type { InputReceipt } from "../shared/settings.ts";
 import type { RoutineRun, RoutineRunner, RoutineProjectTarget } from "../routines.ts";
 import { automationPaused } from "./automation-pause.ts";
 import { projectRoutineInspection } from "./project-routines.ts";
+import { continuationGate } from "../autonomous-coordination.ts";
 
 const eventFor = (run: RoutineRun) => ({
   kind: "tot-routine",
@@ -13,7 +14,11 @@ const eventFor = (run: RoutineRun) => ({
   prompt: run.prompt,
   timeZone: run.timeZone,
   scheduledFor: run.scheduledFor,
-  ...(run.projectId ? { projectId: run.projectId, projectTarget: run.projectTarget } : {}),
+  ...(run.event ? { event: run.event } : {}),
+  ...(run.coalescedEvents ? { coalescedEvents: run.coalescedEvents } : {}),
+  ...(run.projectId && !run.event?.taskId
+    ? { projectId: run.projectId, projectTarget: run.projectTarget }
+    : {}),
 });
 const inputId = (run: RoutineRun) =>
   `worker:${createHash("sha256")
@@ -45,7 +50,7 @@ export class RoutineChatRunner implements RoutineRunner {
     );
   }
   inspect(run: RoutineRun): Pick<RoutineRun, "status" | "error" | "outcome"> {
-    const project = projectRoutineInspection(this.chat, run);
+    const project = run.event?.taskId ? null : projectRoutineInspection(this.chat, run);
     if (project) return project;
     const work = this.chat.work(run.id);
     const receipt = this.chat.store.get<InputReceipt>(`provider-input:${inputId(run)}`);
@@ -66,6 +71,7 @@ export class RoutineChatRunner implements RoutineRunner {
   }
   async start(run: RoutineRun) {
     if (!this.ready() || this.inspect(run).status !== "pending") return;
+    if (run.event?.taskId && continuationGate(this.chat.store, run.event.taskId)) return;
     if (run.projectId) {
       try {
         if (!this.resolveProject || !run.projectTarget || run.actAs)

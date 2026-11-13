@@ -17,6 +17,7 @@ import { assertTaskEvidence } from "../task-evidence.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import { taskVisible, taskMatches } from "../shared/task-presentation.ts";
 import { workSummary } from "../work-summary.ts";
+import { configureTaskEvents, taskEventSettings } from "../task-events.ts";
 import {
   closeoutSubjects,
   closeoutAttempt,
@@ -356,6 +357,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       }
       return this.routines.command(rawArgs, work.id);
     }
+    if (rawName === "tot_task_events") {
+      if (typeof rawArgs.taskId !== "string") throw new Error("Choose a task.");
+      if (rawArgs.action === "read") return taskEventSettings(this.store, rawArgs.taskId);
+      if (
+        rawArgs.action !== "configure" ||
+        this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
+        typeof rawArgs.evidence !== "string" ||
+        !rawArgs.evidence.trim() ||
+        !work.request.includes(rawArgs.evidence)
+      )
+        throw new Error("Event configuration needs the exact current user's instruction.");
+      const authority = this.source(binding);
+      await authority.verify();
+      authority.assertCurrent();
+      return configureTaskEvents(this.store, rawArgs.taskId, rawArgs.policy);
+    }
     if (rawName === "tot_run" || rawName === "tot_process") {
       if (!this.processes) throw new Error("Running commands is unavailable on this host.");
       if (rawName === "tot_process") return this.processes.command(rawArgs);
@@ -474,6 +491,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           userAcceptedAt: item.userAcceptedAt ?? null,
           dismissedAt: item.dismissedAt ?? null,
           remaining: item.remaining,
+          events: taskEventSettings(this.store, item.id),
           pullRequests: item.pullRequests.slice(0, 8),
           morePullRequests: item.pullRequests.length > 8,
           shipments: item.shipments,
@@ -889,7 +907,10 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           !["device", "decision", "user-test"].includes(args.review.kind) ||
           typeof args.review.needs !== "string" ||
           !args.review.needs.trim() ||
-          args.review.needs.length > 1000)
+          args.review.needs.length > 1000 ||
+          (args.review.recommendation !== undefined &&
+            (typeof args.review.recommendation !== "string" ||
+              args.review.recommendation.length > 1000)))
       )
         throw new Error(
           "Name the actual unresolved check or decision, or omit review for routine completed delivery.",

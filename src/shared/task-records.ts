@@ -104,6 +104,7 @@ export interface BackgroundLifecycleReceipt {
 export interface TaskReviewReceipt {
   kind: string;
   needs: string;
+  recommendation?: string;
   status: string;
   workId: string;
   workersBasis: string;

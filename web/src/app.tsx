@@ -1,5 +1,5 @@
 import { TaskDetail } from "@/components/task-detail";
-import { useWorkSummary } from "@/components/work-summary";
+import { useWorkSummary, useTaskDetail } from "@/components/work-summary";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
 import { usePushFocus } from "@/hooks/use-push-focus";
 import { ProjectChangesMenu } from "@/components/workbench/project-changes-menu";
@@ -1006,8 +1006,15 @@ function WorkSurface({
   onOpenProject: (projectId: string, threadId?: string) => void;
 }) {
   const work = useWork(workId);
-  const task = useWorkSummary().find((item) => item.id === workId || item.workIds.includes(workId));
+  const { task, loading, error } = useTaskDetail(workId);
   if (task) return <TaskDetail task={task} />;
+  if (loading) return <p className="px-4 py-4 text-ui text-muted-foreground">Loading task…</p>;
+  if (error)
+    return (
+      <p role="alert" className="px-4 py-4 text-ui text-destructive">
+        {error}
+      </p>
+    );
   if (!work)
     return (
       <p className="px-4 py-4 text-ui text-muted-foreground">

@@ -220,6 +220,38 @@ const tools = [
     ),
   },
   {
+    name: "tot_task_events",
+    description:
+      "Read or configure a task's PR event responses and daily reaction ceiling. react wakes Tot within existing scope; context saves news without waking; ignore drops it. Configuration needs the exact current user's instruction in evidence. Never grants merge, shipment, external-action or resume authority. Read context before continuing a task after a PR event.",
+    inputSchema: schema(
+      {
+        action: { enum: ["read", "configure"] },
+        taskId: string,
+        evidence: string,
+        policy: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            responses: {
+              type: "object",
+              additionalProperties: false,
+              properties: Object.fromEntries(
+                ["checks", "review", "conflict", "state"].map((kind) => [
+                  kind,
+                  { enum: ["react", "context", "ignore"] },
+                ]),
+              ),
+              required: ["checks", "review", "conflict", "state"],
+            },
+            maxReactionsPerDay: { type: "integer", minimum: 1, maximum: 50 },
+          },
+          required: ["responses", "maxReactionsPerDay"],
+        },
+      },
+      ["action", "taskId"],
+    ),
+  },
+  {
     name: "tot_lifecycle",
     description:
       "Reconcile exact task scope with current user evidence and terminal results. close-out is only for an explicit user request to close a selected task and delete its history: removes task records and deletes its idle exclusively owned native threads. It does not assert delivery or shipment. Rejects active work, holds, stops, pending questions, shared threads, external environments and unfinished cleanup. Shared conversation, files and shipment facts remain; native event journals and provider transcripts are retained, so disclose this restriction. Future work uses a fresh task/thread. Never use close-out for routine completion or notification dismissal. complete queues verified completion; queued is unfinished, do not poll. It never records user acceptance or bypasses holds, questions, unfinished scope or required shipments. supersede transfers remaining contributions to accepted canonical owners, preserving results/history. assign-cleanup keeps release cleanup with its accepted owner and exact latest results. bind-hold binds an existing deferred item without resuming it. authorize-resume verifies a usage-limited provider/run and queues continuation only without manual holds/stops; otherwise retains the blocker. Never rewrites earlier outcomes.",
@@ -247,10 +279,14 @@ const tools = [
         runId: string,
         providerInstanceId: string,
         releaseIds: { type: "array", items: string },
-        review: schema({ kind: { enum: ["device", "decision", "user-test"] }, needs: string }, [
-          "kind",
-          "needs",
-        ]),
+        review: schema(
+          {
+            kind: { enum: ["device", "decision", "user-test"] },
+            needs: string,
+            recommendation: { type: "string", maxLength: 1000 },
+          },
+          ["kind", "needs"],
+        ),
         results: {
           type: "array",
           items: schema({ threadId: string, runId: string, itemId: string }, ["threadId", "runId"]),
@@ -676,7 +712,7 @@ const tools = [
   {
     name: "tot_outcome",
     description:
-      "Assess Tot's task in this conversation or scoped private coordinator, never through project-worker bookkeeping. Completion needs exact accepted successful terminal evidence. For retained tasks pass workId and results with each exact accepted run and complete assistant item; no execution transfer. Default to completed delivery for routine work reviewed through live feedback. review is only for a genuine unresolved device/user test or decision, with what is needed. Delivery, acceptance, shipment and cleanup remain distinct.",
+      "Assess Tot's task in this conversation or scoped private coordinator, never through project-worker bookkeeping. Completion needs exact accepted successful terminal evidence. For retained tasks pass workId and results with each exact accepted run and complete assistant item; no execution transfer. Default to completed delivery for routine work reviewed through live feedback. review is only for a genuine unresolved device/user test or decision, with what is needed and an optional concrete recommendation. Delivery, acceptance, shipment and cleanup remain distinct.",
     inputSchema: schema(
       {
         status: { enum: ["completed", "blocked", "failed"] },
@@ -692,10 +728,14 @@ const tools = [
         },
         review: {
           anyOf: [
-            schema({ kind: { enum: ["device", "decision", "user-test"] }, needs: string }, [
-              "kind",
-              "needs",
-            ]),
+            schema(
+              {
+                kind: { enum: ["device", "decision", "user-test"] },
+                needs: string,
+                recommendation: { type: "string", maxLength: 1000 },
+              },
+              ["kind", "needs"],
+            ),
             { type: "null" },
           ],
         },

@@ -162,6 +162,9 @@ export function taskOutcome(
   const waiting = [
     ...questions.map((input) => input.questions[0]?.question || input.title),
     ...(review ? [review] : []),
+    ...(review && item.review?.recommendation
+      ? [`Tot recommends: ${item.review.recommendation}`]
+      : []),
     ...taskRemaining(item)
       .filter((entry) => entry.gate === "check")
       .map((entry) => entry.title),
