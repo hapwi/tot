@@ -38,13 +38,20 @@ test("image preparation uses T3 dimensions and byte ceilings with bounded source
   await assert.rejects(prepareImage(oversized), /50 MiB/);
 });
 
-test("a bounded PNG screenshot is uploaded without allocating a decoded bitmap", async t => {
-  const png = new Uint8Array(24), view = new DataView(png.buffer);
-  view.setUint32(0, 0x89504e47); view.setUint32(4, 0x0d0a1a0a);
-  view.setUint32(16, 1200); view.setUint32(20, 800);
+test("a bounded PNG screenshot is uploaded without allocating a decoded bitmap", async (t) => {
+  const png = new Uint8Array(24),
+    view = new DataView(png.buffer);
+  view.setUint32(0, 0x89504e47);
+  view.setUint32(4, 0x0d0a1a0a);
+  view.setUint32(16, 1200);
+  view.setUint32(20, 800);
   const file = new File([png], "screenshot.png", { type: "image/png" });
   const original = globalThis.createImageBitmap;
-  globalThis.createImageBitmap = async () => { throw new Error("Decoder must not run"); };
-  t.after(() => { globalThis.createImageBitmap = original; });
+  globalThis.createImageBitmap = async () => {
+    throw new Error("Decoder must not run");
+  };
+  t.after(() => {
+    globalThis.createImageBitmap = original;
+  });
   assert.equal(await prepareImage(file), file);
 });

@@ -19,7 +19,13 @@ const Context = createContext<ChatSession | null>(null);
 export const useDirectChat = () => useContext(Context);
 
 /** A selected native project conversation shares the normal timeline, not a second reader UI. */
-export function ThreadConversationProvider({ session, children }: { session: ChatSession; children: ReactNode }) {
+export function ThreadConversationProvider({
+  session,
+  children,
+}: {
+  session: ChatSession;
+  children: ReactNode;
+}) {
   return <Context.Provider value={session}>{children}</Context.Provider>;
 }
 
@@ -46,8 +52,14 @@ function ConnectedChat({
   useEffect(() => {
     const generation = ++lifecycle.current;
     session.thread.start();
-    const stopForeground = watchForeground({ window, document }, session.thread.resume, session.thread.offline);
-    const nativeReady = () => { if (!document.hidden) void session.thread.resume(); };
+    const stopForeground = watchForeground(
+      { window, document },
+      session.thread.resume,
+      session.thread.offline,
+    );
+    const nativeReady = () => {
+      if (!document.hidden) void session.thread.resume();
+    };
     window.addEventListener("tot-native-ready", nativeReady);
     return () => {
       stopForeground();

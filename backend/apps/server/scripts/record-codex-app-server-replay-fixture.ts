@@ -1648,7 +1648,8 @@ const program = Effect.gen(function* () {
   const allScenarios = scenarios();
   const outDir = readArgValue("--out-dir") ?? process.env.T3_CODEX_REPLAY_OUT_DIR;
   const singleOutPath = readArgValue("--out") ?? process.env.T3_CODEX_REPLAY_OUT;
-  const selected = allScenarios.filter((scenario) => requestedScenarios.includes(scenario.name));
+  const requestedNames = new Set(requestedScenarios);
+  const selected = allScenarios.filter((scenario) => requestedNames.has(scenario.name));
 
   if (selected.length === 0) {
     throw new Error("No replay scenarios selected.");

@@ -78,9 +78,18 @@ const tools = [
   ...processTools,
   {
     name: "tot_agent_control",
-    description: "Pause, stop or resume one exact project worker with current user evidence. Pause keeps its composer chip and Play control; stop removes the chip while preserving task history. An actionable continuation authorizes resume; status questions and notifications do not. Preserve holds/approvals. Idempotent; never claims completion or changes provider limits.",
-    inputSchema: schema({ action: { enum: ["pause", "stop", "resume"] }, threadId: string, runId: string,
-      environmentId: string, evidence: string }, ["action", "threadId", "runId", "evidence"]),
+    description:
+      "Pause, stop or resume one exact project worker with current user evidence. Pause keeps its composer chip and Play control; stop removes the chip while preserving task history. An actionable continuation authorizes resume; status questions and notifications do not. Preserve holds/approvals. Idempotent; never claims completion or changes provider limits.",
+    inputSchema: schema(
+      {
+        action: { enum: ["pause", "stop", "resume"] },
+        threadId: string,
+        runId: string,
+        environmentId: string,
+        evidence: string,
+      },
+      ["action", "threadId", "runId", "evidence"],
+    ),
   },
   {
     name: "tot_tasks",
@@ -100,11 +109,47 @@ const tools = [
     inputSchema: schema(
       {
         taskId: string,
-        action: { enum: ["read", "working", "idle", "rename", "done", "resume", "amend", "accept", "reopen", "dismiss", "restore", "override-status", "clear-status"] },
-        status: { enum: ["needs-input", "working", "checking", "queued", "ready-to-test", "blocked", "failed", "partial", "held", "done", "shipped", "budget-wait"] },
+        action: {
+          enum: [
+            "read",
+            "working",
+            "idle",
+            "rename",
+            "done",
+            "resume",
+            "amend",
+            "accept",
+            "reopen",
+            "dismiss",
+            "restore",
+            "override-status",
+            "clear-status",
+          ],
+        },
+        status: {
+          enum: [
+            "needs-input",
+            "working",
+            "checking",
+            "queued",
+            "ready-to-test",
+            "blocked",
+            "failed",
+            "partial",
+            "held",
+            "done",
+            "shipped",
+            "budget-wait",
+          ],
+        },
         userWorkId: string,
         requestId: string,
-        revision: { type: "integer", minimum: 0, description: "Required for changes. Read with action:read (or omit action); pass revision, or statusRevision for override-status/clear-status. On conflict reread; never guess or increment locally." },
+        revision: {
+          type: "integer",
+          minimum: 0,
+          description:
+            "Required for changes. Read with action:read (or omit action); pass revision, or statusRevision for override-status/clear-status. On conflict reread; never guess or increment locally.",
+        },
         title: string,
         reason: string,
         evidence: string,
@@ -236,7 +281,8 @@ const tools = [
         },
         workId: {
           type: "string",
-          description: "For an update about several results that arrived together: the task this update is about.",
+          description:
+            "For an update about several results that arrived together: the task this update is about.",
         },
       },
       ["kind", "status", "summary"],
@@ -338,13 +384,27 @@ const tools = [
         releaseId: string,
         workId: string,
         evidence: string,
-        cleanupRemoteBranch: { type: "boolean", description: "Explicitly authorized remote cleanup after native local removal. Requires current user evidence on first request; Automatic post-merge closeout performs this independently." },
-        target: schema({ projectId: string, path: string, branch: string,
-          discardLocalChanges: { type: "boolean", description: "Explicit user-directed discard of all local changes in this exact merged checkout, including ignored files. Never automatic." },
-          expectedHead: { type: "string", pattern: "^[a-f0-9]{40}$" },
-          deliveredCommit: { type: "string", pattern: "^[a-f0-9]{40}$" },
-          threadIds: { type: "array", minItems: 1, maxItems: 20, items: string } },
-          ["projectId", "path", "branch", "expectedHead", "deliveredCommit", "threadIds"]),
+        cleanupRemoteBranch: {
+          type: "boolean",
+          description:
+            "Explicitly authorized remote cleanup after native local removal. Requires current user evidence on first request; Automatic post-merge closeout performs this independently.",
+        },
+        target: schema(
+          {
+            projectId: string,
+            path: string,
+            branch: string,
+            discardLocalChanges: {
+              type: "boolean",
+              description:
+                "Explicit user-directed discard of all local changes in this exact merged checkout, including ignored files. Never automatic.",
+            },
+            expectedHead: { type: "string", pattern: "^[a-f0-9]{40}$" },
+            deliveredCommit: { type: "string", pattern: "^[a-f0-9]{40}$" },
+            threadIds: { type: "array", minItems: 1, maxItems: 20, items: string },
+          },
+          ["projectId", "path", "branch", "expectedHead", "deliveredCommit", "threadIds"],
+        ),
         workers: {
           type: "array",
           maxItems: 20,
@@ -582,10 +642,17 @@ const tools = [
   },
   {
     name: "tot_reconcile_checks",
-    description: "Read native command IDs, inputs and actual exits for an accepted run. With itemIds, correct a saved handoff's check references using inspected native command item IDs in the original check order. Reads actual commands and exits from the exact accepted completed run, retains the original handoff and never executes checks. Include every check. Missing items remain a blocker; never invent IDs or substitute an unrelated command. Does not complete tasks, erase history, resume stops or grant approval.",
-    inputSchema: schema({ workId: string, threadId: string, runId: string,
-      itemIds: { type: "array", minItems: 1, maxItems: 20, items: string } },
-      ["workId", "threadId", "runId"]),
+    description:
+      "Read native command IDs, inputs and actual exits for an accepted run. With itemIds, correct a saved handoff's check references using inspected native command item IDs in the original check order. Reads actual commands and exits from the exact accepted completed run, retains the original handoff and never executes checks. Include every check. Missing items remain a blocker; never invent IDs or substitute an unrelated command. Does not complete tasks, erase history, resume stops or grant approval.",
+    inputSchema: schema(
+      {
+        workId: string,
+        threadId: string,
+        runId: string,
+        itemIds: { type: "array", minItems: 1, maxItems: 20, items: string },
+      },
+      ["workId", "threadId", "runId"],
+    ),
   },
   {
     name: "tot_worker_activity",
@@ -2115,11 +2182,15 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       const result = await stopRun(this.store, this.worker, target, false);
       if (result.status !== "confirmed") pending = true;
       else {
-        rememberStoppedAgent(this.store, {
-          ...target,
-          status: result.runStatus,
-          completedAt: now(),
-        }, "stop");
+        rememberStoppedAgent(
+          this.store,
+          {
+            ...target,
+            status: result.runStatus,
+            completedAt: now(),
+          },
+          "stop",
+        );
         this.store.set(
           `workers:${id}`,
           this.store

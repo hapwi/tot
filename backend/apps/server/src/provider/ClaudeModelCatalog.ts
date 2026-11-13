@@ -259,9 +259,10 @@ export function resolveClaudeCatalogApiModelId(
     caps: entry?.model.capabilities ?? EMPTY_CAPABILITIES,
     selections: modelSelection.options,
   });
+  const descriptorsById = new Map([...descriptors].reverse().map(candidate => [candidate.id, candidate]));
   for (const [optionId, suffixes] of Object.entries(entry?.runtime.modelSuffixes ?? {})) {
     const value = getProviderOptionCurrentValue(
-      descriptors.find((descriptor) => descriptor.id === optionId),
+      descriptorsById.get(optionId),
     );
     if (typeof value === "string" && suffixes[value]) return `${slug}${suffixes[value]}`;
   }

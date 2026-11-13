@@ -6,64 +6,149 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 
-test("a controlled update seals its exact pause after graceful shutdown and reuses it after reconstruction", async t => {
+test("a controlled update seals its exact pause after graceful shutdown and reuses it after reconstruction", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-pause-boundary-"));
-  let store = new Store(directory), nativeState = "active", stops = 0, reads = 0, interrupted = false;
-  const session = { id: "main", threadId: "thread", epoch: "epoch", environmentId: "owned", activeRunId: "run", state: "running" };
+  let store = new Store(directory),
+    nativeState = "active",
+    stops = 0,
+    reads = 0,
+    interrupted = false;
+  const session = {
+    id: "main",
+    threadId: "thread",
+    epoch: "epoch",
+    environmentId: "owned",
+    activeRunId: "run",
+    state: "running",
+  };
   store.set("coordinator-backend", "tot-t3");
   store.set("connection", { owner: "tot", environmentId: "owned" } as never);
   store.set("chat-current-session", "main");
   store.set("chat-session:main", session as never);
   const projection = {
     thread: { id: "thread", projectId: "project" },
-    runs: [{ id: "run", threadId: "thread", status: "running", providerThreadId: "native", providerInstanceId: "codex", activeAttemptId: "attempt" }],
-    providerThreads: [{ id: "native", status: "active", ownerNodeId: null, providerInstanceId: "codex", driver: "codex", providerSessionId: "provider", nativeThreadRef: { nativeId: "exact", strength: "strong", driver: "codex" } }],
-    providerSessions: [{ id: "provider", status: "ready", providerInstanceId: "codex", driver: "codex" }],
+    runs: [
+      {
+        id: "run",
+        threadId: "thread",
+        status: "running",
+        providerThreadId: "native",
+        providerInstanceId: "codex",
+        activeAttemptId: "attempt",
+      },
+    ],
+    providerThreads: [
+      {
+        id: "native",
+        status: "active",
+        ownerNodeId: null,
+        providerInstanceId: "codex",
+        driver: "codex",
+        providerSessionId: "provider",
+        nativeThreadRef: { nativeId: "exact", strength: "strong", driver: "codex" },
+      },
+    ],
+    providerSessions: [
+      { id: "provider", status: "ready", providerInstanceId: "codex", driver: "codex" },
+    ],
     providerTurns: [{ runAttemptId: "attempt", providerThreadId: "native", status: "running" }],
     runtimeRequests: [] as object[],
   };
   class Client {
     async provisionAuthorization() {}
-    async config() { return { environment: { environmentId: "owned", capabilities: { threadRestartContinuation: true } }, settings: { continueThreadsAfterServerUpdate: true } }; }
-    async shellSnapshot() { return { threads: [{ id: "thread", activeRunId: "run" }], archivedThreads: [] }; }
-    async request() { reads++; return projection; }
+    async config() {
+      return {
+        environment: { environmentId: "owned", capabilities: { threadRestartContinuation: true } },
+        settings: { continueThreadsAfterServerUpdate: true },
+      };
+    }
+    async shellSnapshot() {
+      return { threads: [{ id: "thread", activeRunId: "run" }], archivedThreads: [] };
+    }
+    async request() {
+      reads++;
+      return projection;
+    }
     close() {}
   }
   const services = {
-    serviceStatus: async (unit: string) => unit === "tot-local.service" ? "inactive" : nativeState,
-    serviceStop: async () => { stops++; nativeState = "failed"; },
+    serviceStatus: async (unit: string) =>
+      unit === "tot-local.service" ? "inactive" : nativeState,
+    serviceStop: async () => {
+      stops++;
+      nativeState = "failed";
+    },
     serviceStoppedAfterInterrupt: async () => interrupted,
   };
   Reflect.set(globalThis, "__totControlledUpdate", { Client, services });
-  const hook = registerHooks({ resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
-      if (specifier.endsWith("/host-service.ts")) return next("data:text/javascript,export const {serviceStatus,serviceStop,serviceStoppedAfterInterrupt}=globalThis.__totControlledUpdate.services; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''", context);
-      if (specifier === "./t3-client.ts") return next("data:text/javascript,export const T3ChatClient=globalThis.__totControlledUpdate.Client", context);
-    }
-    return next(specifier, context);
-  } });
-  t.after(() => { hook.deregister(); Reflect.deleteProperty(globalThis, "__totControlledUpdate"); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const hook = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith("/src/chat/runtime.ts")) {
+        if (specifier.endsWith("/host-service.ts"))
+          return next(
+            "data:text/javascript,export const {serviceStatus,serviceStop,serviceStoppedAfterInterrupt}=globalThis.__totControlledUpdate.services; export const serviceFile=()=>''; export const serviceStart=()=>{}; export const serviceReload=()=>{}; export const launchAgent=()=>''",
+            context,
+          );
+        if (specifier === "./t3-client.ts")
+          return next(
+            "data:text/javascript,export const T3ChatClient=globalThis.__totControlledUpdate.Client",
+            context,
+          );
+      }
+      return next(specifier, context);
+    },
+  });
+  t.after(() => {
+    hook.deregister();
+    Reflect.deleteProperty(globalThis, "__totControlledUpdate");
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
   const { TotChatRuntime } = await import("../src/chat/runtime.ts");
-  const saved = { environmentId: "owned", sourceCommit: "source" } as Record<string, string> as never;
+  const saved = { environmentId: "owned", sourceCommit: "source" } as Record<
+    string,
+    string
+  > as never;
   let runtime = new TotChatRuntime(store, directory, "unused");
   store.set("provider-input:input", { sessionId: "main", phase: "uncertain" } as never);
   await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /confirm delivery/);
   store.set("provider-input:input", null);
-  projection.runtimeRequests.push({ status: "pending", kind: "approval", responseCapability: { type: "response" } });
+  projection.runtimeRequests.push({
+    status: "pending",
+    kind: "approval",
+    responseCapability: { type: "response" },
+  });
   await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /provider decision/);
   assert.equal(stops, 0);
   projection.runtimeRequests = [];
-  await assert.rejects(runtime.updateBoundary(saved, { pauseActive: true }), /did not confirm its update pause/);
+  await assert.rejects(
+    runtime.updateBoundary(saved, { pauseActive: true }),
+    /did not confirm its update pause/,
+  );
   interrupted = true;
-  const receipt = (await runtime.updateBoundary(saved, { pauseActive: true })) as { phase?: string; runs?: unknown };
+  const receipt = (await runtime.updateBoundary(saved, { pauseActive: true })) as {
+    phase?: string;
+    runs?: unknown;
+  };
   assert.equal(receipt.phase, "paused");
   assert.equal(stops, 2);
   assert.deepEqual(receipt.runs, [{ threadId: "thread", runId: "run" }]);
   const before = reads;
-  store.close(); store = new Store(directory);
+  store.close();
+  store = new Store(directory);
   runtime = new TotChatRuntime(store, directory, "unused");
   assert.deepEqual(await runtime.updateBoundary(saved), receipt);
-  assert.equal(reads, before, "a stopped backend must not be queried or restarted to validate its sealed pause");
+  assert.equal(
+    reads,
+    before,
+    "a stopped backend must not be queried or restarted to validate its sealed pause",
+  );
   assert.equal(stops, 2);
-  await assert.rejects(runtime.updateBoundary({ ...(saved as Record<string, string>), environmentId: "foreign" } as never), /exact Tot Chat source/);
+  await assert.rejects(
+    runtime.updateBoundary({
+      ...(saved as Record<string, string>),
+      environmentId: "foreign",
+    } as never),
+    /exact Tot Chat source/,
+  );
 });

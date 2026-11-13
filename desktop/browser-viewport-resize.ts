@@ -1,8 +1,16 @@
 // Adapted from T3 Code browserViewportLayout.ts (MIT; desktop/T3-LICENSE.txt).
 import { MIN_VIEWPORT, MAX_VIEWPORT, MAX_VIEWPORT_AREA } from "./browser-viewport.ts";
 type ViewportSize = { width: number; height: number };
-export type ViewportResizeDirection = "north" | "northeast" | "northwest" | "east" | "west" | "south" | "southwest" | "southeast";
-const normalizeZoomFactor = (value: number) => Number.isFinite(value) && value > 0 ? value : 1;
+export type ViewportResizeDirection =
+  | "north"
+  | "northeast"
+  | "northwest"
+  | "east"
+  | "west"
+  | "south"
+  | "southwest"
+  | "southeast";
+const normalizeZoomFactor = (value: number) => (Number.isFinite(value) && value > 0 ? value : 1);
 const clampViewportDimension = (value: number): number =>
   Math.min(MAX_VIEWPORT, Math.max(MIN_VIEWPORT, value));
 
@@ -15,9 +23,7 @@ function resizeAtAspectRatio(
   primaryAxis: "width" | "height",
 ): ViewportSize {
   if (primaryAxis === "width") {
-    const minimum = Math.ceil(
-      Math.max(MIN_VIEWPORT, MIN_VIEWPORT * aspectRatio),
-    );
+    const minimum = Math.ceil(Math.max(MIN_VIEWPORT, MIN_VIEWPORT * aspectRatio));
     const maximum = Math.floor(
       Math.min(
         MAX_VIEWPORT,
@@ -34,15 +40,9 @@ function resizeAtAspectRatio(
     return { width, height };
   }
 
-  const minimum = Math.ceil(
-    Math.max(MIN_VIEWPORT, MIN_VIEWPORT / aspectRatio),
-  );
+  const minimum = Math.ceil(Math.max(MIN_VIEWPORT, MIN_VIEWPORT / aspectRatio));
   const maximum = Math.floor(
-    Math.min(
-      MAX_VIEWPORT,
-      MAX_VIEWPORT / aspectRatio,
-      Math.sqrt(MAX_VIEWPORT_AREA / aspectRatio),
-    ),
+    Math.min(MAX_VIEWPORT, MAX_VIEWPORT / aspectRatio, Math.sqrt(MAX_VIEWPORT_AREA / aspectRatio)),
   );
   let height = Math.min(maximum, Math.max(minimum, Math.round(desired)));
   let width = Math.round(height * aspectRatio);
@@ -95,15 +95,9 @@ export function resizeFreeformViewport(
   let height = clampViewportDimension(Math.round(desiredHeight));
   if (width * height <= MAX_VIEWPORT_AREA) return { width, height };
   if (Math.abs(horizontalDelta) >= Math.abs(verticalDelta)) {
-    width = Math.max(
-      MIN_VIEWPORT,
-      Math.floor(MAX_VIEWPORT_AREA / height),
-    );
+    width = Math.max(MIN_VIEWPORT, Math.floor(MAX_VIEWPORT_AREA / height));
   } else {
-    height = Math.max(
-      MIN_VIEWPORT,
-      Math.floor(MAX_VIEWPORT_AREA / width),
-    );
+    height = Math.max(MIN_VIEWPORT, Math.floor(MAX_VIEWPORT_AREA / width));
   }
   return { width, height };
 }
@@ -159,4 +153,3 @@ export function resizeBrowserViewportFromRail(
     aspectRatio,
   );
 }
-

@@ -8,7 +8,8 @@ import { scenarios, type Trace } from "./scenarios.ts";
 // Usage: node evals/run.ts [scenario-name ...]
 Object.assign(process.env, dev);
 const selected = process.argv.slice(2);
-const chosen = selected.length ? scenarios.filter((s) => selected.includes(s.name)) : scenarios;
+const selectedNames = new Set(selected);
+const chosen = selected.length ? scenarios.filter((s) => selectedNames.has(s.name)) : scenarios;
 if (!chosen.length) throw new Error(`Pick from: ${scenarios.map((s) => s.name).join(", ")}`);
 const active = (status: string) => ["preparing", "queued", "starting", "running", "waiting"].includes(status);
 

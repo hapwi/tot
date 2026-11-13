@@ -11,8 +11,7 @@ export const CATALOG_TOOL = "orchestrator_capabilities";
 
 const freshProperty = {
   type: "boolean",
-  description:
-    "Refresh or restore a catalog lost from context. Keeps the same search filter.",
+  description: "Refresh or restore a catalog lost from context. Keeps the same search filter.",
 };
 
 /** Declares the recovery flag so schema validation accepts it; it is stripped before the call. */
@@ -23,8 +22,19 @@ export function withFreshCatalog(tool: McpTool): McpTool {
     ...tool,
     description:
       "List delegation providers, modes and model options. Large catalogs show a short list; search finds any model. Inherited settings need no lookup. Repeats return an unchanged marker; fresh:true refreshes or restores lost context.",
-    inputSchema: { type: "object", ...tool.inputSchema, properties: { ...properties,
-      search: properties.search ?? { type: "string", maxLength: 200, description: "Find models by name or ID." }, fresh: freshProperty } },
+    inputSchema: {
+      type: "object",
+      ...tool.inputSchema,
+      properties: {
+        ...properties,
+        search: properties.search ?? {
+          type: "string",
+          maxLength: 200,
+          description: "Find models by name or ID.",
+        },
+        fresh: freshProperty,
+      },
+    },
   };
 }
 
@@ -37,10 +47,19 @@ export class CatalogMemory {
   private pending = new Map<string, CatalogFlight>();
   private ttlMs: number;
   private now: () => number;
-  constructor(ttlMs = 10_000, now = Date.now) { this.ttlMs = ttlMs; this.now = now; }
+  constructor(ttlMs = 10_000, now = Date.now) {
+    this.ttlMs = ttlMs;
+    this.now = now;
+  }
 
   /** Cache only successful catalog reads, scoped to credentials, run and exact query. */
-  async read(scope: string, runId: string, args: Record<string, unknown>, fresh: boolean, load: () => Promise<McpResult>) {
+  async read(
+    scope: string,
+    runId: string,
+    args: Record<string, unknown>,
+    fresh: boolean,
+    load: () => Promise<McpResult>,
+  ) {
     const key = JSON.stringify([scope, runId, args]);
     const cached = this.cached.get(key);
     let result: McpResult;
@@ -54,22 +73,28 @@ export class CatalogMemory {
         if (fresh) this.cached.delete(key);
         const next: CatalogFlight = {
           latest: true,
-          promise: Promise.resolve().then(() => harnessTiming("catalog_fetch", load)).then(raw => {
-            const loaded = compactCatalog(raw, args);
-            if (next.latest) {
-              this.cached.delete(key);
-              if (!loaded.isError) {
-                this.cached.set(key, { result: loaded, expires: this.now() + this.ttlMs });
-                if (this.cached.size > 32) this.cached.delete(this.cached.keys().next().value!);
-              }
-            }
-            return loaded;
-          }, error => {
-            if (next.latest) this.cached.delete(key);
-            throw error;
-          }).finally(() => {
-            if (this.pending.get(key) === next) this.pending.delete(key);
-          }),
+          promise: Promise.resolve()
+            .then(() => harnessTiming("catalog_fetch", load))
+            .then(
+              (raw) => {
+                const loaded = compactCatalog(raw, args);
+                if (next.latest) {
+                  this.cached.delete(key);
+                  if (!loaded.isError) {
+                    this.cached.set(key, { result: loaded, expires: this.now() + this.ttlMs });
+                    if (this.cached.size > 32) this.cached.delete(this.cached.keys().next().value!);
+                  }
+                }
+                return loaded;
+              },
+              (error) => {
+                if (next.latest) this.cached.delete(key);
+                throw error;
+              },
+            )
+            .finally(() => {
+              if (this.pending.get(key) === next) this.pending.delete(key);
+            }),
         };
         this.pending.set(key, next);
         flight = next;
@@ -102,7 +127,9 @@ export class CatalogMemory {
       this.runId = runId;
       this.seen.clear();
     }
-    const key = createHash("sha256").update(JSON.stringify([scope, args])).digest("hex");
+    const key = createHash("sha256")
+      .update(JSON.stringify([scope, args]))
+      .digest("hex");
     if (result.isError) {
       this.seen.delete(key);
       return result;

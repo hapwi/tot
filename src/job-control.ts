@@ -4,14 +4,31 @@ import { createHash } from "node:crypto";
 import { stopRun } from "./run-stop.ts";
 import type { Store } from "./store.ts";
 const stopped = new Set(["interrupted", "cancelled"]);
-export function rememberStoppedAgent(store: Store, worker: WorkerRecord, stopMode?: "pause" | "stop") {
+export function rememberStoppedAgent(
+  store: Store,
+  worker: WorkerRecord,
+  stopMode?: "pause" | "stop",
+) {
   if (!worker.runId || !stopped.has(worker.status)) return;
   const previous = store.get("paused-agents", []);
-  const prior = previous.find(agent => agent.runId === worker.runId && agent.threadId === worker.threadId && agent.environmentId === worker.environmentId);
+  const prior = previous.find(
+    (agent) =>
+      agent.runId === worker.runId &&
+      agent.threadId === worker.threadId &&
+      agent.environmentId === worker.environmentId,
+  );
   const saved = previous.filter((agent) => agent.runId !== worker.runId);
   store.set(
     "paused-agents",
-    [...saved, { ...worker, resumable: true, stoppedByUser: true, stopMode: stopMode ?? prior?.stopMode ?? "stop" }].slice(-50),
+    [
+      ...saved,
+      {
+        ...worker,
+        resumable: true,
+        stoppedByUser: true,
+        stopMode: stopMode ?? prior?.stopMode ?? "stop",
+      },
+    ].slice(-50),
   );
 }
 /** The client for the environment a run belongs to; the primary when none is named. */
@@ -29,12 +46,18 @@ export async function stopAgent(
     runId,
     environmentId,
     stopMode,
-  }: { threadId: string | null; runId: string | null; environmentId?: string; stopMode?: "pause" | "stop" },
+  }: {
+    threadId: string | null;
+    runId: string | null;
+    environmentId?: string;
+    stopMode?: "pause" | "stop";
+  },
   request = true,
   assertCurrent = () => {},
 ) {
   if (!threadId || !runId) throw new Error("Choose a verified worker thread and run.");
-  if (stopMode !== undefined && !["pause", "stop"].includes(stopMode)) throw new Error("Choose pause or stop.");
+  if (stopMode !== undefined && !["pause", "stop"].includes(stopMode))
+    throw new Error("Choose pause or stop.");
   // Stopping works on an environment turned off for new work; the run keeps its own connection.
   const t3 = runClient(primary, environmentId);
   const data = await t3.call("t3_thread_read", {
@@ -52,30 +75,38 @@ export async function stopAgent(
   if (!run) throw new Error("The selected run could not be verified. Refresh its status.");
   assertCurrent();
   if (request)
-    store.set(`stopped-run:${runId}`, { requestedAt: new Date().toISOString(), threadId, stopMode: stopMode ?? "pause" });
+    store.set(`stopped-run:${runId}`, {
+      requestedAt: new Date().toISOString(),
+      threadId,
+      stopMode: stopMode ?? "pause",
+    });
   const confirmed = await stopRun(store, t3, { threadId, runId }, request);
   const intent = store.get(`stopped-run:${runId}`);
   if (confirmed.status === "confirmed")
-    rememberStoppedAgent(store, {
-      environmentId: t3.connection()?.environmentId,
-      threadId,
-      runId,
-      status: confirmed.runStatus,
-      completedAt: new Date().toISOString(),
-      startedAt: run.startedAt,
-      title: data.thread.title,
-      projectId: data.thread.projectId,
-      projectTitle: store
-        .get(t3.discoveryKey)
-        ?.projects.find((project) => project.id === data.thread.projectId)?.title,
-      providerInstanceId: data.thread.providerInstanceId,
-      driverKind: store
-        .get(t3.discoveryKey)
-        ?.providers.find(
-          (provider) => provider.providerInstanceId === data.thread.providerInstanceId,
-        )?.driverKind,
-      model: data.thread.model,
-    }, stopMode ?? (intent !== null && typeof intent === "object" ? intent.stopMode : undefined));
+    rememberStoppedAgent(
+      store,
+      {
+        environmentId: t3.connection()?.environmentId,
+        threadId,
+        runId,
+        status: confirmed.runStatus,
+        completedAt: new Date().toISOString(),
+        startedAt: run.startedAt,
+        title: data.thread.title,
+        projectId: data.thread.projectId,
+        projectTitle: store
+          .get(t3.discoveryKey)
+          ?.projects.find((project) => project.id === data.thread.projectId)?.title,
+        providerInstanceId: data.thread.providerInstanceId,
+        driverKind: store
+          .get(t3.discoveryKey)
+          ?.providers.find(
+            (provider) => provider.providerInstanceId === data.thread.providerInstanceId,
+          )?.driverKind,
+        model: data.thread.model,
+      },
+      stopMode ?? (intent !== null && typeof intent === "object" ? intent.stopMode : undefined),
+    );
   return confirmed;
 }
 const resumes = new WeakMap<Store, Map<string, ReturnType<typeof resumeAgentOnce>>>();
@@ -86,11 +117,20 @@ export function resumeAgent(
   assertCurrent = () => {},
 ): Promise<Awaited<ReturnType<typeof resumeAgentOnce>>> {
   let pending = resumes.get(store);
-  if (!pending) { pending = new Map(); resumes.set(store, pending); }
-  const key = JSON.stringify([target.environmentId ?? primary.connection()?.environmentId, target.threadId, target.runId]);
+  if (!pending) {
+    pending = new Map();
+    resumes.set(store, pending);
+  }
+  const key = JSON.stringify([
+    target.environmentId ?? primary.connection()?.environmentId,
+    target.threadId,
+    target.runId,
+  ]);
   const existing = pending.get(key);
   if (existing) return existing;
-  const operation = resumeAgentOnce(store, primary, target, assertCurrent).finally(() => pending.delete(key));
+  const operation = resumeAgentOnce(store, primary, target, assertCurrent).finally(() =>
+    pending.delete(key),
+  );
   pending.set(key, operation);
   return operation;
 }
@@ -123,18 +163,49 @@ async function resumeAgentOnce(
   if (primary.roles) primary.roles.forNewWork(t3.connection()?.environmentId);
   if (!worker?.projectId)
     throw new Error("Only a user-stopped, interrupted project run can be continued.");
-  const tasks = new Set(store.all("work").filter(work => store.get(`workers:${work.id}`, []).some(agent =>
-    agent.threadId === threadId && (agent.environmentId ?? primary.connection()?.environmentId) === t3.connection()?.environmentId))
-    .map(work => store.get(`work-goal:${work.id}`) ?? work.id));
-  const paused = JSON.stringify(worker), stop = JSON.stringify(store.get(`stopped-run:${runId}`));
+  const tasks = new Set(
+    store
+      .all("work")
+      .filter((work) =>
+        store
+          .get(`workers:${work.id}`, [])
+          .some(
+            (agent) =>
+              agent.threadId === threadId &&
+              (agent.environmentId ?? primary.connection()?.environmentId) ===
+                t3.connection()?.environmentId,
+          ),
+      )
+      .map((work) => store.get(`work-goal:${work.id}`) ?? work.id),
+  );
+  const paused = JSON.stringify(worker),
+    stop = JSON.stringify(store.get(`stopped-run:${runId}`));
   const current = () => {
     assertCurrent();
-    if (store.get("ordered-work")?.items.some(item => item.workId &&
-      tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) && item.gate !== "continue"))
+    if (
+      store
+        .get("ordered-work")
+        ?.items.some(
+          (item) =>
+            item.workId &&
+            tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) &&
+            item.gate !== "continue",
+        )
+    )
       throw new Error("This task still has a manual hold or pending decision.");
-    if (JSON.stringify(store.get("paused-agents", []).find(agent => agent.runId === runId &&
-      agent.threadId === threadId && agent.environmentId === worker.environmentId)) !== paused ||
-      JSON.stringify(store.get(`stopped-run:${runId}`)) !== stop)
+    if (
+      JSON.stringify(
+        store
+          .get("paused-agents", [])
+          .find(
+            (agent) =>
+              agent.runId === runId &&
+              agent.threadId === threadId &&
+              agent.environmentId === worker.environmentId,
+          ),
+      ) !== paused ||
+      JSON.stringify(store.get(`stopped-run:${runId}`)) !== stop
+    )
       throw new Error("The pause changed while preparing this continuation.");
   };
   current();
@@ -184,16 +255,32 @@ async function resumeAgentOnce(
     store.set(key, { ...intent, accepted });
     store.set(
       "paused-agents",
-      store.get("paused-agents", []).filter((agent) => agent.runId !== runId || agent.threadId !== threadId || agent.environmentId !== worker.environmentId),
+      store
+        .get("paused-agents", [])
+        .filter(
+          (agent) =>
+            agent.runId !== runId ||
+            agent.threadId !== threadId ||
+            agent.environmentId !== worker.environmentId,
+        ),
     );
     for (const work of store.all("work")) {
       const workers = store.get(`workers:${work.id}`, []);
-      if (!workers.some((worker) => worker.threadId === threadId && worker.runId === runId && worker.environmentId === t3.connection()?.environmentId))
+      if (
+        !workers.some(
+          (worker) =>
+            worker.threadId === threadId &&
+            worker.runId === runId &&
+            worker.environmentId === t3.connection()?.environmentId,
+        )
+      )
         continue;
       store.set(
         `workers:${work.id}`,
         workers.map((worker) =>
-          worker.runId === runId && worker.threadId === threadId && worker.environmentId === t3.connection()?.environmentId
+          worker.runId === runId &&
+          worker.threadId === threadId &&
+          worker.environmentId === t3.connection()?.environmentId
             ? {
                 ...worker,
                 runId: accepted.runId,
@@ -234,48 +321,107 @@ export async function controlAgent(
   store: Store,
   primary: T3,
   sourceWorkId: string,
-  input: { action: "pause" | "stop" | "resume"; threadId: string; runId: string; environmentId?: string; evidence: string },
+  input: {
+    action: "pause" | "stop" | "resume";
+    threadId: string;
+    runId: string;
+    environmentId?: string;
+    evidence: string;
+  },
   assertCurrent = () => {},
 ) {
   let source = store.all("work", "id=?", sourceWorkId)[0];
   const current = store.get(`work-source:${sourceWorkId}`);
-  if (current?.backend === "tot-t3" && source?.run_id &&
+  if (
+    current?.backend === "tot-t3" &&
+    source?.run_id &&
     store.get(`provider-input:${sourceWorkId}`)?.kind === "user" &&
-    typeof input.evidence === "string" && input.evidence.trim() && !source.request.includes(input.evidence)) {
-    const sibling = store.all("work", "run_id=?", source.run_id).find(work => {
+    typeof input.evidence === "string" &&
+    input.evidence.trim() &&
+    !source.request.includes(input.evidence)
+  ) {
+    const sibling = store.all("work", "run_id=?", source.run_id).find((work) => {
       const origin = store.get(`work-source:${work.id}`);
-      return work.request.includes(input.evidence) && store.get(`provider-input:${work.id}`)?.kind === "user" &&
-        !store.get(`stop:${work.id}`) && origin?.backend === "tot-t3" &&
-        origin.sessionId === current.sessionId && origin.epoch === current.epoch &&
-        origin.threadId === current.threadId && origin.environmentId === current.environmentId;
+      return (
+        work.request.includes(input.evidence) &&
+        store.get(`provider-input:${work.id}`)?.kind === "user" &&
+        !store.get(`stop:${work.id}`) &&
+        origin?.backend === "tot-t3" &&
+        origin.sessionId === current.sessionId &&
+        origin.epoch === current.epoch &&
+        origin.threadId === current.threadId &&
+        origin.environmentId === current.environmentId
+      );
     });
-    if (sibling) { source = sibling; sourceWorkId = sibling.id; }
+    if (sibling) {
+      source = sibling;
+      sourceWorkId = sibling.id;
+    }
   }
   if (
     !["pause", "stop", "resume"].includes(input.action) ||
     store.get(`provider-input:${sourceWorkId}`)?.kind !== "user" ||
     store.get(`work-kind:${sourceWorkId}`)?.endsWith("control") ||
-    typeof input.evidence !== "string" || !input.evidence.trim() ||
+    typeof input.evidence !== "string" ||
+    !input.evidence.trim() ||
     !source?.request.includes(input.evidence)
-  ) throw new Error("Agent controls require the current user's instruction for this exact worker.");
+  )
+    throw new Error("Agent controls require the current user's instruction for this exact worker.");
   const environmentId = input.environmentId ?? primary.connection()?.environmentId;
   const resumed = input.action === "resume" ? store.get(`resume-run:${input.runId}`) : null;
-  const owned = store.all("work").some(work => store.get(`workers:${work.id}`, []).some(worker =>
-    worker.threadId === input.threadId && (worker.runId === input.runId ||
-      (resumed?.threadId === input.threadId && resumed.environmentId === environmentId &&
-        resumed.accepted?.runId === worker.runId)) &&
-    (worker.environmentId ?? primary.connection()?.environmentId) === environmentId));
+  const owned = store
+    .all("work")
+    .some((work) =>
+      store
+        .get(`workers:${work.id}`, [])
+        .some(
+          (worker) =>
+            worker.threadId === input.threadId &&
+            (worker.runId === input.runId ||
+              (resumed?.threadId === input.threadId &&
+                resumed.environmentId === environmentId &&
+                resumed.accepted?.runId === worker.runId)) &&
+            (worker.environmentId ?? primary.connection()?.environmentId) === environmentId,
+        ),
+    );
   if (!owned) throw new Error("Choose an exact Tot-owned worker thread, run and environment.");
   if (input.action === "resume") {
-    const tasks = new Set(store.all("work").filter(work => store.get(`workers:${work.id}`, []).some(worker =>
-      worker.threadId === input.threadId && (worker.environmentId ?? primary.connection()?.environmentId) === environmentId))
-      .map(work => store.get(`work-goal:${work.id}`) ?? work.id));
-    if (store.get("ordered-work")?.items.some(item => item.workId &&
-      tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) && item.gate !== "continue"))
-      throw new Error("This task still has a manual hold or pending decision. Reconcile that exact task gate before resuming its worker.");
+    const tasks = new Set(
+      store
+        .all("work")
+        .filter((work) =>
+          store
+            .get(`workers:${work.id}`, [])
+            .some(
+              (worker) =>
+                worker.threadId === input.threadId &&
+                (worker.environmentId ?? primary.connection()?.environmentId) === environmentId,
+            ),
+        )
+        .map((work) => store.get(`work-goal:${work.id}`) ?? work.id),
+    );
+    if (
+      store
+        .get("ordered-work")
+        ?.items.some(
+          (item) =>
+            item.workId &&
+            tasks.has(store.get(`work-goal:${item.workId}`) ?? item.workId) &&
+            item.gate !== "continue",
+        )
+    )
+      throw new Error(
+        "This task still has a manual hold or pending decision. Reconcile that exact task gate before resuming its worker.",
+      );
   }
   assertCurrent();
   return input.action === "resume"
     ? resumeAgent(store, primary, { ...input, environmentId }, assertCurrent)
-    : stopAgent(store, primary, { ...input, environmentId, stopMode: input.action }, true, assertCurrent);
+    : stopAgent(
+        store,
+        primary,
+        { ...input, environmentId, stopMode: input.action },
+        true,
+        assertCurrent,
+      );
 }

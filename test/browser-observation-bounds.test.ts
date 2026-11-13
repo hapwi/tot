@@ -19,9 +19,18 @@ const compile = (text: string, names: string, bindings: Record<string, unknown> 
 };
 
 test("browser observation reports original omission and literal confirm scope", async () => {
-  const pageSource = readFileSync(path.join(backend, "apps/server/src/preview/ServerBrowserPage.ts"), "utf8");
-  const httpSource = readFileSync(path.join(backend, "apps/server/src/mcp/McpHttpServer.ts"), "utf8");
-  const contract = readFileSync(path.join(backend, "packages/contracts/src/previewAutomation.ts"), "utf8");
+  const pageSource = readFileSync(
+    path.join(backend, "apps/server/src/preview/ServerBrowserPage.ts"),
+    "utf8",
+  );
+  const httpSource = readFileSync(
+    path.join(backend, "apps/server/src/mcp/McpHttpServer.ts"),
+    "utf8",
+  );
+  const contract = readFileSync(
+    path.join(backend, "packages/contracts/src/previewAutomation.ts"),
+    "utf8",
+  );
   assert.match(contract, /sourceLengths:/);
   assert.match(contract, /not-found-in-scanned-text/);
   const pageApi = compile(pageSource, "snapshot", {
@@ -82,7 +91,10 @@ test("browser observation reports original omission and literal confirm scope", 
   const result = await pageApi.snapshot(input);
   assert.equal(Object.hasOwn(result.screenshot, "data"), false);
   assert.equal(JSON.stringify(result).includes("iVBORw0KGgo"), false);
-  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=", "base64");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+    "base64",
+  );
   const nativeCalls: string[] = [];
   const native = await pageApi.snapshot({
     ...input,
@@ -101,8 +113,16 @@ test("browser observation reports original omission and literal confirm scope", 
     },
   });
   assert.equal(nativeCalls.filter((method) => method === "Page.captureScreenshot").length, 1);
-  assert.equal(nativeCalls.includes("Page.getLayoutMetrics"), false, "native snapshots need no scaled compositor clip");
-  assert.equal(native.screenshot.width, 1, "dimensions come from captured PNG, not Playwright's fallback viewport");
+  assert.equal(
+    nativeCalls.includes("Page.getLayoutMetrics"),
+    false,
+    "native snapshots need no scaled compositor clip",
+  );
+  assert.equal(
+    native.screenshot.width,
+    1,
+    "dimensions come from captured PNG, not Playwright's fallback viewport",
+  );
   assert.equal(native.screenshot.height, 1);
   assert.ok(result.sourceLengths.visibleTextChars > 20_000);
   assert.ok(result.sourceLengths.visibleTextBytes > result.sourceLengths.visibleTextChars);
@@ -110,12 +130,19 @@ test("browser observation reports original omission and literal confirm scope", 
   assert.equal(result.visibleText.includes(marker), false);
   assert.equal(result.accessibilityTree.endsWith("[ref="), false);
   assert.deepEqual(
-    result.confirmations.map((item: { term: string; visibleText: string; accessibilityTree: string; unreadFrames: string }) => ({
-      term: item.term,
-      visibleText: item.visibleText,
-      accessibilityTree: item.accessibilityTree,
-      unreadFrames: item.unreadFrames,
-    })),
+    result.confirmations.map(
+      (item: {
+        term: string;
+        visibleText: string;
+        accessibilityTree: string;
+        unreadFrames: string;
+      }) => ({
+        term: item.term,
+        visibleText: item.visibleText,
+        accessibilityTree: item.accessibilityTree,
+        unreadFrames: item.unreadFrames,
+      }),
+    ),
     [
       {
         term: marker,
@@ -136,13 +163,18 @@ test("browser observation reports original omission and literal confirm scope", 
   await assert.rejects(pageApi.snapshot({ ...input, confirm: [""] }), /1 to 120/);
   await assert.rejects(pageApi.snapshot({ ...input, confirm: ["x".repeat(121)] }), /1 to 120/);
   const beforeInvalid = evaluations;
-  await assert.rejects(pageApi.snapshot({ ...input, confirm: Array.from({ length: 9 }, () => "x") }), /at most 8/);
+  await assert.rejects(
+    pageApi.snapshot({ ...input, confirm: Array.from({ length: 9 }, () => "x") }),
+    /at most 8/,
+  );
   assert.equal(evaluations, beforeInvalid);
 
   const start = httpSource.indexOf("export const MAX_SNAPSHOT_TEXT_BYTES");
   const end = httpSource.indexOf("export class PreviewCaptureMissingError");
   const metadataApi = compile(
-    httpSource.slice(start, end).replace("export const MAX_SNAPSHOT_TEXT_BYTES", "const MAX_SNAPSHOT_TEXT_BYTES"),
+    httpSource
+      .slice(start, end)
+      .replace("export const MAX_SNAPSHOT_TEXT_BYTES", "const MAX_SNAPSHOT_TEXT_BYTES"),
     "boundSnapshotMetadata",
     {
       Buffer,

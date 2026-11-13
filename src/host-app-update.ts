@@ -61,9 +61,7 @@ export class HostAppUpdates {
       instanceId: this.store.get("pairing:instanceId") ?? "",
       backendVersion: this.version,
       appVersion: state.controller?.version ?? null,
-      available: Boolean(
-        state.controller && this.now() - state.controller.seenAt < 45000,
-      ),
+      available: Boolean(state.controller && this.now() - state.controller.seenAt < 45000),
       request: state.request ?? null,
     };
   }
@@ -77,10 +75,7 @@ export class HostAppUpdates {
       return this.view();
     }
     if (!this.view().available)
-      reject(
-        409,
-        "Open Tot on the hosting computer to enable its coordinated updater.",
-      );
+      reject(409, "Open Tot on the hosting computer to enable its coordinated updater.");
     const offered = await this.latest();
     if (
       offered.version !== version ||
@@ -109,10 +104,7 @@ export class HostAppUpdates {
       state.controller &&
       state.controller.id !== input.id &&
       this.now() - state.controller.seenAt < 45000 &&
-      !(
-        state.request?.phase === "installing" &&
-        state.request.version === input.version
-      )
+      !(state.request?.phase === "installing" && state.request.version === input.version)
     )
       reject(409, "Another hosting desktop owns the updater.");
     const request = state.request ? { ...state.request } : undefined;
@@ -123,10 +115,7 @@ export class HostAppUpdates {
       this.now() - state.controller.seenAt >= 45000
     ) {
       if (request.phase === "downloading") request.phase = "queued";
-      else if (
-        request.phase === "installing" &&
-        request.version !== input.version
-      ) {
+      else if (request.phase === "installing" && request.version !== input.version) {
         request.phase = "error";
         request.error =
           "The hosting app did not reopen at the requested version. Its saved update can be retried.";
@@ -137,8 +126,7 @@ export class HostAppUpdates {
       input.requestId === request.id &&
       !["completed", "error"].includes(request.phase)
     ) {
-      if (typeof input.detail === "string")
-        request.detail = input.detail.slice(0, 300);
+      if (typeof input.detail === "string") request.detail = input.detail.slice(0, 300);
       if (input.phase === "error") {
         request.phase = "error";
         request.error =
@@ -147,10 +135,7 @@ export class HostAppUpdates {
             : "The host desktop update failed.";
       } else if (input.phase === "downloading" && request.phase === "queued")
         request.phase = "downloading";
-      else if (
-        input.phase === "installing" &&
-        request.phase === "downloading"
-      ) {
+      else if (input.phase === "installing" && request.phase === "downloading") {
         request.phase = "installing";
         delete request.detail;
       }

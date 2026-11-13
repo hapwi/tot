@@ -20,15 +20,21 @@ export function workerResultRead(
     const ref = { ...target, environmentId: environmentId ?? undefined };
     const worker = environmentId && acceptedRun(store, target.workId, ref);
     if (!worker || (target.environmentId && target.environmentId !== environmentId)) {
-      const current = store.get(`workers:${target.workId}`, []).find(record =>
-        record.threadId === target.threadId && record.environmentId === environmentId);
-      throw new Error(current
-        ? `That run is not an accepted result for this task. Its current accepted run is ${current.runId}; use it, with scope "thread" to read earlier runs.`
-        : "Choose an exact accepted worker reference.");
+      const current = store
+        .get(`workers:${target.workId}`, [])
+        .find(
+          (record) => record.threadId === target.threadId && record.environmentId === environmentId,
+        );
+      throw new Error(
+        current
+          ? `That run is not an accepted result for this task. Its current accepted run is ${current.runId}; use it, with scope "thread" to read earlier runs.`
+          : "Choose an exact accepted worker reference.",
+      );
     }
     if (!store.all("work", "id=?", target.workId)[0])
       throw new Error("The accepted task is no longer available.");
-    const scopedTo = (ids: string[]) => ids.includes(target.workId) || Boolean(acceptedRun(store, ids, ref));
+    const scopedTo = (ids: string[]) =>
+      ids.includes(target.workId) || Boolean(acceptedRun(store, ids, ref));
     const scope = controlScope(store, sourceId);
     const origin = store.get(`work-source:${sourceId}`);
     if (scope) {
@@ -43,17 +49,34 @@ export function workerResultRead(
         if (!scopedTo(controlMembers(control).map((member) => member.workId)))
           throw new Error("This worker notification can read only its accepted task results.");
       } else if (completion) {
-        const ids = completion.taskIds.flatMap(taskId => {
-          const child = store.get<{ sourceWorkId: string; sessionId: string; environmentId: string; threadId: string }>(`chat-child-receipt:${taskId}`);
-          return child && origin && child.sessionId === origin.sessionId &&
-            child.environmentId === origin.environmentId && child.threadId === origin.threadId
-            ? [child.sourceWorkId] : [];
+        const ids = completion.taskIds.flatMap((taskId) => {
+          const child = store.get<{
+            sourceWorkId: string;
+            sessionId: string;
+            environmentId: string;
+            threadId: string;
+          }>(`chat-child-receipt:${taskId}`);
+          return child &&
+            origin &&
+            child.sessionId === origin.sessionId &&
+            child.environmentId === origin.environmentId &&
+            child.threadId === origin.threadId
+            ? [child.sourceWorkId]
+            : [];
         });
-        if (!scopedTo(ids)) throw new Error("This child result can read only its original task results.");
-      } else if (kind?.endsWith("control") || kind === "native-child-result" ||
-        !input || input.workId !== sourceId || input.phase !== "accepted" ||
-        !["user", "request"].includes(input.kind)) {
-        throw new Error("Worker result reads need a live user request or a scoped task notification.");
+        if (!scopedTo(ids))
+          throw new Error("This child result can read only its original task results.");
+      } else if (
+        kind?.endsWith("control") ||
+        kind === "native-child-result" ||
+        !input ||
+        input.workId !== sourceId ||
+        input.phase !== "accepted" ||
+        !["user", "request"].includes(input.kind)
+      ) {
+        throw new Error(
+          "Worker result reads need a live user request or a scoped task notification.",
+        );
       }
     }
     return worker;
@@ -63,8 +86,12 @@ export function workerResultRead(
     worker,
     assertCurrent() {
       const current = select();
-      if (current.environmentId !== worker.environmentId || current.threadId !== worker.threadId ||
-        current.runId !== worker.runId || current.projectId !== worker.projectId)
+      if (
+        current.environmentId !== worker.environmentId ||
+        current.threadId !== worker.threadId ||
+        current.runId !== worker.runId ||
+        current.projectId !== worker.projectId
+      )
         throw new Error("The accepted worker result identity changed during the read.");
     },
   };

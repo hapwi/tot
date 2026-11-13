@@ -91,9 +91,7 @@ export function ReleaseCard({ release }: { release: ReleaseEvent }) {
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="min-w-0 truncate text-sm font-medium">
-              {release.projectTitle}
-            </h3>
+            <h3 className="min-w-0 truncate text-sm font-medium">{release.projectTitle}</h3>
             <span className="rounded-md bg-muted px-1.5 font-mono text-xs leading-5 tabular-nums">
               {version}
             </span>

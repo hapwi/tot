@@ -4,7 +4,12 @@ import { createHash } from "node:crypto";
 import type { InputReceipt, ChatProviderSession } from "../src/shared/settings.ts";
 import type { ChatCommand } from "../src/chat/contracts.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
-import { nativeProjection, nativeMessage, nativeAttempt, nativeRun } from "./fixtures/native-projection.ts";
+import {
+  nativeProjection,
+  nativeMessage,
+  nativeAttempt,
+  nativeRun,
+} from "./fixtures/native-projection.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { Store } from "../src/store.ts";
 const rejection = "Notifications must be server- or provider-created queued messages.";
@@ -111,45 +116,94 @@ async function dispatchedPromise(t: test.TestContext) {
   const f = fixture(t);
   t.mock.method(f.coordinator, "recover", () => {});
   f.values.set(`provider-input:${f.input.id}`, null);
-  f.coordinator.saveSession({ ...f.coordinator.requireSession(), activeInputId: null, state: "idle" });
+  f.coordinator.saveSession({
+    ...f.coordinator.requireSession(),
+    activeInputId: null,
+    state: "idle",
+  });
   // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
-  const promise = { then: "Open the combined demo preview", sourceWorkId: "work", recordedAt: "2026-10-31" };
+  const promise = {
+    // Persisted follow-through text, never a Promise callback.
+    // oxlint-disable-next-line unicorn/no-thenable
+    then: "Open the combined demo preview",
+    sourceWorkId: "work",
+    recordedAt: "2026-10-31",
+  };
+  // Persisted follow-through text, never a Promise callback.
+  // oxlint-disable-next-line unicorn/no-thenable
   f.values.set("task-then:work", promise);
   await f.coordinator.send(f.coordinator.requireSession(), f.work, [f.event]);
-  assert.deepEqual(f.values.get("task-then:work"), promise, "accepting the model turn is not execution");
+  assert.deepEqual(
+    // Persisted follow-through text, never a Promise callback.
+    // oxlint-disable-next-line unicorn/no-thenable
+    f.values.get("task-then:work"),
+    promise,
+    "accepting the model turn is not execution",
+  );
   assert.match(f.commands[0].text, /Open the combined demo preview/);
-  assert.deepEqual(f.values.get(`provider-input:${f.input.id}`)?.promisedSteps, [{ taskId: "work", receipt: promise }]);
+  assert.deepEqual(f.values.get(`provider-input:${f.input.id}`)?.promisedSteps, [
+    { taskId: "work", receipt: promise },
+  ]);
   return { ...f, promise };
 }
 
 for (const status of ["failed", "interrupted", "completed"] as const)
-  test(`promised preview steps survive acceptance and restart until a successful exact turn (${status})`, async t => {
+  test(`promised preview steps survive acceptance and restart until a successful exact turn (${status})`, async (t) => {
     const f = await dispatchedPromise(t);
     f.coordinator.close();
     const reopened = new Store(f.coordinator.dataDir);
-    const recovered = new T3ChatCoordinator(reopened, f.coordinator.worker, f.coordinator.dataDir,
-      "http://127.0.0.1:4317", () => {});
+    const recovered = new T3ChatCoordinator(
+      reopened,
+      f.coordinator.worker,
+      f.coordinator.dataDir,
+      "http://127.0.0.1:4317",
+      () => {},
+    );
     t.mock.method(recovered, "refreshInstructions", async () => {});
     t.mock.method(recovered, "recover", () => {});
     try {
-      recovered.receiveRun(nativeRun("follow-through", "chat-thread", status,
-        { userMessageId: f.commands[0].messageId }));
+      recovered.receiveRun(
+        nativeRun("follow-through", "chat-thread", status, {
+          userMessageId: f.commands[0].messageId,
+        }),
+      );
+      // Persisted follow-through text, never a Promise callback.
+      // oxlint-disable-next-line unicorn/no-thenable
       assert.deepEqual(reopened.get("task-then:work"), status === "completed" ? null : f.promise);
       assert.equal(f.commands.length, 1, "recovery never replays the browser action or message");
-    } finally { recovered.close(); reopened.close(); }
+    } finally {
+      recovered.close();
+      reopened.close();
+    }
   });
 
-test("a successful earlier turn cannot consume a new promise or a held task", async t => {
+test("a successful earlier turn cannot consume a new promise or a held task", async (t) => {
   for (const kind of ["new-promise", "hold"]) {
     const f = await dispatchedPromise(t);
     // eslint-disable-next-line unicorn/no-thenable -- `then` is the task-then record's follow-up step string, not a promise method
-    const current = kind === "new-promise" ? { ...f.promise, then: "Open the revised preview", recordedAt: "later" } : f.promise;
+    const current =
+      kind === "new-promise"
+        ? // Persisted follow-through text, never a Promise callback.
+          // oxlint-disable-next-line unicorn/no-thenable
+          { ...f.promise, then: "Open the revised preview", recordedAt: "later" }
+        : f.promise;
+    // Persisted follow-through text, never a Promise callback.
+    // oxlint-disable-next-line unicorn/no-thenable
     f.values.set("task-then:work", current);
-    if (kind === "hold") f.values.set("ordered-work", { version: 1, items: [
-      { id: "demo", workId: "work", title: "Demo", gate: "deferred", completion: "outcome" },
-    ] });
-    f.coordinator.receiveRun(nativeRun("follow-through", "chat-thread", "completed",
-      { userMessageId: f.commands[0].messageId }));
+    if (kind === "hold")
+      f.values.set("ordered-work", {
+        version: 1,
+        items: [
+          { id: "demo", workId: "work", title: "Demo", gate: "deferred", completion: "outcome" },
+        ],
+      });
+    f.coordinator.receiveRun(
+      nativeRun("follow-through", "chat-thread", "completed", {
+        userMessageId: f.commands[0].messageId,
+      }),
+    );
+    // Persisted follow-through text, never a Promise callback.
+    // oxlint-disable-next-line unicorn/no-thenable
     assert.deepEqual(f.values.get("task-then:work"), current);
   }
 });

@@ -53,13 +53,20 @@ if (!sources.some(([path, text]) => path.endsWith('BackendState.swift') && text.
   fail('The client no longer decodes the state agents projection');
 
 const companion = read('src/shared/companion.ts');
-const appearances = [...companion.match(/appearances = \[([^\]]*)\]/)[1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
-const swiftAppearance = sources.find(([path]) => path.endsWith('CompanionAppearance.swift'))[1];
-const swiftCases = swiftAppearance.match(/case ([a-z, ]+)\n/)[1].split(',').map(v => v.trim());
+const appearanceList = companion.match(/appearances = \[([^\]]*)\]/)?.[1];
+if (!appearanceList) fail("Backend appearance declarations are missing");
+const appearances = [...appearanceList.matchAll(/"([^"]+)"/g)].map(m => m[1]);
+const swiftAppearance = sources.find(([path]) => path.endsWith('CompanionAppearance.swift'))?.[1];
+if (!swiftAppearance) fail('CompanionAppearance.swift is missing');
+const swiftCaseList = swiftAppearance.match(/case ([a-z, ]+)\n/)?.[1];
+if (!swiftCaseList) fail('Swift appearance cases are missing');
+const swiftCases = swiftCaseList.split(',').map(v => v.trim());
 if (JSON.stringify(appearances) !== JSON.stringify(swiftCases)) fail(`Appearances differ: backend ${appearances}, client ${swiftCases}`);
-const defaultAppearance = companion.match(/defaultAppearance: Appearance = "([^"]+)"/)[1];
+const defaultAppearance = companion.match(/defaultAppearance: Appearance = "([^"]+)"/)?.[1];
+if (!defaultAppearance) fail("Backend default appearance is missing");
 if (!swiftAppearance.includes(`?? .${defaultAppearance}`)) fail(`Default appearance ${defaultAppearance} is not the client fallback`);
-const swiftAccent = sources.find(([path]) => path.endsWith('CompanionAccent.swift'))[1];
+const swiftAccent = sources.find(([path]) => path.endsWith('CompanionAccent.swift'))?.[1];
+if (!swiftAccent) fail('CompanionAccent.swift is missing');
 const palette = [...companion.matchAll(/^\s+(\w+): \{\s*label: "([^"]+)",\s*accent: "#([0-9a-fA-F]{6})",\s*filter: "([^"]+)"/gm)];
 for (const [, id, label, hex, filter] of palette) {
   const hue = Number(filter.match(/hue-rotate\((-?[\d.]+)deg\)/)?.[1] ?? 0);

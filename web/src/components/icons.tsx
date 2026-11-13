@@ -141,7 +141,9 @@ function icon(data: IconSvgElement, name: string) {
       ref={ref}
       icon={data}
       size={typeof size === "number" ? size : Number.parseFloat(size) || 16}
-      strokeWidth={typeof strokeWidth === "number" ? strokeWidth : Number.parseFloat(strokeWidth) || 1.75}
+      strokeWidth={
+        typeof strokeWidth === "number" ? strokeWidth : Number.parseFloat(strokeWidth) || 1.75
+      }
       aria-hidden="true"
       {...props}
     />

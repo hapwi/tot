@@ -1,4 +1,7 @@
-import type { PreviewAnnotationPayload, DesktopPreviewAnnotationTheme } from "../../../desktop/browser-annotation-types.ts";
+import type {
+  PreviewAnnotationPayload,
+  DesktopPreviewAnnotationTheme,
+} from "../../../desktop/browser-annotation-types.ts";
 import type { BrowserViewport } from "../../../desktop/browser-viewport.ts";
 /** Tot's isolated desktop shell contract. Browser guests never receive this bridge. */
 
@@ -90,19 +93,34 @@ export type PreviewBounds = {
 export type DesktopBridge = {
   chooseProjectFolder?(): Promise<string | null>;
   browserLogin?: {
-    (input: { type: "status" }): Promise<import("../../../desktop/browser-login-types.ts").BrowserLoginStatus>;
-    (input: { type: "sources" }): Promise<import("../../../desktop/browser-login-types.ts").BrowserImportSource[]>;
-    (input: { type: "import"; sourceId: string; profileId: string; operationId: string } | { type: "cancel"; operationId: string }): Promise<import("../../../desktop/browser-login-types.ts").CookieImportState>;
+    (input: {
+      type: "status";
+    }): Promise<import("../../../desktop/browser-login-types.ts").BrowserLoginStatus>;
+    (input: {
+      type: "sources";
+    }): Promise<import("../../../desktop/browser-login-types.ts").BrowserImportSource[]>;
+    (
+      input:
+        | { type: "import"; sourceId: string; profileId: string; operationId: string }
+        | { type: "cancel"; operationId: string },
+    ): Promise<import("../../../desktop/browser-login-types.ts").CookieImportState>;
     (input: { type: "safari-permission" }): Promise<void>;
   };
-  pickPreview?(input: {tabId: string; theme?: DesktopPreviewAnnotationTheme}): Promise<PreviewAnnotationPayload | null>;
-  cancelPreviewAnnotation?(input: {tabId: string}): Promise<void>;
+  pickPreview?(input: {
+    tabId: string;
+    theme?: DesktopPreviewAnnotationTheme;
+  }): Promise<PreviewAnnotationPayload | null>;
+  cancelPreviewAnnotation?(input: { tabId: string }): Promise<void>;
   closeWindow?(): Promise<void>;
   subscribeWorkbenchShortcut?(listener: (shortcut: "close-tab" | "open") => void): () => void;
   subscribeBrowserAnnotation?(listener: (annotation: PreviewAnnotationPayload) => void): () => void;
-  setComposerOverlay?(input: {visible: boolean; focus?:boolean; bounds: {x:number;y:number;width:number;height:number}}): Promise<void>;
-  composerOverlaySize?(input: {height:number}): Promise<void>;
-  subscribeComposerOverlaySize?(listener: (height:number) => void): () => void;
+  setComposerOverlay?(input: {
+    visible: boolean;
+    focus?: boolean;
+    bounds: { x: number; y: number; width: number; height: number };
+  }): Promise<void>;
+  composerOverlaySize?(input: { height: number }): Promise<void>;
+  subscribeComposerOverlaySize?(listener: (height: number) => void): () => void;
 
   subscribeBrowserFocus?(listener: () => void): () => void;
   updates?(

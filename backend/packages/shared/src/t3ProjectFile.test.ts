@@ -58,6 +58,8 @@ describe("buildT3ProjectFileJsonSchema", () => {
 
   it("stays JSON-serializable", () => {
     const schema = buildT3ProjectFileJsonSchema();
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     expect(JSON.parse(JSON.stringify(schema))).toEqual(schema);
   });
 });

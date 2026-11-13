@@ -211,10 +211,15 @@ test("an already settled cleanup acknowledgement does not invalidate the earlier
   const call = f.t3.call.bind(f.t3);
   t.mock.method(f.t3, "call", async (name: string, input: unknown) => {
     const page = (await call(name as never, input as never)) as Record<string, unknown>;
-    return name === "t3_thread_read" ? { ...page, recentRuns: [
-      { runId: "shipped-run", ordinal: 2, status: "completed" },
-      { runId: "cleanup-ack", ordinal: 3, status: "completed" },
-    ] } : page;
+    return name === "t3_thread_read"
+      ? {
+          ...page,
+          recentRuns: [
+            { runId: "shipped-run", ordinal: 2, status: "completed" },
+            { runId: "cleanup-ack", ordinal: 3, status: "completed" },
+          ],
+        }
+      : page;
   });
   const result = await f.settlement.settle(f.release);
   assert.equal(result.status, "settled");
@@ -223,27 +228,47 @@ test("an already settled cleanup acknowledgement does not invalidate the earlier
 });
 
 test("registered delivery verification recovers on startup without another worker turn", async (t) => {
-  const f = fixture(t), source = f.store.get("release-source:release")!;
-  f.store.set("shipment-closeouts", [{
-    delivery: { ...f.release, status: "unverified" },
-    source, registeredAt: new Date().toISOString(), error: "Readiness was stale",
-  }]);
+  const f = fixture(t),
+    source = f.store.get("release-source:release")!;
+  f.store.set("shipment-closeouts", [
+    {
+      delivery: { ...f.release, status: "unverified" },
+      source,
+      registeredAt: new Date().toISOString(),
+      error: "Readiness was stale",
+    },
+  ]);
   f.store.set("release-events", []);
   f.store.set("release-source:release", null);
   f.store.put("work", { ...f.store.all("work")[0], status: "waiting_for_workers" });
   let verified = 0;
-  t.mock.method(f.settlement, "recordDelivery", async (store: Parameters<typeof f.settlement.recordDelivery>[0], _t3: unknown, input: unknown) => {
-    assert.deepEqual(input, {
-      workId: "owner", projectId: "project", threadId: "worker", runId: "shipped-run",
-      itemId: "result", repository: "owner/repo", commit: f.release.commit,
-      version: f.release.version, summary: f.release.summary,
-      changes: f.release.changes, checks: f.release.checks,
-    });
-    verified++;
-    store.set("release-events", [f.release]);
-    store.set("release-source:release", source);
-    return f.release;
-  });
+  t.mock.method(
+    f.settlement,
+    "recordDelivery",
+    async (
+      store: Parameters<typeof f.settlement.recordDelivery>[0],
+      _t3: unknown,
+      input: unknown,
+    ) => {
+      assert.deepEqual(input, {
+        workId: "owner",
+        projectId: "project",
+        threadId: "worker",
+        runId: "shipped-run",
+        itemId: "result",
+        repository: "owner/repo",
+        commit: f.release.commit,
+        version: f.release.version,
+        summary: f.release.summary,
+        changes: f.release.changes,
+        checks: f.release.checks,
+      });
+      verified++;
+      store.set("release-events", [f.release]);
+      store.set("release-source:release", source);
+      return f.release;
+    },
+  );
   f.settlement.start();
   t.after(() => f.settlement.close());
   await f.settlement.flush();
@@ -263,20 +288,36 @@ test("lost settlement acknowledgement recovers through native state without anot
 });
 
 test("an unchanged delivery failure parks without a reconciliation loop or invented release", async (t) => {
-  const f = fixture(t), source = f.store.get("release-source:release")!;
-  f.store.set("shipment-closeouts", [{
-    delivery: { ...f.release, status: "unverified" }, source,
-    registeredAt: new Date().toISOString(), error: "Stale readiness",
-  }]);
+  const f = fixture(t),
+    source = f.store.get("release-source:release")!;
+  f.store.set("shipment-closeouts", [
+    {
+      delivery: { ...f.release, status: "unverified" },
+      source,
+      registeredAt: new Date().toISOString(),
+      error: "Stale readiness",
+    },
+  ]);
   f.store.set("release-events", []);
   f.store.set("release-source:release", null);
   let attempts = 0;
-  t.mock.method(f.settlement, "recordDelivery", async (store: Parameters<typeof f.settlement.recordDelivery>[0]) => {
-    assert.ok(++attempts < 4, "a saved error must not keep waking its own retry");
-    store.set("shipment-closeouts", store.get<Record<string, unknown>[]>("shipment-closeouts", []).map((entry: Record<string, unknown>) =>
-      ({ ...entry, error: "Verification unavailable" })));
-    throw new Error("Verification unavailable");
-  });
+  t.mock.method(
+    f.settlement,
+    "recordDelivery",
+    async (store: Parameters<typeof f.settlement.recordDelivery>[0]) => {
+      assert.ok(++attempts < 4, "a saved error must not keep waking its own retry");
+      store.set(
+        "shipment-closeouts",
+        store
+          .get<Record<string, unknown>[]>("shipment-closeouts", [])
+          .map((entry: Record<string, unknown>) => ({
+            ...entry,
+            error: "Verification unavailable",
+          })),
+      );
+      throw new Error("Verification unavailable");
+    },
+  );
   f.settlement.start();
   t.after(() => f.settlement.close());
   await f.settlement.flush();

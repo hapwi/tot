@@ -62,12 +62,10 @@ const chunk = <A>(items: ReadonlyArray<A>, size: number): Array<ReadonlyArray<A>
 const detailablePaths = (files: ReadonlyArray<Json.GitCafeDiffFile>) =>
   files.filter((file) => !file.binary && !file.tooLarge).map((file) => file.path);
 
-const mergeStrategyOpen = (status: typeof Status.Type, strategy: string) =>
-  status.merge.permitted !== false &&
-  status.merge.strategies.includes(strategy) &&
-  !(status.merge.blockers ?? []).some((blocker) =>
-    (blocker.blockedStrategies ?? []).includes(strategy),
-  );
+const mergeStrategyOpen = (status: typeof Status.Type, strategy: string) => {
+  const blocked = new Set((status.merge.blockers ?? []).flatMap(blocker => blocker.blockedStrategies ?? []));
+  return status.merge.permitted !== false && status.merge.strategies.includes(strategy) && !blocked.has(strategy);
+};
 
 const Id = TrimmedNonEmptyString.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/u));
 const isId = Schema.is(Id);

@@ -68,8 +68,9 @@ await Effect.runPromise(
     const results = [];
     const review = [];
     const answerKey = [];
+    const baselineById = new Map([...baseline].reverse().map(entry => [entry.id, entry]));
     for (const fixture of threadTitleEvaluationCases) {
-      const previous = baseline.find((entry) => entry.id === fixture.id);
+      const previous = baselineById.get(fixture.id);
       if (values.baseline && !previous) throw new Error(`Baseline is missing ${fixture.id}.`);
       const firstMessage: ThreadTitleMessage | undefined = fixture.messages.find(
         (message) => message.role === "user",

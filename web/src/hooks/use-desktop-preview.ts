@@ -52,10 +52,16 @@ export function useOverlayOpen(enabled = true) {
       if (!frame) frame = requestAnimationFrame(check);
     };
     // Mutation observers run before paint: hide the entire opening overlay immediately.
-    const observer = new MutationObserver(records => {
+    const observer = new MutationObserver((records) => {
       // Streaming text alone cannot open or close a portal.
-      if (records.some(record => record.type === "attributes" ||
-        [...record.addedNodes, ...record.removedNodes].some(node => node instanceof Element))) check();
+      if (
+        records.some(
+          (record) =>
+            record.type === "attributes" ||
+            [...record.addedNodes, ...record.removedNodes].some((node) => node instanceof Element),
+        )
+      )
+        check();
     });
     observer.observe(document.body, {
       childList: true,
@@ -110,6 +116,8 @@ export function usePreviewBounds(
   const surface = useNativeOverlaySurface(Boolean(bridge && tabId && shown));
   const [frozen, setFrozen] = useState<string | null>(null);
 
+  // The snapshot decode checks disposed before publishing; cleanup releases this generation.
+  // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect
   useEffect(() => {
     if (!bridge || !tabId) return;
     const current = ++generation.current;
@@ -189,15 +197,16 @@ export function usePreviewBounds(
         height: Math.round(rect.height),
       };
       if (bounds.width <= 0 || bounds.height <= 0) hide();
-      else void push(true, bounds).then((updated) => {
-        if (!updated || disposed) return;
-        // Keep the captured page behind the guest until its restored surface can paint.
-        requestAnimationFrame(() => {
+      else
+        void push(true, bounds).then((updated) => {
+          if (!updated || disposed) return;
+          // Keep the captured page behind the guest until its restored surface can paint.
           requestAnimationFrame(() => {
-            if (!disposed) setFrozen(null);
+            requestAnimationFrame(() => {
+              if (!disposed) setFrozen(null);
+            });
           });
         });
-      });
     };
     let frame = 0;
     const schedule = () => {
@@ -248,7 +257,7 @@ export function usePreviewBounds(
       if (settling) cancelAnimationFrame(settling);
       release();
     };
-  }, [bridge, tabId, shown, overlay, host]);
+  }, [bridge, tabId, shown, overlay, host, surface]);
   return frozen;
 }
 

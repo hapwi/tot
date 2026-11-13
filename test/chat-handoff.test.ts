@@ -453,7 +453,10 @@ test("provider setup preserves native update-check and thread-continuation defau
   for (const enabled of [true, false]) {
     await t.test(`checks ${enabled ? "on" : "off"}`, async (t) => {
       const f = fixture(t);
-      const settings = { enableProviderUpdateChecks: enabled, continueThreadsAfterServerUpdate: enabled };
+      const settings = {
+        enableProviderUpdateChecks: enabled,
+        continueThreadsAfterServerUpdate: enabled,
+      };
       const calls: string[] = [];
       f.store.set("selection", { ...f.selection, environmentId: "worker", providerId: "codex" });
       f.store.set("provider-selection", {

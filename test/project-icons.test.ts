@@ -27,7 +27,8 @@ test("project favicons use exact discovered metadata with a bounded root and fal
   connect("http://127.0.0.1:3773");
   discover();
   const connections = new Connections(store);
-  const visibleVersion = () => connections.discovery()?.projects.find(item => item.id === "p")?.faviconVersion;
+  const visibleVersion = () =>
+    connections.discovery()?.projects.find((item) => item.id === "p")?.faviconVersion;
   assert.equal(projectIcon(store, "p")!.type, "image/x-icon");
   const version = projectIconVersion(store, "p", "local")!;
   assert.ok(version);
@@ -39,8 +40,16 @@ test("project favicons use exact discovered metadata with a bounded root and fal
   writeFileSync(favicon, "updated icon");
   const changed = projectIconVersion(store, "p", "local")!;
   assert.notEqual(changed, version, "overwriting the same path invalidates its URL");
-  assert.equal(visibleVersion(), changed, "fresh metadata publishes the new version without a path change");
-  assert.equal(projectIcon(store, "p", "local", version), null, "an old URL cannot cache new bytes");
+  assert.equal(
+    visibleVersion(),
+    changed,
+    "fresh metadata publishes the new version without a path change",
+  );
+  assert.equal(
+    projectIcon(store, "p", "local", version),
+    null,
+    "an old URL cannot cache new bytes",
+  );
   assert.equal(projectIcon(store, "p", "local", changed)?.bytes.toString(), "updated icon");
   assert.equal(projectIcon(store, "other"), null);
   connect("https://remote.example.test");

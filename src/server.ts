@@ -6,7 +6,11 @@ import { MergedWorktreeCleanup } from "./merged-worktree-cleanup.ts";
 import { DesktopBrowsers } from "./desktop-browser.ts";
 import { everydayWorkflows } from "./shared/everyday-workflows.ts";
 import { AppConnections } from "./app-connections.ts";
-import { appSessions, appConnectionGateway, oauthCallbackPage } from "./chat/app-connection-gateway.ts";
+import {
+  appSessions,
+  appConnectionGateway,
+  oauthCallbackPage,
+} from "./chat/app-connection-gateway.ts";
 import { HostAppUpdates } from "./host-app-update.ts";
 import { updateHoldFile } from "./chat/update-hold.ts";
 import { hostUpdatePolicy } from "./host-update-policy.ts";
@@ -137,10 +141,18 @@ const privateNetwork = new PrivateNetwork(origin);
 let networkBusy = false;
 const promptStash = new PromptStash(store);
 const pairing = new Pairing(store, { endpoint: publicOrigin, localOrigins: allowedOrigins });
-if (savedNetwork?.enabled || remotePairingRequired(publicOrigin)) pairing.requireRemoteDevices = true;
+if (savedNetwork?.enabled || remotePairingRequired(publicOrigin))
+  pairing.requireRemoteDevices = true;
 function setNetworkOrigin(next: string) {
+  let previousHost: string;
+  try {
+    previousHost = new URL(publicOrigin).host;
+    new URL(next);
+  } catch (cause) {
+    throw new Error("The private network origin is invalid.", { cause });
+  }
   allowedOrigins.delete(publicOrigin);
-  allowedHosts.delete(new URL(publicOrigin).host);
+  allowedHosts.delete(previousHost);
   publicOrigin = next;
   for (const value of [origin, `http://localhost:${port}`, publicOrigin]) {
     allowedOrigins.add(value);
@@ -149,22 +161,43 @@ function setNetworkOrigin(next: string) {
   pairing.endpoint = publicOrigin;
   pairing.requireRemoteDevices = true;
 }
-const builtinTailnet = new BuiltinTailnet({ dataDir, origin, onStatus(value) {
-  const saved = store.get("private-network");
-  if (!process.env.TOT_PUBLIC_ORIGIN && saved?.enabled && saved.mode === "embedded" && value.state === "ready" && value.address) {
-    if (saved.endpoint !== value.address) store.set("private-network", { ...saved, endpoint: value.address });
-    setNetworkOrigin(value.address);
-  }
-} });
+const builtinTailnet = new BuiltinTailnet({
+  dataDir,
+  origin,
+  onStatus(value) {
+    const saved = store.get("private-network");
+    if (
+      !process.env.TOT_PUBLIC_ORIGIN &&
+      saved?.enabled &&
+      saved.mode === "embedded" &&
+      value.state === "ready" &&
+      value.address
+    ) {
+      if (saved.endpoint !== value.address)
+        store.set("private-network", { ...saved, endpoint: value.address });
+      setNetworkOrigin(value.address);
+    }
+  },
+});
 function networkMode() {
-  return store.get("private-network")?.mode ?? (savedNetwork || process.env.TOT_PUBLIC_ORIGIN ? "system" : "embedded");
+  return (
+    store.get("private-network")?.mode ??
+    (savedNetwork || process.env.TOT_PUBLIC_ORIGIN ? "system" : "embedded")
+  );
 }
 function builtinNetworkStatus() {
   const saved = store.get("private-network");
-  return { ...builtinTailnet.status, mode: "embedded" as const, port: 443,
+  return {
+    ...builtinTailnet.status,
+    mode: "embedded" as const,
+    port: 443,
     hostname: saved?.hostname ?? tailnetHostname(pairing.instanceId),
-    available: builtinTailnet.available, enabled: saved?.mode === "embedded" && saved.enabled,
-    error: builtinTailnet.available ? builtinTailnet.status.error : "This installation does not include built-in Tailscale. Use this computer’s Tailscale or install a Tot package with private networking." };
+    available: builtinTailnet.available,
+    enabled: saved?.mode === "embedded" && saved.enabled,
+    error: builtinTailnet.available
+      ? builtinTailnet.status.error
+      : "This installation does not include built-in Tailscale. Use this computer’s Tailscale or install a Tot package with private networking.",
+  };
 }
 
 await pairing.control(dataDir);
@@ -200,7 +233,9 @@ const hostLinks = new TotHostLinks(store, () => publicOrigin);
 const hostFleet = new TotHostFleet(chatProvider);
 chatProvider.hostLinks = hostLinks;
 chatProvider.hostFleet = hostFleet;
-const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc, () => notify(["work", "agents"]));
+const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc, () =>
+  notify(["work", "agents"]),
+);
 const projects = new TotProjects(store, t3, chatProvider.rpc);
 const privateSettlement = new PrivateThreadSettlement(chatProvider);
 const providerMaintenance = new ProviderMaintenance({
@@ -227,35 +262,66 @@ const providerMaintenance = new ProviderMaintenance({
 const providerPlugins = new ProviderPlugins({
   config: () => chatProvider.rpc.config(),
   busy: () => providerMaintenance.host.busy(),
-  refreshSession: async instanceId => {
+  refreshSession: async (instanceId) => {
     const session = chatProvider.session();
     if (!session || session.selection.providerId !== instanceId)
-      return { status: "unavailable", message: "This provider is not attached to Tot's current conversation. Select it in Providers, then continue the same conversation and retry." };
+      return {
+        status: "unavailable",
+        message:
+          "This provider is not attached to Tot's current conversation. Select it in Providers, then continue the same conversation and retry.",
+      };
     try {
-      return await chatProvider.rpc.request("provider.refreshPlugins", { threadId: session.threadId, instanceId }, { mutation: true, timeoutMs: 25_000 });
+      return await chatProvider.rpc.request(
+        "provider.refreshPlugins",
+        { threadId: session.threadId, instanceId },
+        { mutation: true, timeoutMs: 25_000 },
+      );
     } catch {
-      return { status: "unavailable", message: "The running backend did not confirm a live tool refresh. It may need matching backend support. Complete setup in the provider, then retry here. No new chat or service access is confirmed." };
+      return {
+        status: "unavailable",
+        message:
+          "The running backend did not confirm a live tool refresh. It may need matching backend support. Complete setup in the provider, then retry here. No new chat or service access is confirmed.",
+      };
     }
   },
 });
-chatProvider.appCatalog = async query => {
+chatProvider.appCatalog = async (query) => {
   const instanceId = store.get("chat-selection")?.providerId;
-  const note = "Installed references are tool preferences, not proof of sign-in or account permissions. Recheck the selected profile and enabled native tools at use time; use Apps & connections to resolve missing integrations.";
-  if (!instanceId) return { available: false, apps: [], note: "Select a provider in Providers before choosing apps." };
+  const note =
+    "Installed references are tool preferences, not proof of sign-in or account permissions. Recheck the selected profile and enabled native tools at use time; use Apps & connections to resolve missing integrations.";
+  if (!instanceId)
+    return {
+      available: false,
+      apps: [],
+      note: "Select a provider in Providers before choosing apps.",
+    };
   const view = await providerPlugins.list(instanceId);
   if (store.get("chat-selection")?.providerId !== instanceId)
-    throw new Error("The selected provider changed during app discovery. Retry for the current provider.");
+    throw new Error(
+      "The selected provider changed during app discovery. Retry for the current provider.",
+    );
   const search = query.toLowerCase().trim();
-  const matches = view.entries.filter(entry =>
-    ["installed", "configured"].includes(entry.state) &&
-    (!search || `${entry.name ?? ""} ${entry.id} ${entry.description ?? ""}`.toLowerCase().includes(search)));
+  const matches = view.entries.filter(
+    (entry) =>
+      ["installed", "configured"].includes(entry.state) &&
+      (!search ||
+        `${entry.name ?? ""} ${entry.id} ${entry.description ?? ""}`
+          .toLowerCase()
+          .includes(search)),
+  );
   return {
     available: true,
     instanceId,
     profileKey: view.profileKey,
     total: matches.length,
-    apps: matches.slice(0, 24).map(entry => ({
-      reference: { instanceId, profileKey: view.profileKey, kind: entry.kind, id: entry.id, name: (entry.name || entry.id).slice(0, 160) },
+    apps: matches.slice(0, 24).map((entry) => ({
+      reference: {
+        instanceId,
+        profileKey: view.profileKey,
+        kind: entry.kind,
+        id: entry.id,
+        name: (entry.name || entry.id).slice(0, 160),
+      },
       state: entry.state,
       ...(entry.runtimeCallable !== undefined ? { runtimeCallable: entry.runtimeCallable } : {}),
       ...(entry.description ? { description: entry.description.slice(0, 500) } : {}),
@@ -272,21 +338,44 @@ setTimeout(() => {
 const routineProjectTarget = (id: string): RoutineProjectTarget | null => {
   const runtime = store.get("chat-t3-runtime");
   const connection = t3.connection();
-  if (!runtime || connection?.owner !== "tot" || connection.environmentId !== runtime.environmentId ||
-      store.get("tot-native-project-dispatch")?.environmentId !== runtime.environmentId) return null;
-  const project = settingsProjects(t3.catalog()?.projects ?? [], runtime).find(item => item.id === id);
-  return project?.workspaceRoot ? { projectId: project.id, title: project.title, workspaceRoot: project.workspaceRoot,
-    environmentId: runtime.environmentId, runtimeMode: chatProvider.session()?.selection.runtimeMode ?? "approval-required", interactionMode: "default" } : null;
+  if (
+    !runtime ||
+    connection?.owner !== "tot" ||
+    connection.environmentId !== runtime.environmentId ||
+    store.get("tot-native-project-dispatch")?.environmentId !== runtime.environmentId
+  )
+    return null;
+  const project = settingsProjects(t3.catalog()?.projects ?? [], runtime).find(
+    (item) => item.id === id,
+  );
+  return project?.workspaceRoot
+    ? {
+        projectId: project.id,
+        title: project.title,
+        workspaceRoot: project.workspaceRoot,
+        environmentId: runtime.environmentId,
+        runtimeMode: chatProvider.session()?.selection.runtimeMode ?? "approval-required",
+        interactionMode: "default",
+      }
+    : null;
 };
 const liveRoutineProjectTarget = async (id: string): Promise<RoutineProjectTarget> => {
   const target = routineProjectTarget(id);
-  if (!target) throw new Error("Choose a registered local Tot-owned project; external T3 projects and Tot's internal workspace are unavailable for project routines.");
-  const project = (await chatProvider.rpc.projectSnapshot()).find(item => item.id === id);
+  if (!target)
+    throw new Error(
+      "Choose a registered local Tot-owned project; external T3 projects and Tot's internal workspace are unavailable for project routines.",
+    );
+  const project = (await chatProvider.rpc.projectSnapshot()).find((item) => item.id === id);
   if (!project?.workspaceRoot || routineProjectTarget(id)?.environmentId !== target.environmentId)
-    throw new Error("The routine's local Tot-owned project is no longer registered or its environment changed.");
+    throw new Error(
+      "The routine's local Tot-owned project is no longer registered or its environment changed.",
+    );
   return { ...target, title: project.title, workspaceRoot: project.workspaceRoot };
 };
-const routines = new RoutineScheduler(store, new RoutineChatRunner(chatProvider, liveRoutineProjectTarget));
+const routines = new RoutineScheduler(
+  store,
+  new RoutineChatRunner(chatProvider, liveRoutineProjectTarget),
+);
 routines.projectTarget = routineProjectTarget;
 routines.liveProjectTarget = liveRoutineProjectTarget;
 nativeProvider.routines = routines;
@@ -300,14 +389,20 @@ actAs.delivery = personaThreads;
 routines.personaRunner = personaThreads.routineRunner();
 routines.personaExists = (id) => actAs.list().some((persona) => persona.id === id);
 chatProvider.onActAsInvoke = (id, text, messageId, attachments) =>
-  void personaThreads.send(id, text, messageId, messageId, attachments).catch((error) => console.error("Act As delivery failed:", error));
+  void personaThreads
+    .send(id, text, messageId, messageId, attachments)
+    .catch((error) => console.error("Act As delivery failed:", error));
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);
 const desktopBrowsers = new DesktopBrowsers(store, chatProvider);
 chatProvider.nativeMcp.browsers = desktopBrowsers;
-const appConnections = new AppConnections({ store, sessions: () => appSessions(chatProvider), changed: () => notify(["connection"]) });
+const appConnections = new AppConnections({
+  store,
+  sessions: () => appSessions(chatProvider),
+  changed: () => notify(["connection"]),
+});
 chatProvider.appConnections = appConnections;
 const provider = new Coordinators(store, nativeProvider, chatProvider);
 push.coordinatorEvents = () =>
@@ -320,7 +415,7 @@ push.coordinatorEvents = () =>
         ? [
             {
               id: `coordinator-question:${request.key}`,
-          requestKey: request.key,
+              requestKey: request.key,
               kind: "question",
               environmentId: session.environmentId,
               threadId: session.threadId,
@@ -401,8 +496,12 @@ if (typeof servicePackage.version !== "string")
   throw new Error("The installed Tot package has no version.");
 const serviceVersion = servicePackage.version;
 const desktopReleases = new DesktopReleases(join(dataDir, "desktop-release-cache"));
-const hostAppUpdates = new HostAppUpdates(store, serviceVersion, () =>
-  desktopReleases.view(serviceVersion, { refresh: true }), Date.now, () => {
+const hostAppUpdates = new HostAppUpdates(
+  store,
+  serviceVersion,
+  () => desktopReleases.view(serviceVersion, { refresh: true }),
+  Date.now,
+  () => {
     const runtime = store.get("chat-t3-runtime");
     return !runtime || !existsSync(updateHoldFile(runtime.baseDir));
   },
@@ -460,7 +559,7 @@ stateFeed = new StateFeed(projector, (frame) => {
 });
 const state = (limit?: number) => stateFeed.snapshot(limit);
 async function refreshAgents() {
-  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), client => {
+  agentsRequest ??= allAgents(connections, store, pendingInputs.view(), (client) => {
     if (client === t3) return workerStream.agentInventory();
     const slot = [...connections.remotes].find(([, value]) => value === client)?.[0];
     if (!slot) throw new Error("The worker inventory environment is unavailable.");
@@ -529,7 +628,12 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === "/oauth/apps/callback" && req.method === "GET") {
       const page = oauthCallbackPage();
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer", "content-security-policy": `default-src 'none'; script-src 'nonce-${page.nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'` });
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": `default-src 'none'; script-src 'nonce-${page.nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`,
+      });
       res.end(page.html);
       return;
     }
@@ -605,35 +709,101 @@ const server = createServer(async (req, res) => {
       Boolean(
         access.device && PAIRING_SCOPES.every((scope) => access.device!.scopes.includes(scope)),
       );
-    if (url.pathname === "/api/host-links" && req.method === "GET") return json(res, 200, hostLinks.view());
+    if (url.pathname === "/api/host-links" && req.method === "GET")
+      return json(res, 200, hostLinks.view());
     if (url.pathname === "/api/fleet/events" && req.method === "GET") {
       const environmentId = url.searchParams.get("environmentId");
-      const afterSequence = url.searchParams.has("afterSequence") ? Number(url.searchParams.get("afterSequence")) : undefined;
-      if (!environmentId || environmentId !== hostFleet.descriptor().environmentId || afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0)) return json(res, 400, { error: "Choose the exact Tot watch environment and cursor." });
-      const assertGrant = () => { if (access.device && !pairing.active(pairing.devices().find(device => device.deviceId === access.device!.deviceId))) throw new Error("This Tot host watch grant was revoked."); };
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
-      const subscription = serveHostWatch(chatProvider, environmentId, afterSequence, event => {
-        if (res.writableLength > 1_000_000) { res.end(); return; }
-        writeEvent(res, `data: ${JSON.stringify(event)}\n\n`);
-      }, () => res.end(), assertGrant);
-      const heartbeat = setInterval(() => { try { assertGrant(); writeEvent(res, ": heartbeat\n\n"); } catch { res.end(); } }, 15000);
+      const afterSequence = url.searchParams.has("afterSequence")
+        ? Number(url.searchParams.get("afterSequence"))
+        : undefined;
+      if (
+        !environmentId ||
+        environmentId !== hostFleet.descriptor().environmentId ||
+        (afterSequence !== undefined && (!Number.isSafeInteger(afterSequence) || afterSequence < 0))
+      )
+        return json(res, 400, { error: "Choose the exact Tot watch environment and cursor." });
+      const assertGrant = () => {
+        if (
+          access.device &&
+          !pairing.active(
+            pairing.devices().find((device) => device.deviceId === access.device!.deviceId),
+          )
+        )
+          throw new Error("This Tot host watch grant was revoked.");
+      };
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+      });
+      const subscription = serveHostWatch(
+        chatProvider,
+        environmentId,
+        afterSequence,
+        (event) => {
+          if (res.writableLength > 1_000_000) {
+            res.end();
+            return;
+          }
+          writeEvent(res, `data: ${JSON.stringify(event)}\n\n`);
+        },
+        () => res.end(),
+        assertGrant,
+      );
+      const heartbeat = setInterval(() => {
+        try {
+          assertGrant();
+          writeEvent(res, ": heartbeat\n\n");
+        } catch {
+          res.end();
+        }
+      }, 15000);
       heartbeat.unref();
-      res.once("close", () => { clearInterval(heartbeat); subscription.close(); });
+      res.once("close", () => {
+        clearInterval(heartbeat);
+        subscription.close();
+      });
       pairing.stream(access.device, res);
       return;
     }
     if (url.pathname === "/api/fleet") {
       if (req.method === "GET") return json(res, 200, hostFleet.descriptor());
-      if (req.method !== "POST") return json(res, 405, { error: "Use a supported Tot host operation." });
-      if (!access.device && (!hostControls || req.headers["x-tot-request"] !== "1")) return json(res, 403, { error: "Open Tot on an authorized device for host operations." });
-      const assertGrant = () => { if (access.device && !pairing.active(pairing.devices().find(device => device.deviceId === access.device!.deviceId))) throw new Error("This Tot host grant was revoked."); };
-      return json(res, 200, await hostFleet.invoke(await body(req), access.device?.deviceId ?? "host", deviceControls, assertGrant));
+      if (req.method !== "POST")
+        return json(res, 405, { error: "Use a supported Tot host operation." });
+      if (!access.device && (!hostControls || req.headers["x-tot-request"] !== "1"))
+        return json(res, 403, { error: "Open Tot on an authorized device for host operations." });
+      const assertGrant = () => {
+        if (
+          access.device &&
+          !pairing.active(
+            pairing.devices().find((device) => device.deviceId === access.device!.deviceId),
+          )
+        )
+          throw new Error("This Tot host grant was revoked.");
+      };
+      return json(
+        res,
+        200,
+        await hostFleet.invoke(
+          await body(req),
+          access.device?.deviceId ?? "host",
+          deviceControls,
+          assertGrant,
+        ),
+      );
     }
     if (url.pathname.startsWith("/api/app-connections")) {
-      if (!deviceControls) return json(res, 403, { error: "Apps & connections requires full control access on this Tot device." });
+      if (!deviceControls)
+        return json(res, 403, {
+          error: "Apps & connections requires full control access on this Tot device.",
+        });
       res.setHeader("Cache-Control", "private, no-store");
       if (req.method === "GET" && url.pathname === "/api/app-connections")
-        return json(res, 200, await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`));
+        return json(
+          res,
+          200,
+          await appConnections.view(`${requestOrigin ?? origin}/oauth/apps/callback`),
+        );
     }
     if (url.pathname === "/api/desktop-browser" || url.pathname === "/api/desktop-browser/stream") {
       if (!deviceControls)
@@ -674,6 +844,8 @@ const server = createServer(async (req, res) => {
           ),
         );
       if (input.action === "events" && Array.isArray(input.events) && input.events.length <= 64) {
+        // Browser events belong to one ordered device stream; parallel processing would reorder input.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         for (const event of input.events) await desktopBrowsers.event(client.id, access, event);
         return json(res, 200, { ok: true });
       }
@@ -682,8 +854,10 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/api/host-app-update")
       return json(res, 200, hostAppUpdates.view());
     if (req.method === "GET" && url.pathname === "/api/host-app-update-policy")
-      return json(res, 200, { instanceId: pairing.instanceId,
-        ...hostUpdatePolicy(await chatProvider.rpc.config()) });
+      return json(res, 200, {
+        instanceId: pairing.instanceId,
+        ...hostUpdatePolicy(await chatProvider.rpc.config()),
+      });
     const environmentContext = {
       connections,
       streams: environmentStreams,
@@ -726,13 +900,21 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/api/host-update-boundary")
       return json(res, 200, hostUpdateBoundaryView(store));
-    if (req.method === "GET" && url.pathname === "/api/machines" && url.searchParams.get("identity") === "1")
-      return json(res, 200, hostIdentityView(store, {
-        version: serviceVersion,
-        sourceCommit: serviceIdentity.sourceCommit,
-        workerEnvironmentId: t3.connection()?.environmentId ?? null,
-        projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
-      }));
+    if (
+      req.method === "GET" &&
+      url.pathname === "/api/machines" &&
+      url.searchParams.get("identity") === "1"
+    )
+      return json(
+        res,
+        200,
+        hostIdentityView(store, {
+          version: serviceVersion,
+          sourceCommit: serviceIdentity.sourceCommit,
+          workerEnvironmentId: t3.connection()?.environmentId ?? null,
+          projectExecution: t3.connection()?.owner === "tot" ? "tot" : null,
+        }),
+      );
     if (req.method === "GET" && url.pathname === "/api/machines")
       return json(res, 200, {
         ...pairing.list(),
@@ -743,12 +925,14 @@ const server = createServer(async (req, res) => {
           networkManaged: Boolean(process.env.TOT_PUBLIC_ORIGIN),
           builtinNetwork: hostControls ? builtinNetworkStatus() : null,
           network: hostControls
-            ? networkMode() === "embedded" ? builtinNetworkStatus() : await privateNetwork.status(
-                store.get("private-network")?.port ??
-                  (publicOrigin.startsWith("https:")
-                    ? Number(new URL(publicOrigin).port || 443)
-                    : 8443),
-              )
+            ? networkMode() === "embedded"
+              ? builtinNetworkStatus()
+              : await privateNetwork.status(
+                  store.get("private-network")?.port ??
+                    (publicOrigin.startsWith("https:")
+                      ? Number(new URL(publicOrigin).port || 443)
+                      : 8443),
+                )
             : null,
           execution: "host",
           canManageDevices: deviceControls,
@@ -804,7 +988,11 @@ const server = createServer(async (req, res) => {
         const input = await body(req, 3_000_000);
         const match = /^data:(image\/[a-z]+);base64,(.+)$/.exec(String(input.dataUrl ?? ""));
         if (!match) return json(res, 400, { error: "Choose a PNG, JPEG, WebP or GIF picture." });
-        return json(res, 200, actAs.setPicture(input.id, match[1]!, Buffer.from(match[2]!, "base64")));
+        return json(
+          res,
+          200,
+          actAs.setPicture(input.id, match[1]!, Buffer.from(match[2]!, "base64")),
+        );
       }
       const input = await body(req);
       if (url.pathname === "/api/act-as/message") {
@@ -812,19 +1000,34 @@ const server = createServer(async (req, res) => {
         // straight to the persona's thread. Tot takes no turn for it.
         const persona = actAs.get(input.id);
         const text = typeof input.text === "string" ? input.text.trim() : "";
-        const messageId = typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId) ? input.messageId : null;
+        const messageId =
+          typeof input.messageId === "string" && /^[a-zA-Z0-9-]{16,80}$/.test(input.messageId)
+            ? input.messageId
+            : null;
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
-        const attachments = (Array.isArray(input.attachments) ? input.attachments : []) as ChatMessage["attachments"];
+        const attachments = (
+          Array.isArray(input.attachments) ? input.attachments : []
+        ) as ChatMessage["attachments"];
         let context: NonNullable<ChatMessage["context"]> | undefined;
         if (input.context !== undefined) {
-          if (!isRecord(input.context) || input.context.version !== 1 || !Array.isArray(input.context.records) ||
-            input.context.records.length > 20 || JSON.stringify(input.context).length > 20000)
-            return json(res, 400, { error: "The reply context is unreadable. Your draft is retained." });
+          if (
+            !isRecord(input.context) ||
+            input.context.version !== 1 ||
+            !Array.isArray(input.context.records) ||
+            input.context.records.length > 20 ||
+            JSON.stringify(input.context).length > 20000
+          )
+            return json(res, 400, {
+              error: "The reply context is unreadable. Your draft is retained.",
+            });
           context = { version: 1, records: input.context.records };
         }
         workArea.bind(messageId, input.clientToken, access);
-        const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll("<", "\\u003c");
+        const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
+          "<",
+          "\\u003c",
+        );
         const recorded = await chatProvider.recordFact({
           messageId,
           text: `${text}\n\n<tot-act-as>${note}</tot-act-as>`,
@@ -834,7 +1037,13 @@ const server = createServer(async (req, res) => {
           ...(context ? { context } : {}),
         });
         if (!recorded) return json(res, 409, { error: "Tot Chat is not connected yet." });
-        return json(res, 200, await personaThreads.send(persona.id, text, messageId, messageId, attachments, { context }));
+        return json(
+          res,
+          200,
+          await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
+            context,
+          }),
+        );
       }
       if (url.pathname === "/api/act-as") {
         if (!["save", "delete"].includes(String(input.action)))
@@ -842,10 +1051,20 @@ const server = createServer(async (req, res) => {
         return json(res, 200, actAs.command(input));
       }
       if (url.pathname === "/api/routines") {
-        if (!["pause", "resume", "delete"].includes(String(input.action)) || typeof input.id !== "string")
-          return json(res, 400, { error: "Choose a routine and pause, resume or delete it. Ask Tot to create or edit routines." });
+        if (
+          !["pause", "resume", "delete"].includes(String(input.action)) ||
+          typeof input.id !== "string"
+        )
+          return json(res, 400, {
+            error:
+              "Choose a routine and pause, resume or delete it. Ask Tot to create or edit routines.",
+          });
         await routines.validateTarget(input);
-        return json(res, 200, routines.command(input, `device:${access.device?.deviceId ?? "local"}`));
+        return json(
+          res,
+          200,
+          routines.command(input, `device:${access.device?.deviceId ?? "local"}`),
+        );
       }
       if (url.pathname === "/api/host-app-update") {
         if (input.action === "controller") {
@@ -863,19 +1082,31 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === "/api/host-app-update-policy") {
         if (!deviceControls)
-          return json(res, 403, { error: "Changing update recovery requires full control access." });
+          return json(res, 403, {
+            error: "Changing update recovery requires full control access.",
+          });
         if (input.instanceId !== pairing.instanceId || typeof input.enabled !== "boolean")
           return json(res, 409, { error: "Recheck this hosting computer's update settings." });
         if (hostAppUpdates.view().request?.phase.match(/^(queued|downloading|installing)$/))
-          return json(res, 409, { error: "Wait for the current update before changing recovery settings." });
+          return json(res, 409, {
+            error: "Wait for the current update before changing recovery settings.",
+          });
         const config = await chatProvider.rpc.config();
         if (!hostUpdatePolicy(config).available)
-          return json(res, 409, { error: "Update this host while idle before enabling thread recovery." });
-        await chatProvider.rpc.request("server.updateSettings", {
-          patch: { continueThreadsAfterServerUpdate: input.enabled },
-        }, { mutation: true });
-        return json(res, 200, { instanceId: pairing.instanceId,
-          ...hostUpdatePolicy(await chatProvider.rpc.config()) });
+          return json(res, 409, {
+            error: "Update this host while idle before enabling thread recovery.",
+          });
+        await chatProvider.rpc.request(
+          "server.updateSettings",
+          {
+            patch: { continueThreadsAfterServerUpdate: input.enabled },
+          },
+          { mutation: true },
+        );
+        return json(res, 200, {
+          instanceId: pairing.instanceId,
+          ...hostUpdatePolicy(await chatProvider.rpc.config()),
+        });
       }
       const environmentResult = await handleEnvironmentRequest(
         "POST",
@@ -948,13 +1179,20 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { error: "Configure Tailscale from Tot on its host computer." });
         if (networkBusy)
           return json(res, 409, { error: "Tailscale setup is already in progress." });
-        if (typeof input.enabled !== "boolean" || typeof input.port !== "number" || (input.mode !== undefined && input.mode !== "embedded" && input.mode !== "system"))
+        if (
+          typeof input.enabled !== "boolean" ||
+          typeof input.port !== "number" ||
+          (input.mode !== undefined && input.mode !== "embedded" && input.mode !== "system")
+        )
           return json(res, 400, {
             error: "Choose whether to enable Tailscale and its HTTPS port.",
           });
         const previous = store.get("private-network");
         const mode = input.mode ?? "system";
-        if (previous?.enabled && (previous.port !== input.port || (previous.mode ?? "system") !== mode))
+        if (
+          previous?.enabled &&
+          (previous.port !== input.port || (previous.mode ?? "system") !== mode)
+        )
           return json(res, 409, {
             error: "Turn off the current Tot listener before changing its connection mode or port.",
           });
@@ -967,18 +1205,38 @@ const server = createServer(async (req, res) => {
         try {
           pairing.requireRemoteDevices = true;
           if (mode === "embedded") {
-            const deviceName = typeof input.hostname === "string" ? input.hostname.trim() : previous?.hostname ?? tailnetHostname(pairing.instanceId);
+            const deviceName =
+              typeof input.hostname === "string"
+                ? input.hostname.trim()
+                : (previous?.hostname ?? tailnetHostname(pairing.instanceId));
             if (input.port !== 443 || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(deviceName))
-              return json(res, 400, { error: "Use port 443 and a device name with 1–63 lowercase letters, numbers or hyphens." });
+              return json(res, 400, {
+                error:
+                  "Use port 443 and a device name with 1–63 lowercase letters, numbers or hyphens.",
+              });
             if (previous?.enabled && previous.hostname !== deviceName)
-              return json(res, 409, { error: "Turn off private networking before changing Tot’s device name. A new address requires pairing devices again." });
+              return json(res, 409, {
+                error:
+                  "Turn off private networking before changing Tot’s device name. A new address requires pairing devices again.",
+              });
             if (input.enabled) builtinTailnet.start(deviceName);
             else await builtinTailnet.stop();
-            store.set("private-network", { mode, hostname: deviceName, port: 443, enabled: input.enabled, endpoint: previous?.mode === mode ? previous.endpoint : origin });
+            store.set("private-network", {
+              mode,
+              hostname: deviceName,
+              port: 443,
+              enabled: input.enabled,
+              endpoint: previous?.mode === mode ? previous.endpoint : origin,
+            });
             if (!input.enabled) setNetworkOrigin(origin);
           } else {
             const endpoint = await privateNetwork.configure(input.enabled, input.port);
-            store.set("private-network", { endpoint, port: input.port, enabled: input.enabled, mode });
+            store.set("private-network", {
+              endpoint,
+              port: input.port,
+              enabled: input.enabled,
+              mode,
+            });
             setNetworkOrigin(input.enabled ? endpoint : origin);
           }
           return json(res, 200, { ok: true });
@@ -987,9 +1245,20 @@ const server = createServer(async (req, res) => {
         }
       }
       if (url.pathname === "/api/host-links/connect" || url.pathname === "/api/host-links/remove") {
-        if (!deviceControls) return json(res, 403, { error: "Managing Tot host links requires full control access." });
-        const assertGrant = () => { if (access.device && !pairing.active(pairing.devices().find(device => device.deviceId === access.device!.deviceId))) throw new Error("This Tot device grant was revoked."); };
-        const result = url.pathname.endsWith("/connect") ? await hostLinks.connect(input.link, assertGrant) : await hostLinks.remove(String(input.id));
+        if (!deviceControls)
+          return json(res, 403, { error: "Managing Tot host links requires full control access." });
+        const assertGrant = () => {
+          if (
+            access.device &&
+            !pairing.active(
+              pairing.devices().find((device) => device.deviceId === access.device!.deviceId),
+            )
+          )
+            throw new Error("This Tot device grant was revoked.");
+        };
+        const result = url.pathname.endsWith("/connect")
+          ? await hostLinks.connect(input.link, assertGrant)
+          : await hostLinks.remove(String(input.id));
         return json(res, 200, result);
       }
       if (url.pathname === "/api/machines/invite" || url.pathname === "/api/machines/revoke") {
@@ -1028,27 +1297,44 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/photo/adopt")
         return json(res, 200, await nativeWeb.adoptAttachment(req, input));
       if (url.pathname === "/api/connect")
-        throw new Error("Projects are owned by Tot. Add or import a project in Settings → Projects.");
+        throw new Error(
+          "Projects are owned by Tot. Add or import a project in Settings → Projects.",
+        );
       if (url.pathname === "/api/projects/add") {
-        if (!deviceControls) return json(res, 403, { error: "Adding a project requires control access." });
+        if (!deviceControls)
+          return json(res, 403, { error: "Adding a project requires control access." });
         const result = await projects.add(strings(input, ["workspaceRoot"], ["title"]));
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
       if (url.pathname === "/api/projects/browse") {
-        if (!deviceControls) return json(res, 403, { error: "Browsing folders requires control access." });
-        return json(res, 200, await browseFolders(typeof input.path === "string" ? input.path : ""));
+        if (!deviceControls)
+          return json(res, 403, { error: "Browsing folders requires control access." });
+        return json(
+          res,
+          200,
+          await browseFolders(typeof input.path === "string" ? input.path : ""),
+        );
       }
       if (url.pathname === "/api/projects/import") {
-        if (!deviceControls) return json(res, 403, { error: "Importing projects requires control access." });
+        if (!deviceControls)
+          return json(res, 403, { error: "Importing projects requires control access." });
         const result = await projects.importProjects();
         store.set("tot-project-import-completed", result);
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
       if (url.pathname === "/api/projects/import/connect") {
-        if (!deviceControls) return json(res, 403, { error: "Importing projects requires control access." });
-        return json(res, 200, await projects.beginImport(strings(input, ["endpoint"]).endpoint, `${publicOrigin}/auth/projects/callback`));
+        if (!deviceControls)
+          return json(res, 403, { error: "Importing projects requires control access." });
+        return json(
+          res,
+          200,
+          await projects.beginImport(
+            strings(input, ["endpoint"]).endpoint,
+            `${publicOrigin}/auth/projects/callback`,
+          ),
+        );
       }
       if (url.pathname === "/api/discover") {
         // The primary T3 and the remote computers are discovered together.
@@ -1218,9 +1504,16 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/chat/catalog")
         return json(res, 200, await chatProvider.discover());
       if (url.pathname === "/api/chat/selection") {
-        const selected = await chatProvider.select(selectionInput({
-          ...input, runtimeMode: input.runtimeMode ?? chatProvider.session()?.selection.runtimeMode ?? store.get("chat-access-ceiling", "approval-required"),
-        }), { authorizeRuntimeMode: Object.hasOwn(input, "runtimeMode") });
+        const selected = await chatProvider.select(
+          selectionInput({
+            ...input,
+            runtimeMode:
+              input.runtimeMode ??
+              chatProvider.session()?.selection.runtimeMode ??
+              store.get("chat-access-ceiling", "approval-required"),
+          }),
+          { authorizeRuntimeMode: Object.hasOwn(input, "runtimeMode") },
+        );
         if (!chatProvider.active() && !nativeProvider.active() && !chatProvider.session()) {
           const prepared = await chatHandoff.prepare();
           await chatHandoff.activate({ epoch: prepared.epoch, resume: false });
@@ -1247,29 +1540,81 @@ const server = createServer(async (req, res) => {
         return json(res, 200, await chatHandoff.resume(strings(input, ["epoch"], ["pauseId"])));
       }
       if (url.pathname === "/api/provider-plugins/action")
-        return json(res, 200, await providerPlugins.change(input as ExtensionRequest, hostControls));
+        return json(
+          res,
+          200,
+          await providerPlugins.change(input as ExtensionRequest, hostControls),
+        );
       if (url.pathname === "/api/provider-plugins/refresh-session") {
         const { instanceId, profileKey } = strings(input, ["instanceId", "profileKey"]);
-        return json(res, 200, await providerPlugins.refreshSession(instanceId, profileKey, hostControls));
+        return json(
+          res,
+          200,
+          await providerPlugins.refreshSession(instanceId, profileKey, hostControls),
+        );
       }
       if (url.pathname.startsWith("/api/app-connections/")) {
         const owner = access.device ? `device:${access.device.deviceId}` : "host";
         const redirect = `${requestOrigin ?? origin}/oauth/apps/callback`;
         if (url.pathname === "/api/app-connections/create")
-          return json(res, 201, appConnections.create({ presetId: typeof input.presetId === "string" ? input.presetId : undefined, name: typeof input.name === "string" ? input.name : undefined, url: typeof input.url === "string" ? input.url : undefined }));
+          return json(
+            res,
+            201,
+            appConnections.create({
+              presetId: typeof input.presetId === "string" ? input.presetId : undefined,
+              name: typeof input.name === "string" ? input.name : undefined,
+              url: typeof input.url === "string" ? input.url : undefined,
+            }),
+          );
         if (url.pathname === "/api/app-connections/connect") {
           const { id } = strings(input, ["id"]);
-          return json(res, 200, await appConnections.connect(id, { owner, redirect, clientId: typeof input.clientId === "string" ? input.clientId : undefined, clientSecret: typeof input.clientSecret === "string" ? input.clientSecret : undefined }));
+          return json(
+            res,
+            200,
+            await appConnections.connect(id, {
+              owner,
+              redirect,
+              clientId: typeof input.clientId === "string" ? input.clientId : undefined,
+              clientSecret: typeof input.clientSecret === "string" ? input.clientSecret : undefined,
+            }),
+          );
         }
         if (url.pathname === "/api/app-connections/disconnect")
           return json(res, 200, appConnections.disconnect(strings(input, ["id"]).id));
         if (url.pathname === "/api/app-connections/grant") {
-          const { id, environmentId, threadId, providerInstanceId } = strings(input, ["id", "environmentId", "threadId", "providerInstanceId"]);
-          if (typeof input.allowed !== "boolean") throw new Error("Choose whether to allow this agent session.");
-          return json(res, 200, await appConnections.grant(id, { environmentId, threadId, providerInstanceId }, input.allowed));
+          const { id, environmentId, threadId, providerInstanceId } = strings(input, [
+            "id",
+            "environmentId",
+            "threadId",
+            "providerInstanceId",
+          ]);
+          if (typeof input.allowed !== "boolean")
+            throw new Error("Choose whether to allow this agent session.");
+          return json(
+            res,
+            200,
+            await appConnections.grant(
+              id,
+              { environmentId, threadId, providerInstanceId },
+              input.allowed,
+            ),
+          );
         }
         if (url.pathname === "/api/app-connections/callback")
-          return json(res, 200, await appConnections.callback({ ...strings(input, ["state"]), code: typeof input.code === "string" ? input.code : undefined, error: typeof input.error === "string" ? input.error : undefined, iss: typeof input.iss === "string" ? input.iss : undefined }, owner, redirect));
+          return json(
+            res,
+            200,
+            await appConnections.callback(
+              {
+                ...strings(input, ["state"]),
+                code: typeof input.code === "string" ? input.code : undefined,
+                error: typeof input.error === "string" ? input.error : undefined,
+                iss: typeof input.iss === "string" ? input.iss : undefined,
+              },
+              owner,
+              redirect,
+            ),
+          );
       }
       if (url.pathname === "/api/providers/check")
         return json(res, 200, await providerMaintenance.check(input.automatic === true));
@@ -1533,7 +1878,12 @@ const server = createServer(async (req, res) => {
         const result = await stopAgent(
           store,
           t3,
-          strings(input, ["threadId", "runId"], ["environmentId", "stopMode"]) as { threadId: string; runId: string; environmentId?: string; stopMode?: "pause" | "stop" },
+          strings(input, ["threadId", "runId"], ["environmentId", "stopMode"]) as {
+            threadId: string;
+            runId: string;
+            environmentId?: string;
+            stopMode?: "pause" | "stop";
+          },
         );
         agentsCache = null;
         engine.recover();
@@ -1605,7 +1955,15 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ...provider.view(), workerStream: workerStream.view() });
     if (url.pathname === "/api/chat/status") return json(res, 200, chatHandoff.view());
     if (url.pathname === "/api/provider-plugins/detail")
-      return json(res, 200, await providerPlugins.detail(url.searchParams.get("instanceId") ?? "", url.searchParams.get("id") ?? "", url.searchParams.get("refresh") === "1"));
+      return json(
+        res,
+        200,
+        await providerPlugins.detail(
+          url.searchParams.get("instanceId") ?? "",
+          url.searchParams.get("id") ?? "",
+          url.searchParams.get("refresh") === "1",
+        ),
+      );
     if (url.pathname === "/api/workflows") {
       const instanceId = store.get("chat-selection")?.providerId;
       let connections: { id: string; name?: string; state: string }[] = [];
@@ -1626,21 +1984,29 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname === "/api/provider-plugins") {
       const instanceId = url.searchParams.get("instanceId") ?? "";
-      return json(res, 200, await providerPlugins.list(
-        instanceId,
-        url.searchParams.get("discover") === "1",
-        url.searchParams.get("refresh") === "1",
-      ));
+      return json(
+        res,
+        200,
+        await providerPlugins.list(
+          instanceId,
+          url.searchParams.get("discover") === "1",
+          url.searchParams.get("refresh") === "1",
+        ),
+      );
     }
     if (url.pathname === "/api/providers") return json(res, 200, await providerMaintenance.view());
     if (url.pathname === "/api/runtime/status") return json(res, 200, connections.view());
-    if (url.pathname === "/api/projects") return json(res, 200, {
-      ready: t3.connection()?.owner === "tot",
-      error: store.get("tot-project-error"),
-      projects: t3.connection()?.owner === "tot" ? settingsProjects(t3.catalog()?.projects ?? [], store.get("chat-t3-runtime")) : [],
-      importResult: store.get("tot-project-import-completed"),
-      importSource: projects.importSource(),
-    });
+    if (url.pathname === "/api/projects")
+      return json(res, 200, {
+        ready: t3.connection()?.owner === "tot",
+        error: store.get("tot-project-error"),
+        projects:
+          t3.connection()?.owner === "tot"
+            ? settingsProjects(t3.catalog()?.projects ?? [], store.get("chat-t3-runtime"))
+            : [],
+        importResult: store.get("tot-project-import-completed"),
+        importSource: projects.importSource(),
+      });
     if (url.pathname === "/api/runtime/workers") {
       const catalog = await t3.discover();
       return json(res, 200, { role: "worker", ...catalog });
@@ -1859,7 +2225,10 @@ const server = createServer(async (req, res) => {
           ...persona,
           threadId: actAs.threadOf(persona.id),
           ...personaThreads.activity(persona.id),
-          routineIds: routines.list().filter((routine) => routine.actAs === persona.id).map((routine) => routine.id),
+          routineIds: routines
+            .list()
+            .filter((routine) => routine.actAs === persona.id)
+            .map((routine) => routine.id),
         })),
       });
     if (url.pathname === "/api/act-as/picture") {
@@ -1881,7 +2250,10 @@ const server = createServer(async (req, res) => {
       if (!icon) return json(res, 404, { error: "No project icon available." });
       res.setHeader("content-security-policy", "default-src 'none'; sandbox");
       res.setHeader("content-type", icon.type);
-      res.setHeader("cache-control", version ? "private, max-age=31536000, immutable" : "private, no-cache");
+      res.setHeader(
+        "cache-control",
+        version ? "private, max-age=31536000, immutable" : "private, no-cache",
+      );
       res.setHeader("vary", "Origin, Authorization, Cookie");
       res.setHeader("etag", `"${icon.version}"`);
       if (req.headers["if-none-match"] === `"${icon.version}"`) {
@@ -1966,8 +2338,13 @@ const server = createServer(async (req, res) => {
       const result = await projects.finishImport(url.searchParams);
       store.set("tot-project-import-completed", result);
       notify(["discovery", "agents"]);
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-      res.end(`<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}a{color:inherit}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Review folder details in Tot. Your existing T3 Code threads stay in place.</p><a href="/">Return to Tot</a>`);
+      res.writeHead(200, {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(
+        `<!doctype html><title>Tot project import</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font:16px system-ui;background:#111;color:#eee;max-width:30rem;margin:15vh auto;padding:1.5rem;line-height:1.6}a{color:inherit}h1{line-height:1.2}</style><h1>Project import finished</h1><p>${result.imported.length} imported; ${result.unavailable.length} unavailable. Review folder details in Tot. Your existing T3 Code threads stay in place.</p><a href="/">Return to Tot</a>`,
+      );
       return;
     }
     if (["/auth/callback", "/auth/managed/callback"].includes(url.pathname)) {
@@ -2090,8 +2467,11 @@ keepIdleConnections(server);
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
   if (!process.env.TOT_PUBLIC_ORIGIN && savedNetwork?.enabled && savedNetwork.mode === "embedded") {
-    try { builtinTailnet.start(savedNetwork.hostname ?? tailnetHostname(pairing.instanceId)); }
-    catch (error) { console.error(errorMessage(error)); }
+    try {
+      builtinTailnet.start(savedNetwork.hostname ?? tailnetHostname(pairing.instanceId));
+    } catch (error) {
+      console.error(errorMessage(error));
+    }
   }
   engine.recover();
   if (chatProvider.active() && chatProvider.session()?.state === "idle")
@@ -2110,8 +2490,10 @@ server.listen(port, "127.0.0.1", () => {
  * Hidden folders are left out; a folder with .git is marked as a repository.
  */
 async function browseFolders(path: string) {
-  const { readdir, stat } = await import("node:fs/promises");
-  const { join, resolve, dirname, isAbsolute } = await import("node:path");
+  const [{ readdir, stat }, { join, resolve, dirname, isAbsolute }] = await Promise.all([
+    import("node:fs/promises"),
+    import("node:path"),
+  ]);
   const home = homedir();
   const target = resolve(path && isAbsolute(path) ? path : path ? join(home, path) : home);
   const entries = await readdir(target, { withFileTypes: true }).catch(() => {
@@ -2122,16 +2504,24 @@ async function browseFolders(path: string) {
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
       .map(async (entry) => {
         const fullPath = join(target, entry.name);
-        const repository = await stat(join(fullPath, ".git")).then(() => true, () => false);
+        const repository = await stat(join(fullPath, ".git")).then(
+          () => true,
+          () => false,
+        );
         return { name: entry.name, path: fullPath, repository };
       }),
   );
-  folders.sort((a, b) => Number(b.repository) - Number(a.repository) || a.name.localeCompare(b.name));
+  folders.sort(
+    (a, b) => Number(b.repository) - Number(a.repository) || a.name.localeCompare(b.name),
+  );
   return {
     path: target,
     parent: target === dirname(target) ? null : dirname(target),
     home,
-    repository: await stat(join(target, ".git")).then(() => true, () => false),
+    repository: await stat(join(target, ".git")).then(
+      () => true,
+      () => false,
+    ),
     machine: hostname(),
     folders: folders.slice(0, 500),
   };
@@ -2210,8 +2600,15 @@ const pullRequestRefresh = setInterval(async () => {
     const ids = new Set(
       store
         .get("pull-request-cards", [])
-        .filter((card) => card.state !== "closed" && (card.state !== "merged" || card.error ||
-          card.source !== "github_live" || !card.headCommit || !card.mergeCommit))
+        .filter(
+          (card) =>
+            card.state !== "closed" &&
+            (card.state !== "merged" ||
+              card.error ||
+              card.source !== "github_live" ||
+              !card.headCommit ||
+              !card.mergeCommit),
+        )
         .map((card) => card.workId),
     );
     let changed = false;

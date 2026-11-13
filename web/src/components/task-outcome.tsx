@@ -2,7 +2,15 @@
 // Both read the service's durable task summary. A recorded output (a registered result preview or
 // the worker's own changes) opens directly in the work area, with task details as the fallback;
 // replying attaches the exact task so its existing owner follows through.
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import {
   ChevronRightIcon,
   FileDiffIcon,
@@ -47,7 +55,12 @@ import { LocalBrowserLink } from "@/components/workbench/local-navigation";
 import { StateMark, useWorkSummary } from "@/components/work-summary";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { useDiscoveryProjects, useKnownProjects, usePendingInputs, useStoreSelector } from "@/state/selectors";
+import {
+  useDiscoveryProjects,
+  useKnownProjects,
+  usePendingInputs,
+  useStoreSelector,
+} from "@/state/selectors";
 import { toggleWorkSummary } from "@/state/ui-store";
 import { cn } from "@/lib/utils";
 import { ProjectFavicon } from "@/components/agent-task";
@@ -169,71 +182,117 @@ export function OutcomeCard({
             title={outcome.title}
             className="flex min-h-7 min-w-40 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
           >
-            {project ? <ProjectFavicon project={project} className="size-4" /> : <StateMark state={outcome.state} className="size-3.5" />}
+            {project ? (
+              <ProjectFavicon project={project} className="size-4" />
+            ) : (
+              <StateMark state={outcome.state} className="size-3.5" />
+            )}
             <span className="min-w-0 text-ui font-medium text-foreground [overflow-wrap:anywhere]">
-              {project && <span className="font-normal text-muted-foreground">{project.title} · </span>}
+              {project && (
+                <span className="font-normal text-muted-foreground">{project.title} · </span>
+              )}
               {outcome.title}
             </span>
-            <ChevronRightIcon aria-hidden className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none" />
+            <ChevronRightIcon
+              aria-hidden
+              className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none"
+            />
           </button>
         </CollapsibleTrigger>
         <span className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">
           <span
-            className={cn("tot-status-chip whitespace-normal [overflow-wrap:anywhere] before:hidden", tone[outcome.state] ?? "text-muted-foreground")}
+            className={cn(
+              "tot-status-chip whitespace-normal [overflow-wrap:anywhere] before:hidden",
+              tone[outcome.state] ?? "text-muted-foreground",
+            )}
             title={[outcome.status, outcome.shipment].filter(Boolean).join(" · ")}
           >
             {outcome.status}
           </span>
-          {outcome.shipment && <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">{outcome.shipment}</span>}
+          {outcome.shipment && (
+            <span className="min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+              {outcome.shipment}
+            </span>
+          )}
         </span>
-        {output && onOpenOutput ? <OutputButton output={output} onOpen={onOpenOutput} /> : onOpen && (
-          <Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={`Open result for ${outcome.title}`} onClick={onOpen}>
-            <PanelRightOpenIcon aria-hidden />
+        {output && onOpenOutput ? (
+          <OutputButton output={output} onOpen={onOpenOutput} />
+        ) : (
+          onOpen && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="shrink-0 text-muted-foreground"
+              aria-label={`Open result for ${outcome.title}`}
+              onClick={onOpen}
+            >
+              <PanelRightOpenIcon aria-hidden />
+            </Button>
+          )
+        )}
+        {onReply && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="shrink-0 text-muted-foreground"
+            aria-label={`Reply about ${outcome.title}`}
+            title="Reply about this task"
+            onPointerDown={preserveEditorFocus}
+            onClick={onReply}
+          >
+            <ReplyIcon aria-hidden />
           </Button>
         )}
-        {onReply && <Button variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={`Reply about ${outcome.title}`} title="Reply about this task" onPointerDown={preserveEditorFocus} onClick={onReply}>
-          <ReplyIcon aria-hidden />
-        </Button>}
       </div>
       <CollapsibleContent forceMount className="tot-outcome-details data-[state=closed]:hidden">
         <div className="mt-1.5 flex min-w-0 flex-col gap-2 border-t px-1 pt-2.5 pb-1 text-muted-foreground">
-          {children ?? <>
-            {outcome.changed && <p className="[overflow-wrap:anywhere]">{outcome.changed}</p>}
-            {outcome.waiting.length > 0 && (
-              <ul aria-label="Waiting on you" className="flex flex-col gap-1">
-                {outcome.waiting.map((text) => <li key={text} className="flex min-w-0 items-start gap-1.5">
-                  <MessageCircleQuestionIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-                  <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
-                </li>)}
-              </ul>
-            )}
-            {outcome.remaining.length > 0 && <p className="[overflow-wrap:anywhere]">Still open: {outcome.remaining.join(" · ")}</p>}
-          </>}
+          {children ?? (
+            <>
+              {outcome.changed && <p className="[overflow-wrap:anywhere]">{outcome.changed}</p>}
+              {outcome.waiting.length > 0 && (
+                <ul aria-label="Waiting on you" className="flex flex-col gap-1">
+                  {outcome.waiting.map((text) => (
+                    <li key={text} className="flex min-w-0 items-start gap-1.5">
+                      <MessageCircleQuestionIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {outcome.remaining.length > 0 && (
+                <p className="[overflow-wrap:anywhere]">
+                  Still open: {outcome.remaining.join(" · ")}
+                </p>
+              )}
+            </>
+          )}
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {onOpen && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onOpen}>
-              <ListTreeIcon aria-hidden />
-              Task details
-            </Button>}
-        {outcome.links.map((link) => (
-          <LocalBrowserLink key={link.url} href={link.url} className={linkClass}>
-            {link.kind === "pull-request" ? (
-              <>
-                <GitPullRequestIcon aria-hidden className="size-3 shrink-0" />
-                <span className="sr-only">Pull request {link.title}, </span>
-                <span>{link.label}</span>
-                {link.detail && (
-                  <span className="truncate text-muted-foreground">{link.detail}</span>
-                )}
-              </>
-            ) : (
-              <>
-                <PackageCheckIcon aria-hidden className="size-3 shrink-0" />
-                <span className="sr-only">Shipped commit, </span>
-                <span>{link.label}</span>
-              </>
+            {onOpen && (
+              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onOpen}>
+                <ListTreeIcon aria-hidden />
+                Task details
+              </Button>
             )}
-          </LocalBrowserLink>
-        ))}
+            {outcome.links.map((link) => (
+              <LocalBrowserLink key={link.url} href={link.url} className={linkClass}>
+                {link.kind === "pull-request" ? (
+                  <>
+                    <GitPullRequestIcon aria-hidden className="size-3 shrink-0" />
+                    <span className="sr-only">Pull request {link.title}, </span>
+                    <span>{link.label}</span>
+                    {link.detail && (
+                      <span className="truncate text-muted-foreground">{link.detail}</span>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <PackageCheckIcon aria-hidden className="size-3 shrink-0" />
+                    <span className="sr-only">Shipped commit, </span>
+                    <span>{link.label}</span>
+                  </>
+                )}
+              </LocalBrowserLink>
+            ))}
           </div>
         </div>
       </CollapsibleContent>
@@ -242,7 +301,15 @@ export function OutcomeCard({
 }
 
 /** The outcome a conversation message hosts, while that task has one to show. */
-export function MessageOutcome({ taskId, children, actionsOnly = false }: { taskId: string; children?: ReactNode; actionsOnly?: boolean }) {
+export function MessageOutcome({
+  taskId,
+  children,
+  actionsOnly = false,
+}: {
+  taskId: string;
+  children?: ReactNode;
+  actionsOnly?: boolean;
+}) {
   const items = useWorkSummary();
   const projects = useDiscoveryProjects();
   const pending = usePendingInputs() ?? NO_PENDING;
@@ -256,12 +323,23 @@ export function MessageOutcome({ taskId, children, actionsOnly = false }: { task
   );
   if (!item || !outcome || !inlineOutcome(outcome)) return null;
   if (actionsOnly)
-    return <>
-      {outcome.output && navigation && <OutputButton output={outcome.output} onOpen={openOutput} />}
-      {navigation && <Button variant="ghost" size="icon-xs" aria-label={`Task details for ${outcome.title}`} onClick={() => navigation.work(item.id)}>
-        <ListTreeIcon aria-hidden />
-      </Button>}
-    </>;
+    return (
+      <>
+        {outcome.output && navigation && (
+          <OutputButton output={outcome.output} onOpen={openOutput} />
+        )}
+        {navigation && (
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={`Task details for ${outcome.title}`}
+            onClick={() => navigation.work(item.id)}
+          >
+            <ListTreeIcon aria-hidden />
+          </Button>
+        )}
+      </>
+    );
   return (
     <OutcomeCard
       outcome={outcome}
@@ -276,7 +354,12 @@ export function MessageOutcome({ taskId, children, actionsOnly = false }: { task
 }
 
 /** An earlier report keeps the state it reported then, rather than repeating today's live result. */
-export function EarlierReport({ report, runId, onReply, children }: {
+export function EarlierReport({
+  report,
+  runId,
+  onReply,
+  children,
+}: {
   report: TaskReport;
   runId: string | null;
   onReply: () => void;
@@ -300,12 +383,16 @@ export function EarlierReport({ report, runId, onReply, children }: {
     needsYou: report.state === "needs-input",
     output: null,
   };
-  return <OutcomeCard
-    outcome={outcome}
-    project={projects.find((project) => project.id === item?.projectId)}
-    onOpen={item && navigation ? () => navigation.work(item.id) : undefined}
-    onReply={item ? () => attachTask(item) : onReply}
-  >{children}</OutcomeCard>;
+  return (
+    <OutcomeCard
+      outcome={outcome}
+      project={projects.find((project) => project.id === item?.projectId)}
+      onOpen={item && navigation ? () => navigation.work(item.id) : undefined}
+      onReply={item ? () => attachTask(item) : onReply}
+    >
+      {children}
+    </OutcomeCard>
+  );
 }
 
 /** Tasks whose outcome belongs in the conversation, for choosing the message that hosts each. */
@@ -314,7 +401,11 @@ export function useInlineOutcomeTasks() {
   const pending = usePendingInputs() ?? NO_PENDING;
   return useMemo(
     () =>
-      items.filter((item) => (item.chatRuns?.length || item.chatMessages?.length) && inlineOutcome(taskOutcome(item, pending))),
+      items.filter(
+        (item) =>
+          (item.chatRuns?.length || item.chatMessages?.length) &&
+          inlineOutcome(taskOutcome(item, pending)),
+      ),
     [items, pending],
   );
 }
@@ -328,10 +419,12 @@ export function useOutcomePreviewIds() {
   const previews = useRegisteredPreviews();
   return useMemo(
     () =>
-      new Set(tasks.flatMap((task) => {
-        const preview = taskPreviews(task, previews).at(-1);
-        return preview ? [preview.id] : [];
-      })),
+      new Set(
+        tasks.flatMap((task) => {
+          const preview = taskPreviews(task, previews).at(-1);
+          return preview ? [preview.id] : [];
+        }),
+      ),
     [tasks, previews],
   );
 }
@@ -480,8 +573,9 @@ export function CatchUpPanel({
   if (!entries.length) return null;
   const visible = entries.slice(0, CATCH_UP_LIMIT);
   const waiting = entries.filter((entry) => entry.outcome.needsYou).length;
-  const failed = entries.filter((entry) => !entry.outcome.needsYou &&
-    ["failed", "blocked"].includes(entry.outcome.state)).length;
+  const failed = entries.filter(
+    (entry) => !entry.outcome.needsYou && ["failed", "blocked"].includes(entry.outcome.state),
+  ).length;
   const finished = entries.length - waiting - failed;
   const summary = [
     waiting && `${waiting} need${waiting === 1 ? "s" : ""} you`,
@@ -519,10 +613,7 @@ export function CatchUpPanel({
           const { outcome } = entry;
           const project = taskProjects?.get(entry.taskId);
           return (
-            <li
-              key={entry.taskId}
-              className="min-w-0 shrink-0"
-            >
+            <li key={entry.taskId} className="min-w-0 shrink-0">
               <details className="group/catch-up">
                 <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2.5 rounded-lg px-2 py-2 outline-none hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset [&::-webkit-details-marker]:hidden">
                   {/* The project's icon names the work; the corner badge says how it stands. */}
@@ -542,29 +633,67 @@ export function CatchUpPanel({
                     )}
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-ui leading-5 font-medium text-foreground" title={outcome.title}>
+                    <span
+                      className="block truncate text-ui leading-5 font-medium text-foreground"
+                      title={outcome.title}
+                    >
                       {outcome.title}
                     </span>
                     <span className="mt-0.5 flex min-w-0 items-center gap-1.5 leading-4">
-                      {project?.title && <span className="truncate text-muted-foreground">{project.title}</span>}
-                      {project?.title && <span aria-hidden className="text-muted-foreground">·</span>}
-                      <span className={cn("shrink-0 font-medium", tone[outcome.state] ?? "text-muted-foreground")}>
+                      {project?.title && (
+                        <span className="truncate text-muted-foreground">{project.title}</span>
+                      )}
+                      {project?.title && (
+                        <span aria-hidden className="text-muted-foreground">
+                          ·
+                        </span>
+                      )}
+                      <span
+                        className={cn(
+                          "shrink-0 font-medium",
+                          tone[outcome.state] ?? "text-muted-foreground",
+                        )}
+                      >
                         {catchUpStatus(outcome)}
                       </span>
                     </span>
                   </span>
-                  <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/catch-up:rotate-90 motion-reduce:transition-none" />
+                  <ChevronRightIcon
+                    aria-hidden
+                    className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open/catch-up:rotate-90 motion-reduce:transition-none"
+                  />
                 </summary>
                 <div className="space-y-2 pr-2 pb-2 pl-[3.25rem] text-muted-foreground [overflow-wrap:anywhere]">
                   {outcome.status !== catchUpStatus(outcome) && <p>{outcome.status}</p>}
                   {detail && <p>{detail}</p>}
-                  {outcome.waiting.length > 1 && <ul className="list-disc space-y-1 pl-4">
-                    {outcome.waiting.slice(1).map(waiting => <li key={waiting}>{waiting}</li>)}
-                  </ul>}
+                  {outcome.waiting.length > 1 && (
+                    <ul className="list-disc space-y-1 pl-4">
+                      {outcome.waiting.slice(1).map((waiting) => (
+                        <li key={waiting}>{waiting}</li>
+                      ))}
+                    </ul>
+                  )}
                   {outcome.shipment && <p>{outcome.shipment}</p>}
                   <div className="flex flex-wrap gap-2">
-                    {onOpen && <Button variant="outline" size="xs" aria-label={`${openLabel(outcome.output)} for ${outcome.title}`} onClick={() => onOpen(entry)}>{openLabel(outcome.output)}</Button>}
-                    <Button variant="ghost" size="xs" aria-label={`Reply about ${outcome.title}`} onPointerDown={preserveEditorFocus} onClick={() => onReply(entry)}>Reply</Button>
+                    {onOpen && (
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        aria-label={`${openLabel(outcome.output)} for ${outcome.title}`}
+                        onClick={() => onOpen(entry)}
+                      >
+                        {openLabel(outcome.output)}
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      aria-label={`Reply about ${outcome.title}`}
+                      onPointerDown={preserveEditorFocus}
+                      onClick={() => onReply(entry)}
+                    >
+                      Reply
+                    </Button>
                   </div>
                 </div>
               </details>

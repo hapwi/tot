@@ -43,11 +43,23 @@ type TaskOutcome = Partial<Settings[`provider-outcome:${string}`]> & { status: s
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const stamp = () => new Date().toISOString();
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
-const commandIdentity = (input: TotToolArguments["tot_lifecycle"], authority: LifecycleAuthority) => {
-  if (!/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestId ?? "") ||
-    typeof input.reason !== "string" || !input.reason.trim() || input.reason.length > 3000)
-    throw new Error("Provide a stable request id and bounded evidence explaining this lifecycle change.");
-  return { fingerprint: hash([input, authority]), key: `task-lifecycle-command:${input.requestId}` as const };
+const commandIdentity = (
+  input: TotToolArguments["tot_lifecycle"],
+  authority: LifecycleAuthority,
+) => {
+  if (
+    !/^[a-zA-Z0-9_-]{1,100}$/.test(input.requestId ?? "") ||
+    typeof input.reason !== "string" ||
+    !input.reason.trim() ||
+    input.reason.length > 3000
+  )
+    throw new Error(
+      "Provide a stable request id and bounded evidence explaining this lifecycle change.",
+    );
+  return {
+    fingerprint: hash([input, authority]),
+    key: `task-lifecycle-command:${input.requestId}` as const,
+  };
 };
 const root = (store: LifecycleRead, id: string) => store.get(`work-goal:${id}`) ?? id;
 export const taskRows = (store: LifecycleRead, id: string) => {
@@ -206,11 +218,22 @@ function basis(store: LifecycleRead, id: string) {
 }
 export function taskLifecycle(store: LifecycleRead, id: string) {
   const accepted = userTaskAcceptance(store, root(store, id));
-  if (accepted) return {
-    workId: accepted.taskId, basis: accepted.scopeBasis, reason: accepted.reason, recordedAt: accepted.recordedAt,
-    status: "done", completion: "user-acceptance", releaseIds: [], results: [],
-    authority: {kind: accepted.source, workId: accepted.sourceWorkId ?? undefined, evidence: accepted.evidence},
-  } satisfies LifecycleReceipt;
+  if (accepted)
+    return {
+      workId: accepted.taskId,
+      basis: accepted.scopeBasis,
+      reason: accepted.reason,
+      recordedAt: accepted.recordedAt,
+      status: "done",
+      completion: "user-acceptance",
+      releaseIds: [],
+      results: [],
+      authority: {
+        kind: accepted.source,
+        workId: accepted.sourceWorkId ?? undefined,
+        evidence: accepted.evidence,
+      },
+    } satisfies LifecycleReceipt;
   const receipt = store.get(`task-lifecycle:${root(store, id)}`);
   return receipt && receipt.basis === basis(store, id) ? receipt : null;
 }
@@ -604,11 +627,12 @@ export class TaskLifecycle {
       const proofs = results.filter(
         (result) =>
           result.threadId === worker.threadId &&
-          [worker.runId, ...(advancedCleanup ? [latest.runId] : [])].includes(result.runId),
+          (result.runId === worker.runId || (advancedCleanup && result.runId === latest.runId)),
       );
+      const acceptedProofs = new Set(proofs);
       if (
         retainedCompletion &&
-        results.some((proof) => proof.threadId === worker.threadId && !proofs.includes(proof))
+        results.some((proof) => proof.threadId === worker.threadId && !acceptedProofs.has(proof))
       )
         throw new Error("Supply only original accepted and inspected latest terminal results.");
       if (results.length && !proofs.length)
@@ -618,6 +642,8 @@ export class TaskLifecycle {
           checked.push({ ...proof, status: run.status, terminalRunVerified: true });
           continue;
         }
+        // Evidence reads feed shared task verification and stop on the first invalid or unavailable proof.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         const result = await client.call("t3_thread_read", {
           threadId: worker.threadId,
           itemId: proof.itemId,
@@ -687,23 +713,32 @@ export class TaskLifecycle {
     return checked;
   }
   enqueueCompletion(input: TotToolArguments["tot_lifecycle"], authority: LifecycleAuthority) {
-    if (input.action !== "complete") throw new Error("Only completion verification runs in the background.");
+    if (input.action !== "complete")
+      throw new Error("Only completion verification runs in the background.");
     const { fingerprint, key } = commandIdentity(input, authority);
     const prior = this.store.get(key);
     if (prior && prior.fingerprint !== fingerprint)
       throw new Error("This lifecycle request id has different content.");
     if (!prior) {
       this.assertBackgroundAuthority(authority);
-      const count = this.store.db.prepare(
-        "SELECT count(*) AS n FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.status') IN ('queued','running')",
-      ).get()!.n;
-      if (Number(count) >= 20) throw new Error("Background reconciliation is full. Retain this request for later.");
+      const count = this.store.db
+        .prepare(
+          "SELECT count(*) AS n FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.status') IN ('queued','running')",
+        )
+        .get()!.n;
+      if (Number(count) >= 20)
+        throw new Error("Background reconciliation is full. Retain this request for later.");
       const id = root(this.store, input.workId);
       if (!workById(this.store, id) || !workersOf(this.store, taskRows(this.store, id)).length)
         throw new Error("Choose a verified original task owner.");
       const receipt: BackgroundLifecycleReceipt = {
-        status: "queued", requestId: input.requestId, workId: id, input: structuredClone(input),
-        authority: structuredClone(authority), basis: basis(this.store, id), recordedAt: stamp(),
+        status: "queued",
+        requestId: input.requestId,
+        workId: id,
+        input: structuredClone(input),
+        authority: structuredClone(authority),
+        basis: basis(this.store, id),
+        recordedAt: stamp(),
         reason: "Completion verification is queued. The task remains unfinished.",
       };
       this.store.set(key, { fingerprint, receipt });
@@ -712,57 +747,91 @@ export class TaskLifecycle {
       if (session) retainDelegatedRequest(this.store, session, authority.workId!);
     }
     const receipt = this.store.get(key)!.receipt;
-    return { requestId: input.requestId, workId: receipt.workId, status: receipt.status, reason: "reason" in receipt ? receipt.reason : undefined };
+    return {
+      requestId: input.requestId,
+      workId: receipt.workId,
+      status: receipt.status,
+      reason: "reason" in receipt ? receipt.reason : undefined,
+    };
   }
   private assertBackgroundAuthority(authority: LifecycleAuthority) {
     const work = authority.workId && workById(this.store, authority.workId);
     const source = authority.workId && this.store.get(`work-source:${authority.workId}`);
     const input = authority.workId && this.store.get(`provider-input:${authority.workId}`);
-    if (this.closed || !work || !source || source.backend !== "tot-t3" ||
-      hash(source) !== hash(authority.source) || !input || input.kind !== "user" ||
-      !input.nativeClient || !["accepted", "terminal"].includes(input.phase ?? "") ||
-      input.runId !== source.runId || input.messageId !== source.messageId ||
+    if (
+      this.closed ||
+      !work ||
+      !source ||
+      source.backend !== "tot-t3" ||
+      hash(source) !== hash(authority.source) ||
+      !input ||
+      input.kind !== "user" ||
+      !input.nativeClient ||
+      !["accepted", "terminal"].includes(input.phase ?? "") ||
+      input.runId !== source.runId ||
+      input.messageId !== source.messageId ||
       this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
-      !authority.evidence?.trim() || !work.request.includes(authority.evidence) ||
-      this.store.get(`stop:${work.id}`) || (source.runId && this.store.get(`stopped-run:${source.runId}`)))
-      throw new Error("The original genuine user authority changed or stopped. Preserve the task and its gates.");
+      !authority.evidence?.trim() ||
+      !work.request.includes(authority.evidence) ||
+      this.store.get(`stop:${work.id}`) ||
+      (source.runId && this.store.get(`stopped-run:${source.runId}`))
+    )
+      throw new Error(
+        "The original genuine user authority changed or stopped. Preserve the task and its gates.",
+      );
   }
   async reconcileCommands() {
     if (this.reconciling || this.closed) return;
     this.reconciling = true;
     try {
-      const row = this.store.db.prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.input') IS NOT NULL AND json_extract(value,'$.receipt.status') IN ('queued','running') ORDER BY rowid LIMIT 1",
-      ).get();
+      const row = this.store.db
+        .prepare(
+          "SELECT key,value FROM settings WHERE key GLOB 'task-lifecycle-command:*' AND json_extract(value,'$.receipt.input') IS NOT NULL AND json_extract(value,'$.receipt.status') IN ('queued','running') ORDER BY rowid LIMIT 1",
+        )
+        .get();
       if (!row) return;
       const key = String(row.key) as `task-lifecycle-command:${string}`;
       const saved = this.store.get(key)!;
       const receipt = saved.receipt as BackgroundLifecycleReceipt;
       try {
         if (receipt.status === "running")
-          throw new Error("Reconciliation was interrupted. Inspect its saved evidence before an explicit retry.");
+          throw new Error(
+            "Reconciliation was interrupted. Inspect its saved evidence before an explicit retry.",
+          );
         this.assertBackgroundAuthority(receipt.authority);
         if (basis(this.store, receipt.workId) !== receipt.basis)
           throw new Error("The original task owner, scope or gates changed before reconciliation.");
         this.store.set(key, { ...saved, receipt: { ...receipt, status: "running" } });
-        await this.executeCommand(receipt.input, receipt.authority, saved.fingerprint, key,
-          () => this.assertBackgroundAuthority(receipt.authority));
+        await this.executeCommand(receipt.input, receipt.authority, saved.fingerprint, key, () =>
+          this.assertBackgroundAuthority(receipt.authority),
+        );
       } catch (error) {
         if (!this.closed)
-          this.store.set(key, { ...saved, receipt: { ...receipt, status: "blocked", reason: errorMessage(error) } });
+          this.store.set(key, {
+            ...saved,
+            receipt: { ...receipt, status: "blocked", reason: errorMessage(error) },
+          });
       }
       if (!this.closed) {
         const source = this.store.get(`work-source:${receipt.authority.workId}`);
         const session = source?.sessionId && this.store.get(`chat-session:${source.sessionId}`);
         const request = this.store.get(`chat-retained-request:${receipt.authority.workId}`);
-        if (session && source?.runId && request?.status === "pending" &&
-          this.store.get(`chat-run:${session.id}:${source.runId}`)?.status === "completed") {
+        if (
+          session &&
+          source?.runId &&
+          request?.status === "pending" &&
+          this.store.get(`chat-run:${session.id}:${source.runId}`)?.status === "completed"
+        ) {
           const reviewKey = `chat-request-review:${session.id}:${source.runId}` as const;
           const previous = this.store.get(reviewKey);
           settleRequests(this.store, session, source.runId, "completed");
           if (previous?.phase === "sent")
-            this.store.set(reviewKey, { ...previous, workIds: [request.workId], phase: "pending",
-              revision: (previous.revision ?? 0) + 1 });
+            this.store.set(reviewKey, {
+              ...previous,
+              workIds: [request.workId],
+              phase: "pending",
+              revision: (previous.revision ?? 0) + 1,
+            });
         }
         this.store.changed("work", receipt.workId);
       }
@@ -785,8 +854,11 @@ export class TaskLifecycle {
     return this.executeCommand(input, authority, fingerprint, key);
   }
   private async executeCommand(
-    input: TotToolArguments["tot_lifecycle"], authority: LifecycleAuthority,
-    fingerprint: string, key: `task-lifecycle-command:${string}`, assertAuthority = () => {},
+    input: TotToolArguments["tot_lifecycle"],
+    authority: LifecycleAuthority,
+    fingerprint: string,
+    key: `task-lifecycle-command:${string}`,
+    assertAuthority = () => {},
   ): Promise<LifecycleCommandReceipt> {
     const { store } = this;
     const id = root(store, input.workId),
@@ -794,8 +866,14 @@ export class TaskLifecycle {
     if (!workById(store, id) || (input.action !== "close-out" && !workersOf(store, rows).length))
       throw new Error("Choose a verified original task owner.");
     if (input.action === "close-out") {
-      return closeTask(store, id, rows, input.requestId,
-        receipt => store.set(key, { fingerprint, receipt }), authority.workId);
+      return closeTask(
+        store,
+        id,
+        rows,
+        input.requestId,
+        (receipt) => store.set(key, { fingerprint, receipt }),
+        authority.workId,
+      );
     }
     const before = basis(store, id);
     if (input.action === "require-review") {

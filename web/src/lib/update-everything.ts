@@ -46,8 +46,7 @@ export function planStep(
     };
   const request = host.request;
   const hostReady =
-    completedHostUpdate(host, plan.requestId, plan.instanceId) &&
-    request?.version === plan.version;
+    completedHostUpdate(host, plan.requestId, plan.instanceId) && request?.version === plan.version;
   if (!hostReady) {
     // Same update, still running: download may overlap. Install waits for the receipt.
     const updating =

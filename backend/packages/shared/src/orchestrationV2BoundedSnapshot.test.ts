@@ -99,9 +99,13 @@ describe("compact bounded snapshot turnItems", () => {
 
   it("round-trips through JSON as a separately decoded client would see it", () => {
     const { projection: full } = forkWindow();
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const wire = JSON.parse(JSON.stringify(omitLocalVisibleTurnItems(full)));
     expect(
       boundedSnapshotProjection({ projection: wire, turnItemsOmitLocalVisible: true }),
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     ).toEqual(JSON.parse(JSON.stringify(full)));
   });
 

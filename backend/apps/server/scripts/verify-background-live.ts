@@ -83,6 +83,8 @@ if (values.scenario === "all" || repeat > 1) {
         process.stdout.write(chunk);
         childOutput += chunk.toString();
       });
+      // Each live verification owns the same child process and must finish before the next case.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const status = await new Promise<number>((done, reject) => {
         child.once("error", reject);
         child.once("exit", (code) => done(code ?? 1));
@@ -256,7 +258,7 @@ try {
       requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
     }),
   });
-  NodeAssert.ok(tokenResponse.ok, `Authentication failed: ${tokenResponse.status}`);
+  if (!tokenResponse.ok) throw new Error(`Authentication failed: ${tokenResponse.status}`);
   const token = Schema.decodeUnknownSync(Schema.Struct({ access_token: Schema.String }))(
     await tokenResponse.json(),
   );
@@ -277,12 +279,12 @@ try {
       workspaceRoot: project,
     }),
   });
-  NodeAssert.ok(created.ok, `Project creation failed: ${created.status} ${await created.text()}`);
+  if (!created.ok) throw new Error(`Project creation failed: ${created.status} ${await created.text()}`);
   const ticketResponse = await fetch(`${origin}/api/auth/websocket-ticket`, {
     method: "POST",
     headers,
   });
-  NodeAssert.ok(ticketResponse.ok, `WebSocket authentication failed: ${ticketResponse.status}`);
+  if (!ticketResponse.ok) throw new Error(`WebSocket authentication failed: ${ticketResponse.status}`);
   const ticket = Schema.decodeUnknownSync(Schema.Struct({ ticket: Schema.String }))(
     await ticketResponse.json(),
   );
@@ -481,7 +483,7 @@ try {
   ({ server, ready } = startServer());
   await ready;
   const restored = await fetch(`${origin}/api/orchestration/threads/${threadId}`, { headers });
-  NodeAssert.ok(restored.ok, `Restart read failed: ${restored.status}`);
+  if (!restored.ok) throw new Error(`Restart read failed: ${restored.status}`);
   const snapshot = await restored.json();
   NodeFS.writeFileSync(
     NodePath.join(evidence, "after-restart.json"),

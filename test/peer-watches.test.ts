@@ -78,15 +78,19 @@ function fixture(t: test.TestContext) {
       closed: boolean;
     }
   >();
-  t.mock.method(chat.hostLinks, "subscribe", (...[id, cursor, item, end]: Parameters<typeof chat.hostLinks.subscribe>) => {
-    const stream = { item, end, cursor, closed: false };
-    streams.set(id, stream);
-    return {
-      close() {
-        stream.closed = true;
-      },
-    };
-  });
+  t.mock.method(
+    chat.hostLinks,
+    "subscribe",
+    (...[id, cursor, item, end]: Parameters<typeof chat.hostLinks.subscribe>) => {
+      const stream = { item, end, cursor, closed: false };
+      streams.set(id, stream);
+      return {
+        close() {
+          stream.closed = true;
+        },
+      };
+    },
+  );
   const commands: ChatCommand[] = [];
   t.mock.method(chat, "command", async (command: Parameters<typeof chat.command>[0]) => {
     commands.push(command);

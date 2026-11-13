@@ -184,13 +184,11 @@ async function profilesFor(source: SourceDefinition): Promise<SourceProfile[]> {
   if (source.engine === "firefox") {
     declared = parseFirefoxProfiles(await text(join(source.root, "profiles.ini")), source.root);
     if (!declared.length) {
-      for (const root of [source.root, join(source.root, "Profiles")]) {
-        declared.push(
-          ...(await entries(root))
-            .filter(safeDirectory)
-            .map((name) => ({ directory: join(root, name), name })),
-        );
-      }
+      const roots = [source.root, join(source.root, "Profiles")];
+      const listings = await Promise.all(roots.map((root) => entries(root)));
+      declared = listings.flatMap((names, index) =>
+        names.filter(safeDirectory).map((name) => ({ directory: join(roots[index], name), name })),
+      );
     }
   } else if (source.engine === "safari") {
     declared = [{ directory: source.root, name: "Personal" }];

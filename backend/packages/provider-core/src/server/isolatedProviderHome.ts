@@ -33,6 +33,7 @@ export function prepareIsolatedProviderHome(input: {
   const canonical = (value: string) => fs.existsSync(value) ? fs.realpathSync(value) : value;
   if (canonical(home) === canonical(shared)) throw new Error("Tot's isolated provider home must differ from the user's.");
   const logins = new Set(input.loginFiles ?? []);
+  const migrated = new Set(input.migrateDirectories);
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   for (const directory of input.sharedDirectories ?? [])
     fs.mkdirSync(path.join(shared, directory), { recursive: true });
@@ -44,7 +45,7 @@ export function prepareIsolatedProviderHome(input: {
     if (stat?.isSymbolicLink()) {
       if (fs.readlinkSync(local) === target) continue;
       fs.rmSync(local, { force: true });
-    } else if (stat?.isDirectory() && input.migrateDirectories?.includes(name)) {
+    } else if (stat?.isDirectory() && migrated.has(name)) {
       fs.renameSync(local, path.join(home, `.tot-local-${name}-${randomUUID()}`));
     } else if (stat && logins.has(name)) {
       const sharedStat = fs.statSync(target, { throwIfNoEntry: false });

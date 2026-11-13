@@ -192,7 +192,10 @@ export async function updateTaskActivity(
 ) {
   const userAcceptance = ["accept", "reopen", "dismiss", "restore"].includes(input.action ?? "");
   if (userAcceptance && !input.requestId)
-    input = { ...input, requestId: `accept-${hash([input, binding.coordinatorRunId]).slice(0, 40)}` };
+    input = {
+      ...input,
+      requestId: `accept-${hash([input, binding.coordinatorRunId]).slice(0, 40)}`,
+    };
   const scope = target(store, input.taskId);
   const current = store.get(`task-activity:${input.taskId}`);
   if (!input.action || input.action === "read")
@@ -220,12 +223,16 @@ export async function updateTaskActivity(
   ) {
     const sibling = store.all("work", "run_id=?", binding.coordinatorRunId).find((work) => {
       const source = store.get(`work-source:${work.id}`);
-      return work.request.includes(input.evidence!) &&
+      return (
+        work.request.includes(input.evidence!) &&
         store.get(`provider-input:${work.id}`)?.kind === "user" &&
         !store.get(`stop:${work.id}`) &&
-        source?.backend === "tot-t3" && source.sessionId === currentSource.sessionId &&
-        source.epoch === currentSource.epoch && source.threadId === currentSource.threadId &&
-        source.environmentId === currentSource.environmentId;
+        source?.backend === "tot-t3" &&
+        source.sessionId === currentSource.sessionId &&
+        source.epoch === currentSource.epoch &&
+        source.threadId === currentSource.threadId &&
+        source.environmentId === currentSource.environmentId
+      );
     });
     if (sibling) sourceWorkId = sibling.id;
   }
@@ -253,16 +260,28 @@ export async function updateTaskActivity(
       throw new Error("This task request id has different content.");
     return prior.receipt;
   }
-  if (typeof input.revision !== "number" || !Number.isSafeInteger(input.revision) || input.revision < 0)
-    throw new Error('Read tot_task_activity with action:"read" and this taskId, then pass its revision.');
-  const authority = coordinatorSource(store, t3, { ...binding, workId: sourceWorkId, sourceWorkId });
+  if (
+    typeof input.revision !== "number" ||
+    !Number.isSafeInteger(input.revision) ||
+    input.revision < 0
+  )
+    throw new Error(
+      'Read tot_task_activity with action:"read" and this taskId, then pass its revision.',
+    );
+  const authority = coordinatorSource(store, t3, {
+    ...binding,
+    workId: sourceWorkId,
+    sourceWorkId,
+  });
   await authority.verify();
   authority.assertCurrent();
   if (
     scope.basis !== target(store, input.taskId).basis ||
     input.revision !== (store.get(`task-activity:${input.taskId}`)?.revision ?? 0)
   )
-    throw new Error('The task changed. Read its current revision with tot_task_activity action:"read" before retrying.');
+    throw new Error(
+      'The task changed. Read its current revision with tot_task_activity action:"read" before retrying.',
+    );
   if (input.action === "working" && (scope.held || scope.finished))
     throw new Error("Holds, stops and completed scope cannot become active.");
   if (
@@ -354,9 +373,7 @@ export async function updateTaskActivity(
       "reopen",
       "dismiss",
       "restore",
-    ].includes(
-      input.action,
-    )
+    ].includes(input.action)
   )
     throw new Error("Unknown task activity action.");
   if (
@@ -502,9 +519,11 @@ export function taskControlActivity(store: ReadStore, taskId: string): boolean {
       store.get(`work-kind:${work.id}`) === "provider-control" &&
       ["running", "waiting", "sending"].includes(work.status) &&
       !store.get(`stop:${work.id}`) &&
-      controlMembers(proof).some((member) =>
-        (store.get(`work-goal:${member.workId}`) ?? member.workId) === taskId &&
-        !store.get(`stop:${member.workId}`))
+      controlMembers(proof).some(
+        (member) =>
+          (store.get(`work-goal:${member.workId}`) ?? member.workId) === taskId &&
+          !store.get(`stop:${member.workId}`),
+      )
     );
   });
 }

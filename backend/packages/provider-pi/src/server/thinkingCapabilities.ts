@@ -55,14 +55,15 @@ function clampPiThinkingLevel(
   if (typeof input !== "string") return undefined;
   const requestedIndex = PI_THINKING_LEVELS.findIndex((level) => level === input);
   if (requestedIndex === -1) return undefined;
-  const exact = availableLevels.find((level) => level === input);
+  const available = new Set(availableLevels);
+  const exact = available.has(input as PiThinkingLevel) ? input as PiThinkingLevel : undefined;
   if (exact !== undefined) return exact;
   for (let index = requestedIndex + 1; index < PI_THINKING_LEVELS.length; index += 1) {
-    const higher = availableLevels.find((level) => level === PI_THINKING_LEVELS[index]);
+    const higher = available.has(PI_THINKING_LEVELS[index]!) ? PI_THINKING_LEVELS[index] : undefined;
     if (higher !== undefined) return higher;
   }
   for (let index = requestedIndex - 1; index >= 0; index -= 1) {
-    const lower = availableLevels.find((level) => level === PI_THINKING_LEVELS[index]);
+    const lower = available.has(PI_THINKING_LEVELS[index]!) ? PI_THINKING_LEVELS[index] : undefined;
     if (lower !== undefined) return lower;
   }
   return availableLevels[0];

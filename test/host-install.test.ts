@@ -161,19 +161,22 @@ test("failed Mac host activation restores both databases and services, including
   let wrongInstance = true;
   let wrongVersion = false;
   let slowReadiness = false;
-  t.mock.method(globalThis, "fetch", async (_url: Parameters<typeof fetch>[0], options?: RequestInit) => {
-    if (++fetches === 1)
-      throw new TypeError("fetch failed", {
-        cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: Parameters<typeof fetch>[0], options?: RequestInit) => {
+      if (++fetches === 1)
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+        });
+      if (slowReadiness) await delay(1100, undefined, { signal: options?.signal ?? undefined });
+      return Response.json({
+        ...identity,
+        instanceId: wrongInstance ? "wrong-instance" : identity.instanceId,
+        host: wrongVersion ? oldHost : runningHost,
       });
-    if (slowReadiness)
-      await delay(1100, undefined, { signal: options?.signal ?? undefined });
-    return Response.json({
-      ...identity,
-      instanceId: wrongInstance ? "wrong-instance" : identity.instanceId,
-      host: wrongVersion ? oldHost : runningHost,
-    });
-  });
+    },
+  );
   const { installHost } = await import("../scripts/host-install.ts");
   await assert.rejects(installHost(bundle), /same instance/);
   assert.equal(await readFile(units["tot-local.service"], "utf8"), "original host");

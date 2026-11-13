@@ -3,15 +3,20 @@ import assert from "node:assert/strict";
 import { CatalogMemory } from "../src/chat/catalog-memory.ts";
 
 test("warm discovery removes backend round trips and refreshes on expiry, credential changes and fresh", async () => {
-  let now = 0, calls = 0, revision = 1, fail = false;
+  let now = 0,
+    calls = 0,
+    revision = 1,
+    fail = false;
   const cache = new CatalogMemory(10_000, () => now);
   const load = async () => {
     calls++;
     return fail ? { isError: true, content: [] } : { structuredContent: { revision }, content: [] };
   };
-  const read = (fresh = false, scope = "native:credential") => cache.read(scope, "run", {}, fresh, load);
+  const read = (fresh = false, scope = "native:credential") =>
+    cache.read(scope, "run", {}, fresh, load);
   assert.deepEqual((await read()).structuredContent, { revision: 1 });
-  for (let i = 0; i < 9; i++) assert.equal(((await read()).structuredContent as any)?.unchanged, true);
+  for (let i = 0; i < 9; i++)
+    assert.equal(((await read()).structuredContent as any)?.unchanged, true);
   assert.equal(calls, 1, "10 warm reads use one backend call instead of ten");
   revision = 2;
   now = 10_000;
@@ -30,59 +35,111 @@ test("identical cold discovery calls share one in-flight read without losing cal
   const cache = new CatalogMemory();
   let calls = 0;
   let finish!: () => void;
-  const gate = new Promise<void>(resolve => { finish = resolve; });
-  const load = async () => { calls++; await gate; return { structuredContent: { revision: calls }, content: [] }; };
-  const burst = Array.from({ length: 10 }, () => cache.read("native:credential", "run", {}, false, load));
-  await new Promise(resolve => setImmediate(resolve));
+  const gate = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const load = async () => {
+    calls++;
+    await gate;
+    return { structuredContent: { revision: calls }, content: [] };
+  };
+  const burst = Array.from({ length: 10 }, () =>
+    cache.read("native:credential", "run", {}, false, load),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 1);
   const separate = [
     cache.read("native:other-credential", "run", {}, false, load),
     cache.read("native:credential", "other-run", {}, false, load),
     cache.read("native:credential", "run", { search: "different" }, false, load),
   ];
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls, 4, "credentials, runs and exact searches never join each other");
   finish();
   const results = await Promise.all(burst);
-  assert.equal(results.filter(result => (result.structuredContent as { unchanged?: boolean }).unchanged).length, 9);
+  assert.equal(
+    results.filter((result) => (result.structuredContent as { unchanged?: boolean }).unchanged)
+      .length,
+    9,
+  );
   await Promise.all(separate);
 });
 
 test("fresh discovery supersedes an older flight and late results cannot replace the fresh cache", async () => {
   const cache = new CatalogMemory();
   let finish!: (value: { structuredContent: { revision: number }; content: [] }) => void;
-  const old = cache.read("native:credential", "run", {}, false, () => new Promise(resolve => { finish = resolve; }));
-  await new Promise(resolve => setImmediate(resolve));
+  const old = cache.read(
+    "native:credential",
+    "run",
+    {},
+    false,
+    () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
   let freshCalls = 0;
   const fresh = await cache.read("native:credential", "run", {}, true, async () => {
-    freshCalls++; return { structuredContent: { revision: 2 }, content: [] };
+    freshCalls++;
+    return { structuredContent: { revision: 2 }, content: [] };
   });
   assert.deepEqual(fresh.structuredContent, { revision: 2 });
   finish({ structuredContent: { revision: 1 }, content: [] });
   assert.deepEqual((await old).structuredContent, { revision: 1 });
-  const warm = await cache.read("native:credential", "run", {}, false, async () => { throw Error("unexpected read"); });
-  assert.equal((warm.structuredContent as { unchanged?: boolean }).unchanged, true, "late old result did not reset the fresh observation");
+  const warm = await cache.read("native:credential", "run", {}, false, async () => {
+    throw Error("unexpected read");
+  });
+  assert.equal(
+    (warm.structuredContent as { unchanged?: boolean }).unchanged,
+    true,
+    "late old result did not reset the fresh observation",
+  );
   assert.equal(freshCalls, 1);
 });
 
 test("failed shared reads are retried once by the next burst", async () => {
   const cache = new CatalogMemory();
   let calls = 0;
-  const load = async () => { calls++; throw Error("unavailable fixture"); };
-  const first = await Promise.allSettled(Array.from({ length: 10 }, () => cache.read("native:credential", "run", {}, false, load)));
-  assert.equal(calls, 1); assert.ok(first.every(result => result.status === "rejected"));
-  const second = await Promise.allSettled(Array.from({ length: 10 }, () => cache.read("native:credential", "run", {}, false, load)));
-  assert.equal(calls, 2); assert.ok(second.every(result => result.status === "rejected"));
+  const load = async () => {
+    calls++;
+    throw Error("unavailable fixture");
+  };
+  const first = await Promise.allSettled(
+    Array.from({ length: 10 }, () => cache.read("native:credential", "run", {}, false, load)),
+  );
+  assert.equal(calls, 1);
+  assert.ok(first.every((result) => result.status === "rejected"));
+  const second = await Promise.allSettled(
+    Array.from({ length: 10 }, () => cache.read("native:credential", "run", {}, false, load)),
+  );
+  assert.equal(calls, 2);
+  assert.ok(second.every((result) => result.status === "rejected"));
 });
 
 test("a late failed observation cannot invalidate a successful explicit refresh", async () => {
   const cache = new CatalogMemory();
   let fail!: (error: Error) => void;
-  const old = cache.read("native:credential", "run", {}, false, () => new Promise((_resolve, reject) => { fail = reject; }));
+  const old = cache.read(
+    "native:credential",
+    "run",
+    {},
+    false,
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject;
+      }),
+  );
   const rejected = assert.rejects(old, /old fixture/);
-  await new Promise(resolve => setImmediate(resolve));
-  await cache.read("native:credential", "run", {}, true, async () => ({ structuredContent: { revision: 2 }, content: [] }));
-  fail(new Error("old fixture")); await rejected;
-  const warm = await cache.read("native:credential", "run", {}, false, async () => { throw Error("unexpected read"); });
+  await new Promise((resolve) => setImmediate(resolve));
+  await cache.read("native:credential", "run", {}, true, async () => ({
+    structuredContent: { revision: 2 },
+    content: [],
+  }));
+  fail(new Error("old fixture"));
+  await rejected;
+  const warm = await cache.read("native:credential", "run", {}, false, async () => {
+    throw Error("unexpected read");
+  });
   assert.equal((warm.structuredContent as { unchanged?: boolean }).unchanged, true);
 });

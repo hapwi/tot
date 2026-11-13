@@ -84,10 +84,24 @@ test("a configured Tot session opens chat without T3 authorization or discovery"
   );
   assert.equal(setupStage({ ...state, coordinator: null }), "connect");
   assert.equal(setupStage({ ...state, coordinator: null, projectExecution: "tot" }), "model");
-  const paused = { ...coordinator, backend: "paused" as const, session: { ...coordinator.session!, threadId: "owned-thread" } };
+  const paused = {
+    ...coordinator,
+    backend: "paused" as const,
+    session: { ...coordinator.session!, threadId: "owned-thread" },
+  };
   assert.equal(setupStage({ ...state, coordinator: paused, projectExecution: "tot" }), "ready");
-  assert.equal(setupStage({ ...state, coordinator: { ...paused, session: null }, projectExecution: "tot" }), "model");
-  assert.equal(setupStage({ ...state, coordinator: { ...paused, backend: "tot-t3" }, projectExecution: "tot" }), "ready");
+  assert.equal(
+    setupStage({ ...state, coordinator: { ...paused, session: null }, projectExecution: "tot" }),
+    "model",
+  );
+  assert.equal(
+    setupStage({
+      ...state,
+      coordinator: { ...paused, backend: "tot-t3" },
+      projectExecution: "tot",
+    }),
+    "ready",
+  );
 });
 
 test("local attachments upload, validate ownership and discard without T3", async (t) => {

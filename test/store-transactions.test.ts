@@ -10,7 +10,10 @@ function fixture(t: test.TestContext) {
   const store = new Store(directory);
   const notified: string[] = [];
   store.subscribe((_table, key) => notified.push(key!));
-  t.after(() => { store.close(); rmSync(directory, { recursive: true }); });
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true });
+  });
   return { store, notified };
 }
 
@@ -29,10 +32,14 @@ test("a caught nested rollback preserves outer writes and discards inner notific
   const { store, notified } = fixture(t);
   store.transaction(() => {
     store.set("outer", true);
-    assert.throws(() => store.transaction(() => {
-      store.set("inner", true);
-      throw Error("inner failed");
-    }), /inner failed/);
+    assert.throws(
+      () =>
+        store.transaction(() => {
+          store.set("inner", true);
+          throw Error("inner failed");
+        }),
+      /inner failed/,
+    );
     assert.equal(store.get("inner"), null);
     store.set("after", true);
   });
@@ -54,11 +61,15 @@ test("a listener error after commit is not reported as a rollback", (t) => {
 
 test("an outer rollback also rolls back released nested writes", (t) => {
   const { store, notified } = fixture(t);
-  assert.throws(() => store.transaction(() => {
-    store.set("outer", true);
-    store.transaction(() => store.set("inner", true));
-    throw Error("outer failed");
-  }), /outer failed/);
+  assert.throws(
+    () =>
+      store.transaction(() => {
+        store.set("outer", true);
+        store.transaction(() => store.set("inner", true));
+        throw Error("outer failed");
+      }),
+    /outer failed/,
+  );
   assert.equal(store.get("outer"), null);
   assert.equal(store.get("inner"), null);
   assert.deepEqual(notified, []);

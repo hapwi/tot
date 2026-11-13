@@ -8,9 +8,22 @@ import { isRecord, errorMessage } from "./shared/json.ts";
 import type { T3ToolOutput } from "./shared/t3-contracts.ts";
 import type { Agent, PendingInput } from "../web/src/lib/api.ts";
 import type { ChatMethods } from "./shared/chat-contracts.ts";
-export type AgentInventory = Extract<ChatMethods["orchestration.subscribeShell"]["event"], { kind: "snapshot" }>["snapshot"];
-type AgentRow = Pick<T3ToolOutput<"t3_thread_list">["threads"][number],
-  "threadId" | "title" | "providerInstanceId" | "model" | "status" | "updatedAt" | "parentThreadId" | "latestRunId" | "itemCount"> & {
+export type AgentInventory = Extract<
+  ChatMethods["orchestration.subscribeShell"]["event"],
+  { kind: "snapshot" }
+>["snapshot"];
+type AgentRow = Pick<
+  T3ToolOutput<"t3_thread_list">["threads"][number],
+  | "threadId"
+  | "title"
+  | "providerInstanceId"
+  | "model"
+  | "status"
+  | "updatedAt"
+  | "parentThreadId"
+  | "latestRunId"
+  | "itemCount"
+> & {
   projectId: string;
   projectTitle: string;
   targetVersion?: string;
@@ -22,10 +35,17 @@ type AgentRow = Pick<T3ToolOutput<"t3_thread_list">["threads"][number],
 };
 const running = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 
-export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[] = [], readInventory?: () => Promise<AgentInventory>) {
+export async function agents(
+  t3: T3,
+  store: Store,
+  pendingInputs: PendingInput[] = [],
+  readInventory?: () => Promise<AgentInventory>,
+) {
   const environmentId = t3.connection()?.environmentId ?? null;
-  const primaryEnvironment = t3.roles?.worker.connection()?.environmentId ??
-    store.get("connection")?.environmentId ?? environmentId;
+  const primaryEnvironment =
+    t3.roles?.worker.connection()?.environmentId ??
+    store.get("connection")?.environmentId ??
+    environmentId;
   // Test doubles and older callers pass a bare client; the primary keys apply then.
   const discoveryKey = t3.discoveryKey ?? "discovery";
   const connectionKey = t3.connectionKey ?? "connection";
@@ -56,13 +76,17 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   const coordinators = new Set(
     store
       .all("coordinators")
-      .filter((c) => (store.get(`coordinator-environment:${c.id}`) ?? primaryEnvironment) === environmentId)
+      .filter(
+        (c) =>
+          (store.get(`coordinator-environment:${c.id}`) ?? primaryEnvironment) === environmentId,
+      )
       .map((c) => c.thread_id)
       .filter(Boolean),
   );
   // Native conversation/coordination roots establish lineage but are not worker agents.
   for (const key of ["chat-current-session", "chat-background-session"] as const) {
-    const id = store.get(key), session = id && store.get(`chat-session:${id}`);
+    const id = store.get(key),
+      session = id && store.get(`chat-session:${id}`);
     if (session && session.environmentId === environmentId) coordinators.add(session.threadId);
   }
   const rows: AgentRow[] = [];
@@ -76,59 +100,78 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   if (inventory) {
     if (t3.connection()?.environmentId !== environmentId)
       throw new Error("The agent inventory environment changed.");
-    const projectById = new Map(projects.map(project => [project.id, project]));
+    const projectById = new Map(projects.map((project) => [project.id, project]));
     for (const thread of inventory.threads) {
       const project = projectById.get(thread.projectId);
       if (!project || thread.deletedAt || thread.archivedAt) continue;
       const runId = thread.activeRunId ?? thread.latestRunId;
       rows.push({
-        threadId: thread.id, projectId: project.id, projectTitle: project.title,
-        title: thread.title, providerInstanceId: String(thread.modelSelection.instanceId ?? thread.providerInstanceId ?? ""),
+        threadId: thread.id,
+        projectId: project.id,
+        projectTitle: project.title,
+        title: thread.title,
+        providerInstanceId: String(
+          thread.modelSelection.instanceId ?? thread.providerInstanceId ?? "",
+        ),
         model: String(thread.modelSelection.model ?? ""),
-        status: thread.activeRunId ? thread.activityRunStatus ?? thread.status : thread.status,
+        status: thread.activeRunId ? (thread.activityRunStatus ?? thread.status) : thread.status,
         updatedAt: thread.updatedAt,
-        parentThreadId: thread.lineage.parentThreadId, latestRunId: thread.latestRunId,
-        itemCount: thread.visibleItemCount ?? thread.itemCount, runId,
-        startedAt: runId === thread.latestRunId ? thread.latestRunStartedAt : thread.activityRunStartedAt,
+        parentThreadId: thread.lineage.parentThreadId,
+        latestRunId: thread.latestRunId,
+        itemCount: thread.visibleItemCount ?? thread.itemCount,
+        runId,
+        startedAt:
+          runId === thread.latestRunId ? thread.latestRunStartedAt : thread.activityRunStartedAt,
         requestedAt: runId === thread.latestRunId ? thread.latestRunRequestedAt : null,
         ...(thread.pendingRuntimeRequest
-          ? { attention: thread.pendingRuntimeRequest.kind === "user_input" ? "question" as const : "approval" as const }
+          ? {
+              attention:
+                thread.pendingRuntimeRequest.kind === "user_input"
+                  ? ("question" as const)
+                  : ("approval" as const),
+            }
           : {}),
       });
     }
-  } else for (let index = 0; index < projects.length; index += 4) {
-    await Promise.all(
-      projects.slice(index, index + 4).map(async (project) => {
-        try {
-          let next: number | null = 0;
-          do {
-            const page: T3ToolOutput<"t3_thread_list"> = await t3.call("t3_thread_list", {
-              projectId: project.id,
-              includeSubagents: true,
-              limit: 100,
-              cursor: next,
-            });
-            rows.push(
-              ...page.threads.map((thread) => ({
-                ...thread,
+  } else
+    for (let index = 0; index < projects.length; index += 4) {
+      await Promise.all(
+        projects.slice(index, index + 4).map(async (project) => {
+          try {
+            let next: number | null = 0;
+            do {
+              const page: T3ToolOutput<"t3_thread_list"> = await t3.call("t3_thread_list", {
                 projectId: project.id,
-                projectTitle: project.title,
-              })),
-            );
-            next = page.nextCursor;
-          } while (next != null);
-        } catch (error) {
-          errors.push({ projectId: project.id, message: errorMessage(error) });
-        }
-      }),
-    );
-  }
+                includeSubagents: true,
+                limit: 100,
+                cursor: next,
+              });
+              rows.push(
+                ...page.threads.map((thread) => ({
+                  ...thread,
+                  projectId: project.id,
+                  projectTitle: project.title,
+                })),
+              );
+              next = page.nextCursor;
+            } while (next != null);
+          } catch (error) {
+            errors.push({ projectId: project.id, message: errorMessage(error) });
+          }
+        }),
+      );
+    }
   const owned = new Set(coordinators),
     targets = new Map<string, NonNullable<ReturnType<typeof taskTarget>>>();
   for (const work of store.statement("SELECT id FROM work").all() as { id: string }[])
     for (const worker of store.get(`workers:${work.id}`, [])) {
-      if ((worker.environmentId ?? store.get(`work-worker-environment:${work.id}`) ??
-        store.get(`work-environment:${work.id}`) ?? primaryEnvironment) !== environmentId) continue;
+      if (
+        (worker.environmentId ??
+          store.get(`work-worker-environment:${work.id}`) ??
+          store.get(`work-environment:${work.id}`) ??
+          primaryEnvironment) !== environmentId
+      )
+        continue;
       owned.add(worker.threadId);
       if (worker.environmentId === environmentId) {
         const target = taskTarget(store, worker.assignmentWorkId ?? work.id, worker.projectId);
@@ -216,7 +259,10 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
   // A stopped run can only be verified through the environment that ran it; legacy records are primary.
   const savedAgents = store
     .get("paused-agents", [])
-    .filter((saved) => (saved.environmentId ?? primaryEnvironment) === environmentId && owned.has(saved.threadId));
+    .filter(
+      (saved) =>
+        (saved.environmentId ?? primaryEnvironment) === environmentId && owned.has(saved.threadId),
+    );
   for (let index = 0; index < savedAgents.length; index += 4) {
     const batch = await Promise.all(
       savedAgents.slice(index, index + 4).map(async (saved) => {
@@ -266,8 +312,9 @@ export async function agents(t3: T3, store: Store, pendingInputs: PendingInput[]
           projectId: row.projectId,
           projectTitle: row.projectTitle,
           providerInstanceId: row.providerInstanceId,
-          driverKind: providers.find((p) => p.providerInstanceId === row.providerInstanceId)
-            ?.driverKind ?? null,
+          driverKind:
+            providers.find((p) => p.providerInstanceId === row.providerInstanceId)?.driverKind ??
+            null,
           model: row.model,
           status: row.status,
           updatedAt: row.updatedAt,
@@ -298,7 +345,9 @@ export async function allAgents(
   );
   if (!clients.length) return agents(connections.worker, store, pendingInputs);
   const settled = await Promise.allSettled(
-    clients.map((client) => agents(client, store, pendingInputs, readInventory && (() => readInventory(client)))),
+    clients.map((client) =>
+      agents(client, store, pendingInputs, readInventory && (() => readInventory(client))),
+    ),
   );
   const results = settled.flatMap((result, index) =>
     result.status === "fulfilled" ? [{ client: clients[index], value: result.value }] : [],
@@ -400,8 +449,11 @@ export function workerAssignments(items: Pick<T3Item, "type" | "text">[]) {
 
 /** Accepted dispatch and stream records reach cards without waiting for the inventory sweep. */
 export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
-  const rows = new Map(cached.filter(agent => !store.get(`closed-worker:${agent.environmentId}:${agent.threadId}`))
-    .map(agent => [JSON.stringify([agent.environmentId, agent.threadId]), agent]));
+  const rows = new Map(
+    cached
+      .filter((agent) => !store.get(`closed-worker:${agent.environmentId}:${agent.threadId}`))
+      .map((agent) => [JSON.stringify([agent.environmentId, agent.threadId]), agent]),
+  );
   for (const work of store.all("work")) {
     for (const worker of store.get(`workers:${work.id}`, [])) {
       if (!worker.environmentId) continue;
@@ -412,20 +464,30 @@ export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
         continue;
       }
       // A later inventory run wins over an older saved owner. Same-run native timing wins too.
-      if (prior && prior.runId !== worker.runId &&
-        Date.parse(prior.updatedAt ?? "") > Date.parse(work.updated_at)) continue;
+      if (
+        prior &&
+        prior.runId !== worker.runId &&
+        Date.parse(prior.updatedAt ?? "") > Date.parse(work.updated_at)
+      )
+        continue;
       rows.set(key, {
         ...prior,
-        environmentId: worker.environmentId, threadId: worker.threadId,
-        runId: worker.runId ?? null, title: worker.title ?? prior?.title ?? "Project work",
+        environmentId: worker.environmentId,
+        threadId: worker.threadId,
+        runId: worker.runId ?? null,
+        title: worker.title ?? prior?.title ?? "Project work",
         projectId: worker.projectId ?? prior?.projectId ?? null,
         projectTitle: worker.projectTitle ?? prior?.projectTitle ?? null,
         providerInstanceId: worker.providerInstanceId ?? prior?.providerInstanceId ?? null,
         driverKind: worker.driverKind ?? prior?.driverKind ?? null,
-        model: worker.model ?? prior?.model ?? null, status: worker.status,
-        startedAt: worker.startedAt ?? (prior?.runId === worker.runId ? prior?.startedAt : null) ?? null,
-        requestedAt: worker.requestedAt ?? (prior?.runId === worker.runId ? prior?.requestedAt : null) ?? null,
-        updatedAt: work.updated_at, parentThreadId: prior?.parentThreadId ?? null,
+        model: worker.model ?? prior?.model ?? null,
+        status: worker.status,
+        startedAt:
+          worker.startedAt ?? (prior?.runId === worker.runId ? prior?.startedAt : null) ?? null,
+        requestedAt:
+          worker.requestedAt ?? (prior?.runId === worker.runId ? prior?.requestedAt : null) ?? null,
+        updatedAt: work.updated_at,
+        parentThreadId: prior?.parentThreadId ?? null,
         ownedByTot: true,
       });
     }

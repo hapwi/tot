@@ -104,8 +104,14 @@ try {
   if (process.platform === "darwin" || local) {
     console.log("Starting the real desktop entry against an isolated fixture host.");
     await smokeDesktopEntry(
-      join(root, "node_modules/electron/dist", process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron"),
-      process.platform === "darwin" ? join(artifact.bundle, "Contents/Resources/app") : join(artifact.path, "resources/app"),
+      join(
+        root,
+        "node_modules/electron/dist",
+        process.platform === "darwin" ? "Electron.app/Contents/MacOS/Electron" : "electron",
+      ),
+      process.platform === "darwin"
+        ? join(artifact.bundle, "Contents/Resources/app")
+        : join(artifact.path, "resources/app"),
     );
   }
   // launchd labels share the logged-in user's domain even with an isolated HOME.

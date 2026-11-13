@@ -788,9 +788,10 @@ export const makeWithHosts = Effect.fn("DeviceService.makeWithHosts")(function* 
           (input.deviceId === undefined || session.deviceId === input.deviceId),
       );
       if (closing.length === 0) return;
+      const closingSessions = new Set(closing);
       yield* publish((current) => ({
         ...current,
-        sessions: current.sessions.filter((session) => !closing.includes(session)),
+        sessions: current.sessions.filter((session) => !closingSessions.has(session)),
       }));
       if (input.shutdown) {
         yield* Effect.forEach(

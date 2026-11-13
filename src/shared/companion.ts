@@ -2,7 +2,17 @@
 // app renders from it, and test/companion-contract.test.ts keeps the classic first-paint script and
 // stylesheet from drifting. Saved IDs are stable; artwork filenames and labels may change.
 
-export const appearances = ["seed", "cushion", "sprout", "comet", "fold", "bean", "pebble", "bloom", "drop"] as const;
+export const appearances = [
+  "seed",
+  "cushion",
+  "sprout",
+  "comet",
+  "fold",
+  "bean",
+  "pebble",
+  "bloom",
+  "drop",
+] as const;
 export type Appearance = (typeof appearances)[number];
 export const defaultAppearance: Appearance = "pebble";
 
@@ -126,9 +136,8 @@ export const legacyCompanionChoices: CompanionChoices = {
 export function resolveCompanionChoices(advertised: unknown): CompanionChoices {
   const read = (key: "appearances" | "colors", known: readonly string[], fallback: string[]) => {
     const list = (advertised as Record<string, unknown> | null | undefined)?.[key];
-    const accepted = Array.isArray(list)
-      ? known.filter((id) => (list as unknown[]).includes(id))
-      : [];
+    const advertisedIds = new Set(Array.isArray(list) ? list : []);
+    const accepted = known.filter((id) => advertisedIds.has(id));
     return accepted.length ? accepted : fallback;
   };
   return {

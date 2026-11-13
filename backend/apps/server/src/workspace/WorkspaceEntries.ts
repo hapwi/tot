@@ -296,8 +296,7 @@ export const make = Effect.gen(function* () {
                 .pipe(Effect.mapError(toError));
         const { entries, throughSymlink } = yield* Effect.tryPromise({
           try: async () => {
-            const root = await NodeFSP.realpath(normalizedCwd);
-            const directory = await NodeFSP.realpath(target.absolutePath);
+            const [root, directory] = await Promise.all([NodeFSP.realpath(normalizedCwd), NodeFSP.realpath(target.absolutePath)]);
             const relative = path.relative(root, directory);
             if (
               relative === ".." ||

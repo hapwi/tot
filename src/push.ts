@@ -334,6 +334,8 @@ export class PushNotifications {
         "SELECT value FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.event.update.kind')='worker-needs-input' AND json_extract(value,'$.phase') IN ('pending','prepared')",
       )
       .all()) {
+      // This row is JSON-encoded by the private store; malformed saved data must fail through the caller boundary.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       const { event } = JSON.parse(String(row.value)) as {
         event: {
           workId: string;
@@ -439,10 +441,12 @@ export class PushNotifications {
     const targets = new Map<string, PushTarget>();
     // Notification ownership only needs accepted workers, never prompts, transcripts or
     // the thousands of provider/control rows that share the work table.
-    const owners = this.store.statement(`SELECT work.id, work.status, settings.value AS workers
+    const owners = this.store
+      .statement(`SELECT work.id, work.status, settings.value AS workers
       FROM settings JOIN work ON work.id = substr(settings.key, 9)
       WHERE settings.key GLOB 'workers:*'
-      ORDER BY work.created_at ASC`).all();
+      ORDER BY work.created_at ASC`)
+      .all();
     for (const environmentId of workerEnvironmentIds(this.worker)) {
       const catalog = environmentClient(this.worker, environmentId)?.catalog();
       const projects = new Set(
@@ -614,7 +618,13 @@ export class PushNotifications {
     }
   }
   async event(event: PushEvent) {
-    if ((!this.enabled && !this.native.configuration) || this.closed || !copy[event.kind] || this.muted(event.kind)) return;
+    if (
+      (!this.enabled && !this.native.configuration) ||
+      this.closed ||
+      !copy[event.kind] ||
+      this.muted(event.kind)
+    )
+      return;
     const workerEvent = event.runId !== undefined;
     if (
       workerEvent &&

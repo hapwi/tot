@@ -34,7 +34,8 @@ export function splitWorkerTitle(title: string): { project: string | null; task:
 /** A request used as a title reads as a task: no "In <project>," lead-in, one sentence, capitalized. */
 function conciseTask(text: string, project: string | null) {
   const title = conciseTaskTitle(text, 200);
-  const lead = project && new RegExp(`^${project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[,:]\\s+`, "i");
+  const lead =
+    project && new RegExp(`^${project.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[,:]\\s+`, "i");
   return lead ? title.replace(lead, "") || title : title;
 }
 
@@ -92,7 +93,9 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
     !failed &&
     result.length < 200 &&
     !result.includes("\n") &&
-    /^(?:I['’]ll|I will|I['’]m going to|I am going to|Let me|Going to|Now I['’]ll|First,? I['’]ll)\b/i.test(result);
+    /^(?:I['’]ll|I will|I['’]m going to|I am going to|Let me|Going to|Now I['’]ll|First,? I['’]ll)\b/i.test(
+      result,
+    );
   return {
     title: subject || (failed ? "Worker problem" : "Worker result"),
     failed,

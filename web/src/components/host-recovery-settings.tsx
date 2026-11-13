@@ -24,6 +24,8 @@ export function HostRecoverySettings({
   const [saving, setSaving] = useState(false);
   const writing = useRef(false),
     revision = useRef(0);
+  // Responses are gated by abort, revision, host epoch and instance identity below.
+  // react-doctor-disable-next-line react-doctor/no-set-state-after-await-in-effect
   useEffect(() => {
     if (!active) return;
     const abort = new AbortController(),
@@ -79,6 +81,8 @@ export function HostRecoverySettings({
         setError(error instanceof Error ? error.message : "Cannot save thread recovery settings.");
     } finally {
       writing.current = false;
+      // This finally resets only its own host; a newer host owns its loading state.
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
       if (machineEpoch() === epoch) setSaving(false);
     }
   };

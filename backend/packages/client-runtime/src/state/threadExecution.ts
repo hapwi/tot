@@ -154,8 +154,9 @@ export function formatModelSelectionEffort(
   const caps = models.find((model) => model.slug === selection.model)?.capabilities;
   if (!caps) return null;
   const descriptors = getProviderOptionDescriptors({ caps, selections: selection.options });
+  const descriptorsById = new Map([...descriptors].reverse().map(candidate => [candidate.id, candidate]));
   for (const id of REASONING_EFFORT_OPTION_IDS) {
-    const descriptor = descriptors.find((candidate) => candidate.id === id);
+    const descriptor = descriptorsById.get(id);
     if (descriptor?.type !== "select") continue;
     const label = getProviderOptionCurrentLabel(descriptor, selection, reportedSelection);
     if (label) return label;

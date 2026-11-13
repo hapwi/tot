@@ -144,7 +144,10 @@ export class DeviceBrowser {
   reconnect(reason: string) {
     this.outbox = [];
     this.outboxBytes = 0;
-    for (const tab of this.attached.values()) { tab.relay = null; tab.focus?.reset(); }
+    for (const tab of this.attached.values()) {
+      tab.relay = null;
+      tab.focus?.reset();
+    }
     this.error = reason;
     this.duplex?.close();
     this.connection?.abort();
@@ -162,7 +165,12 @@ export class DeviceBrowser {
     while (!this.closed) {
       try {
         this.connection = new AbortController();
-        const registration = await this.post({ action: "register", instanceId, label: this.label, hosting: this.hosting });
+        const registration = await this.post({
+          action: "register",
+          instanceId,
+          label: this.label,
+          hosting: this.hosting,
+        });
         this.clientId = registration.clientId;
         this.error = undefined;
         this.changed();
@@ -201,7 +209,10 @@ export class DeviceBrowser {
           this.changed();
         }
       }
-      for (const tab of this.attached.values()) { tab.relay = null; tab.focus?.reset(); }
+      for (const tab of this.attached.values()) {
+        tab.relay = null;
+        tab.focus?.reset();
+      }
       this.connection?.abort();
       this.duplex = undefined;
       this.usingDuplex = false;
@@ -247,10 +258,21 @@ export class DeviceBrowser {
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
     const focus = new BrowserAutomationFocus(
-      enabled => wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled }),
-      enabled => this.painting(page.id, enabled),
+      (enabled) => wc.debugger.sendCommand("Emulation.setFocusEmulationEnabled", { enabled }),
+      (enabled) => this.painting(page.id, enabled),
     );
-    const tab: Attached = { ...page, key, relay: null, humanAt: 0, humanRevision: 0, agentAt: 0, pendingCommands: 0, closing: false, focus, dispose: () => {} };
+    const tab: Attached = {
+      ...page,
+      key,
+      relay: null,
+      humanAt: 0,
+      humanRevision: 0,
+      agentAt: 0,
+      pendingCommands: 0,
+      closing: false,
+      focus,
+      dispose: () => {},
+    };
     const message = (_event: unknown, method: string, params: unknown, sessionId: string) =>
       tab.relay?.event(method, params, sessionId);
     const detached = () => {
@@ -298,7 +320,9 @@ export class DeviceBrowser {
       {
         send: async (method, params, sessionId) => {
           if (tab.closing) throw new Error("This browser tab is closing on the user's request.");
-          const interactive = /^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(method);
+          const interactive = /^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(
+            method,
+          );
           if (interactive) {
             if (Date.now() - tab.humanAt < 1500)
               throw new Error(
@@ -322,28 +346,46 @@ export class DeviceBrowser {
           const humanRevision = tab.humanRevision;
           const started = performance.now();
           tab.pendingCommands++;
-          try { return await tab.focus.run(async () => {
-            if (interactive && humanRevision !== tab.humanRevision)
-              throw new Error("The user interacted with this local browser during automation. Refresh the page observation before acting again.");
-            const stream = sessionId ?? "main";
-            if (method === "Page.startScreencast") tab.focus.stream(stream, true);
-            if (method === "Page.stopScreencast") tab.focus.stream(stream, false);
-            if (method === "Page.navigate") automationPageUrl(params.url);
-            if (method === "Page.captureScreenshot" && !sessionId &&
-                params.fromSurface === false && params.format === "png" && !params.clip) {
-              const png = await captureBrowserSnapshot(tab.wc, () =>
-                this.attached.get(tab.id) === tab && tab.relay === relay &&
-                this.connection === connection && !connection?.signal.aborted,
-              );
-              return { data: png.toString("base64") };
-            }
-            let value;
-            try { value = await tab.wc.debugger.sendCommand(method, params, sessionId); }
-            catch (error) { if (method === "Page.startScreencast") tab.focus.stream(stream, false); throw error; }
-            if (interactive && humanRevision !== tab.humanRevision)
-              throw new Error("The user interacted with this local browser during automation. Refresh the page observation before acting again.");
-            return value;
-          }, method === "Page.captureScreenshot");
+          try {
+            return await tab.focus.run(async () => {
+              if (interactive && humanRevision !== tab.humanRevision)
+                throw new Error(
+                  "The user interacted with this local browser during automation. Refresh the page observation before acting again.",
+                );
+              const stream = sessionId ?? "main";
+              if (method === "Page.startScreencast") tab.focus.stream(stream, true);
+              if (method === "Page.stopScreencast") tab.focus.stream(stream, false);
+              if (method === "Page.navigate") automationPageUrl(params.url);
+              if (
+                method === "Page.captureScreenshot" &&
+                !sessionId &&
+                params.fromSurface === false &&
+                params.format === "png" &&
+                !params.clip
+              ) {
+                const png = await captureBrowserSnapshot(
+                  tab.wc,
+                  () =>
+                    this.attached.get(tab.id) === tab &&
+                    tab.relay === relay &&
+                    this.connection === connection &&
+                    !connection?.signal.aborted,
+                );
+                return { data: png.toString("base64") };
+              }
+              let value;
+              try {
+                value = await tab.wc.debugger.sendCommand(method, params, sessionId);
+              } catch (error) {
+                if (method === "Page.startScreencast") tab.focus.stream(stream, false);
+                throw error;
+              }
+              if (interactive && humanRevision !== tab.humanRevision)
+                throw new Error(
+                  "The user interacted with this local browser during automation. Refresh the page observation before acting again.",
+                );
+              return value;
+            }, method === "Page.captureScreenshot");
           } finally {
             tab.pendingCommands--;
             if (process.env.TOT_BROWSER_TIMING === "1")
@@ -376,8 +418,12 @@ export class DeviceBrowser {
   async command(command: Record<string, unknown>, connection = this.connection) {
     if (command.type === "heartbeat") return;
     if (command.type === "manage-tabs") {
-      if (typeof command.requestId !== "string" || command.requestId.length > 128 ||
-          !["list", "close", "claim"].includes(String(command.operation))) return;
+      if (
+        typeof command.requestId !== "string" ||
+        command.requestId.length > 128 ||
+        !["list", "close", "claim"].includes(String(command.operation))
+      )
+        return;
       const reply = await this.manageTabs(command as BrowserTabCommand, connection);
       if (connection === this.connection && !connection?.signal.aborted)
         this.send({ type: "managed-tabs", requestId: command.requestId, result: reply });
@@ -405,27 +451,44 @@ export class DeviceBrowser {
       }
       let page: Page | undefined;
       try {
-        page = existing ??
+        page =
+          existing ??
           (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
         if (connection !== this.connection || connection?.signal.aborted) return;
         this.attach(page, key);
       } catch (reason) {
         if (connection !== this.connection || connection?.signal.aborted) return;
-        this.error = reason instanceof Error ? reason.message : "The browser page could not be opened.";
+        this.error =
+          reason instanceof Error ? reason.message : "The browser page could not be opened.";
         this.changed();
-        this.send({ type: "error", ...key, ...(page ? { localTabId: page.id } : {}), message: this.error.slice(0, 2000) });
+        this.send({
+          type: "error",
+          ...key,
+          ...(page ? { localTabId: page.id } : {}),
+          message: this.error.slice(0, 2000),
+        });
       }
       return;
     }
     if (!tab || tab.wc.isDestroyed()) return;
     if (command.type === "pointer") {
-      if (connection !== this.connection || connection?.signal.aborted ||
-          Date.now() - tab.humanAt < 1500 ||
-          !["move", "click"].includes(String(command.phase)) ||
-          typeof command.x !== "number" || !Number.isFinite(command.x) || command.x < 0 ||
-          typeof command.y !== "number" || !Number.isFinite(command.y) || command.y < 0) return;
+      if (
+        connection !== this.connection ||
+        connection?.signal.aborted ||
+        Date.now() - tab.humanAt < 1500 ||
+        !["move", "click"].includes(String(command.phase)) ||
+        typeof command.x !== "number" ||
+        !Number.isFinite(command.x) ||
+        command.x < 0 ||
+        typeof command.y !== "number" ||
+        !Number.isFinite(command.y) ||
+        command.y < 0
+      )
+        return;
       tab.wc.send("tot:browser-agent-pointer", {
-        phase: command.phase, x: command.x, y: command.y,
+        phase: command.phase,
+        x: command.x,
+        y: command.y,
       });
     }
     if (command.type === "cdp" && typeof command.message === "string")
@@ -437,29 +500,54 @@ export class DeviceBrowser {
     }
     if (command.type === "close") await this.closePage(tab.id);
   }
-  private async manageTabs(command: BrowserTabCommand, connection?: AbortController): Promise<BrowserTabReply> {
+  private async manageTabs(
+    command: BrowserTabCommand,
+    connection?: AbortController,
+  ): Promise<BrowserTabReply> {
     if (connection !== this.connection || connection?.signal.aborted) return { error: "failed" };
     if (command.operation === "list") {
       const pages = this.pages().filter((page) => !page.wc.isDestroyed());
       if (pages.length > 128) return { error: "failed" };
-      return { tabs: pages.map((page) => ({ localTabId: page.id, url: page.wc.getURL(), binding: this.attached.get(page.id)?.key })) };
+      return {
+        tabs: pages.map((page) => ({
+          localTabId: page.id,
+          url: page.wc.getURL(),
+          binding: this.attached.get(page.id)?.key,
+        })),
+      };
     }
     if (typeof command.localTabId !== "string" || typeof command.expectedUrl !== "string")
       return { error: "failed" };
     const page = this.pages().find((page) => page.id === command.localTabId);
     if (!page || page.wc.isDestroyed()) return { status: "already-closed" };
     const tab = this.attached.get(page.id);
-    if (!tab || tab.closing || tab.pendingCommands > 0 ||
-        Date.now() - tab.humanAt < 1500 || Date.now() - tab.agentAt < 1500)
+    if (
+      !tab ||
+      tab.closing ||
+      tab.pendingCommands > 0 ||
+      Date.now() - tab.humanAt < 1500 ||
+      Date.now() - tab.agentAt < 1500
+    )
       return { error: "busy" };
     if (page.wc.getURL() !== command.expectedUrl) return { error: "changed" };
     if (command.operation === "claim") {
-      const validKey = (key: unknown): key is DesktopBrowserKey => Boolean(key && typeof key === "object" &&
-        typeof (key as DesktopBrowserKey).threadId === "string" && (key as DesktopBrowserKey).threadId.length > 0 &&
-        typeof (key as DesktopBrowserKey).tabId === "string" && (key as DesktopBrowserKey).tabId.length > 0);
-      if (!validKey(command.previous) || !validKey(command.target) ||
-        desktopBrowserKey(tab.key) !== desktopBrowserKey(command.previous)) return { error: "changed" };
-      if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target)) return { status: "claimed" };
+      const validKey = (key: unknown): key is DesktopBrowserKey =>
+        Boolean(
+          key &&
+          typeof key === "object" &&
+          typeof (key as DesktopBrowserKey).threadId === "string" &&
+          (key as DesktopBrowserKey).threadId.length > 0 &&
+          typeof (key as DesktopBrowserKey).tabId === "string" &&
+          (key as DesktopBrowserKey).tabId.length > 0,
+        );
+      if (
+        !validKey(command.previous) ||
+        !validKey(command.target) ||
+        desktopBrowserKey(tab.key) !== desktopBrowserKey(command.previous)
+      )
+        return { error: "changed" };
+      if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target))
+        return { status: "claimed" };
       // Rebind only the debugger identity. The page, login, URL and foreground stay intact.
       tab.relay = null;
       tab.wc.send("tot:browser-agent-pointer", null);

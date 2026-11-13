@@ -32,12 +32,16 @@ export function Companion({
   label,
 }: CompanionProps) {
   const { prefs, animate, reducedMotion } = usePreferences();
-  const art = companionArt[appearance ?? prefs.appearance] ?? companionArt[defaultAppearance];
-  const tone = companionColors[color ?? prefs.color] ? (color ?? prefs.color) : defaultColor;
-  const dev = devLook && !color ? devLook : null;
+  const art = deriveCompanionArt(appearance, prefs);
+  const tone = deriveCompanionTone(color, prefs);
+  const dev = deriveCompanionDev(color);
   const filter = dev ? dev.filter : companionColors[tone].filter;
-  const flatInk = !dev && tone === "graphite" ? "#f5f7ff" : "#101b40";
-  const faceTone = art.flat ? { eye: flatInk, mouth: flatInk, glow: "none" } : dev ? undefined : companionFaces[tone];
+  const flatInk = deriveCompanionFlatInk(dev, tone);
+  const faceTone = art.flat
+    ? { eye: flatInk, mouth: flatInk, glow: "none" }
+    : dev
+      ? undefined
+      : companionFaces[tone];
   const eyeStyle = faceTone && { background: faceTone.eye, boxShadow: faceTone.glow };
   const { face } = art;
   const moving = !reducedMotion && (motion ?? animate);
@@ -57,13 +61,7 @@ export function Companion({
       {shadow && <span className="tot-companion-shadow" />}
       <span className="tot-companion-pose block size-full">
         <span className="tot-companion-body block size-full">
-          <img
-            src={art.src}
-            alt=""
-            draggable={false}
-            decoding="async"
-            style={{ filter }}
-          />
+          <img src={art.src} alt="" draggable={false} decoding="async" style={{ filter }} />
           <span
             className="tot-face"
             style={
@@ -101,4 +99,104 @@ export function Companion({
       </span>
     </span>
   );
+}
+
+function deriveCompanionFlatInk(
+  dev: { nickname: string; filter: string; accent: CompanionColor } | null,
+  tone:
+    | "orange"
+    | "amber"
+    | "green"
+    | "teal"
+    | "blue"
+    | "violet"
+    | "sky"
+    | "plum"
+    | "rose"
+    | "coral"
+    | "silver"
+    | "graphite",
+): "#f5f7ff" | "#101b40" {
+  return !dev && tone === "graphite" ? "#f5f7ff" : "#101b40";
+}
+
+function deriveCompanionDev(
+  color:
+    | "orange"
+    | "amber"
+    | "green"
+    | "teal"
+    | "blue"
+    | "violet"
+    | "sky"
+    | "plum"
+    | "rose"
+    | "coral"
+    | "silver"
+    | "graphite"
+    | undefined,
+): { nickname: string; filter: string; accent: CompanionColor } | null {
+  return devLook && !color ? devLook : null;
+}
+
+function deriveCompanionTone(
+  color:
+    | "orange"
+    | "amber"
+    | "green"
+    | "teal"
+    | "blue"
+    | "violet"
+    | "sky"
+    | "plum"
+    | "rose"
+    | "coral"
+    | "silver"
+    | "graphite"
+    | undefined,
+  prefs: import("@/lib/api").Preferences,
+):
+  | "orange"
+  | "amber"
+  | "green"
+  | "teal"
+  | "blue"
+  | "violet"
+  | "sky"
+  | "plum"
+  | "rose"
+  | "coral"
+  | "silver"
+  | "graphite" {
+  return companionColors[color ?? prefs.color] ? (color ?? prefs.color) : defaultColor;
+}
+
+function deriveCompanionArt(
+  appearance:
+    | "seed"
+    | "cushion"
+    | "sprout"
+    | "comet"
+    | "fold"
+    | "bean"
+    | "pebble"
+    | "bloom"
+    | "drop"
+    | undefined,
+  prefs: import("@/lib/api").Preferences,
+): {
+  label: string;
+  src: string;
+  face: {
+    x: number;
+    eye: number;
+    mouth: number;
+    gap: number;
+    w: number;
+    h: number;
+    mouthW: number;
+  };
+  flat?: boolean;
+} {
+  return companionArt[appearance ?? prefs.appearance] ?? companionArt[defaultAppearance];
 }

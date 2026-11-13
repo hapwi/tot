@@ -26,22 +26,36 @@ export function activityWorking(input: {
   personas: readonly Pick<PersonaSummary, "working" | "attention" | "threads">[];
 }) {
   return {
-    tot: input.foregroundWorking || input.rows.some(row => !row.id.startsWith("coordinator:") && row.spinning),
-    personas: input.personas.some(persona => persona.threads?.length
-      ? persona.threads.some(thread => thread.working && !thread.attention)
-      : persona.working && !persona.attention),
+    tot:
+      input.foregroundWorking ||
+      input.rows.some((row) => !row.id.startsWith("coordinator:") && row.spinning),
+    personas: input.personas.some((persona) =>
+      persona.threads?.length
+        ? persona.threads.some((thread) => thread.working && !thread.attention)
+        : persona.working && !persona.attention,
+    ),
   };
 }
 
 /** Follow native parent links within one environment; never group by persona names. */
-export function personaThreadAgents(agents: readonly Agent[], rootId: string, environmentId: string) {
+export function personaThreadAgents(
+  agents: readonly Agent[],
+  rootId: string,
+  environmentId: string,
+) {
   const descendants = new Set([rootId]);
   const matches = new Map<string, Agent>();
   for (let pass = 0; pass < agents.length; pass++) {
     let added = false;
     for (const agent of agents) {
-      if (agent.threadId === rootId || agent.environmentId !== environmentId || matches.has(agent.threadId) ||
-          !agent.parentThreadId || !descendants.has(agent.parentThreadId)) continue;
+      if (
+        agent.threadId === rootId ||
+        agent.environmentId !== environmentId ||
+        matches.has(agent.threadId) ||
+        !agent.parentThreadId ||
+        !descendants.has(agent.parentThreadId)
+      )
+        continue;
       matches.set(agent.threadId, agent);
       descendants.add(agent.threadId);
       added = true;
@@ -110,16 +124,29 @@ export function activityCaption(input: {
 }
 
 /** Keep normal startup quiet, like T3's working row; distinguish observed thinking and recovery. */
-export function coordinatorActivityCaption(latest?: { type: string; status?: string; retry?: unknown }, name = "Tot") {
-  if (latest?.type === "error" && latest.retry && latest.status === "running") return "Reconnecting to the model";
+export function coordinatorActivityCaption(
+  latest?: { type: string; status?: string; retry?: unknown },
+  name = "Tot",
+) {
+  if (latest?.type === "error" && latest.retry && latest.status === "running")
+    return "Reconnecting to the model";
   if (latest?.type === "reasoning" && ["running", "in_progress"].includes(latest.status ?? ""))
     return "Thinking";
   return `${name.trim() || "Tot"} is working`;
 }
 
-function presentation(status: string, title: string, connection: ChatThreadState["status"], needsAnswer = false) {
+function presentation(
+  status: string,
+  title: string,
+  connection: ChatThreadState["status"],
+  needsAnswer = false,
+) {
   if (connection === "connecting" || connection === "synchronizing")
-    return { label: connection === "connecting" ? "Connecting conversation" : "Syncing conversation", spinning: true, attention: false };
+    return {
+      label: connection === "connecting" ? "Connecting conversation" : "Syncing conversation",
+      spinning: true,
+      attention: false,
+    };
   if (connection !== "live") return { label: "Connection lost", spinning: false, attention: true };
   if (needsAnswer) return { label: "Needs your answer", spinning: false, attention: true };
   if (status === "failed") return { label: "Hit a problem", spinning: false, attention: true };
@@ -178,7 +205,9 @@ export function backgroundActivity(input: {
       startedAt: child.startedAt,
       completedAt: child.completedAt,
       ...state,
-      ...(chatStatus === "live" && !state.attention ? { label: activityCaption({ title, progress: child.progress }) } : {}),
+      ...(chatStatus === "live" && !state.attention
+        ? { label: activityCaption({ title, progress: child.progress }) }
+        : {}),
     });
   }
   for (const agent of input.agents) {
@@ -202,12 +231,12 @@ export function backgroundActivity(input: {
         : !candidates.length && !agent.environmentId && byId.length === 1
           ? byId[0]
           : agent.projectId && agent.projectTitle
-          ? {
-              id: agent.projectId,
-              title: agent.projectTitle,
-              environmentId: agent.environmentId ?? undefined,
-            }
-          : undefined;
+            ? {
+                id: agent.projectId,
+                title: agent.projectTitle,
+                environmentId: agent.environmentId ?? undefined,
+              }
+            : undefined;
     const state = presentation(
       agent.status,
       agent.role === "research" ? "Research" : agent.title,
@@ -227,7 +256,11 @@ export function backgroundActivity(input: {
       completedAt: agent.completedAt,
       ...state,
       ...(agent.resumable && !active.has(agent.status)
-        ? { label: project ? `Paused in ${project.title}` : "Paused", spinning: false, attention: false }
+        ? {
+            label: project ? `Paused in ${project.title}` : "Paused",
+            spinning: false,
+            attention: false,
+          }
         : project
           ? {
               label: state.attention

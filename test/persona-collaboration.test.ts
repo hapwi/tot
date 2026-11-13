@@ -5,8 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
-import { PersonaCollaboration, personaConsultationResults } from "../src/chat/persona-collaboration.ts";
-import { nativeMessage, nativeProjection, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
+import {
+  PersonaCollaboration,
+  personaConsultationResults,
+} from "../src/chat/persona-collaboration.ts";
+import {
+  nativeMessage,
+  nativeProjection,
+  nativeRun,
+  nativeThread,
+} from "./fixtures/native-projection.ts";
 import type { ChatProjection } from "../src/chat/contracts.ts";
 
 function fixture(t: test.TestContext) {
@@ -14,37 +22,103 @@ function fixture(t: test.TestContext) {
   const store = new Store(directory);
   const actAs = new ActAs(directory, store);
   for (const id of ["lead", "calendar", "finance", "travel", "health"])
-    actAs.save({ id, name: id, description: `${id} job`, instructions: `${id} saved instructions` });
+    actAs.save({
+      id,
+      name: id,
+      description: `${id} job`,
+      instructions: `${id} saved instructions`,
+    });
   actAs.bindThread("lead", "persona");
   const session = { id: "session", epoch: "epoch", environmentId: "native" };
   const projection = nativeProjection({
-    thread: nativeThread("persona", { projectId: "scratch", creationSource: "server", activeProviderThreadId: "provider" }),
-    runs: [nativeRun("run", "persona", "running", { userMessageId: "request", providerThreadId: "provider" })],
-    providerThreads: [{ id: "provider", providerInstanceId: "fixture", providerSessionId: "session-provider" } as ChatProjection["providerThreads"][number]],
+    thread: nativeThread("persona", {
+      projectId: "scratch",
+      creationSource: "server",
+      activeProviderThreadId: "provider",
+    }),
+    runs: [
+      nativeRun("run", "persona", "running", {
+        userMessageId: "request",
+        providerThreadId: "provider",
+      }),
+    ],
+    providerThreads: [
+      {
+        id: "provider",
+        providerInstanceId: "fixture",
+        providerSessionId: "session-provider",
+      } as ChatProjection["providerThreads"][number],
+    ],
   });
   store.set("persona-browser-input:persona:request", { sourceWorkId: "original-work" });
-  const claims = { environmentId: "native", threadId: "persona", providerInstanceId: "fixture", runtimeProviderSessionId: "session-provider" };
+  const claims = {
+    environmentId: "native",
+    threadId: "persona",
+    providerInstanceId: "fixture",
+    runtimeProviderSessionId: "session-provider",
+  };
   const calls: Record<string, unknown>[] = [];
-  const result = { content: [], structuredContent: { taskId: "task", childThreadId: "helper", status: "completed", summary: "Peer advice" } };
+  const result = {
+    content: [],
+    structuredContent: {
+      taskId: "task",
+      childThreadId: "helper",
+      status: "completed",
+      summary: "Peer advice",
+    },
+  };
   const nativeMcp = {
     childScope: async () => projection,
     catalog: async () => [{ name: "delegate_task" }],
-    client: () => ({ rpc: async (_method: string, input: Record<string, unknown>) => { calls.push(input); return result; } }),
+    client: () => ({
+      rpc: async (_method: string, input: Record<string, unknown>) => {
+        calls.push(input);
+        return result;
+      },
+    }),
   };
-  const chat = { store, actAs, nativeMcp, requireSession: () => session, rpc: { request: async () => projection } };
+  const chat = {
+    store,
+    actAs,
+    nativeMcp,
+    requireSession: () => session,
+    rpc: { request: async () => projection },
+  };
   const collaboration = new PersonaCollaboration(chat as never);
-  const call = (args: Record<string, unknown>) => collaboration.call(claims, args, projection, () => {});
-  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { store, actAs, session, projection, claims, calls, result, nativeMcp, chat, collaboration, call };
+  const call = (args: Record<string, unknown>) =>
+    collaboration.call(claims, args, projection, () => {});
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return {
+    store,
+    actAs,
+    session,
+    projection,
+    claims,
+    calls,
+    result,
+    nativeMcp,
+    chat,
+    collaboration,
+    call,
+  };
 }
 
-test("persona discovery shares only names/jobs; consultation applies the saved peer skill and retains exact ownership", async t => {
+test("persona discovery shares only names/jobs; consultation applies the saved peer skill and retains exact ownership", async (t) => {
   const f = fixture(t);
   const list = await f.call({ action: "list" });
   assert.equal(JSON.stringify(list).includes("saved instructions"), false);
   assert.equal(JSON.stringify(list).includes('"id":"lead"'), false);
-  const directory = list.structuredContent as { personas: { id: string; name: string; job: string }[] };
-  assert.deepEqual(directory.personas[0], { id: "calendar", name: "calendar", job: "calendar job" });
+  const directory = list.structuredContent as {
+    personas: { id: string; name: string; job: string }[];
+  };
+  assert.deepEqual(directory.personas[0], {
+    id: "calendar",
+    name: "calendar",
+    job: "calendar job",
+  });
   const args = { action: "consult", id: "calendar", task: "Compare these two meeting times." };
   assert.deepEqual(await f.call(args), f.result);
   const forwarded = f.calls[0]!.arguments as Record<string, unknown>;
@@ -53,7 +127,11 @@ test("persona discovery shares only names/jobs; consultation applies the saved p
   assert.match(String(forwarded.task), /Compare these two meeting times/);
   assert.equal(forwarded.mode, "wait");
   assert.equal(forwarded.runtimeMode, undefined, "native runtime ceilings remain inherited");
-  assert.equal(forwarded.target, undefined, "a peer skill does not select credentials or a provider");
+  assert.equal(
+    forwarded.target,
+    undefined,
+    "a peer skill does not select credentials or a provider",
+  );
   assert.equal(forwarded.forkContext, undefined);
   const receipts = f.store.get<any[]>("persona-consultations:persona")!;
   assert.equal(receipts[0].runId, "run");
@@ -61,10 +139,13 @@ test("persona discovery shares only names/jobs; consultation applies the saved p
   assert.equal(receipts[0].sourceWorkId, "original-work");
   assert.equal(receipts[0].taskId, "task");
   assert.equal(receipts[0].childThreadId, "helper");
-  assert.equal(personaConsultationResults(f.chat as never, "persona", f.projection)[0]?.peerId, "calendar");
+  assert.equal(
+    personaConsultationResults(f.chat as never, "persona", f.projection)[0]?.peerId,
+    "calendar",
+  );
 });
 
-test("concurrent/restarted retries reuse native receipts and never change a peer's accepted task", async t => {
+test("concurrent/restarted retries reuse native receipts and never change a peer's accepted task", async (t) => {
   const f = fixture(t);
   const args = { action: "consult", id: "calendar", task: "Give one recommendation." };
   await Promise.all([f.call(args), f.call(args)]);
@@ -75,55 +156,84 @@ test("concurrent/restarted retries reuse native receipts and never change a peer
   await assert.rejects(f.call({ ...args, runId: "forged" }), /derives the request identity/);
 });
 
-test("uncertain native dispatch replays the persisted brief and deterministic native request key", async t => {
+test("uncertain native dispatch replays the persisted brief and deterministic native request key", async (t) => {
   const f = fixture(t);
   let attempts = 0;
-  t.mock.method(f.nativeMcp, "client", () => ({ rpc: async (_method: string, input: Record<string, unknown>) => {
-    f.calls.push(input);
-    if (++attempts === 1) throw new Error("Response lost after native acceptance");
-    return f.result;
-  } }));
+  t.mock.method(f.nativeMcp, "client", () => ({
+    rpc: async (_method: string, input: Record<string, unknown>) => {
+      f.calls.push(input);
+      if (++attempts === 1) throw new Error("Response lost after native acceptance");
+      return f.result;
+    },
+  }));
   const args = { action: "consult", id: "calendar", task: "One bounded task." };
   await assert.rejects(f.call(args), /Response lost/);
   await new PersonaCollaboration(f.chat as never).call(f.claims, args, f.projection, () => {});
   assert.deepEqual(f.calls[0], f.calls[1]);
 });
 
-test("self consultation and more than three peers for one source request are rejected", async t => {
+test("self consultation and more than three peers for one source request are rejected", async (t) => {
   const f = fixture(t);
   await assert.rejects(f.call({ action: "consult", id: "lead", task: "Help" }), /itself/);
-  for (const id of ["calendar", "finance", "travel"]) await f.call({ action: "consult", id, task: "Help" });
+  for (const id of ["calendar", "finance", "travel"])
+    await f.call({ action: "consult", id, task: "Help" });
   await assert.rejects(f.call({ action: "consult", id: "health", task: "Help" }), /three-peer/);
   assert.equal(f.calls.length, 3);
-  f.projection.messages.push(nativeMessage("request", { role: "user", delegatedCompletion: { parentRunId: "prior", generation: 1, taskIds: ["prior-task"] } }));
-  await assert.rejects(f.call({ action: "consult", id: "health", task: "Help" }), /completion turn/);
+  f.projection.messages.push(
+    nativeMessage("request", {
+      role: "user",
+      delegatedCompletion: { parentRunId: "prior", generation: 1, taskIds: ["prior-task"] },
+    }),
+  );
+  await assert.rejects(
+    f.call({ action: "consult", id: "health", task: "Help" }),
+    /completion turn/,
+  );
 });
 
-test("catalog gaps cannot continue a stopped/deleted/stale consultation source", async t => {
+test("catalog gaps cannot continue a stopped/deleted/stale consultation source", async (t) => {
   for (const change of ["stop", "source-stop", "delete", "provider", "epoch"]) {
-    await t.test(change, async t => {
+    await t.test(change, async (t) => {
       const f = fixture(t);
       t.mock.method(f.nativeMcp, "catalog", async () => {
         if (change === "stop") f.store.set("stopped-run:run", { requestedAt: "now" });
         if (change === "source-stop") f.store.set("stop:original-work", true);
         if (change === "delete") f.actAs.delete("calendar");
-        if (change === "provider") f.projection.providerThreads[0]!.providerSessionId = "replacement";
+        if (change === "provider")
+          f.projection.providerThreads[0]!.providerSessionId = "replacement";
         if (change === "epoch") f.session.epoch = "replacement";
         return [{ name: "delegate_task" }];
       });
-      await assert.rejects(f.call({ action: "consult", id: "calendar", task: "Help" }), /active|stopped|changed|deleted|old session/);
+      await assert.rejects(
+        f.call({ action: "consult", id: "calendar", task: "Help" }),
+        /active|stopped|changed|deleted|old session/,
+      );
       assert.equal(f.calls.length, 0);
     });
   }
 });
 
-test("a native helper is recognized before dispatch returns, and inherits original stops/deletion", async t => {
+test("a native helper is recognized before dispatch returns, and inherits original stops/deletion", async (t) => {
   const f = fixture(t);
   await f.call({ action: "consult", id: "calendar", task: "Help" });
   const saved = f.store.get<any[]>("persona-consultations:persona")![0]!;
-  f.store.set("persona-consultations:persona", [{ ...saved, childThreadId: undefined, result: undefined }]);
-  f.projection.subagents.push({ id: "task", childThreadId: "early-child", prompt: saved.forwarded.task } as ChatProjection["subagents"][number]);
-  const child = nativeProjection({ thread: nativeThread("early-child", { lineage: { parentThreadId: "persona", relationshipToParent: "subagent", rootThreadId: "persona" } }) });
+  f.store.set("persona-consultations:persona", [
+    { ...saved, childThreadId: undefined, result: undefined },
+  ]);
+  f.projection.subagents.push({
+    id: "task",
+    childThreadId: "early-child",
+    prompt: saved.forwarded.task,
+  } as ChatProjection["subagents"][number]);
+  const child = nativeProjection({
+    thread: nativeThread("early-child", {
+      lineage: {
+        parentThreadId: "persona",
+        relationshipToParent: "subagent",
+        rootThreadId: "persona",
+      },
+    }),
+  });
   const receipt = await f.collaboration.childReceipt(child);
   assert.equal(receipt?.requesterId, "lead");
   f.collaboration.assertChild(receipt!);

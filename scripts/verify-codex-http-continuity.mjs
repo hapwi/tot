@@ -81,7 +81,8 @@ function attach() {
       if (m.id != null && pending.has(m.id)) {
         const p = pending.get(m.id);
         pending.delete(m.id);
-        m.error ? p.reject(m.error) : p.resolve(m.result);
+        if (m.error) p.reject(m.error);
+        else p.resolve(m.result);
       } else notices.push(m);
     } catch {}
   });
@@ -129,24 +130,61 @@ try {
       },
     },
   };
-  const launch = ["-c", 'model_provider="tot_openai_http"', "-c", `model_providers.tot_openai_http={name="OpenAI",base_url="${url}",wire_api="responses",requires_openai_auth=false,supports_websockets=false}`];
-  const originalExit = once(child, "exit"); child.kill(); await originalExit;
+  const launch = [
+    "-c",
+    'model_provider="tot_openai_http"',
+    "-c",
+    `model_providers.tot_openai_http={name="OpenAI",base_url="${url}",wire_api="responses",requires_openai_auth=false,supports_websockets=false}`,
+  ];
+  const originalExit = once(child, "exit");
+  child.kill();
+  await originalExit;
   start(launch);
-  await call("initialize", { clientInfo: { name: "tot-stream-repro", version: "1" }, capabilities: { experimentalApi: true } });
+  await call("initialize", {
+    clientInfo: { name: "tot-stream-repro", version: "1" },
+    capabilities: { experimentalApi: true },
+  });
   child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
   const fork = await call("thread/fork", { threadId: thread.id, ...transport });
-  console.log("FORK", JSON.stringify({ id: fork.thread.id, provider: fork.thread.modelProvider, model: fork.model, count: fork.thread.turns?.length }));
-  const exited = once(child, "exit"); child.kill(); await exited;
+  console.log(
+    "FORK",
+    JSON.stringify({
+      id: fork.thread.id,
+      provider: fork.thread.modelProvider,
+      model: fork.model,
+      count: fork.thread.turns?.length,
+    }),
+  );
+  const exited = once(child, "exit");
+  child.kill();
+  await exited;
   // The process must use the same provider identity on every subsequent restart.
   start(launch);
-  await call("initialize", { clientInfo: { name: "tot-stream-repro", version: "1" }, capabilities: { experimentalApi: true } });
+  await call("initialize", {
+    clientInfo: { name: "tot-stream-repro", version: "1" },
+    capabilities: { experimentalApi: true },
+  });
   child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
   const resumed = await call("thread/resume", { threadId: fork.thread.id, ...transport });
-  const next = await call("turn/start", { threadId: fork.thread.id, input: [{ type: "text", text: "Reply OK again" }] });
-  while (!notices.some(m => m.method === "turn/completed" && m.params.turn.id === next.turn.id)) await new Promise(r => setTimeout(r, 50));
+  const next = await call("turn/start", {
+    threadId: fork.thread.id,
+    input: [{ type: "text", text: "Reply OK again" }],
+  });
+  while (!notices.some((m) => m.method === "turn/completed" && m.params.turn.id === next.turn.id))
+    await new Promise((r) => setTimeout(r, 50));
   const read = await call("thread/read", { threadId: fork.thread.id, includeTurns: true });
-  assert.equal(upgrades, 0); assert.equal(requests, 2); assert.equal(read.thread.turns.length, 2);
-  console.log("RESUMED", JSON.stringify({ provider: resumed.thread.modelProvider, upgrades, requests, turns: read.thread.turns.length }));
+  assert.equal(upgrades, 0);
+  assert.equal(requests, 2);
+  assert.equal(read.thread.turns.length, 2);
+  console.log(
+    "RESUMED",
+    JSON.stringify({
+      provider: resumed.thread.modelProvider,
+      upgrades,
+      requests,
+      turns: read.thread.turns.length,
+    }),
+  );
 } finally {
   clearTimeout(timeout);
   const exited = once(child, "exit");

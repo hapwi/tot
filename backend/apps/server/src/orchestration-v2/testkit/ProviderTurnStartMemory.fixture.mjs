@@ -123,6 +123,8 @@ const dependencies = Layer.mergeAll(
 );
 function fixture(index) {
   const runId = "run:" + index;
+  // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+  // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
   const history = JSON.parse(
     JSON.stringify({
       id: "historical:" + index,

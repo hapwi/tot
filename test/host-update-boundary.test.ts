@@ -7,7 +7,10 @@ test("the final native update boundary defers busy work without hiding identity 
   let inputs: object[] = [];
   let stopping = false;
   let ownedProjects = false;
-  const shell = { threads: [] as { activeRunId: string | null; status: string; pendingRuntimeRequest: null }[], archivedThreads: [] };
+  const shell = {
+    threads: [] as { activeRunId: string | null; status: string; pendingRuntimeRequest: null }[],
+    archivedThreads: [],
+  };
   const session = {
     id: "session",
     environmentId: "owned",
@@ -41,7 +44,9 @@ test("the final native update boundary defers busy work without hiding identity 
   };
   let renewed = 0;
   class Client {
-    async shellSnapshot() { return shell; }
+    async shellSnapshot() {
+      return shell;
+    }
     async provisionAuthorization() {
       renewed++;
     }
@@ -124,7 +129,11 @@ test("the final native update boundary defers busy work without hiding identity 
   assert.equal(boundary.environmentId, "owned");
   assert.deepEqual(boundary.retainedMessageQuestions, ["question"]);
   ownedProjects = true;
-  shell.threads.push({ activeRunId: "project-run", status: "running", pendingRuntimeRequest: null });
+  shell.threads.push({
+    activeRunId: "project-run",
+    status: "running",
+    pendingRuntimeRequest: null,
+  });
   await assert.rejects(runtime.updateBoundary(saved), /project and background threads/);
   shell.threads = [];
   assert.equal((await runtime.updateBoundary(saved)).environmentId, "owned");

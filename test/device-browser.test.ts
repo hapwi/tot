@@ -68,24 +68,39 @@ function fixture(t: test.TestContext) {
   return { browsers, requests, runtime, connect, store, response };
 }
 
-test("phone/PWA browsing prefers the hosting desktop, then another connected browser, without allowing remote host impersonation", t => {
+test("phone/PWA browsing prefers the hosting desktop, then another connected browser, without allowing remote host impersonation", (t) => {
   const { browsers, connect, response, store } = fixture(t);
   assert.equal(browsers.backgroundClientId(), null, "standalone host browser remains supported");
   const mac = connect("mac");
   assert.equal(browsers.backgroundClientId(), mac.clientId);
   const instanceId = randomUUID();
-  assert.throws(() => browsers.register({ instanceId, hosting: true, label: "Linux" }, mac.auth), /Only the local hosting app/);
-  assert.throws(() => browsers.register({ instanceId, hosting: true }, {}, false), /Only the local hosting app/);
+  assert.throws(
+    () => browsers.register({ instanceId, hosting: true, label: "Linux" }, mac.auth),
+    /Only the local hosting app/,
+  );
+  assert.throws(
+    () => browsers.register({ instanceId, hosting: true }, {}, false),
+    /Only the local hosting app/,
+  );
   const host = browsers.register({ instanceId, hosting: true, label: "Linux" }, {}, true);
-  const stream = response(); browsers.attachClient(host.clientId, {}, stream.res);
+  const stream = response();
+  browsers.attachClient(host.clientId, {}, stream.res);
   assert.equal(store.get("desktop-browser-host-client"), host.clientId);
   assert.equal(browsers.backgroundClientId(), host.clientId);
   stream.res.destroy();
-  assert.equal(browsers.backgroundClientId(), mac.clientId, "new phone requests can use another working desktop");
+  assert.equal(
+    browsers.backgroundClientId(),
+    mac.clientId,
+    "new phone requests can use another working desktop",
+  );
   mac.res.destroy();
   assert.throws(() => browsers.backgroundClientId(), /No connected Tot desktop browser/);
   const restarted = new DesktopBrowsers(store, browsers.chat);
-  assert.throws(() => restarted.backgroundClientId(), /No connected Tot desktop browser/, "a restarted app host must not borrow a separate signed-out profile");
+  assert.throws(
+    () => restarted.backgroundClientId(),
+    /No connected Tot desktop browser/,
+    "a restarted app host must not borrow a separate signed-out profile",
+  );
 });
 
 test("Tot and personas open host browser tabs in the background unless visibility is explicit", async (t) => {
@@ -157,7 +172,8 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
 
 test("tab management references require the same device, connection, request and explicit authorization", async (t) => {
   const { browsers, connect, requests } = fixture(t);
-  const mac = connect("mac"), linux = connect("linux");
+  const mac = connect("mac"),
+    linux = connect("linux");
   const original = mac.res.write.bind(mac.res);
   const commands: Record<string, unknown>[] = [];
   t.mock.method(mac.res, "write", ((line: string) => {
@@ -165,47 +181,159 @@ test("tab management references require the same device, connection, request and
     const command = JSON.parse(line);
     if (command.type === "manage-tabs") {
       commands.push(command);
-      queueMicrotask(() => void browsers.event(mac.clientId, mac.auth, {
-        type: "managed-tabs", requestId: command.requestId,
-        result: command.operation === "list"
-          ? { tabs: [{ localTabId: "persona-page", url: "https://login:password@sleeper.com/private?account=secret" }] }
-          : { status: "closed" },
-      }));
+      queueMicrotask(
+        () =>
+          void browsers.event(mac.clientId, mac.auth, {
+            type: "managed-tabs",
+            requestId: command.requestId,
+            result:
+              command.operation === "list"
+                ? {
+                    tabs: [
+                      {
+                        localTabId: "persona-page",
+                        url: "https://login:password@sleeper.com/private?account=secret",
+                      },
+                    ],
+                  }
+                : { status: "closed" },
+          }),
+      );
     }
     return true;
   }) as typeof mac.res.write);
   const list = async () => {
-    const value = await browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request-one");
+    const value = await browsers.manage(
+      mac.clientId,
+      "tot",
+      "preview_list",
+      {},
+      () => {},
+      "request-one",
+    );
     assert.doesNotMatch(JSON.stringify(value), /password|private|secret|login/);
     const tabs = (value.structuredContent as { tabs: { tabRef: string; site: string }[] }).tabs;
     assert.equal(tabs[0]!.site, "https://sleeper.com");
     return tabs[0]!.tabRef;
   };
   let tabRef = await list();
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef }, () => {}, "request-one"), /authorization/);
-  await assert.rejects(browsers.manage(linux.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
-  await assert.rejects(browsers.manage(mac.clientId, "persona", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-two"), /stale/);
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => { throw Error("Stopped"); }, "request-one"), /Stopped/);
+  await assert.rejects(
+    browsers.manage(mac.clientId, "tot", "preview_close", { tabRef }, () => {}, "request-one"),
+    /authorization/,
+  );
+  await assert.rejects(
+    browsers.manage(
+      linux.clientId,
+      "tot",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {},
+      "request-one",
+    ),
+    /stale/,
+  );
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "persona",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {},
+      "request-one",
+    ),
+    /stale/,
+  );
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "tot",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {},
+      "request-two",
+    ),
+    /stale/,
+  );
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "tot",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {
+        throw Error("Stopped");
+      },
+      "request-one",
+    ),
+    /Stopped/,
+  );
   assert.equal(commands.length, 1, "rejected operations never reach the device");
   const old = tabRef;
   tabRef = await list();
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef: old, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "tot",
+      "preview_close",
+      { tabRef: old, userAuthorized: true },
+      () => {},
+      "request-one",
+    ),
+    /stale/,
+  );
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   t.mock.timers.tick(60001);
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "tot",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {},
+      "request-one",
+    ),
+    /stale/,
+  );
   tabRef = await list();
   const replacement = Object.assign(new EventEmitter(), {
-    destroyed: false, writableLength: 0, writeHead() {}, write() { return true; },
-    destroy(this: EventEmitter & { destroyed: boolean }) { this.destroyed = true; this.emit("close"); },
+    destroyed: false,
+    writableLength: 0,
+    writeHead() {},
+    write() {
+      return true;
+    },
+    destroy(this: EventEmitter & { destroyed: boolean }) {
+      this.destroyed = true;
+      this.emit("close");
+    },
   });
   browsers.attachClient(mac.clientId, mac.auth, replacement as never);
   t.after(() => replacement.destroy());
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_close", { tabRef, userAuthorized: true }, () => {}, "request-one"), /stale/);
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "tot",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {},
+      "request-one",
+    ),
+    /stale/,
+  );
   replacement.destroy();
-  await assert.rejects(browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request-one"), /disconnected/);
-  await assert.rejects(browsers.manage(null, "tot", "preview_list", {}, () => {}, "request-one"), /Tot Desktop on the requesting computer/);
-  assert.equal(requests.length, 0, "management never borrows another browser or opens a replacement");
+  await assert.rejects(
+    browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request-one"),
+    /disconnected/,
+  );
+  await assert.rejects(
+    browsers.manage(null, "tot", "preview_list", {}, () => {}, "request-one"),
+    /Tot Desktop on the requesting computer/,
+  );
+  assert.equal(
+    requests.length,
+    0,
+    "management never borrows another browser or opens a replacement",
+  );
 });
 
 test("a compound browser target preserves a completed action but rejects observation after disconnect", async (t) => {
@@ -235,19 +363,35 @@ test("a compound browser target preserves a completed action but rejects observa
 test("open waits for the attached page's backend status without creating another page or replaying navigation", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");
-  const pending = browsers.call(mac.clientId, "parent", "preview_open", { url: "https://example.com" }, async (name, input) => {
-    calls.push({ name, input });
-    return { structuredContent: { available: calls.length > 1, tabId: input.tabId, tabs: [] }, content: [] };
-  });
+  const pending = browsers.call(
+    mac.clientId,
+    "parent",
+    "preview_open",
+    { url: "https://example.com" },
+    async (name, input) => {
+      calls.push({ name, input });
+      return {
+        structuredContent: { available: calls.length > 1, tabId: input.tabId, tabs: [] },
+        content: [],
+      };
+    },
+  );
   const calls: { name: string; input: Record<string, unknown> }[] = [];
   await new Promise<void>((resolve) => setImmediate(resolve));
   const frame = mac.frames.find((frame) => frame.type === "open")!;
-  await browsers.event(mac.clientId, mac.auth, { type: "attached", threadId: "parent", tabId: frame.tabId, localTabId: "local-page" });
+  await browsers.event(mac.clientId, mac.auth, {
+    type: "attached",
+    threadId: "parent",
+    tabId: frame.tabId,
+    localTabId: "local-page",
+  });
   const result = await pending;
   assert.equal((result.structuredContent as any)?.available, true);
   assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
   assert.equal(calls.length, 2);
-  assert.ok(calls.every((call) => call.name === "preview_status" && call.input.tabId === frame.tabId));
+  assert.ok(
+    calls.every((call) => call.name === "preview_status" && call.input.tabId === frame.tabId),
+  );
 });
 
 test("a restarted desktop's confirmed missing page does not block implicit status or a fresh open", async (t) => {
@@ -256,11 +400,20 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
     const mac = connect("mac");
     const old = await browsers.open(mac.clientId, "parent", { localTabId: "previous-app-page" });
     const calls: string[] = [];
-    const pending = browsers.call(mac.clientId, "parent", operation,
+    const pending = browsers.call(
+      mac.clientId,
+      "parent",
+      operation,
       operation === "preview_open" ? { url: "https://example.com" } : {},
-      async (name) => { calls.push(name); return { content: [], structuredContent: { available: true } }; });
-    const rejected = operation === "preview_snapshot"
-      ? assert.rejects(pending, /tab or connection changed/) : undefined;
+      async (name) => {
+        calls.push(name);
+        return { content: [], structuredContent: { available: true } };
+      },
+    );
+    const rejected =
+      operation === "preview_snapshot"
+        ? assert.rejects(pending, /tab or connection changed/)
+        : undefined;
     await new Promise<void>((resolve) => setImmediate(resolve));
     // The device reports that this exact saved page is absent, without a disconnect.
     await browsers.event(mac.clientId, mac.auth, { type: "closed", ...old });
@@ -269,8 +422,12 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
       const opened = mac.frames.filter((frame) => frame.type === "open").at(-1)!;
       assert.notEqual(opened.tabId, old.tabId);
       assert.equal(opened.url, "https://example.com");
-      await browsers.event(mac.clientId, mac.auth, { type: "attached", threadId: "parent",
-        tabId: opened.tabId, localTabId: "fresh-page" });
+      await browsers.event(mac.clientId, mac.auth, {
+        type: "attached",
+        threadId: "parent",
+        tabId: opened.tabId,
+        localTabId: "fresh-page",
+      });
       await pending;
       assert.deepEqual(calls, ["preview_status"]);
       assert.equal(requests.filter((request) => request.name === "preview.open").length, 2);
@@ -286,12 +443,23 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
 test("closing a newly requested page before attachment never replays open", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");
-  const pending = browsers.call(mac.clientId, "parent", "preview_open", { url: "https://example.com" },
-    async () => { throw Error("No operation should run"); });
+  const pending = browsers.call(
+    mac.clientId,
+    "parent",
+    "preview_open",
+    { url: "https://example.com" },
+    async () => {
+      throw Error("No operation should run");
+    },
+  );
   const rejected = assert.rejects(pending, /tab or connection changed/);
   await new Promise<void>((resolve) => setImmediate(resolve));
   const frame = mac.frames.find((frame) => frame.type === "open")!;
-  await browsers.event(mac.clientId, mac.auth, { type: "closed", threadId: "parent", tabId: frame.tabId });
+  await browsers.event(mac.clientId, mac.auth, {
+    type: "closed",
+    threadId: "parent",
+    tabId: frame.tabId,
+  });
   await rejected;
   assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
 });
@@ -302,11 +470,14 @@ test("disconnect during backend readiness never retries an open or changes compu
   const tab = await browsers.open(mac.clientId, "parent", { localTabId: "local-page" });
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...tab });
   let reads = 0;
-  await assert.rejects(browsers.call(mac.clientId, "parent", "preview_status", {}, async () => {
-    reads++;
-    mac.res.destroy();
-    return { content: [{ type: "text", text: JSON.stringify({ available: false }) }] };
-  }), /disconnected/);
+  await assert.rejects(
+    browsers.call(mac.clientId, "parent", "preview_status", {}, async () => {
+      reads++;
+      mac.res.destroy();
+      return { content: [{ type: "text", text: JSON.stringify({ available: false }) }] };
+    }),
+    /disconnected/,
+  );
   assert.equal(reads, 1);
   assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
 });
@@ -372,7 +543,10 @@ test("pin fails before any action when the local page is unknown or the channel 
   const pending = browsers.pin(mac.clientId, "parent", known.tabId);
   mac.res.destroy();
   await assert.rejects(pending, /not replayed/);
-  assert.equal(requests.filter((request) => request.name === "preview.open").length, previewOpens + 1);
+  assert.equal(
+    requests.filter((request) => request.name === "preview.open").length,
+    previewOpens + 1,
+  );
 });
 
 test("inventory reconnects retain child-tab ownership rather than moving a page to the parent", async (t) => {
@@ -448,65 +622,144 @@ test("an existing backend grant without browser permission is renewed", (t) => {
 test("a desktop open failure reaches Tot without disconnecting the channel or replaying the page", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac");
-  const pending = browsers.call(mac.clientId, "parent", "preview_open", { url: "http://127.0.0.1:4462" }, async () => { throw new Error("No debugger should be invoked."); });
+  const pending = browsers.call(
+    mac.clientId,
+    "parent",
+    "preview_open",
+    { url: "http://127.0.0.1:4462" },
+    async () => {
+      throw new Error("No debugger should be invoked.");
+    },
+  );
   const rejected = assert.rejects(pending, /Protected storage is unavailable/);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  const frame = mac.frames.find(frame => frame.type === "open")!;
-  await browsers.event(mac.clientId, mac.auth, { type: "error", threadId: "parent", tabId: frame.tabId, message: "Protected storage is unavailable." });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const frame = mac.frames.find((frame) => frame.type === "open")!;
+  await browsers.event(mac.clientId, mac.auth, {
+    type: "error",
+    threadId: "parent",
+    tabId: frame.tabId,
+    message: "Protected storage is unavailable.",
+  });
   await rejected;
-  const status = await browsers.call(mac.clientId, "parent", "preview_status", {}, async () => ({}));
-  assert.equal((status.structuredContent as any).tabId, null, "a confirmed failed creation leaves no stale reservation");
+  const status = await browsers.call(
+    mac.clientId,
+    "parent",
+    "preview_status",
+    {},
+    async () => ({}),
+  );
+  assert.equal(
+    (status.structuredContent as any).tabId,
+    null,
+    "a confirmed failed creation leaves no stale reservation",
+  );
   assert.equal(browsers.connected(mac.clientId).id, mac.clientId);
-  assert.equal(requests.filter(request => request.name === "preview.open").length, 1);
+  assert.equal(requests.filter((request) => request.name === "preview.open").length, 1);
 });
-
 
 test("authorized close uses the fresh exact Mac tab across persona owners without contacting Linux", async (t) => {
   const { browsers, connect } = fixture(t);
-  const mac = connect("mac"), linux = connect("linux");
+  const mac = connect("mac"),
+    linux = connect("linux");
   const commands: Record<string, unknown>[] = [];
   t.mock.method(mac.res, "write", ((line: string) => {
     const command = JSON.parse(line);
     if (command.type === "manage-tabs") {
       commands.push(command);
-      queueMicrotask(() => void browsers.event(mac.clientId, mac.auth, {
-        type: "managed-tabs", requestId: command.requestId,
-        result: command.operation === "list" ? { tabs: [
-          { localTabId: "persona-one", url: "https://user:password@example.com/private?secret=1" },
-          { localTabId: "persona-two", url: "https://example.com/other" },
-        ] } : { status: "closed" },
-      }));
+      queueMicrotask(
+        () =>
+          void browsers.event(mac.clientId, mac.auth, {
+            type: "managed-tabs",
+            requestId: command.requestId,
+            result:
+              command.operation === "list"
+                ? {
+                    tabs: [
+                      {
+                        localTabId: "persona-one",
+                        url: "https://user:password@example.com/private?secret=1",
+                      },
+                      { localTabId: "persona-two", url: "https://example.com/other" },
+                    ],
+                  }
+                : { status: "closed" },
+          }),
+      );
     }
     return true;
   }) as typeof mac.res.write);
-  const listed = await browsers.manage(mac.clientId, "tot", "preview_list", {}, () => {}, "request");
+  const listed = await browsers.manage(
+    mac.clientId,
+    "tot",
+    "preview_list",
+    {},
+    () => {},
+    "request",
+  );
   const data = listed.structuredContent as { tabs: { site: string; tabRef: string }[] };
-  assert.deepEqual(data.tabs.map((tab) => tab.site), ["https://example.com", "https://example.com"]);
-  assert.notEqual(data.tabs[0]!.tabRef, data.tabs[1]!.tabRef, "same-origin ambiguity never collapses tab identities");
+  assert.deepEqual(
+    data.tabs.map((tab) => tab.site),
+    ["https://example.com", "https://example.com"],
+  );
+  assert.notEqual(
+    data.tabs[0]!.tabRef,
+    data.tabs[1]!.tabRef,
+    "same-origin ambiguity never collapses tab identities",
+  );
   assert.doesNotMatch(JSON.stringify(listed), /password|private|secret|persona-one|\/other/);
-  const closed = await browsers.manage(mac.clientId, "tot", "preview_close", {
-    tabRef: data.tabs[0]!.tabRef, userAuthorized: true,
-  }, () => {}, "request");
+  const closed = await browsers.manage(
+    mac.clientId,
+    "tot",
+    "preview_close",
+    {
+      tabRef: data.tabs[0]!.tabRef,
+      userAuthorized: true,
+    },
+    () => {},
+    "request",
+  );
   assert.equal((closed.structuredContent as { status: string }).status, "closed");
-  assert.deepEqual(commands.at(-1), { type: "manage-tabs", requestId: commands.at(-1)!.requestId,
-    operation: "close", localTabId: "persona-one", expectedUrl: "https://user:password@example.com/private?secret=1" });
+  assert.deepEqual(commands.at(-1), {
+    type: "manage-tabs",
+    requestId: commands.at(-1)!.requestId,
+    operation: "close",
+    localTabId: "persona-one",
+    expectedUrl: "https://user:password@example.com/private?secret=1",
+  });
   assert.equal(linux.frames.filter((frame) => frame.type === "manage-tabs").length, 0);
 });
 
-
-test("workers claim and release individual local tabs without navigating, creating pages, changing computers or retaining the old relay", async t => {
+test("workers claim and release individual local tabs without navigating, creating pages, changing computers or retaining the old relay", async (t) => {
   const { browsers, requests, connect } = fixture(t);
-  const mac = connect("mac"), linux = connect("linux");
-  const original = await browsers.open(mac.clientId, "tot", { localTabId: "local", url: "https://example.com/account" });
+  const mac = connect("mac"),
+    linux = connect("linux");
+  const original = await browsers.open(mac.clientId, "tot", {
+    localTabId: "local",
+    url: "https://example.com/account",
+  });
   await browsers.event(mac.clientId, mac.auth, { type: "attached", ...original });
   const wc = Object.assign(new EventEmitter(), {
-    isDestroyed: () => false, ipc: new EventEmitter(), getURL: () => "https://example.com/account",
-    debugger: Object.assign(new EventEmitter(), { isAttached: () => true }), send() {},
+    isDestroyed: () => false,
+    ipc: new EventEmitter(),
+    getURL: () => "https://example.com/account",
+    debugger: Object.assign(new EventEmitter(), { isAttached: () => true }),
+    send() {},
   });
   const page = { id: "local", wc: wc as never };
-  const device = new DeviceBrowser({ origin: "http://fixture", fetchHost: fetch, identityFile: "unused", label: "Mac",
-    create: async () => { throw Error("Claim must not create a page"); }, pages: () => [page],
-    closePage: async () => { throw Error("Claim must not close a page"); }, changed() {} });
+  const device = new DeviceBrowser({
+    origin: "http://fixture",
+    fetchHost: fetch,
+    identityFile: "unused",
+    label: "Mac",
+    create: async () => {
+      throw Error("Claim must not create a page");
+    },
+    pages: () => [page],
+    closePage: async () => {
+      throw Error("Claim must not close a page");
+    },
+    changed() {},
+  });
   t.after(() => device.stop());
   let events = Promise.resolve();
   t.mock.method(device, "send", (event: Parameters<typeof device.send>[0]) => {
@@ -528,56 +781,146 @@ test("workers claim and release individual local tabs without navigating, creati
   const ref = await list("worker-one");
   assert.equal(ref.owner, "unclaimed");
   const before = mac.frames.length;
-  const claimed = await browsers.manage(mac.clientId, "worker-one", "preview_claim", { tabRef: ref.tabRef }, () => {}, "run");
+  const claimed = await browsers.manage(
+    mac.clientId,
+    "worker-one",
+    "preview_claim",
+    { tabRef: ref.tabRef },
+    () => {},
+    "run",
+  );
   const tabId = (claimed.structuredContent as { tabId: string }).tabId;
   assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
   assert.equal(device.attached.get("local")?.wc, wc);
-  assert.equal(mac.frames.slice(before).some(frame => frame.type === "open" || frame.type === "close"), false);
-  assert.equal(linux.frames.some(frame => frame.type === "manage-tabs"), false);
-  await assert.rejects(browsers.call(mac.clientId, "tot", "preview_snapshot", { tabId: original.tabId }, async () => ({ content: [] })), /requesting computer/);
-  await assert.rejects(browsers.manage(mac.clientId, "worker-two", "preview_release", { tabId }, () => {}, "run"), /does not own/);
+  assert.equal(
+    mac.frames.slice(before).some((frame) => frame.type === "open" || frame.type === "close"),
+    false,
+  );
+  assert.equal(
+    linux.frames.some((frame) => frame.type === "manage-tabs"),
+    false,
+  );
+  await assert.rejects(
+    browsers.call(mac.clientId, "tot", "preview_snapshot", { tabId: original.tabId }, async () => ({
+      content: [],
+    })),
+    /requesting computer/,
+  );
+  await assert.rejects(
+    browsers.manage(mac.clientId, "worker-two", "preview_release", { tabId }, () => {}, "run"),
+    /does not own/,
+  );
   const rpc = browsers.chat.rpc.request.bind(browsers.chat.rpc);
-  t.mock.method(browsers.chat.rpc, "request", (async (name: string, input: Record<string, unknown>) => {
-    if (name === "orchestration.getThreadProjection") return { thread: { id: "worker-one" }, runs: [{ status: "running" }] };
+  t.mock.method(browsers.chat.rpc, "request", (async (
+    name: string,
+    input: Record<string, unknown>,
+  ) => {
+    if (name === "orchestration.getThreadProjection")
+      return { thread: { id: "worker-one" }, runs: [{ status: "running" }] };
     return rpc(name as never, input as never);
   }) as typeof browsers.chat.rpc.request);
   const active = await list("worker-two");
-  await assert.rejects(browsers.manage(mac.clientId, "worker-two", "preview_claim", { tabRef: active.tabRef }, () => {}, "run"), /Another worker is using/);
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "worker-two",
+      "preview_claim",
+      { tabRef: active.tabRef },
+      () => {},
+      "run",
+    ),
+    /Another worker is using/,
+  );
   assert.equal(device.attached.get("local")?.key.threadId, "worker-one");
   await browsers.manage(mac.clientId, "worker-one", "preview_release", { tabId }, () => {}, "run");
   const next = await list("worker-two");
-  await browsers.manage(mac.clientId, "worker-two", "preview_claim", { tabRef: next.tabRef }, () => {}, "run");
+  await browsers.manage(
+    mac.clientId,
+    "worker-two",
+    "preview_claim",
+    { tabRef: next.tabRef },
+    () => {},
+    "run",
+  );
   assert.equal(device.attached.get("local")?.key.threadId, "worker-two");
-  assert.equal([...browsers.tabs.values()].filter(tab => !tab.closed && tab.localTabId === "local").length, 1);
-  assert.equal(requests.filter(request => request.name === "preview.open").length, 3, "each lease has native metadata, but all use the same existing local page");
+  assert.equal(
+    [...browsers.tabs.values()].filter((tab) => !tab.closed && tab.localTabId === "local").length,
+    1,
+  );
+  assert.equal(
+    requests.filter((request) => request.name === "preview.open").length,
+    3,
+    "each lease has native metadata, but all use the same existing local page",
+  );
   wc.ipc.emit("tot:browser-human-input");
-  await browsers.manage(mac.clientId, "worker-two", "preview_release", { tabId: device.attached.get("local")!.key.tabId }, () => {}, "run");
+  await browsers.manage(
+    mac.clientId,
+    "worker-two",
+    "preview_release",
+    { tabId: device.attached.get("local")!.key.tabId },
+    () => {},
+    "run",
+  );
   const busy = await list("worker-three");
-  await assert.rejects(browsers.manage(mac.clientId, "worker-three", "preview_claim", { tabRef: busy.tabRef }, () => {}, "run"), /using this tab/);
+  await assert.rejects(
+    browsers.manage(
+      mac.clientId,
+      "worker-three",
+      "preview_claim",
+      { tabRef: busy.tabRef },
+      () => {},
+      "run",
+    ),
+    /using this tab/,
+  );
   assert.equal(device.attached.get("local")?.key.threadId, "worker-two");
-  assert.equal([...browsers.tabs.values()].filter(tab => tab.localTabId === "local").length, 1, "a definitive busy reply removes only the unused reservation");
+  assert.equal(
+    [...browsers.tabs.values()].filter((tab) => tab.localTabId === "local").length,
+    1,
+    "a definitive busy reply removes only the unused reservation",
+  );
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   t.mock.timers.tick(2000);
   const send = device.send.bind(device);
   let dropClaimReply = true;
   t.mock.method(device, "send", (event: Parameters<typeof device.send>[0]) => {
-    if (dropClaimReply && (["attached", "detached"].includes(String(event.type)) ||
-      (event.type === "managed-tabs" && (event.result as { status?: string })?.status === "claimed"))) return;
+    if (
+      dropClaimReply &&
+      (["attached", "detached"].includes(String(event.type)) ||
+        (event.type === "managed-tabs" &&
+          (event.result as { status?: string })?.status === "claimed"))
+    )
+      return;
     send(event);
   });
   const uncertain = await list("worker-three");
-  const claimedAgain = browsers.manage(mac.clientId, "worker-three", "preview_claim", { tabRef: uncertain.tabRef }, () => {}, "run");
+  const claimedAgain = browsers.manage(
+    mac.clientId,
+    "worker-three",
+    "preview_claim",
+    { tabRef: uncertain.tabRef },
+    () => {},
+    "run",
+  );
   const lost = assert.rejects(claimedAgain, /may be uncertain/);
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
   assert.equal(device.attached.get("local")?.key.threadId, "worker-three");
   t.mock.timers.tick(5000);
   await lost;
-  assert.equal([...browsers.tabs.values()].filter(tab => tab.localTabId === "local").length, 2, "uncertainty retains the reservation until device evidence resolves it");
+  assert.equal(
+    [...browsers.tabs.values()].filter((tab) => tab.localTabId === "local").length,
+    2,
+    "uncertainty retains the reservation until device evidence resolves it",
+  );
   dropClaimReply = false;
-  const openings = requests.filter(request => request.name === "preview.open").length;
+  const openings = requests.filter((request) => request.name === "preview.open").length;
   const confirmed = await list("worker-three");
   assert.equal(confirmed.owner, "this conversation");
-  assert.equal([...browsers.tabs.values()].filter(tab => tab.localTabId === "local").length, 1);
-  assert.equal(requests.filter(request => request.name === "preview.open").length, openings, "inventory recovers ownership without replaying the claim");
+  assert.equal([...browsers.tabs.values()].filter((tab) => tab.localTabId === "local").length, 1);
+  assert.equal(
+    requests.filter((request) => request.name === "preview.open").length,
+    openings,
+    "inventory recovers ownership without replaying the claim",
+  );
   await events;
 });

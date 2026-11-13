@@ -131,7 +131,11 @@ export function topLevelThreadList(tool: McpTool): McpTool {
 
 /** Resolve saved briefs server-side; the model never has to echo their content. */
 export function withPreparedBrief(tool: McpTool): McpTool {
-  if (!["t3_thread_launch", "t3_thread_send"].includes(tool.name) || !isRecord(tool.inputSchema?.properties)) return tool;
+  if (
+    !["t3_thread_launch", "t3_thread_send"].includes(tool.name) ||
+    !isRecord(tool.inputSchema?.properties)
+  )
+    return tool;
   return {
     ...tool,
     description: `${tool.description ?? ""} For new assignments pass briefId from tot_prepare_brief instead of message. Related follow-ups need only the existing threadId and a short message; auto steers a running thread or continues an idle one.`,
@@ -144,13 +148,15 @@ export function withPreparedBrief(tool: McpTool): McpTool {
           type: "string",
           minLength: 1,
           maxLength: 60,
-          description: "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread, the task list and result cards.",
+          description:
+            "Always give a short title for this piece of work, 3 to 6 words naming the outcome, such as 'Redesign payment methods card'. No provider names, filler or the user's phrasing. It titles the thread, the task list and result cards.",
         },
         // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
         then: {
           type: "string",
           maxLength: 500,
-          description: "What you will do yourself once this worker finishes, such as opening its page with tot_browser_open. Tot hands this back to you with the result.",
+          description:
+            "What you will do yourself once this worker finishes, such as opening its page with tot_browser_open. Tot hands this back to you with the result.",
         },
         ...(tool.name === "t3_thread_launch"
           ? {
@@ -166,10 +172,22 @@ export function withPreparedBrief(tool: McpTool): McpTool {
             }
           : {}),
       },
-      required: [...new Set([...(Array.isArray(tool.inputSchema.required)
-        ? tool.inputSchema.required.filter((key) => key !== "message" && (tool.name !== "t3_thread_launch" || key !== "projectId"))
-        : []), ...(tool.name === "t3_thread_launch" ? ["label"] : [])])],
-      anyOf: [{ required: ["message"] }, { required: ["briefId"] }, ...(tool.name === "t3_thread_launch" ? [{ required: ["brief"] }] : [])],
+      required: [
+        ...new Set([
+          ...(Array.isArray(tool.inputSchema.required)
+            ? tool.inputSchema.required.filter(
+                (key) =>
+                  key !== "message" && (tool.name !== "t3_thread_launch" || key !== "projectId"),
+              )
+            : []),
+          ...(tool.name === "t3_thread_launch" ? ["label"] : []),
+        ]),
+      ],
+      anyOf: [
+        { required: ["message"] },
+        { required: ["briefId"] },
+        ...(tool.name === "t3_thread_launch" ? [{ required: ["brief"] }] : []),
+      ],
     },
   };
 }
@@ -196,15 +214,17 @@ export class WorkerMcp {
    * blocks the catalog while an enabled remote is ready.
    */
   catalogClients() {
-    if (this.chat.worker.roles?.ownedProjects && this.chat.worker.connection()?.owner !== "tot") return [];
+    if (this.chat.worker.roles?.ownedProjects && this.chat.worker.connection()?.owner !== "tot")
+      return [];
     if (this.chat.worker.connection()?.owner === "tot") return [this.chat.worker];
     const roles = this.chat.worker.roles;
     if (!roles) return [this.chat.worker];
     const preferred = roles.launchTargets().map((target) => target.client);
+    const preferredClients = new Set(preferred);
     return [
       ...preferred,
       ...[roles.worker, ...roles.remotes.values()].filter(
-        (client) => client.connection() && !preferred.includes(client),
+        (client) => client.connection() && !preferredClients.has(client),
       ),
     ];
   }
@@ -328,12 +348,21 @@ export class WorkerMcp {
       content: [{ type: "text", text: JSON.stringify(structuredContent) }],
     };
   }
-  async call(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection) {
+  async call(
+    binding: CoordinatorBinding,
+    name: string,
+    input: unknown,
+    invocationProjection?: ChatProjection,
+  ) {
     const held: (() => void)[] = [];
     try {
       return await this.dispatchCall(binding, name, input, invocationProjection, held);
     } catch (error) {
-      if (!(error instanceof WriterBusyError) || !["t3_thread_launch", "t3_thread_send"].includes(name) || !isRecord(input))
+      if (
+        !(error instanceof WriterBusyError) ||
+        !["t3_thread_launch", "t3_thread_send"].includes(name) ||
+        !isRecord(input)
+      )
         throw error;
       // Keep the requested checkout: overlap does not authorize a worktree or guarantee that
       // its eventual merge and managed removal are available. Start after the writer hands off.
@@ -345,12 +374,24 @@ export class WorkerMcp {
           delete queuedInput.message;
         }
       }
-      return queueBehindWriter(this.chat.store, error.blockingWorkId, name, queuedInput, binding.workId);
+      return queueBehindWriter(
+        this.chat.store,
+        error.blockingWorkId,
+        name,
+        queuedInput,
+        binding.workId,
+      );
     } finally {
       for (const release of held) release();
     }
   }
-  private async dispatchCall(binding: CoordinatorBinding, name: string, input: unknown, invocationProjection?: ChatProjection, held: (() => void)[] = []) {
+  private async dispatchCall(
+    binding: CoordinatorBinding,
+    name: string,
+    input: unknown,
+    invocationProjection?: ChatProjection,
+    held: (() => void)[] = [],
+  ) {
     if (["create_threads", "delegate_task"].includes(name))
       throw new Error(
         "Project workers require a prepared task contract and t3_thread_launch; native research uses Tot's own backend.",
@@ -402,18 +443,23 @@ export class WorkerMcp {
     if (launch && !projectId) throw new Error("Choose an authorized project.");
     if (args.briefId !== undefined && args.message !== undefined)
       throw new Error("Pass briefId or message, not both.");
-    const selectedBrief = (launch || send) && args.briefId !== undefined
-      ? preparedBriefForId(store, args.briefId)
-      : (launch || send) && typeof args.message === "string"
-        ? preparedBriefForMessage(store, args.message) : null;
-    const queuedLaunchKey = launch && typeof input.briefId === "string"
-      ? `queued-launch:${input.briefId}` as const : null;
+    const selectedBrief =
+      (launch || send) && args.briefId !== undefined
+        ? preparedBriefForId(store, args.briefId)
+        : (launch || send) && typeof args.message === "string"
+          ? preparedBriefForMessage(store, args.message)
+          : null;
+    const queuedLaunchKey =
+      launch && typeof input.briefId === "string"
+        ? (`queued-launch:${input.briefId}` as const)
+        : null;
     const queuedLaunch = queuedLaunchKey ? store.get(queuedLaunchKey) : null;
     // Only the blocking task's live control turn may replay this exact previously authorized call.
     // Its original brief remains pinned, even though the user's initial turn has ended.
     const queuedContinuation = Boolean(
       queuedLaunch?.inputHash === hash(input) &&
-      canonicalTaskId(store, queuedLaunch.blockingWorkId) === canonicalTaskId(store, binding.workId) &&
+      canonicalTaskId(store, queuedLaunch.blockingWorkId) ===
+        canonicalTaskId(store, binding.workId) &&
       store.get(`work-kind:${sourceWorkId}`) === "provider-control",
     );
     delete args.briefId;
@@ -423,7 +469,8 @@ export class WorkerMcp {
     // whole message.
     if (launch && label) args.title = label;
     else if (launch && (typeof args.title !== "string" || !args.title.trim())) {
-      const request = this.chat.work(selectedBrief?.assignmentWorkId ?? binding.workId)?.request ?? "";
+      const request =
+        this.chat.work(selectedBrief?.assignmentWorkId ?? binding.workId)?.request ?? "";
       const goal = selectedBrief?.contract?.goal ?? "";
       args.title = label
         ? label
@@ -433,17 +480,22 @@ export class WorkerMcp {
             ? conciseTaskTitle(request, 60)
             : "Tot task";
     }
-    const preparedAuthorities = selectedBrief && !queuedContinuation
-      ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
-          chat.source({ ...binding, workId }),
-        )
-      : [];
+    const preparedAuthorities =
+      selectedBrief && !queuedContinuation
+        ? [...new Set([selectedBrief.sourceWorkId, selectedBrief.assignmentWorkId])].map((workId) =>
+            chat.source({ ...binding, workId }),
+          )
+        : [];
     const assertPrepared = () => {
       if (projectRoutine && (launch || send))
-        assertProjectRoutineTarget(store, sourceWorkId, { projectId: projectId ?? projectRoutine.target.projectId,
-          environmentId, runtimeMode: typeof args.runtimeMode === "string" ? args.runtimeMode : undefined,
-          interactionMode: typeof args.interactionMode === "string" ? args.interactionMode : undefined,
-          owned: worker.connection()?.owner === "tot" });
+        assertProjectRoutineTarget(store, sourceWorkId, {
+          projectId: projectId ?? projectRoutine.target.projectId,
+          environmentId,
+          runtimeMode: typeof args.runtimeMode === "string" ? args.runtimeMode : undefined,
+          interactionMode:
+            typeof args.interactionMode === "string" ? args.interactionMode : undefined,
+          owned: worker.connection()?.owner === "tot",
+        });
       if (!selectedBrief) return;
       const preparedSource = store.get(`work-source:${selectedBrief.sourceWorkId}`);
       const preparedSession = chat.session(preparedSource?.sessionId);
@@ -483,13 +535,27 @@ export class WorkerMcp {
         : (`native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, requestWorkId])}` as const);
     const accepted = store.get(requestKey);
     if (projectRoutine && (launch || send)) {
-      assertProjectRoutineTarget(store, sourceWorkId, { projectId: projectId ?? projectRoutine.target.projectId,
-        environmentId, owned: worker.connection()?.owner === "tot" });
-      if (requestWorkId !== projectRoutine.occurrenceId ||
-          store.get("tot-native-project-dispatch")?.environmentId !== projectRoutine.target.environmentId)
-        throw new Error("A project routine must retain its own canonical native project-worker contract.");
-      if (launch && accepted?.phase !== "accepted" && store.get(`workers:${projectRoutine.occurrenceId}`, []).length)
-        throw new Error("This occurrence already has its project worker. Continue its exact accepted thread instead of launching another.");
+      assertProjectRoutineTarget(store, sourceWorkId, {
+        projectId: projectId ?? projectRoutine.target.projectId,
+        environmentId,
+        owned: worker.connection()?.owner === "tot",
+      });
+      if (
+        requestWorkId !== projectRoutine.occurrenceId ||
+        store.get("tot-native-project-dispatch")?.environmentId !==
+          projectRoutine.target.environmentId
+      )
+        throw new Error(
+          "A project routine must retain its own canonical native project-worker contract.",
+        );
+      if (
+        launch &&
+        accepted?.phase !== "accepted" &&
+        store.get(`workers:${projectRoutine.occurrenceId}`, []).length
+      )
+        throw new Error(
+          "This occurrence already has its project worker. Continue its exact accepted thread instead of launching another.",
+        );
     }
     if (
       (launch || send) &&
@@ -547,7 +613,11 @@ export class WorkerMcp {
       );
     const notification = store.get(`work-kind:${sourceWorkId}`) === "provider-control";
     // A change the user asked for that waited behind this checkout may start now; nothing else new.
-    if (notification && ["t3_thread_launch", "create_threads", "delegate_task"].includes(name) && !queuedContinuation)
+    if (
+      notification &&
+      ["t3_thread_launch", "create_threads", "delegate_task"].includes(name) &&
+      !queuedContinuation
+    )
       throw new Error(
         "A worker notification cannot start independent work. Continue only its accepted assignment.",
       );
@@ -603,7 +673,10 @@ export class WorkerMcp {
         throw new Error("Continue the exact task selected in the composer.");
       // A notification continues only its own assignment, unless it is delivering the exact follow-up
       // a user's request queued behind this task's busy checkout.
-      const queued = notification && send ? store.get<{ requestWorkId: string; blockingWorkId: string }>(queuedKey(threadId)) : null;
+      const queued =
+        notification && send
+          ? store.get<{ requestWorkId: string; blockingWorkId: string }>(queuedKey(threadId))
+          : null;
       const deliversQueued =
         Boolean(queued) &&
         canonicalTaskId(store, queued!.blockingWorkId) === canonicalTaskId(store, binding.workId) &&
@@ -620,20 +693,49 @@ export class WorkerMcp {
       }
       if (owner) {
         scopedSend = Boolean(change && canonicalTaskId(store, owner.id) === change.taskId);
-        const paused = store.get("paused-agents", []).filter(agent =>
-          agent.threadId === threadId && agent.environmentId === environmentId);
+        const paused = store
+          .get("paused-agents", [])
+          .filter((agent) => agent.threadId === threadId && agent.environmentId === environmentId);
         const evidence = chat.work(requestWorkId)?.request.trim() ?? "";
         const resumeRunId = receipt?.resumeRunId ?? (paused.length === 1 ? paused[0]!.runId : null);
-        if (!notification && resumeRunId &&
-          /^(?:please\s+)?(?:continue|resume)(?:\s+(?:this|it|the work|this task))?(?:[, ]+please)?[.!]?$/i.test(evidence)) {
-          const intent = { phase: "preparing", environmentId, source: verified.provenance,
-            tool: name, assignmentWorkId: owner.id, threadId, workspaceStrategy: null,
-            coordination: null, brief: null, createdAt: new Date().toISOString(), resumeRunId };
+        if (
+          !notification &&
+          resumeRunId &&
+          /^(?:please\s+)?(?:continue|resume)(?:\s+(?:this|it|the work|this task))?(?:[, ]+please)?[.!]?$/i.test(
+            evidence,
+          )
+        ) {
+          const intent = {
+            phase: "preparing",
+            environmentId,
+            source: verified.provenance,
+            tool: name,
+            assignmentWorkId: owner.id,
+            threadId,
+            workspaceStrategy: null,
+            coordination: null,
+            brief: null,
+            createdAt: new Date().toISOString(),
+            resumeRunId,
+          };
           store.set(requestKey, intent);
-          const resumed = await controlAgent(store, chat.worker, requestWorkId, {
-            action: "resume", threadId: threadId!, runId: resumeRunId, environmentId, evidence,
-          }, () => authority.assertCurrent());
-          const result = { structuredContent: resumed, content: [{ type: "text" as const, text: JSON.stringify(resumed) }] };
+          const resumed = await controlAgent(
+            store,
+            chat.worker,
+            requestWorkId,
+            {
+              action: "resume",
+              threadId: threadId!,
+              runId: resumeRunId,
+              environmentId,
+              evidence,
+            },
+            () => authority.assertCurrent(),
+          );
+          const result = {
+            structuredContent: resumed,
+            content: [{ type: "text" as const, text: JSON.stringify(resumed) }],
+          };
           store.set(requestKey, { ...intent, phase: "accepted", accepted: resumed, result });
           return result;
         }
@@ -698,18 +800,32 @@ export class WorkerMcp {
       // when a later notification turn delivers it.
       if (!requirements && send && owner && !change && (!notification || queuedRequest)) {
         const inputReceipt = store.get(`provider-input:${queuedRequest ?? requestWorkId}`);
-        const previousWorker = store.get(`workers:${owner.id}`, []).find(item =>
-          item.threadId === threadId && item.environmentId === environmentId);
+        const previousWorker = store
+          .get(`workers:${owner.id}`, [])
+          .find((item) => item.threadId === threadId && item.environmentId === environmentId);
         const previousReceipt = previousWorker?.routingReceipt?.startsWith("native-mcp:")
-          ? store.get(previousWorker.routingReceipt as `native-mcp:${string}`) : null;
-        if (inputReceipt?.kind === "user" && previousReceipt?.phase === "accepted" &&
-          previousReceipt.accepted?.threadId === threadId && previousReceipt.contract &&
-          typeof args.message === "string" && args.message.trim() && args.message.length <= 2400) {
-          requirements = { ...previousReceipt.contract, workId: requestWorkId,
-            goal: args.message.trim(), doneWhen: [args.message.trim()],
+          ? store.get(previousWorker.routingReceipt as `native-mcp:${string}`)
+          : null;
+        if (
+          inputReceipt?.kind === "user" &&
+          previousReceipt?.phase === "accepted" &&
+          previousReceipt.accepted?.threadId === threadId &&
+          previousReceipt.contract &&
+          typeof args.message === "string" &&
+          args.message.trim() &&
+          args.message.length <= 2400
+        ) {
+          requirements = {
+            ...previousReceipt.contract,
+            workId: requestWorkId,
+            goal: args.message.trim(),
+            doneWhen: [args.message.trim()],
             // A previous read-only exemption does not exempt a later edit.
-            requiredEvidence: previousReceipt.contract.requiredEvidence.checks === "required"
-              ? previousReceipt.contract.requiredEvidence : { checks: "required" } };
+            requiredEvidence:
+              previousReceipt.contract.requiredEvidence.checks === "required"
+                ? previousReceipt.contract.requiredEvidence
+                : { checks: "required" },
+          };
         }
       }
       if (!requirements)
@@ -717,21 +833,35 @@ export class WorkerMcp {
           "Prepare a task contract with tot_prepare_brief and pass briefId for new work. A short user follow-up can continue its accepted worker directly.",
         );
       const boundProject = launch ? projectId! : target!.projectId;
-      if (projectRoutine && send && !store.get(`workers:${projectRoutine.occurrenceId}`, []).some(item => item.threadId === threadId && item.environmentId === environmentId))
+      if (
+        projectRoutine &&
+        send &&
+        !store
+          .get(`workers:${projectRoutine.occurrenceId}`, [])
+          .some((item) => item.threadId === threadId && item.environmentId === environmentId)
+      )
         throw new Error("A project occurrence can continue only its own accepted worker.");
-      if (launch && worker.connection()?.owner === "tot") assertExternalProjectIdle(store, boundProject, environmentId);
+      if (launch && worker.connection()?.owner === "tot")
+        assertExternalProjectIdle(store, boundProject, environmentId);
       const project = await worker.call("t3_project_read", { projectId: boundProject });
       if (project.id !== boundProject || project.deletedAt)
         throw new Error("The registered project is no longer available.");
       if (projectRoutine)
-        assertProjectRoutineTarget(store, sourceWorkId, { projectId: boundProject, environmentId,
-          workspaceRoot: project.workspaceRoot, owned: worker.connection()?.owner === "tot" });
+        assertProjectRoutineTarget(store, sourceWorkId, {
+          projectId: boundProject,
+          environmentId,
+          workspaceRoot: project.workspaceRoot,
+          owned: worker.connection()?.owner === "tot",
+        });
       contract = checkedTaskContract(requirements, {
         workId: requestWorkId,
         projectId: boundProject,
         workspaceRoot: project.workspaceRoot,
       });
-      assertContractScope(contract, selectedBrief ? selectedBrief.coordination?.files : requirements.scope);
+      assertContractScope(
+        contract,
+        selectedBrief ? selectedBrief.coordination?.files : requirements.scope,
+      );
     }
     if (send) {
       args.clientRequestId ??= `tot-send-${hash([environmentId, requestWorkId, input]).slice(0, 40)}`;
@@ -771,15 +901,23 @@ export class WorkerMcp {
             ? {
                 instanceId: projectDefault.providerId,
                 model: projectDefault.modelId,
-                options: Object.entries(projectDefault.options ?? {}).map(([id, value]) => ({ id, value })),
+                options: Object.entries(projectDefault.options ?? {}).map(([id, value]) => ({
+                  id,
+                  value,
+                })),
               }
             : chat.modelSelection(session.selection));
       }
       args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;
       if (projectRoutine?.target.interactionMode === "plan") args.interactionMode ??= "plan";
       if (projectRoutine)
-        assertProjectRoutineTarget(store, sourceWorkId, { projectId: projectId!, environmentId,
-          runtimeMode: String(args.runtimeMode), interactionMode: String(args.interactionMode ?? verified.thread.interactionMode), owned: worker.connection()?.owner === "tot" });
+        assertProjectRoutineTarget(store, sourceWorkId, {
+          projectId: projectId!,
+          environmentId,
+          runtimeMode: String(args.runtimeMode),
+          interactionMode: String(args.interactionMode ?? verified.thread.interactionMode),
+          owned: worker.connection()?.owner === "tot",
+        });
       const ceiling = catalog.runtimeMode ?? "approval-required";
       if (
         typeof args.runtimeMode !== "string" ||
@@ -836,15 +974,29 @@ export class WorkerMcp {
       if (!selectedBrief && send && owner && contract) {
         const channels = workerReportingChannels(store, worker.connection());
         if (channels.mcp || channels.url) {
-          const token = mintWorkerCapability(store, { workId: owner.id, projectId: contract.projectId,
-            environmentId, scope: hash([requestKey, contract]) });
+          const token = mintWorkerCapability(store, {
+            workId: owner.id,
+            projectId: contract.projectId,
+            environmentId,
+            scope: hash([requestKey, contract]),
+          });
           content += `\n\nFor this follow-up use reporting capability ${token}.${workerReportingRoute(channels)} If reporting fails, put the result and reporting error in your final message. Earlier capabilities and endpoints no longer apply.`;
         } else if (priorReceipt?.brief?.message.includes("totcap_"))
           content += `\n\n${nativeWorkerReporting}`;
-        dispatchBrief = { contract, sourceWorkId, source: store.get(`work-source:${sourceWorkId}`),
-          assignmentWorkId: requestWorkId, projectId: contract.projectId, environmentId,
-          coordination: null, content, message: content, runId: binding.coordinatorRunId,
-          feedbackIds: [requestWorkId], fingerprint: hash(content) };
+        dispatchBrief = {
+          contract,
+          sourceWorkId,
+          source: store.get(`work-source:${sourceWorkId}`),
+          assignmentWorkId: requestWorkId,
+          projectId: contract.projectId,
+          environmentId,
+          coordination: null,
+          content,
+          message: content,
+          runId: binding.coordinatorRunId,
+          feedbackIds: [requestWorkId],
+          fingerprint: hash(content),
+        };
       }
       const initialized =
         priorReceipt?.phase === "accepted" &&
@@ -855,7 +1007,12 @@ export class WorkerMcp {
       dispatchWorkflow = requestWorkflow(store, workflowWorkId, () =>
         chat.engine?.bundleFor(workflowWorkId),
       );
-      args.message = workerWorkflowContext(content, dispatchWorkflow, initialized, worker.connection()?.owner === "tot");
+      args.message = workerWorkflowContext(
+        content,
+        dispatchWorkflow,
+        initialized,
+        worker.connection()?.owner === "tot",
+      );
     }
     applySpecialist(store, name, args);
     const key = requestKey;
@@ -927,7 +1084,8 @@ export class WorkerMcp {
               "This project folder has no Git history, so its work cannot run in a separate worktree and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
             );
           // New work never waits for another writer: it starts now in its own worktree.
-          if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested)) throw error;
+          if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested))
+            throw error;
           const isolated = isolatedWorkspace(requestWorkId);
           await reserve(isolated);
           args.workspaceStrategy = isolated;
@@ -963,7 +1121,8 @@ export class WorkerMcp {
       if (
         peerHandoff &&
         target &&
-        (!modes.includes(callerMode) || modes.indexOf(target.runtimeMode) > modes.indexOf(callerMode))
+        (!modes.includes(callerMode) ||
+          modes.indexOf(target.runtimeMode) > modes.indexOf(callerMode))
       )
         throw new Error("The peer handoff exceeds the current caller runtime mode.");
       if (send && owner) {
@@ -988,22 +1147,47 @@ export class WorkerMcp {
           freshCatalog,
           async () => {
             const connection = worker.connection();
-            const cached = this.catalog?.identity === hash([connection?.environmentId, connection?.credentialId]);
-            const tools = args.search && !cached ? (await worker.rpc("tools/list", {}, 10000)).tools : this.catalog?.tools;
-            return worker.rpc("tools/call", { name, arguments: backendCatalogArgs(args,
-              tools?.find(tool => tool.name === name)) });
+            const cached =
+              this.catalog?.identity ===
+              hash([connection?.environmentId, connection?.credentialId]);
+            const tools =
+              args.search && !cached
+                ? (await worker.rpc("tools/list", {}, 10000)).tools
+                : this.catalog?.tools;
+            return worker.rpc("tools/call", {
+              name,
+              arguments: backendCatalogArgs(
+                args,
+                tools?.find((tool) => tool.name === name),
+              ),
+            });
           },
         );
-      const result = (launch || send) && worker.connection()?.owner === "tot" &&
+      const result =
+        (launch || send) &&
+        worker.connection()?.owner === "tot" &&
         store.get("tot-native-project-dispatch")?.environmentId === environmentId
-        ? await dispatchNativeProject(chat.rpc, store, name as "t3_thread_launch" | "t3_thread_send", args, {
-            receiptKey: key, environmentId,
-            runtimeMode: modes.indexOf(verified.thread.runtimeMode) < modes.indexOf(chat.requireSession().selection.runtimeMode ?? "approval-required")
-              ? verified.thread.runtimeMode : (chat.requireSession().selection.runtimeMode ?? "approval-required"),
-            interactionMode: verified.thread.interactionMode,
-            assertCurrent: () => { authority.assertCurrent(); assertPrepared(); },
-          })
-        : await worker.rpc("tools/call", { name, arguments: args });
+          ? await dispatchNativeProject(
+              chat.rpc,
+              store,
+              name as "t3_thread_launch" | "t3_thread_send",
+              args,
+              {
+                receiptKey: key,
+                environmentId,
+                runtimeMode:
+                  modes.indexOf(verified.thread.runtimeMode) <
+                  modes.indexOf(chat.requireSession().selection.runtimeMode ?? "approval-required")
+                    ? verified.thread.runtimeMode
+                    : (chat.requireSession().selection.runtimeMode ?? "approval-required"),
+                interactionMode: verified.thread.interactionMode,
+                assertCurrent: () => {
+                  authority.assertCurrent();
+                  assertPrepared();
+                },
+              },
+            )
+          : await worker.rpc("tools/call", { name, arguments: args });
       if (name === "list_thread_pull_requests")
         rememberNativePullRequests(store, worker, sourceWorkId, threadId, result);
       if (launch || send) {
@@ -1117,7 +1301,9 @@ export class WorkerMcp {
 
 /** A follow-up a user's request queued for one thread behind a busy checkout, and that request's work. */
 const queuedKey = (threadId: unknown) =>
-  `queued-send:${createHash("sha256").update(JSON.stringify([threadId])).digest("hex")}` as const;
+  `queued-send:${createHash("sha256")
+    .update(JSON.stringify([threadId]))
+    .digest("hex")}` as const;
 /** Several threads may work in one project at once. A follow-up to an existing thread goes out even
  *  while another thread writes in the same checkout; true tells the thread to stay clear of it. */
 async function otherWriter(...args: Parameters<typeof assertWriterAvailable>) {
@@ -1129,15 +1315,29 @@ async function otherWriter(...args: Parameters<typeof assertWriterAvailable>) {
     throw error;
   }
 }
-function queueBehindWriter(store: T3ChatCoordinator["store"], blockingWorkId: string, name: string, input: Record<string, unknown>, requestWorkId: string) {
+function queueBehindWriter(
+  store: T3ChatCoordinator["store"],
+  blockingWorkId: string,
+  name: string,
+  input: Record<string, unknown>,
+  requestWorkId: string,
+) {
   // The queued send runs later from the blocking task's notification turn. Record that the user's
   // own request authorized one follow-up to this exact thread, so that turn may deliver it once.
   if (name === "t3_thread_send" && typeof input.threadId === "string")
-    store.set(queuedKey(input.threadId), { requestWorkId, blockingWorkId, recordedAt: new Date().toISOString() });
+    store.set(queuedKey(input.threadId), {
+      requestWorkId,
+      blockingWorkId,
+      recordedAt: new Date().toISOString(),
+    });
   const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
   const args = { ...input };
   if (name === "t3_thread_launch" && typeof args.briefId === "string")
-    store.set(`queued-launch:${args.briefId}`, { blockingWorkId, inputHash: hash(args), recordedAt: new Date().toISOString() });
+    store.set(`queued-launch:${args.briefId}`, {
+      blockingWorkId,
+      inputHash: hash(args),
+      recordedAt: new Date().toISOString(),
+    });
   const step =
     name === "t3_thread_launch"
       ? `Start the change that was waiting for this checkout, even if this worker failed: worker_t3_thread_launch ${JSON.stringify(args)}.`

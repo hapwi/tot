@@ -138,17 +138,34 @@ test("imports current T3 registrations through a separate read-only source witho
   const original = f.store.get("connection");
   const roots = [join(f.directory, "source-a"), join(f.directory, "source-b")];
   for (const root of roots) await mkdir(root);
-  f.store.set("tot-project-import-connection", { endpoint: "http://127.0.0.1:3773", environmentId: "source", version: "1", token: "source-only", expiresAt: Date.now() + 60000, scope: "orchestration:read", credentialId: "source" });
+  f.store.set("tot-project-import-connection", {
+    endpoint: "http://127.0.0.1:3773",
+    environmentId: "source",
+    version: "1",
+    token: "source-only",
+    expiresAt: Date.now() + 60000,
+    scope: "orchestration:read",
+    credentialId: "source",
+  });
   const reads: unknown[] = [];
   t.mock.method(f.service.importClient, "call", async (name: string, input: unknown) => {
-    assert.equal(name, "t3_project_list"); reads.push(input);
+    assert.equal(name, "t3_project_list");
+    reads.push(input);
     const index = (input as { cursor?: number }).cursor === 0 ? 0 : 1;
-    return { projects: [{ id: `source-${index}`, title: `Imported ${index}`, workspaceRoot: roots[index] }], nextCursor: index === 0 ? 1 : null };
+    return {
+      projects: [
+        { id: `source-${index}`, title: `Imported ${index}`, workspaceRoot: roots[index] },
+      ],
+      nextCursor: index === 0 ? 1 : null,
+    };
   });
   const result = await f.service.importProjects();
   assert.equal(result.imported.length, 2);
   assert.equal(result.unavailable.length, 0);
-  assert.deepEqual(reads, [{ limit: 100, cursor: 0 }, { limit: 100, cursor: 1 }]);
+  assert.deepEqual(reads, [
+    { limit: 100, cursor: 0 },
+    { limit: 100, cursor: 1 },
+  ]);
   assert.deepEqual(f.store.get("connection"), original);
   assert.equal(f.service.importClient.authorizationScopes?.join(" "), "orchestration:read");
   await f.service.importProjects();
@@ -161,23 +178,46 @@ test("project import authorization requests read-only access and keeps its OAuth
   const original = f.store.get("connection");
   let registration: Record<string, unknown> | undefined;
   let scope = "orchestration:read orchestration:operate";
-  t.mock.method(f.service.importClient, "http", async (...[_endpoint, path, options]: Parameters<typeof f.service.importClient.http>) => {
-    if (path === "/.well-known/t3/environment") return { environmentId: "source", orchestrationProtocolVersion: 2, serverVersion: "1" };
-    if (path === "/.well-known/oauth-authorization-server") return { issuer: "http://127.0.0.1:3773", registration_endpoint: "http://127.0.0.1:3773/register", authorization_endpoint: "http://127.0.0.1:3773/authorize", token_endpoint: "http://127.0.0.1:3773/token" };
-    if (path === "/token") return { access_token: "source-only", expires_in: 600, scope };
-    registration = JSON.parse(String(options?.body)); return { client_id: "project-import-client" };
-  });
-  const result = await f.service.beginImport("http://127.0.0.1:3773/mcp", "http://127.0.0.1:4617/auth/projects/callback");
+  t.mock.method(
+    f.service.importClient,
+    "http",
+    async (...[_endpoint, path, options]: Parameters<typeof f.service.importClient.http>) => {
+      if (path === "/.well-known/t3/environment")
+        return { environmentId: "source", orchestrationProtocolVersion: 2, serverVersion: "1" };
+      if (path === "/.well-known/oauth-authorization-server")
+        return {
+          issuer: "http://127.0.0.1:3773",
+          registration_endpoint: "http://127.0.0.1:3773/register",
+          authorization_endpoint: "http://127.0.0.1:3773/authorize",
+          token_endpoint: "http://127.0.0.1:3773/token",
+        };
+      if (path === "/token") return { access_token: "source-only", expires_in: 600, scope };
+      registration = JSON.parse(String(options?.body));
+      return { client_id: "project-import-client" };
+    },
+  );
+  const result = await f.service.beginImport(
+    "http://127.0.0.1:3773/mcp",
+    "http://127.0.0.1:4617/auth/projects/callback",
+  );
   assert.equal(new URL(result.url).searchParams.get("scope"), "orchestration:read");
   assert.equal(registration?.client_name, "Tot project import");
   assert.ok(f.store.get("tot-project-import-pending-auth"));
   assert.deepEqual(f.store.get("connection"), original);
   assert.equal(f.store.get("pendingAuth"), null);
-  const callback = () => new URLSearchParams({ state: f.store.get("tot-project-import-pending-auth")!.state, code: "approved", iss: "http://127.0.0.1:3773" });
+  const callback = () =>
+    new URLSearchParams({
+      state: f.store.get("tot-project-import-pending-auth")!.state,
+      code: "approved",
+      iss: "http://127.0.0.1:3773",
+    });
   await assert.rejects(f.service.importClient.finishAuth(callback()), /Choose read-only access/);
   assert.equal(f.store.get("tot-project-import-connection"), null);
   scope = "orchestration:read";
-  await f.service.beginImport("http://127.0.0.1:3773/mcp", "http://127.0.0.1:4617/auth/projects/callback");
+  await f.service.beginImport(
+    "http://127.0.0.1:3773/mcp",
+    "http://127.0.0.1:4617/auth/projects/callback",
+  );
   await f.service.importClient.finishAuth(callback());
   assert.equal(f.service.importClient.connection()?.scope, "orchestration:read");
   assert.deepEqual(f.store.get("connection"), original);
@@ -253,10 +293,22 @@ test("imports twenty existing repositories into Tot without moving code or exter
 test("project import refuses another computer and an expired source before registering folders", async (t) => {
   const f = await fixture(t);
   await f.service.initialize();
-  const source = { endpoint: "https://other.example.ts.net", environmentId: "remote-source", version: "1", token: "source-only", expiresAt: Date.now() + 60000, scope: "orchestration:read", credentialId: "source" };
+  const source = {
+    endpoint: "https://other.example.ts.net",
+    environmentId: "remote-source",
+    version: "1",
+    token: "source-only",
+    expiresAt: Date.now() + 60000,
+    scope: "orchestration:read",
+    credentialId: "source",
+  };
   f.store.set("tot-project-import-connection", source);
-  t.mock.method(f.service.importClient, "descriptor", async () => ({ environmentId: "different-local-source" }));
-  t.mock.method(f.service.importClient, "call", async () => { assert.fail("must verify the computer before reading project folders"); });
+  t.mock.method(f.service.importClient, "descriptor", async () => ({
+    environmentId: "different-local-source",
+  }));
+  t.mock.method(f.service.importClient, "call", async () => {
+    assert.fail("must verify the computer before reading project folders");
+  });
   await assert.rejects(f.service.importProjects(), /another computer/);
   f.store.set("tot-project-import-connection", { ...source, expiresAt: Date.now() - 1 });
   await assert.rejects(f.service.importProjects(), /Reconnect T3 Code/);
@@ -294,11 +346,13 @@ test("an older backend cannot activate owned execution or fall back to external 
   assert.deepEqual(f.roles.launchTargets(), []);
 });
 
-test("native project dispatch is pinned to the advertised owned backend and clears for an older artifact", async t => {
+test("native project dispatch is pinned to the advertised owned backend and clears for an older artifact", async (t) => {
   const f = await fixture(t);
   let native = true;
-  t.mock.method(f.rpc, "descriptor", async () => ({ environmentId: "tot-env",
-    capabilities: { totProjectWorkers: true, totNativeProjectDispatch: native } }));
+  t.mock.method(f.rpc, "descriptor", async () => ({
+    environmentId: "tot-env",
+    capabilities: { totProjectWorkers: true, totNativeProjectDispatch: native },
+  }));
   await f.service.initialize();
   assert.deepEqual(f.store.get("tot-native-project-dispatch"), { environmentId: "tot-env" });
   native = false;

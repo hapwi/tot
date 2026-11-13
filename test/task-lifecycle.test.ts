@@ -165,8 +165,12 @@ test("historical releases gain no new cleanup obligation until explicitly tracke
   assert.equal(f.summary().find((item) => item.id === "historical")!.state, "shipped");
   assert.equal(f.store.get("shipment-cleanup:release"), null);
   f.store.set("shipment-cleanup:release", {
-    releaseId: "release", required: true, status: "pending", candidates: [],
-    reason: "Explicit cleanup requested.", nextAction: "Inspect its exact scope.",
+    releaseId: "release",
+    required: true,
+    status: "pending",
+    candidates: [],
+    reason: "Explicit cleanup requested.",
+    nextAction: "Inspect its exact scope.",
   });
   // Verified delivery stays shipped; the explicit closeout is tracked on its own.
   assert.equal(f.summary().find((item) => item.id === "historical")!.state, "shipped");
@@ -177,11 +181,18 @@ test("a registered delivery attempt keeps cleanup required even without an inven
   const f = fixture(t);
   f.accepted("new-delivery");
   f.release("new-delivery");
-  f.store.set("shipment-closeouts", [{
-    delivery: f.store.get("release-events")![0],
-    source: {environmentId: "regular", threadId: "new-delivery", runId: "run-new-delivery", itemId: "item-new-delivery"},
-    registeredAt: new Date().toISOString(),
-  }]);
+  f.store.set("shipment-closeouts", [
+    {
+      delivery: f.store.get("release-events")![0],
+      source: {
+        environmentId: "regular",
+        threadId: "new-delivery",
+        runId: "run-new-delivery",
+        itemId: "item-new-delivery",
+      },
+      registeredAt: new Date().toISOString(),
+    },
+  ]);
   assert.equal(f.summary().find((item) => item.id === "new-delivery")!.state, "shipped");
   assert.match(taskCleanups(f.store, "new-delivery")[0]?.reason ?? "", /Cleanup inventory pending/);
   assert.equal(f.store.get("shipment-cleanup:release"), null);
@@ -192,8 +203,12 @@ test("shipment closes assessed scope only after cleanup and survives restart wit
   f.accepted("ship");
   f.release("ship");
   f.store.set("shipment-cleanup:release", {
-    releaseId: "release", required: true, status: "pending", candidates: [],
-    reason: "Explicit cleanup requested.", nextAction: "Inspect its exact scope.",
+    releaseId: "release",
+    required: true,
+    status: "pending",
+    candidates: [],
+    reason: "Explicit cleanup requested.",
+    nextAction: "Inspect its exact scope.",
   });
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship"), null);
@@ -806,13 +821,31 @@ test("a worker handoff the coordinator has not taken keeps an assessed task from
 });
 
 function completionAuthority(f: ReturnType<typeof fixture>) {
-  const source = { backend: "tot-t3", sessionId: "chat", epoch: "epoch", environmentId: "tot",
-    threadId: "main", runId: "genuine-run", messageId: "genuine-message" };
-  f.store.put("work", { ...f.store.all("work")[0], id: "genuine-message", request: "close this out" });
+  const source = {
+    backend: "tot-t3",
+    sessionId: "chat",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "main",
+    runId: "genuine-run",
+    messageId: "genuine-message",
+  };
+  f.store.put("work", {
+    ...f.store.all("work")[0],
+    id: "genuine-message",
+    request: "close this out",
+  });
   f.store.set("work-source:genuine-message", source);
-  f.store.set("provider-input:genuine-message", { id: "genuine-message", workId: "genuine-message",
-    sessionId: "chat", kind: "user", nativeClient: true, phase: "accepted",
-    runId: source.runId, messageId: source.messageId });
+  f.store.set("provider-input:genuine-message", {
+    id: "genuine-message",
+    workId: "genuine-message",
+    sessionId: "chat",
+    kind: "user",
+    nativeClient: true,
+    phase: "accepted",
+    runId: source.runId,
+    messageId: source.messageId,
+  });
   return { workId: "genuine-message", evidence: "close this out", source };
 }
 
@@ -847,7 +880,10 @@ for (const gate of ["deferred", "stopped", "check"] as const) {
     const f = fixture(t);
     f.accepted("original");
     const authority = completionAuthority(f);
-    f.store.set("ordered-work", { version: 1, items: [{ id: "held-owner", workId: "original", gate }] });
+    f.store.set("ordered-work", {
+      version: 1,
+      items: [{ id: "held-owner", workId: "original", gate }],
+    });
     f.service.enqueueCompletion(f.command("original"), authority);
     const plan = f.store.get("ordered-work");
     const workers = f.store.get("workers:original");
@@ -868,17 +904,27 @@ for (const change of ["owner", "source-stop", "pending-permission"] as const) {
     f.accepted("original");
     const authority = completionAuthority(f);
     f.service.enqueueCompletion(f.command("original"), authority);
-    if (change === "owner") f.store.set("workers:original", [{ ...f.store.get("workers:original")![0], runId: "another-run" }]);
-    if (change === "source-stop") f.store.set("stop:genuine-message", { requestedAt: "2026-10-25" });
+    if (change === "owner")
+      f.store.set("workers:original", [
+        { ...f.store.get("workers:original")![0], runId: "another-run" },
+      ]);
+    if (change === "source-stop")
+      f.store.set("stop:genuine-message", { requestedAt: "2026-10-25" });
     if (change === "pending-permission") {
       const call = f.t3.call.bind(f.t3);
       t.mock.method(f.t3, "call", async (name: string, args: any) =>
-        name === "t3_pending_request_list" ? { requestIds: ["permission-unchanged"] } : (call as any)(name, args));
+        name === "t3_pending_request_list"
+          ? { requestIds: ["permission-unchanged"] }
+          : (call as any)(name, args),
+      );
     }
     await f.service.reconcileCommands();
     assert.equal(f.store.get("task-lifecycle-command:original")!.receipt.status, "blocked");
     assert.equal(f.store.get("task-lifecycle:original"), null);
-    assert.equal(f.calls.some((call) => /respond|send|resume|organize/.test(call.name)), false);
+    assert.equal(
+      f.calls.some((call) => /respond|send|resume|organize/.test(call.name)),
+      false,
+    );
   });
 }
 
@@ -888,9 +934,15 @@ test("background completion has a bounded backlog and interrupted attempts do no
   const authority = completionAuthority(f);
   for (let i = 0; i < 20; i++)
     f.service.enqueueCompletion(f.command("original", { requestId: `bounded-${i}` }), authority);
-  assert.throws(() => f.service.enqueueCompletion(f.command("original", { requestId: "overflow" }), authority), /full/);
+  assert.throws(
+    () => f.service.enqueueCompletion(f.command("original", { requestId: "overflow" }), authority),
+    /full/,
+  );
   const first = f.store.get("task-lifecycle-command:bounded-0")!;
-  f.store.set("task-lifecycle-command:bounded-0", { ...first, receipt: { ...first.receipt, status: "running" } });
+  f.store.set("task-lifecycle-command:bounded-0", {
+    ...first,
+    receipt: { ...first.receipt, status: "running" },
+  });
   await f.service.reconcileCommands();
   assert.equal(f.store.get("task-lifecycle-command:bounded-0")!.receipt.status, "blocked");
   assert.equal(f.store.get("task-lifecycle-command:bounded-1")!.receipt.status, "queued");
@@ -933,14 +985,36 @@ test("a background result rearms one exact request report after an earlier check
   const f = fixture(t);
   f.accepted("original");
   const authority = completionAuthority(f);
-  f.store.set("chat-session:chat", { id: "chat", epoch: "epoch", environmentId: "tot", threadId: "main" });
-  f.store.set("chat-retained-request:genuine-message", { workId: "genuine-message", sessionId: "chat",
-    epoch: "epoch", threadId: "main", runId: "genuine-run", retained: false, status: "pending", revision: 0 });
+  f.store.set("chat-session:chat", {
+    id: "chat",
+    epoch: "epoch",
+    environmentId: "tot",
+    threadId: "main",
+  });
+  f.store.set("chat-retained-request:genuine-message", {
+    workId: "genuine-message",
+    sessionId: "chat",
+    epoch: "epoch",
+    threadId: "main",
+    runId: "genuine-run",
+    retained: false,
+    status: "pending",
+    revision: 0,
+  });
   f.service.enqueueCompletion(f.command("original"), authority);
   assert.equal(f.store.get("chat-retained-request:genuine-message")!.retained, true);
-  f.store.set("chat-run:chat:genuine-run", { id: "genuine-run", status: "completed", userMessageId: "genuine-message" });
-  f.store.set("chat-request-review:chat:genuine-run", { sessionId: "chat", epoch: "epoch",
-    runId: "genuine-run", workIds: ["genuine-message", "other-request"], phase: "sent" });
+  f.store.set("chat-run:chat:genuine-run", {
+    id: "genuine-run",
+    status: "completed",
+    userMessageId: "genuine-message",
+  });
+  f.store.set("chat-request-review:chat:genuine-run", {
+    sessionId: "chat",
+    epoch: "epoch",
+    runId: "genuine-run",
+    workIds: ["genuine-message", "other-request"],
+    phase: "sent",
+  });
   await f.service.reconcileCommands();
   const review = f.store.get("chat-request-review:chat:genuine-run")!;
   assert.deepEqual(review.workIds, ["genuine-message"]);

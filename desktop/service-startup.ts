@@ -34,7 +34,11 @@ export function servicePage({
 
 /** One reconnect loop per window. A retry wakes its wait, never starts another connection. */
 export function serviceRecovery({
-  ready, show, hide, closed, retryMs = 5000,
+  ready,
+  show,
+  hide,
+  closed,
+  retryMs = 5000,
 }: {
   ready: () => Promise<void>;
   show: (state: { checking: boolean; error?: string }) => void;
@@ -58,19 +62,31 @@ export function serviceRecovery({
           if (stopped || closed()) return;
           show({ checking: false, error: error instanceof Error ? error.message : String(error) });
           await new Promise<void>((resolve) => {
-            const done = () => { clearTimeout(timer); wake = undefined; resolve(); };
+            const done = () => {
+              clearTimeout(timer);
+              wake = undefined;
+              resolve();
+            };
             const timer = setTimeout(done, retryMs);
             wake = done;
           });
         }
       }
-    })().finally(() => { pending = null; });
+    })().finally(() => {
+      pending = null;
+    });
     return pending;
   };
   return {
     recover,
-    retry() { wake?.(); return recover(); },
-    close() { stopped = true; wake?.(); },
+    retry() {
+      wake?.();
+      return recover();
+    },
+    close() {
+      stopped = true;
+      wake?.();
+    },
   };
 }
 

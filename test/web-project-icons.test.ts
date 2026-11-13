@@ -152,29 +152,55 @@ test("versioned logos coalesce across consumers and partition browser reuse by h
   const { selectMachine } = await import("../web/src/lib/machines.ts");
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const storage = new Map<string, string>();
-  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
-    getItem: (key: string) => storage.get(key) ?? null,
-    setItem: (key: string, value: string) => storage.set(key, value),
-    removeItem: (key: string) => storage.delete(key),
-  } });
-  const icons = await import(new URL("../web/src/lib/project-icons.ts?versioned", import.meta.url).href);
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    },
+  });
+  const icons = await import(
+    new URL("../web/src/lib/project-icons.ts?versioned", import.meta.url).href
+  );
   const realFetch = globalThis.fetch;
   const calls: { url: URL; cache?: RequestCache }[] = [];
   const pending: (() => void)[] = [];
   globalThis.fetch = (async (input, init) => {
     const url = new URL(String(input));
     calls.push({ url, cache: init?.cache });
-    return new Promise<Response>(resolve => pending.push(() => resolve(new Response(
-      url.searchParams.get("version") === "v2" ? new Uint8Array([1, 2, 3]) : png,
-      { headers: { "content-type": "image/png", "x-tot-instance": url.hostname } },
-    ))));
+    return new Promise<Response>((resolve) =>
+      pending.push(() =>
+        resolve(
+          new Response(url.searchParams.get("version") === "v2" ? new Uint8Array([1, 2, 3]) : png, {
+            headers: { "content-type": "image/png", "x-tot-instance": url.hostname },
+          }),
+        ),
+      ),
+    );
   }) as typeof fetch;
   const machine = (host: string, deviceId: string) => ({
-    instanceId: host, endpoint: `https://${host}`, origin: "https://client.test", label: host,
-    deviceLabel: "Fixture", deviceId, accessToken: "fixture-only", scopes: [], expiresAt: Date.now() + 60000,
+    instanceId: host,
+    endpoint: `https://${host}`,
+    origin: "https://client.test",
+    label: host,
+    deviceLabel: "Fixture",
+    deviceId,
+    accessToken: "fixture-only",
+    scopes: [],
+    expiresAt: Date.now() + 60000,
   });
-  const a = { id: "versioned", title: "A", environmentId: "env-a", faviconPath: "/icon.png", faviconVersion: "v1" };
-  const finish = async () => { for (const done of pending.splice(0)) done(); await settle(); };
+  const a = {
+    id: "versioned",
+    title: "A",
+    environmentId: "env-a",
+    faviconPath: "/icon.png",
+    faviconVersion: "v1",
+  };
+  const finish = async () => {
+    for (const done of pending.splice(0)) done();
+    await settle();
+  };
   try {
     selectMachine(machine("host-a.test", "account-a"));
     icons.prefetchProjectIcons([a, { ...a }, a]);
@@ -193,9 +219,15 @@ test("versioned logos coalesce across consumers and partition browser reuse by h
     await finish();
     assert.notEqual(urlOf(icons.peekProjectIcon(changed)), first);
 
-    const refreshed = await import(new URL("../web/src/lib/project-icons.ts?versioned-reload", import.meta.url).href);
+    const refreshed = await import(
+      new URL("../web/src/lib/project-icons.ts?versioned-reload", import.meta.url).href
+    );
     refreshed.prefetchProjectIcons([a]);
-    assert.equal(calls.at(-1)?.url.href, calls[0].url.href, "reloads use the same browser-cache URL");
+    assert.equal(
+      calls.at(-1)?.url.href,
+      calls[0].url.href,
+      "reloads use the same browser-cache URL",
+    );
     await finish();
     icons.prefetchProjectIcons([{ ...a, environmentId: "env-b" }]);
     assert.equal(calls.at(-1)?.url.searchParams.get("environmentId"), "env-b");
@@ -229,13 +261,24 @@ test("an icon the host could not serve yet is fetched again later, and a shown i
       ? new Response(png, { headers: { "content-type": "image/png" } })
       : new Response("{}", { status: 404 });
   }) as typeof fetch;
-  t.after(() => { globalThis.fetch = realFetch; });
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const project = { id: "restarting", title: "R", faviconPath: "/r/favicon.png", faviconVersion: "v1" };
+  const project = {
+    id: "restarting",
+    title: "R",
+    faviconPath: "/r/favicon.png",
+    faviconVersion: "v1",
+  };
 
   prefetchProjectIcons([project]);
   await settle();
-  assert.equal(peekProjectIcon(project).status, "missing", "a starting host's 404 shows the folder for now");
+  assert.equal(
+    peekProjectIcon(project).status,
+    "missing",
+    "a starting host's 404 shows the folder for now",
+  );
   prefetchProjectIcons([project]);
   await settle();
   assert.equal(calls.length, 1, "no refetch before the retry time");
@@ -245,5 +288,9 @@ test("an icon the host could not serve yet is fetched again later, and a shown i
   prefetchProjectIcons([project]);
   await settle();
   assert.equal(calls.length, 2);
-  assert.equal(peekProjectIcon(project).status, "ready", "the 404 did not settle the icon for the session");
+  assert.equal(
+    peekProjectIcon(project).status,
+    "ready",
+    "the 404 did not settle the icon for the session",
+  );
 });

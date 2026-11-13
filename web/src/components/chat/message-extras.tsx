@@ -30,7 +30,11 @@ export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
       className="focus-ring mb-2 inline-flex w-fit max-w-full items-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground"
       onClick={() => navigation?.work(task.reference.taskId)}
     >
-      {live ? <StateMark state={live.status} className="size-3" /> : <ListChecksIcon aria-hidden className="size-3 shrink-0" />}
+      {live ? (
+        <StateMark state={live.status} className="size-3" />
+      ) : (
+        <ListChecksIcon aria-hidden className="size-3 shrink-0" />
+      )}
       <span className="truncate">{conciseTaskTitle(task.reference.title)}</span>
     </button>
   );
@@ -51,15 +55,17 @@ export function MessageResults({ item }: { item: TurnItem }) {
   // A preview an inline outcome already offers opens from that outcome alone.
   const claimed = useOutcomePreviewIds();
   const display = displays?.find((entry) => entry.workId === workId);
+  const pullRequestIds = new Set(display?.pullRequests);
+  const releaseIds = new Set(display?.releases);
   return (
     <div className="space-y-2">
       {prs
-        .filter((pr) => display?.pullRequests.includes(pr.id))
+        .filter((pr) => pullRequestIds.has(pr.id))
         .map((pr) => (
           <PullRequestCard key={pr.id} pr={pr} />
         ))}
       {releases
-        .filter((release) => display?.releases.includes(release.id))
+        .filter((release) => releaseIds.has(release.id))
         .map((release) => (
           <ReleaseCard key={release.id} release={release} />
         ))}

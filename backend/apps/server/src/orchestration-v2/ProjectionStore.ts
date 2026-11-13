@@ -1594,6 +1594,7 @@ function providerInstanceHistoryForShell(input: {
   >;
 }): ReadonlyArray<ProviderInstanceId> {
   const history: Array<ProviderInstanceId> = [];
+  const seen = new Set<ProviderInstanceId>();
   for (const providerThread of input.providerThreads
     .filter((thread) => thread.appThreadId === input.threadId && thread.ownerNodeId === null)
     .toSorted(
@@ -1601,7 +1602,8 @@ function providerInstanceHistoryForShell(input: {
         DateTime.toEpochMillis(left.createdAt) - DateTime.toEpochMillis(right.createdAt) ||
         left.id.localeCompare(right.id),
     )) {
-    if (!history.includes(providerThread.providerInstanceId)) {
+    if (!seen.has(providerThread.providerInstanceId)) {
+      seen.add(providerThread.providerInstanceId);
       history.push(providerThread.providerInstanceId);
     }
   }
@@ -6451,28 +6453,39 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
           const projection = (yield* Ref.get(replayState)).projections.get(threadId);
           if (projection === undefined)
             return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+          const membership = {
+            messageRunIds: filter?.messageRunIds && new Set(filter.messageRunIds),
+            messageIds: filter?.messageIds && new Set(filter.messageIds),
+            messageRoles: filter?.messageRoles && new Set(filter.messageRoles),
+            runIds: filter?.runIds && new Set(filter.runIds),
+            runStatuses: filter?.runStatuses && new Set(filter.runStatuses),
+            subagentIds: filter?.subagentIds && new Set(filter.subagentIds),
+            turnItemRunIds: filter?.turnItemRunIds && new Set(filter.turnItemRunIds),
+            turnItemTypes: filter?.turnItemTypes && new Set(filter.turnItemTypes),
+            turnItemStatuses: filter?.turnItemStatuses && new Set(filter.turnItemStatuses),
+          };
           const selected = {
             ...projection,
             messages: projection.messages.filter(
               (row) =>
-                (filter?.messageRunIds === undefined ||
-                  filter.messageRunIds.includes(row.runId)) &&
-                (filter?.messageIds === undefined || filter.messageIds.includes(row.id)) &&
-                (filter?.messageRoles === undefined || filter.messageRoles.includes(row.role)),
+                (membership.messageRunIds === undefined ||
+                  membership.messageRunIds.has(row.runId)) &&
+                (membership.messageIds === undefined || membership.messageIds.has(row.id)) &&
+                (membership.messageRoles === undefined || membership.messageRoles.has(row.role)),
             ).sort((a, b) => DateTime.toEpochMillis(a.createdAt) - DateTime.toEpochMillis(b.createdAt) || a.id.localeCompare(b.id))
               .slice(filter?.messageLimit === undefined ? 0 : -Math.max(1, Math.min(100, filter.messageLimit))),
             runs: projection.runs.filter(row =>
-              (filter?.runIds === undefined || filter.runIds.includes(row.id)) &&
-              (filter?.runStatuses === undefined || filter.runStatuses.includes(row.status))),
+              (membership.runIds === undefined || membership.runIds.has(row.id)) &&
+              (membership.runStatuses === undefined || membership.runStatuses.has(row.status))),
             subagents: projection.subagents.filter(row =>
-              filter?.subagentIds === undefined || filter.subagentIds.includes(row.id)),
+              membership.subagentIds === undefined || membership.subagentIds.has(row.id)),
             turnItems: projection.turnItems.filter(
               (row) =>
-                (filter?.turnItemRunIds === undefined ||
-                  filter.turnItemRunIds.includes(row.runId)) &&
-                (filter?.turnItemTypes === undefined || filter.turnItemTypes.includes(row.type)) &&
-                (filter?.turnItemStatuses === undefined ||
-                  filter.turnItemStatuses.includes(row.status)) &&
+                (membership.turnItemRunIds === undefined ||
+                  membership.turnItemRunIds.has(row.runId)) &&
+                (membership.turnItemTypes === undefined || membership.turnItemTypes.has(row.type)) &&
+                (membership.turnItemStatuses === undefined ||
+                  membership.turnItemStatuses.has(row.status)) &&
                 (filter?.turnItemRunId === undefined || filter.turnItemRunId === row.runId),
             ),
             nodes:
@@ -6720,7 +6733,8 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
           })),
         ),
       getTurnStartHistory: (threadId, runIds) =>
-        service
+        { const selectedRunIds = runIds === undefined ? undefined : new Set(runIds);
+return (service
           .getThreadProjection(threadId)
           .pipe(
             Effect.map((projection) =>
@@ -6735,10 +6749,11 @@ export const layerMemory: Layer.Layer<ProjectionStoreV2> = Layer.effect(
                     "file_change",
                     "proposed_plan",
                   ].includes(item.type) &&
-                  (runIds === undefined || (item.runId !== null && runIds.includes(item.runId))),
+                  (runIds === undefined || (item.runId !== null && selectedRunIds!.has(item.runId))),
               ),
             ),
-          ),
+          ));
+},
       getRuntimeRecoveryProjection: (threadId) => service.getThreadProjection(threadId),
       getThreadSnapshot: (threadId) =>
         service.getThreadProjection(threadId).pipe(

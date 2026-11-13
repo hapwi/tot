@@ -8,6 +8,7 @@ import { T3ChatCoordinator } from '../../../src/chat/coordinator.ts';
 import { StateProjector } from '../../../src/state-feed.ts';
 
 const response = await fetch('http://127.0.0.1:4317/api/state?messages=150', { redirect: 'error' });
+if (!response.ok) throw new Error(`Host state failed: ${response.status}`);
 assert.equal(response.status, 200);
 const state = await response.json();
 const session = state.coordinator.session;
@@ -27,8 +28,9 @@ try {
   const projector = new StateProjector({ store });
   const page = projector.messages(500);
   assert.equal(page.messages.length, facts.length);
+  const messagesById = new Map([...page.messages].reverse().map(row => [row.id, row]));
   for (const fact of facts) {
-    const message = page.messages.find(row => row.id === `tot-chat-message:${session.environmentId}:${fact.id}`);
+    const message = messagesById.get(`tot-chat-message:${session.environmentId}:${fact.id}`);
     assert.equal(message?.text, fact.text);
     assert.equal(message?.created_at, fact.createdAt);
   }

@@ -15,11 +15,13 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
 export const isNativeRequest = (path: string) =>
-  !["/api/projects", "/api/projects/add", "/api/projects/browse", "/api/projects/import"].includes(path) &&
-  (path === "/ws" ||
-  /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(
+  !["/api/projects", "/api/projects/add", "/api/projects/browse", "/api/projects/import"].includes(
     path,
-  ));
+  ) &&
+  (path === "/ws" ||
+    /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(
+      path,
+    ));
 
 // An authenticated transport boundary, not a second chat protocol. HTTP, WebSocket,
 // sessions, uploads, commands and streamed events are handled unchanged by T3.
@@ -113,15 +115,27 @@ export class NativeWebClient {
     )
       throw new Error("Native Tot Code requires a same-origin browser.");
     const binding = this.binding(req);
-    if (!binding) throw Object.assign(new Error("Open Tot Code through its authorized application."), { status: 401 });
+    if (!binding)
+      throw Object.assign(new Error("Open Tot Code through its authorized application."), {
+        status: 401,
+      });
     return binding;
   }
   /** Transfer the already uploaded private draft on the host, never back through the browser. */
   async adoptAttachment(req: Pick<IncomingMessage, "headers">, input: unknown) {
-    const browser = this.check(req), session = this.chat.session();
-    if (!isRecord(input) || typeof input.id !== "string" || !input.id || input.id.length > 200 ||
-      !session || !this.chat.active() || browser.environmentId !== session.environmentId ||
-      input.environmentId !== session.environmentId || input.threadId !== session.threadId)
+    const browser = this.check(req),
+      session = this.chat.session();
+    if (
+      !isRecord(input) ||
+      typeof input.id !== "string" ||
+      !input.id ||
+      input.id.length > 200 ||
+      !session ||
+      !this.chat.active() ||
+      browser.environmentId !== session.environmentId ||
+      input.environmentId !== session.environmentId ||
+      input.threadId !== session.threadId
+    )
       throw new Error("The draft attachment belongs to another conversation or environment.");
     const runtime = this.chat.rpc.runtime();
     if (runtime.environmentId !== session.environmentId)
@@ -130,12 +144,20 @@ export class NativeWebClient {
     if (photo.providerSessionId !== session.id)
       throw new Error("Only this conversation's private draft attachment can be adopted.");
     const current = () => {
-      const latest = this.chat.session(), connected = this.chat.rpc.runtime();
+      const latest = this.chat.session(),
+        connected = this.chat.rpc.runtime();
       this.check(req);
-      if (!this.chat.active() || latest?.id !== session.id || latest.epoch !== session.epoch ||
-        latest.threadId !== session.threadId || latest.environmentId !== session.environmentId ||
-        connected.environmentId !== runtime.environmentId || connected.endpoint !== runtime.endpoint ||
-        JSON.stringify(pendingPhotos(this.store, [photo.id], this.chat.worker, session.id)[0]) !== JSON.stringify(photo))
+      if (
+        !this.chat.active() ||
+        latest?.id !== session.id ||
+        latest.epoch !== session.epoch ||
+        latest.threadId !== session.threadId ||
+        latest.environmentId !== session.environmentId ||
+        connected.environmentId !== runtime.environmentId ||
+        connected.endpoint !== runtime.endpoint ||
+        JSON.stringify(pendingPhotos(this.store, [photo.id], this.chat.worker, session.id)[0]) !==
+          JSON.stringify(photo)
+      )
         throw new Error("The draft attachment source changed during preparation.");
     };
     // The existing native upload receipt retains retries. Its scope includes the exact environment.

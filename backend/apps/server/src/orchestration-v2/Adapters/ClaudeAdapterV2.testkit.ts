@@ -1639,6 +1639,8 @@ async function recordClaudeStreamingQuery(input: {
     for (const [index, prompt] of input.prompts.entries()) {
       const message = ClaudeAdapterV2.makeClaudeUserMessage({
         text: prompt,
+        // Each prompt belongs to one ordered transcript turn.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         uuid: await Effect.runPromise(
           Crypto.Crypto.pipe(
             Effect.flatMap((crypto) => crypto.randomUUIDv4()),
@@ -1670,6 +1672,8 @@ async function recordClaudeStreamingQuery(input: {
         // Every turn opens with system:init; frames from still-running
         // subagents are left for the next prompt's recording.
         while (isSystemInitFrame(await iterator.peekWithin(CLAUDE_RECORDING_WAKE_QUIET_MS))) {
+          // Consume the next wake frame only after recording the preceding turn.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           await recordTurn(index + 1);
         }
       }
@@ -1977,6 +1981,8 @@ async function recordClaudeResumeAtCursorQuery(input: {
         frame: makeClaudePromptOfferFrame(message),
       });
       sourcePromptQueue.offer(message);
+      // Prompts and result frames share one source iterator.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const result = await recordMessagesUntilTurnResultWithCursor({
         iterator: sourceIterator,
         entries: input.entries,
@@ -2159,6 +2165,8 @@ async function recordClaudeForkSessionQuery(input: {
         frame: makeClaudePromptOfferFrame(message),
       });
       sourcePromptQueue.offer(message);
+      // Source replay turns must finish before consuming the next prompt.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const result = await recordMessagesUntilTurnResultWithCursor({
         iterator: sourceIterator,
         entries: input.entries,
@@ -2265,6 +2273,8 @@ async function recordClaudeForkSessionQuery(input: {
           frame: makeClaudePromptOfferFrame(targetMessage),
         });
         targetPromptQueue.offer(targetMessage);
+        // Target replay turns share one ordered iterator.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         const completed = await recordMessagesUntilTurnResult({
           iterator: targetIterator,
           entries: input.entries,
@@ -2323,6 +2333,8 @@ async function recordClaudeForkSessionQuery(input: {
           frame: makeClaudePromptOfferFrame(continuationMessage),
         });
         continuationPromptQueue.offer(continuationMessage);
+        // Continuation replay turns share one ordered iterator.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         const completed = await recordMessagesUntilTurnResult({
           iterator: continuationIterator,
           entries: input.entries,

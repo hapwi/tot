@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QrCodeIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import {
@@ -113,7 +113,9 @@ function Scanner({ onValue }: { onValue: (value: string) => string | void }) {
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const handler = useRef(onValue);
-  handler.current = onValue;
+  useLayoutEffect(() => {
+    handler.current = onValue;
+  }, [onValue]);
   const [state, setState] = useState<"starting" | "scanning" | "failed">("starting");
   const [message, setMessage] = useState<string | null>(null);
   useEffect(() => {

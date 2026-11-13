@@ -305,7 +305,9 @@ function Demo() {
           </section>
           <section aria-label="Worker result cards" className="flex flex-col gap-1">
             <h2 className="font-medium">Worker result cards</h2>
-            {workerReports.map((update) => <WorkerUpdateCard key={update.title} update={update} onReply={() => {}} />)}
+            {workerReports.map((update) => (
+              <WorkerUpdateCard key={update.title} update={update} onReply={() => {}} />
+            ))}
           </section>
           <section aria-label="Activity pills" className="flex flex-col gap-2">
             <h2 className="font-medium">Activity pills above the composer</h2>
@@ -333,7 +335,11 @@ function Demo() {
               <CatchUpPanel
                 entries={entries}
                 questionTasks={new Set(["flaky"])}
-                taskProjects={new Map(items.map((item) => [item.id, { id: item.projectId, title: item.project }]))}
+                taskProjects={
+                  new Map(
+                    items.map((item) => [item.id, { id: item.projectId, title: item.project }]),
+                  )
+                }
                 onOpen={(entry) =>
                   entry.outcome.output
                     ? openOutput(entry.outcome.output)

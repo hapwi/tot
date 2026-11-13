@@ -1735,9 +1735,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               },
             ]
           : [];
+      const releaseSessionIds = new Set(switchPlan?.releaseProviderSessionIds);
       const sessionsToDetach = projection.providerSessions.filter(
         (session) =>
-          switchPlan?.releaseProviderSessionIds.includes(session.id) &&
+          releaseSessionIds.has(session.id) &&
           session.status !== "stopped" &&
           session.status !== "error",
       );
@@ -2643,8 +2644,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const runningRunExists = projection.runs.some((run) =>
         ["preparing", "starting", "running", "waiting"].includes(run.status),
       );
+      const automaticQueued = new Set(automaticQueuedRuns);
       const queuedMessageExists = projection.runs.some(
-        (run) => run.status === "queued" && !automaticQueuedRuns.includes(run),
+        (run) => run.status === "queued" && !automaticQueued.has(run),
       );
       const pendingRequests = projection.runtimeRequests.filter(
         (request) => request.status === "pending",
@@ -3326,12 +3328,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
         });
       }
+      const activeRunsById = new Map([...projection.runs].reverse().map(candidate => [candidate.id, candidate]));
       for (const attempt of projection.attempts.filter(
         (candidate) =>
           activeRunIds.has(candidate.runId) &&
           (candidate.status === "pending" || candidate.status === "running"),
       )) {
-        const run = projection.runs.find((candidate) => candidate.id === attempt.runId)!;
+        const run = activeRunsById.get(attempt.runId)!;
         yield* emitEvent({
           type: "run-attempt.updated",
           threadId: command.threadId,
@@ -3348,7 +3351,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           activeRunIds.has(candidate.runId) &&
           ["pending", "running", "waiting"].includes(candidate.status),
       )) {
-        const run = projection.runs.find((candidate) => candidate.id === node.runId)!;
+        const run = activeRunsById.get(node.runId!)!;
         yield* emitEvent({
           type: "node.updated",
           threadId: command.threadId,
@@ -8370,6 +8373,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           liveness.set(providerThreadId, live);
           return live;
         });
+      const backgroundRunsById = new Map([...input.projection.runs].reverse().map(candidate => [candidate.id, candidate]));
       for (const item of pendingBackgroundTurnItems({
         turnItems: input.projection.turnItems,
         runs: input.projection.runs,
@@ -8384,7 +8388,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ) {
           continue;
         }
-        const run = input.projection.runs.find((candidate) => candidate.id === item.runId);
+        const run = item.runId === null ? undefined : backgroundRunsById.get(item.runId);
         yield* emitEvent({
           type: "turn-item.updated",
           threadId: input.command.threadId,
@@ -9217,13 +9221,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           OrchestrationV2ProviderThread["id"],
           { readonly turn: (typeof projection.providerTurns)[number]; readonly runOrdinal: number }
         >();
+        const turnsById = new Map([...projection.providerTurns].reverse().map(candidate => [candidate.id, candidate]));
+        const providerThreadsById = new Map([...projection.providerThreads].reverse().map(candidate => [candidate.id, candidate]));
         for (const item of pendingBackgroundTurnItems({
           turnItems: projection.turnItems,
           runs: projection.runs,
         })) {
-          const turn = projection.providerTurns.find(
-            (candidate) => candidate.id === item.providerTurnId,
-          );
+          const turn = item.providerTurnId === null ? undefined : turnsById.get(item.providerTurnId);
           if (turn === undefined || turn.providerThreadId === providerThread.id) continue;
           const runOrdinal = runOrdinalOf(item);
           const latest = latestTurnByProviderThread.get(turn.providerThreadId);
@@ -9232,9 +9236,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         }
         for (const { turn } of latestTurnByProviderThread.values()) {
-          const owner = projection.providerThreads.find(
-            (candidate) => candidate.id === turn.providerThreadId,
-          );
+          const owner = providerThreadsById.get(turn.providerThreadId);
           if (owner === undefined || owner.providerSessionId === null) continue;
           const ownerSession = yield* providerSessions
             .get(owner.providerSessionId)
@@ -10357,6 +10359,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (pendingQuestions.length === 0) return;
       const { nodes } = yield* projectionStore.getThreadRecords(childThreadId, ["nodes"]);
+      const childRunsById = new Map([...childControls.runs].reverse().map(candidate => [candidate.id, candidate]));
       const resultRunIds = new Set<RunId>();
       let run: OrchestrationV2Run | undefined = resultRun;
       while (run !== undefined && !resultRunIds.has(run.id)) {
@@ -10365,7 +10368,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         run =
           previousRunId === undefined
             ? undefined
-            : childControls.runs.find((candidate) => candidate.id === previousRunId);
+            : childRunsById.get(previousRunId);
       }
       for (const request of pendingQuestions) {
         if (
@@ -10432,11 +10435,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         OrchestrationV2Subagent["id"],
         OrchestrationV2Subagent["completionDelivery"]
       >();
+      const deliveredTaskIds = new Set(delivery.taskIds);
       for (const task of projection.subagents) {
         if (
           task.origin !== "app_owned" ||
           task.runId !== parentRun.id ||
-          !delivery.taskIds.includes(task.id) ||
+          !deliveredTaskIds.has(task.id) ||
           task.completionDelivery?.state !== "claimed"
         ) {
           continue;

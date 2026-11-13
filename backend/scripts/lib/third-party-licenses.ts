@@ -521,6 +521,8 @@ async function collectProductionDependencyPackages(
   const visitManifest = async (packageJsonPath: string, bundle: string): Promise<void> => {
     const packageJson = await readPackageJson(packageJsonPath);
     for (const dependencyName of dependencyNames(packageJson)) {
+      // Dependency discovery shares the traversal queue and resolved-package cache.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const resolved = await resolveDependencyPackage(dependencyName, packageJsonPath);
       if (!resolved) continue;
       const visitKey = `${bundle}:${resolved.packageRoot}`;
@@ -579,6 +581,8 @@ async function addBundledModulePackages(
     if (!filePath) continue;
     let found: Awaited<ReturnType<typeof findPackageRoot>>;
     try {
+      // Package-root discovery shares the visited package cache and preserves traversal order.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       found = await findPackageRoot(await NodeFSP.realpath(filePath));
     } catch (error) {
       const code = isRecord(error) && typeof error.code === "string" ? error.code : null;
@@ -696,6 +700,8 @@ async function readPackageNoticeText(packageRoot: string): Promise<string | null
 
   const sections: string[] = [];
   for (const fileName of noticeFiles) {
+    // Notice fragments are read and concatenated in their declared order.
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop
     const contents = (await NodeFSP.readFile(NodePath.join(packageRoot, fileName), "utf8")).trim();
     if (contents.length === 0) continue;
     sections.push(noticeFiles.length === 1 ? contents : `${fileName}\n\n${contents}`);

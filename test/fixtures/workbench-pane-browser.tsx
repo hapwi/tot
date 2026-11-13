@@ -58,7 +58,16 @@ function Fixture() {
             <Button variant="floating" size="floating" aria-label="Conversation settings">
               <SettingsIcon />
             </Button>
-            {!state.open && <Button variant="floating" size="floating" aria-label="Show work area" onClick={() => dispatch({ type: "open", surface: surfaces.launcher() })}><PanelRightOpenIcon /></Button>}
+            {!state.open && (
+              <Button
+                variant="floating"
+                size="floating"
+                aria-label="Show work area"
+                onClick={() => dispatch({ type: "open", surface: surfaces.launcher() })}
+              >
+                <PanelRightOpenIcon />
+              </Button>
+            )}
           </header>
           <section className="mx-auto w-full max-w-[46rem] px-6 pt-24 text-sm">
             <p className="text-xs text-muted-foreground">Conversation</p>

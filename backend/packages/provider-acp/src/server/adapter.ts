@@ -5909,13 +5909,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               },
             );
           }
+          const configOptionsById = new Map([...configOptions].reverse().map(candidate => [candidate.id, candidate]));
           for (const selection of configSelections) {
             if (!availableConfigIds.has(selection.id)) continue;
             // Tuning knobs degrade instead of failing the session open: agents
             // advertise the union of values across models but can reject a
             // per-model invalid one at set time (codex-acp advertises "ultra"
             // reasoning effort and then rejects it for most models).
-            const option = configOptions.find((candidate) => candidate.id === selection.id);
+            const option = configOptionsById.get(selection.id);
             if (
               option !== undefined &&
               option.type === "select" &&

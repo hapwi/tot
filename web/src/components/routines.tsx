@@ -75,13 +75,22 @@ function days(weekdays?: number[]) {
 /** "09:00" reads as "9:00 AM". */
 function clock(timeOfDay: string) {
   const [hour = 0, minute = 0] = timeOfDay.split(":").map(Number);
-  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return new Date(2000, 0, 1, hour, minute).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 function cadence(schedule: RoutineSchedule, timeZone: string) {
-  if (schedule.type === "once") return `Once · ${new Date(schedule.runAt).toLocaleString([], {
-    month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZone,
-  })}`;
+  if (schedule.type === "once")
+    return `Once · ${new Date(schedule.runAt).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      timeZone,
+    })}`;
   if (schedule.type === "interval") return every(schedule.everyMs);
   return `${days(schedule.weekdays)} · ${clock(schedule.timeOfDay)}`;
 }
@@ -97,7 +106,14 @@ function upcoming(at: Date, timeZone: string) {
   const tomorrow = new Date(today.getTime() + 86_400_000);
   if (day(at) === day(today)) return `Today ${time}`;
   if (day(at) === day(tomorrow)) return `Tomorrow ${time}`;
-  return at.toLocaleString([], { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone });
+  return at.toLocaleString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  });
 }
 
 const statusTone: Partial<Record<Routine["lastRunStatus"], string>> = {
@@ -157,7 +173,9 @@ function RoutineGroups({
             <button
               key={idea.title}
               type="button"
-              onClick={() => window.dispatchEvent(new CustomEvent("tot-compose", { detail: idea.prompt }))}
+              onClick={() =>
+                window.dispatchEvent(new CustomEvent("tot-compose", { detail: idea.prompt }))
+              }
               className="tot-card tot-card-interactive focus-ring flex flex-col items-start gap-0.5 px-4 py-3 text-left text-sm hover:bg-accent"
             >
               <span className="font-medium">{idea.title}</span>
@@ -169,7 +187,13 @@ function RoutineGroups({
   return (
     <ul className="flex flex-col gap-2.5">
       {data.routines.map((task) => (
-        <RoutineRow key={task.id} task={task} projects={projects} history={data.histories?.[task.id]} onChange={onChange} />
+        <RoutineRow
+          key={task.id}
+          task={task}
+          projects={projects}
+          history={data.histories?.[task.id]}
+          onChange={onChange}
+        />
       ))}
     </ul>
   );
@@ -182,15 +206,18 @@ const ROUTINE_IDEAS = [
   },
   {
     title: "Morning briefing",
-    prompt: "Every weekday at 9 AM, send me my calendar for the day and anything in my email that needs a reply.",
+    prompt:
+      "Every weekday at 9 AM, send me my calendar for the day and anything in my email that needs a reply.",
   },
   {
     title: "Open work check-in",
-    prompt: "Every morning at 9 AM, summarize what changed in my projects yesterday and what is still open.",
+    prompt:
+      "Every morning at 9 AM, summarize what changed in my projects yesterday and what is still open.",
   },
   {
     title: "Pull request watch",
-    prompt: "Every afternoon at 4 PM, tell me which of my pull requests are waiting on review or have failing checks.",
+    prompt:
+      "Every afternoon at 4 PM, tell me which of my pull requests are waiting on review or have failing checks.",
   },
 ];
 
@@ -210,7 +237,10 @@ export function Routines({
     if (!quiet) setLoading(true);
     setError(null);
     try {
-      const result = await getJson<RoutinesResponse>(`/api/routines?includeHistory=1${force ? "&refresh=1" : ""}`, { signal: AbortSignal.timeout(8000) });
+      const result = await getJson<RoutinesResponse>(
+        `/api/routines?includeHistory=1${force ? "&refresh=1" : ""}`,
+        { signal: AbortSignal.timeout(8000) },
+      );
       if (result.owner !== "tot")
         throw new Error(
           "Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.",
@@ -234,32 +264,39 @@ export function Routines({
 
   return (
     // In Settings it reads like every other page there: the section header and the dialog's own surface.
-    <div className={cn("flex min-w-0 flex-col", embedded ? "gap-2.5" : "h-full min-h-0 w-full bg-background")}>
+    <div
+      className={cn(
+        "flex min-w-0 flex-col",
+        embedded ? "gap-2.5" : "h-full min-h-0 w-full bg-background",
+      )}
+    >
       {embedded && (
         <SettingsSectionHeader
           title="Your routines"
           action={
-          <>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label="Refresh routines"
-              disabled={loading}
-              onClick={refresh}
-            >
-              {loading ? <Spinner /> : <RefreshCwIcon />}
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                window.dispatchEvent(new CustomEvent("tot-compose", { detail: "Set up a routine that " }))
-              }
-            >
-              <PlusIcon data-icon="inline-start" />
-              New routine
-            </Button>
-          </>
+            <>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label="Refresh routines"
+                disabled={loading}
+                onClick={refresh}
+              >
+                {loading ? <Spinner /> : <RefreshCwIcon />}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  window.dispatchEvent(
+                    new CustomEvent("tot-compose", { detail: "Set up a routine that " }),
+                  )
+                }
+              >
+                <PlusIcon data-icon="inline-start" />
+                New routine
+              </Button>
+            </>
           }
         />
       )}
@@ -309,7 +346,12 @@ export function Routines({
   );
 }
 
-function RoutineRow({ task, projects, history, onChange }: {
+function RoutineRow({
+  task,
+  projects,
+  history,
+  onChange,
+}: {
   task: Routine;
   projects: Project[];
   history?: import("../../../src/routines").RoutineRun[];
@@ -342,10 +384,9 @@ function RoutineRow({ task, projects, history, onChange }: {
       setBusy(false);
     }
   }
-  const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
+  const next = deriveRoutineRowNext(task);
   const ran = task.lastRunStatus !== "never";
-  const finishedOnce = task.schedule.type === "once" && !task.nextRunAt &&
-    ["succeeded", "failed", "cancelled", "skipped"].includes(task.lastRunStatus);
+  const finishedOnce = deriveRoutineRowFinishedOnce(task);
   return (
     <li className="tot-card min-w-0">
       <div className="flex min-w-0 items-start gap-3 p-4">
@@ -358,51 +399,183 @@ function RoutineRow({ task, projects, history, onChange }: {
           <CalendarClockIcon />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <p className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}>
+          <p
+            className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}
+          >
             {task.title}
           </p>
           {task.actAs && <RunsAs id={task.actAs} />}
-          {task.projectId && <span className="text-xs text-muted-foreground">Project · <span className="font-medium text-foreground/80">{projects.find(project => project.id === task.projectId)?.title ?? task.projectTarget?.title ?? task.projectId}</span></span>}
-          {!task.actAs && !task.projectId && <span className="text-xs text-muted-foreground">Runs with Tot</span>}
-          <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-            <span className="text-foreground/80">{cadence(task.schedule, task.timeZone)}</span>
-            {next && task.schedule.type !== "once" && !Number.isNaN(next.getTime()) ? (
-              <time dateTime={task.nextRunAt!} title={next.toLocaleString([], { timeZone: task.timeZone })}>
-                Next: {upcoming(next, task.timeZone)}
-              </time>
-            ) : (
-              !task.enabled && !finishedOnce && <span>Paused</span>
-            )}
+          {task.projectId && (
+            <span className="text-xs text-muted-foreground">
+              Project ·{" "}
+              <span className="font-medium text-foreground/80">
+                {projects.find((project) => project.id === task.projectId)?.title ??
+                  task.projectTarget?.title ??
+                  task.projectId}
+              </span>
+            </span>
+          )}
+          {!task.actAs && !task.projectId && (
+            <span className="text-xs text-muted-foreground">Runs with Tot</span>
+          )}
+          <RoutineRowDetails3 sectionState={{ task, next, finishedOnce }} />
+          <p className="line-clamp-2 pt-0.5 text-xs leading-relaxed text-muted-foreground">
+            {task.prompt}
           </p>
-          <p className="line-clamp-2 pt-0.5 text-xs leading-relaxed text-muted-foreground">{task.prompt}</p>
           {task.apps?.length ? <AppMentionChips apps={task.apps} /> : null}
           {task.lastError && <p className="text-xs text-destructive">{task.lastError}</p>}
         </div>
-        {!finishedOnce && <Switch
-          checked={task.enabled}
-          disabled={busy}
-          onCheckedChange={() => void toggle()}
-          aria-label={`${task.enabled ? "Pause" : "Resume"} ${task.title}`}
-        />}
+        {!finishedOnce && (
+          <Switch
+            checked={task.enabled}
+            disabled={busy}
+            onCheckedChange={() => void toggle()}
+            aria-label={`${task.enabled ? "Pause" : "Resume"} ${task.title}`}
+          />
+        )}
       </div>
-      <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
-        <span
-          className={cn(
-            "tot-status-chip",
-            statusTone[task.lastRunStatus] ?? "text-muted-foreground before:hidden",
-          )}
-        >
-          {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
-        </span>
-        <span className="truncate text-muted-foreground">{task.timeZone}</span>
-        <span className="ml-auto flex items-center gap-1">
+      <RoutineRowDetails2
+        sectionState={{ task, confirmDelete, busy, remove, setConfirmDelete, ran, open, setOpen }}
+      />
+      {error && (
+        <p role="alert" className="px-4 pb-2 text-xs text-destructive">
+          {error}
+        </p>
+      )}
+      {open && <RoutineRowDetails sectionState={{ task, history, onChange }} />}
+    </li>
+  );
+}
+
+function deriveRoutineRowFinishedOnce(task: Routine): boolean {
+  return (
+    task.schedule.type === "once" &&
+    !task.nextRunAt &&
+    ["succeeded", "failed", "cancelled", "skipped"].includes(task.lastRunStatus)
+  );
+}
+
+function deriveRoutineRowNext(task: Routine): Date | null {
+  return task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
+}
+
+function RoutineRowDetails({
+  sectionState,
+}: {
+  sectionState: {
+    task: Parameters<typeof RoutineRow>[0]["task"];
+    history: Parameters<typeof RoutineRow>[0]["history"];
+    onChange: Parameters<typeof RoutineRow>[0]["onChange"];
+  };
+}) {
+  const { task, history, onChange } = sectionState;
+  return (
+    <div className="border-t border-border/50 px-4 py-3 text-xs">
+      <p className="mb-2 text-muted-foreground">
+        {task.projectId
+          ? "Tot coordinates a separate project worker for each occurrence. Run finished means its result reached Tot chat; read the outcome for review or delivery work still needed."
+          : "Run finished means the provider completed. Read its outcome for blocked or unfinished work."}
+      </p>
+      {!history ? (
+        <Button size="xs" variant="outline" onClick={() => void onChange()}>
+          Load history
+        </Button>
+      ) : history.length === 0 ? (
+        <p className="text-muted-foreground">No runs yet.</p>
+      ) : (
+        <ol className="flex flex-col gap-2">
+          {history.slice(0, 8).map((run) => (
+            <li key={run.id} className="flex items-start gap-2.5">
+              <span
+                className={cn(
+                  "mt-1 size-2 shrink-0 rounded-full",
+                  run.status === "succeeded"
+                    ? "bg-(--tot-settled)"
+                    : run.status === "failed"
+                      ? "bg-destructive"
+                      : "bg-muted-foreground/50",
+                )}
+              />
+              <span className="min-w-0">
+                <time dateTime={run.scheduledFor} className="text-foreground/80">
+                  {new Date(run.scheduledFor).toLocaleString([], {
+                    month: "short",
+                    day: "numeric",
+                    hour: "numeric",
+                    minute: "2-digit",
+                    timeZone: task.timeZone,
+                  })}
+                </time>
+                <span className="text-muted-foreground">
+                  {" "}
+                  · {lastRun[run.status] ?? run.status}
+                </span>
+                {run.error && <span className="block text-destructive">{run.error}</span>}
+                {!run.outcome && run.actAs && run.status === "succeeded" && (
+                  <span className="block text-muted-foreground">
+                    This older run has no saved outcome here. Its reply was recorded in Tot chat.
+                  </span>
+                )}
+                {run.outcome && (
+                  <details className="mt-1">
+                    <summary className="cursor-pointer">
+                      {run.outcome.delivered
+                        ? "Outcome sent to Tot chat"
+                        : "Outcome awaiting chat delivery"}
+                    </summary>
+                    <p className="mt-1 whitespace-pre-wrap text-foreground/80">
+                      {run.outcome.text}
+                    </p>
+                  </details>
+                )}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+function RoutineRowDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    task: Parameters<typeof RoutineRow>[0]["task"];
+    confirmDelete: boolean;
+    busy: boolean;
+    remove: () => Promise<void>;
+    setConfirmDelete: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+    ran: boolean;
+    open: boolean;
+    setOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+  };
+}) {
+  const { task, confirmDelete, busy, remove, setConfirmDelete, ran, open, setOpen } = sectionState;
+  return (
+    <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
+      <span
+        className={cn(
+          "tot-status-chip",
+          statusTone[task.lastRunStatus] ?? "text-muted-foreground before:hidden",
+        )}
+      >
+        {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
+      </span>
+      <span className="truncate text-muted-foreground">{task.timeZone}</span>
+      <span className="ml-auto flex items-center gap-1">
         {confirmDelete ? (
           <>
             <span className="text-muted-foreground">Delete this routine?</span>
             <Button size="xs" variant="destructive" disabled={busy} onClick={() => void remove()}>
               Delete
             </Button>
-            <Button size="xs" variant="ghost" disabled={busy} onClick={() => setConfirmDelete(false)}>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={busy}
+              onClick={() => setConfirmDelete(false)}
+            >
               Keep
             </Button>
           </>
@@ -429,59 +602,39 @@ function RoutineRow({ task, projects, history, onChange }: {
             className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             History
-            <ChevronDownIcon className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+            <ChevronDownIcon
+              className={cn("size-3.5 transition-transform", open && "rotate-180")}
+            />
           </button>
         )}
-        </span>
-      </div>
-      {error && (
-        <p role="alert" className="px-4 pb-2 text-xs text-destructive">
-          {error}
-        </p>
+      </span>
+    </div>
+  );
+}
+
+function RoutineRowDetails3({
+  sectionState,
+}: {
+  sectionState: {
+    task: Parameters<typeof RoutineRow>[0]["task"];
+    next: ReturnType<typeof deriveRoutineRowNext>;
+    finishedOnce: ReturnType<typeof deriveRoutineRowFinishedOnce>;
+  };
+}) {
+  const { task, next, finishedOnce } = sectionState;
+  return (
+    <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      <span className="text-foreground/80">{cadence(task.schedule, task.timeZone)}</span>
+      {next && task.schedule.type !== "once" && !Number.isNaN(next.getTime()) ? (
+        <time
+          dateTime={task.nextRunAt!}
+          title={next.toLocaleString([], { timeZone: task.timeZone })}
+        >
+          Next: {upcoming(next, task.timeZone)}
+        </time>
+      ) : (
+        !task.enabled && !finishedOnce && <span>Paused</span>
       )}
-      {open && (
-        <div className="border-t border-border/50 px-4 py-3 text-xs">
-          <p className="mb-2 text-muted-foreground">{task.projectId ? "Tot coordinates a separate project worker for each occurrence. Run finished means its result reached Tot chat; read the outcome for review or delivery work still needed." : "Run finished means the provider completed. Read its outcome for blocked or unfinished work."}</p>
-          {!history ? (
-            <Button size="xs" variant="outline" onClick={() => void onChange()}>Load history</Button>
-          ) : history.length === 0 ? (
-            <p className="text-muted-foreground">No runs yet.</p>
-          ) : (
-            <ol className="flex flex-col gap-2">
-              {history.slice(0, 8).map((run) => (
-                <li key={run.id} className="flex items-start gap-2.5">
-                  <span
-                    className={cn(
-                      "mt-1 size-2 shrink-0 rounded-full",
-                      run.status === "succeeded" ? "bg-(--tot-settled)" : run.status === "failed" ? "bg-destructive" : "bg-muted-foreground/50",
-                    )}
-                  />
-                  <span className="min-w-0">
-                    <time dateTime={run.scheduledFor} className="text-foreground/80">
-                      {new Date(run.scheduledFor).toLocaleString([], {
-                        month: "short",
-                        day: "numeric",
-                        hour: "numeric",
-                        minute: "2-digit",
-                        timeZone: task.timeZone,
-                      })}
-                    </time>
-                    <span className="text-muted-foreground"> · {lastRun[run.status] ?? run.status}</span>
-                    {run.error && <span className="block text-destructive">{run.error}</span>}
-                    {!run.outcome && run.actAs && run.status === "succeeded" && <span className="block text-muted-foreground">This older run has no saved outcome here. Its reply was recorded in Tot chat.</span>}
-                    {run.outcome && (
-                      <details className="mt-1">
-                        <summary className="cursor-pointer">{run.outcome.delivered ? "Outcome sent to Tot chat" : "Outcome awaiting chat delivery"}</summary>
-                        <p className="mt-1 whitespace-pre-wrap text-foreground/80">{run.outcome.text}</p>
-                      </details>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          )}
-        </div>
-      )}
-    </li>
+    </p>
   );
 }

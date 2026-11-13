@@ -349,8 +349,9 @@ export const layer: Layer.Layer<
               }),
             );
           }
+          const nodesById = new Map([...projection.nodes].reverse().map(candidate => [candidate.id, candidate]));
           for (const run of runsToRollback) {
-            const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
+            const rootNode = run.rootNodeId === null ? undefined : nodesById.get(run.rootNodeId);
             events.push(
               yield* makeEvent({
                 type: "run.updated",

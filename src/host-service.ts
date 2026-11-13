@@ -24,7 +24,11 @@ const target = (unit: TotService) => `gui/${process.getuid!()}/${serviceLabel(un
 export async function serviceStatus(unit: TotService) {
   if (process.platform !== "darwin")
     return (
-      await exec("systemctl", ["--user", "show", serviceName(unit), "-p", "ActiveState", "--value"], options)
+      await exec(
+        "systemctl",
+        ["--user", "show", serviceName(unit), "-p", "ActiveState", "--value"],
+        options,
+      )
     ).stdout.trim();
   try {
     const text = (await exec("launchctl", ["print", target(unit)], options)).stdout;
@@ -44,13 +48,43 @@ export async function serviceStatus(unit: TotService) {
 // Only accept that specific stopped state, never a running or differently failed service.
 export async function serviceStoppedAfterInterrupt(unit: TotService) {
   if (process.platform === "darwin") return false;
-  const output = (await exec("systemctl", ["--user", "show", serviceName(unit), "-p", "ActiveState", "-p", "MainPID", "-p", "Result", "-p", "ExecMainCode", "-p", "ExecMainStatus"], options)).stdout;
-  const fields = Object.fromEntries(output.trim().split("\n").map(line => {
-    const index = line.indexOf("=");
-    return [line.slice(0, index), line.slice(index + 1)];
-  }));
-  return fields.ActiveState === "failed" && fields.MainPID === "0" &&
-    fields.Result === "exit-code" && fields.ExecMainCode === "1" && fields.ExecMainStatus === "130";
+  const output = (
+    await exec(
+      "systemctl",
+      [
+        "--user",
+        "show",
+        serviceName(unit),
+        "-p",
+        "ActiveState",
+        "-p",
+        "MainPID",
+        "-p",
+        "Result",
+        "-p",
+        "ExecMainCode",
+        "-p",
+        "ExecMainStatus",
+      ],
+      options,
+    )
+  ).stdout;
+  const fields = Object.fromEntries(
+    output
+      .trim()
+      .split("\n")
+      .map((line) => {
+        const index = line.indexOf("=");
+        return [line.slice(0, index), line.slice(index + 1)];
+      }),
+  );
+  return (
+    fields.ActiveState === "failed" &&
+    fields.MainPID === "0" &&
+    fields.Result === "exit-code" &&
+    fields.ExecMainCode === "1" &&
+    fields.ExecMainStatus === "130"
+  );
 }
 export async function serviceStart(unit: TotService) {
   if (process.platform !== "darwin") {

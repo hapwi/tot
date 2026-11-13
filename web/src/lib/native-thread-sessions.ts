@@ -1,16 +1,31 @@
 import { ChatSession } from "./chat/session.ts";
 import { ChatRpc } from "./chat/rpc.ts";
-import { nativeThreadSnapshotStore, type NativeThreadSnapshotStore } from "./native-thread-snapshots.ts";
+import {
+  nativeThreadSnapshotStore,
+  type NativeThreadSnapshotStore,
+} from "./native-thread-snapshots.ts";
 
 /** Keep recent native conversations warm, as T3's shared thread store does (MIT).
  * Each viewer owns its transport: reconnecting it must never reset Tot's main chat socket.
  */
 export class NativeThreadSessions {
-  private entries = new Map<string, { session: ChatSession; readers: number; unsubscribe: () => void; saveTimer?: ReturnType<typeof setTimeout> }>();
+  private entries = new Map<
+    string,
+    {
+      session: ChatSession;
+      readers: number;
+      unsubscribe: () => void;
+      saveTimer?: ReturnType<typeof setTimeout>;
+    }
+  >();
   private create: (environmentId: string, threadId: string) => ChatSession;
   private limit: number;
   private snapshots?: NativeThreadSnapshotStore;
-  constructor(create: (environmentId: string, threadId: string) => ChatSession, limit = 6, snapshots?: NativeThreadSnapshotStore) {
+  constructor(
+    create: (environmentId: string, threadId: string) => ChatSession,
+    limit = 6,
+    snapshots?: NativeThreadSnapshotStore,
+  ) {
     this.create = create;
     this.limit = limit;
     this.snapshots = snapshots;
@@ -28,26 +43,60 @@ export class NativeThreadSessions {
           clearTimeout(current.saveTimer);
           void this.snapshots?.remove?.(key).catch(() => {});
         }
-        if (this.snapshots && state.status === "live" && state.projection && saved !== state.projection && !current.saveTimer) {
+        if (
+          this.snapshots &&
+          state.status === "live" &&
+          state.projection &&
+          saved !== state.projection &&
+          !current.saveTimer
+        ) {
           current.saveTimer = setTimeout(() => {
             current.saveTimer = undefined;
             const latest = current.session.getState();
-            if (!latest.projection || latest.status === "closed" || this.entries.get(key) !== current) return;
+            if (
+              !latest.projection ||
+              latest.status === "closed" ||
+              this.entries.get(key) !== current
+            )
+              return;
             saved = latest.projection;
-            void this.snapshots?.save(key, { projection: latest.projection, sequence: latest.sequence, history: latest.history }).catch(() => {});
+            void this.snapshots
+              ?.save(key, {
+                projection: latest.projection,
+                sequence: latest.sequence,
+                history: latest.history,
+              })
+              .catch(() => {});
           }, 250);
         }
         // Hover warms one bounded snapshot, then stops the subscription until a viewer mounts.
-        if (!current.readers && current.session.getState().status === "live") current.session.thread.stop();
+        if (!current.readers && current.session.getState().status === "live")
+          current.session.thread.stop();
       });
       this.entries.set(key, entry);
-      if (this.snapshots) void this.snapshots.load(key).then(snapshot => {
-        if (this.entries.get(key) !== current || !snapshot || current.session.getState().projection ||
-          snapshot.projection?.thread.id !== threadId || !Number.isSafeInteger(snapshot.sequence) || snapshot.sequence < 0) return;
-        current.session.thread.receive({ kind: "snapshot", projection: snapshot.projection,
-          snapshotSequence: snapshot.sequence, historyCursor: snapshot.history.cursor,
-          hasMoreHistory: snapshot.history.hasMore, latestLocalTurnOrdinal: snapshot.history.latestLocalTurnOrdinal } as never);
-      }).catch(() => {});
+      if (this.snapshots)
+        void this.snapshots
+          .load(key)
+          .then((snapshot) => {
+            if (
+              this.entries.get(key) !== current ||
+              !snapshot ||
+              current.session.getState().projection ||
+              snapshot.projection?.thread.id !== threadId ||
+              !Number.isSafeInteger(snapshot.sequence) ||
+              snapshot.sequence < 0
+            )
+              return;
+            current.session.thread.receive({
+              kind: "snapshot",
+              projection: snapshot.projection,
+              snapshotSequence: snapshot.sequence,
+              historyCursor: snapshot.history.cursor,
+              hasMoreHistory: snapshot.history.hasMore,
+              latestLocalTurnOrdinal: snapshot.history.latestLocalTurnOrdinal,
+            } as never);
+          })
+          .catch(() => {});
     } else {
       this.entries.delete(key);
       this.entries.set(key, entry);
@@ -74,7 +123,9 @@ export class NativeThreadSessions {
   }
   private trim(protectedKey?: string) {
     while (this.entries.size > this.limit) {
-      const candidate = [...this.entries].find(([key, value]) => key !== protectedKey && !value.readers);
+      const candidate = [...this.entries].find(
+        ([key, value]) => key !== protectedKey && !value.readers,
+      );
       if (!candidate) break;
       this.entries.delete(candidate[0]);
       clearTimeout(candidate[1].saveTimer);
@@ -83,10 +134,23 @@ export class NativeThreadSessions {
     }
   }
   close() {
-    for (const entry of this.entries.values()) { clearTimeout(entry.saveTimer); entry.unsubscribe(); entry.session.close(); }
+    for (const entry of this.entries.values()) {
+      clearTimeout(entry.saveTimer);
+      entry.unsubscribe();
+      entry.session.close();
+    }
     this.entries.clear();
   }
 }
 
-export const nativeThreadSessions = new NativeThreadSessions((environmentId, threadId) =>
-  new ChatSession(environmentId, threadId, new ChatRpc({ origin: location.origin, environmentId, initialHistory: true }), localStorage), 6, nativeThreadSnapshotStore());
+export const nativeThreadSessions = new NativeThreadSessions(
+  (environmentId, threadId) =>
+    new ChatSession(
+      environmentId,
+      threadId,
+      new ChatRpc({ origin: location.origin, environmentId, initialHistory: true }),
+      localStorage,
+    ),
+  6,
+  nativeThreadSnapshotStore(),
+);

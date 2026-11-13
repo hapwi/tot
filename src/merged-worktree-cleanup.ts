@@ -23,7 +23,14 @@ export const recheckAfterMs = (receipt: Pick<Receipt, "repeats">) =>
 const sha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
-const inactive = new Set(["idle", "completed", "failed", "interrupted", "cancelled", "rolled_back"]);
+const inactive = new Set([
+  "idle",
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
 const gitRead = async (cwd: string, args: string[]) =>
   (
     await execute("git", ["--no-optional-locks", "-C", cwd, ...args], {
@@ -67,7 +74,8 @@ export class MergedWorktreeCleanup {
     rpc: Pick<T3ChatClient, "shellSnapshot">,
     notify: () => void = () => {},
     inspect = inspectCheckout,
-    removeRemote: (target: Target) => Promise<unknown> = (target) => cleanupManagedRemoteBranch(store, rpc, target),
+    removeRemote: (target: Target) => Promise<unknown> = (target) =>
+      cleanupManagedRemoteBranch(store, rpc, target),
   ) {
     this.store = store;
     this.rpc = rpc;
@@ -114,13 +122,27 @@ export class MergedWorktreeCleanup {
     const threads = [...snapshot.threads, ...snapshot.archivedThreads];
     const visited = new Set<string>();
     const attempt = async (requested: Target) => {
-      const target = store.get<Pending[]>("managed-closeout-pending", []).find(item =>
-        item.environmentId === environmentId && item.target.path === requested.path &&
-        item.target.branch === requested.branch && item.target.expectedHead === requested.expectedHead &&
-        item.target.projectId === requested.projectId &&
-        JSON.stringify([...item.target.threadIds].sort()) === JSON.stringify([...requested.threadIds].sort()))?.target ?? requested;
+      const target =
+        store
+          .get<Pending[]>("managed-closeout-pending", [])
+          .find(
+            (item) =>
+              item.environmentId === environmentId &&
+              item.target.path === requested.path &&
+              item.target.branch === requested.branch &&
+              item.target.expectedHead === requested.expectedHead &&
+              item.target.projectId === requested.projectId &&
+              JSON.stringify([...item.target.threadIds].sort()) ===
+                JSON.stringify([...requested.threadIds].sort()),
+          )?.target ?? requested;
       const key = `merged-worktree-cleanup:${createHash("sha256")
-        .update(JSON.stringify([environmentId, { ...target, deliveredCommit: undefined }, "commit-delivery-v4"]))
+        .update(
+          JSON.stringify([
+            environmentId,
+            { ...target, deliveredCommit: undefined },
+            "commit-delivery-v4",
+          ]),
+        )
         .digest("hex")}`;
       const previous = store.get<Receipt>(key);
       if (
@@ -141,7 +163,9 @@ export class MergedWorktreeCleanup {
       try {
         const entry = previous?.localRemoved
           ? { outcome: "removed" as const, reason: "Delivered checkout closed out." }
-          : (await cleanupManagedWorktree(store, target)).entries.find((entry) => entry.path === target.path);
+          : (await cleanupManagedWorktree(store, target)).entries.find(
+              (entry) => entry.path === target.path,
+            );
         receipt = {
           outcome: entry?.outcome ?? "failed",
           reason: entry?.reason ?? "No exact cleanup result was returned.",
@@ -150,10 +174,16 @@ export class MergedWorktreeCleanup {
         };
         if (receipt.localRemoved) {
           // Persist native success before the network call so a remote retry never repeats removal.
-          store.set(key, { ...receipt, outcome: "kept", reason: "Remote branch cleanup pending.", target });
+          store.set(key, {
+            ...receipt,
+            outcome: "kept",
+            reason: "Remote branch cleanup pending.",
+            target,
+          });
           try {
             await this.removeRemote(target);
-            receipt.reason = "Delivered worktree and local/remote branches removed; main synchronized.";
+            receipt.reason =
+              "Delivered worktree and local/remote branches removed; main synchronized.";
           } catch (error) {
             receipt.outcome = "kept";
             receipt.reason = `Worktree removed; remote branch retained: ${errorMessage(error)}`;
@@ -162,7 +192,11 @@ export class MergedWorktreeCleanup {
       } catch (error) {
         receipt = { outcome: "kept", reason: errorMessage(error), checkedAt: Date.now() };
       }
-      if (receipt.outcome !== "removed" && previous?.outcome === receipt.outcome && previous.reason === receipt.reason)
+      if (
+        receipt.outcome !== "removed" &&
+        previous?.outcome === receipt.outcome &&
+        previous.reason === receipt.reason
+      )
         receipt.repeats = (previous.repeats ?? 0) + 1;
       if (receipt.outcome === "removed" || /^worktree removed;/i.test(receipt.reason))
         for (const id of target.threadIds)
@@ -196,14 +230,19 @@ export class MergedWorktreeCleanup {
           (thread) => thread.worktreePath && resolve(thread.worktreePath) === item.target.path,
         )
       )
+        // Cleanup mutates shared checkout state; settle each retained attempt before the next.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await attempt(item.target);
     }
+    const projectsById = new Map(
+      [...snapshot.projects].reverse().map((project) => [project.id, project]),
+    );
     for (const worker of candidates) {
       if (this.closed) break;
       const thread = threads.find(
         (thread) => thread.id === worker.threadId && thread.projectId === worker.projectId,
       );
-      const project = snapshot.projects.find((project) => project.id === worker.projectId);
+      const project = worker.projectId ? projectsById.get(worker.projectId) : undefined;
       if (!thread?.worktreePath || !thread.branch || !project?.workspaceRoot) continue;
       const path = resolve(thread.worktreePath);
       const owners = threads.filter(
@@ -220,7 +259,9 @@ export class MergedWorktreeCleanup {
       ) {
         const reason = "Owner is active or has pending work.";
         // Rewriting an unchanged status every pass would invalidate every task read for nothing.
-        if (store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`)?.reason !== reason)
+        if (
+          store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`)?.reason !== reason
+        )
           store.set(`managed-closeout-status:${environmentId}:${path}`, {
             outcome: "kept",
             reason,
@@ -239,6 +280,8 @@ export class MergedWorktreeCleanup {
         (status.outcome === "removed" || Date.now() - status.checkedAt < recheckAfterMs(status))
       )
         continue;
+      // Inspect and retire one worktree at a time while shared checkout safety gates can change.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const commits = await this.inspect(project.workspaceRoot, path).catch(() => null);
       if (!commits || !sha(commits.expectedHead) || !sha(commits.deliveredCommit)) {
         const retained = pending.find(

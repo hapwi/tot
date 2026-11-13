@@ -92,6 +92,8 @@ const services = GitHubPullRequestApi.layer.pipe(
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 for (const mode of ["detail", "preview"] as const) {
+  // Benchmark modes must run separately so their timings do not include each other.
+  // react-doctor-disable-next-line react-doctor/async-await-in-loop
   const rows = await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -129,5 +131,7 @@ for (const mode of ["detail", "preview"] as const) {
       }),
     ).pipe(Effect.provide(services)),
   );
+  // Emit benchmark rows in their measurement order on one console stream.
+  // react-doctor-disable-next-line react-doctor/async-await-in-loop
   for (const row of rows) await Effect.runPromise(Console.log(encodeJson(row)));
 }

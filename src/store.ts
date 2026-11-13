@@ -35,7 +35,9 @@ export function migrateWorkerWakes(db: DatabaseSync) {
     CREATE INDEX IF NOT EXISTS worker_wakes_phase ON worker_wakes(phase, next_attempt_at);
     CREATE INDEX IF NOT EXISTS worker_wakes_work ON worker_wakes(work_id);
     CREATE INDEX IF NOT EXISTS worker_wakes_run ON worker_wakes(run_id);`);
-  const legacy = db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'").get() as { n: number };
+  const legacy = db
+    .prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'worker-wake:*'")
+    .get() as { n: number };
   if (!legacy.n) return;
   db.exec("BEGIN IMMEDIATE");
   try {

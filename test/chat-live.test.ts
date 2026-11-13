@@ -111,26 +111,51 @@ test("finished activity retires against saved data regardless of its steering ow
   );
 });
 
-
-test("provider wait and first tool timing use the native run, not the original delegated-work timer", t => {
+test("provider wait and first tool timing use the native run, not the original delegated-work timer", (t) => {
   const prior = process.env.TOT_HARNESS_PERFORMANCE;
-  t.after(() => { if (prior === undefined) delete process.env.TOT_HARNESS_PERFORMANCE; else process.env.TOT_HARNESS_PERFORMANCE = prior; });
+  t.after(() => {
+    if (prior === undefined) delete process.env.TOT_HARNESS_PERFORMANCE;
+    else process.env.TOT_HARNESS_PERFORMANCE = prior;
+  });
   process.env.TOT_HARNESS_PERFORMANCE = "1";
   const metrics: { phase: string; durationMs: number }[] = [];
   t.mock.method(console, "info", (line: string) => metrics.push(JSON.parse(line)));
   const live = new LiveThread();
   live.reset("thread");
-  live.run({ id: "run", threadId: "thread", status: "running", startedAt: "2026-10-26T15:00:00Z",
-    workStartedAt: "2026-10-26T14:00:00Z" }, () => "request");
-  const item = { id: "tool", threadId: "thread", runId: "run", type: "dynamic_tool", status: "running",
-    startedAt: "2026-10-26T15:05:00Z", updatedAt: "2026-10-26T15:05:00Z" } as const;
+  live.run(
+    {
+      id: "run",
+      threadId: "thread",
+      status: "running",
+      startedAt: "2026-10-26T15:00:00Z",
+      workStartedAt: "2026-10-26T14:00:00Z",
+    },
+    () => "request",
+  );
+  const item = {
+    id: "tool",
+    threadId: "thread",
+    runId: "run",
+    type: "dynamic_tool",
+    status: "running",
+    startedAt: "2026-10-26T15:05:00Z",
+    updatedAt: "2026-10-26T15:05:00Z",
+  } as const;
   live.turnItem(item, {}, () => "request");
   live.turnItem({ ...item, status: "completed" }, {}, () => "request");
-  assert.deepEqual(metrics.map(({ phase, durationMs }) => [phase, durationMs]), [
-    ["first_provider_event", 300000], ["first_tool", 300000],
-  ]);
+  assert.deepEqual(
+    metrics.map(({ phase, durationMs }) => [phase, durationMs]),
+    [
+      ["first_provider_event", 300000],
+      ["first_tool", 300000],
+    ],
+  );
   live.reset("thread");
-  live.run({ id: "run", threadId: "thread", status: "running", startedAt: "2026-10-26T15:00:00Z" }, () => "request", false);
+  live.run(
+    { id: "run", threadId: "thread", status: "running", startedAt: "2026-10-26T15:00:00Z" },
+    () => "request",
+    false,
+  );
   live.turnItem(item, {}, () => "request", false);
   live.turnItem({ ...item, status: "completed" }, {}, () => "request");
   assert.equal(metrics.length, 2, "reconnect snapshots cannot relog an earlier first event");

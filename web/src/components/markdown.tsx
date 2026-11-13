@@ -207,21 +207,41 @@ export const Markdown = memo(function Markdown({
   // Match T3: incremental prefix parsing is useful for closed code fences, not ordinary prose.
   const incrementalParsing = streaming && /(?:^|\n) {0,3}(?:`{3}|~{3})/.test(visibleText);
   const plugins = inlineImageLinks && messageId ? assistantPlugins : plainPlugins;
-  const incrementalPlugins = inlineImageLinks && messageId
-    ? assistantStreamingPlugins : streamingPlugins;
+  const incrementalPlugins =
+    inlineImageLinks && messageId ? assistantStreamingPlugins : streamingPlugins;
   const renderers = useMemo(
     () => ({
       ...components,
-      ...(resultCards && !documentContext ? { code: ({ className, children, node }: ComponentProps<"code"> & ExtraProps) => {
-        if (/\blanguage-tot-result\b/.test(className ?? "")) {
-          const card = parseTotResultCard(String(children ?? ""));
-          if (card) return <ResultCard card={card} />;
-          if (streaming) return <p role="status" className="text-sm text-muted-foreground">Preparing result…</p>;
-          return <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Result details could not be formatted</summary><HighlightedCode code={String(children ?? "")} language="json" /></details>;
-        }
-        const Code = components.code!;
-        return <Code className={className} node={node}>{children}</Code>;
-      } } : {}),
+      ...(resultCards && !documentContext
+        ? {
+            code: ({ className, children, node }: ComponentProps<"code"> & ExtraProps) => {
+              if (/\blanguage-tot-result\b/.test(className ?? "")) {
+                const card = parseTotResultCard(String(children ?? ""));
+                if (card) return <ResultCard card={card} />;
+                if (streaming)
+                  return (
+                    <p role="status" className="text-sm text-muted-foreground">
+                      Preparing result…
+                    </p>
+                  );
+                return (
+                  <details className="text-xs text-muted-foreground">
+                    <summary className="cursor-pointer">
+                      Result details could not be formatted
+                    </summary>
+                    <HighlightedCode code={String(children ?? "")} language="json" />
+                  </details>
+                );
+              }
+              const Code = components.code!;
+              return (
+                <Code className={className} node={node}>
+                  {children}
+                </Code>
+              );
+            },
+          }
+        : {}),
       img: ({ src, alt, width }: { src?: string; alt?: string; width?: number | string }) =>
         documentContext ? (
           <DocumentImage

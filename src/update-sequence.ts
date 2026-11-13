@@ -29,6 +29,8 @@ export async function runUpdateSequence<T extends { id: string; role: UpdateRole
   const log: string[] = [];
   for (const machine of orderedUpdateMachines(machines)) {
     log.push(`pause ${machine.role} ${machine.id}`);
+    // Hosts and controllers update in a deliberate order with pause and rollback boundaries.
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop
     await act(machine, "pause");
     try {
       log.push(`update ${machine.role} ${machine.id}`);

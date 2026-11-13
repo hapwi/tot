@@ -6,7 +6,13 @@ import { createPersonaCatalog } from "./persona-catalog";
 import { addressesTot, personaInvocation } from "./persona-routing";
 import type { ActiveImageGeneration } from "./chat/image-generation";
 
-export type PersonaThreadSummary = { threadId: string; title?: string; working?: boolean; startedAt?: string | null; attention?: "approval" | "question" };
+export type PersonaThreadSummary = {
+  threadId: string;
+  title?: string;
+  working?: boolean;
+  startedAt?: string | null;
+  attention?: "approval" | "question";
+};
 export type PersonaSummary = Persona & {
   threadIds?: string[];
   threads?: PersonaThreadSummary[];
@@ -23,7 +29,8 @@ const catalog = createPersonaCatalog(async () => {
     const result = await getJson<{ personas: PersonaSummary[] }>("/api/act-as", {
       signal: AbortSignal.timeout(10_000),
     });
-    if (!Array.isArray(result.personas)) throw new Error("The host returned an unreadable persona list. Retry to reconnect.");
+    if (!Array.isArray(result.personas))
+      throw new Error("The host returned an unreadable persona list. Retry to reconnect.");
     return result.personas;
   } catch (error) {
     if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
@@ -47,9 +54,10 @@ function syncPoll() {
 /** After a message calls a persona, look again soon so its working card appears. */
 export function nudgePersonas() {
   const started = machineEpoch();
-  for (const delay of [1200, 3500]) setTimeout(() => {
-    if (started === machineEpoch()) void refreshPersonas();
-  }, delay);
+  for (const delay of [1200, 3500])
+    setTimeout(() => {
+      if (started === machineEpoch()) void refreshPersonas();
+    }, delay);
 }
 subscribeMachines(() => {
   catalog.reset();
@@ -59,7 +67,10 @@ subscribeMachines(() => {
 const subscribe = (listener: () => void) => {
   const stop = catalog.subscribe(listener);
   if (catalog.subscriberCount === 1) void refreshPersonas();
-  return () => { stop(); syncPoll(); };
+  return () => {
+    stop();
+    syncPoll();
+  };
 };
 export function usePersonaSettings() {
   return useSyncExternalStore(subscribe, catalog.getStatus, catalog.getStatus);
@@ -75,12 +86,17 @@ export const stripActAsTag = (text: string) => text.replace(TAG, "");
  * The hidden note Tot reads when a message creates a persona (`/actas`) or calls one by its
  * /command; otherwise it lists the personas so Tot can route by context. The message stays as typed.
  */
-export function withActAs(text: string, list: readonly PersonaSummary[], invoked: string | null = null) {
+export function withActAs(
+  text: string,
+  list: readonly PersonaSummary[],
+  invoked: string | null = null,
+) {
   const json = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const tag = (value: unknown) => `${text}\n\n<tot-act-as>${json(value)}</tot-act-as>`;
   const invocation = personaInvocation(text, list, invoked);
   if (invocation.type === "create") return tag({ create: true });
-  const persona = invocation.type === "invoke" ? list.find(item => item.id === invocation.id) : undefined;
+  const persona =
+    invocation.type === "invoke" ? list.find((item) => item.id === invocation.id) : undefined;
   if (persona) return tag({ invoke: persona.id, name: persona.name });
   // Otherwise Tot sees which personas exist, so a request that fits one can go to it.
   if (!list.length) return text;

@@ -50,5 +50,16 @@ export const PERSONA_ICONS = {
 export type PersonaIconKey = keyof typeof PERSONA_ICONS;
 export const PERSONA_ICON_KEYS = Object.keys(PERSONA_ICONS) as PersonaIconKey[];
 
-export const PERSONA_COLORS = ["slate", "red", "orange", "amber", "green", "teal", "blue", "indigo", "violet", "pink"] as const;
+export const PERSONA_COLORS = [
+  "slate",
+  "red",
+  "orange",
+  "amber",
+  "green",
+  "teal",
+  "blue",
+  "indigo",
+  "violet",
+  "pink",
+] as const;
 export type PersonaColor = (typeof PERSONA_COLORS)[number];

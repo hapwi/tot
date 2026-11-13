@@ -14,7 +14,12 @@ import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
-import { browserOperation, isBrowserManagementOperation, totBrowserResult, totBrowserTools } from "./tot-browser.ts";
+import {
+  browserOperation,
+  isBrowserManagementOperation,
+  totBrowserResult,
+  totBrowserTools,
+} from "./tot-browser.ts";
 import {
   BROWSER_ACT,
   browserActionTool,
@@ -140,12 +145,17 @@ export class NativeMcp {
   /** Backend tools as the provider sees them: browser operations use Tot browser names. */
   async catalog(claims: unknown) {
     return totBrowserTools(
-      (await this.tools(claims)).filter((tool) => nativeToolAllowed(tool.name)).map(projectRegistrationTool),
+      (await this.tools(claims))
+        .filter((tool) => nativeToolAllowed(tool.name))
+        .map(projectRegistrationTool),
     );
   }
   /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the plain catalog. */
   async advertised(claims: unknown) {
-    return (await this.catalog(claims)).map(coordinatorTool).map(withFreshCatalog).map(withSpecialist);
+    return (await this.catalog(claims))
+      .map(coordinatorTool)
+      .map(withFreshCatalog)
+      .map(withSpecialist);
   }
   /** Local generation checks survive async gaps; this closure is never cached across calls. */
   invocationGuard(claims: unknown) {
@@ -165,16 +175,19 @@ export class NativeMcp {
         state && this.chat.store.get<ChildReceipt>(`chat-child-receipt:${state.taskId}`);
       const liveRun = !child && run && this.chat.store.get(`chat-run:${session.id}:${run}`);
       const originalInput = !child && input && this.chat.store.get(`provider-input:${input}`);
-      const sameTurnSteer = originalInput && originalInput.sessionId === session.id &&
-        originalInput.runId === run && originalInput.phase === "accepted";
+      const sameTurnSteer =
+        originalInput &&
+        originalInput.sessionId === session.id &&
+        originalInput.runId === run &&
+        originalInput.phase === "accepted";
       if (
         !this.chat.active() ||
         JSON.stringify(claims) !== identity ||
         JSON.stringify(this.chat.rpc.runtime()) !== runtime ||
         JSON.stringify([current.id, current.epoch, current.environmentId, current.threadId]) !==
           JSON.stringify(generation) ||
-        (!child && (current.activeRunId !== run ||
-          (current.activeInputId !== input && !sameTurnSteer))) ||
+        (!child &&
+          (current.activeRunId !== run || (current.activeInputId !== input && !sameTurnSteer))) ||
         (liveRun &&
           ["completed", "failed", "cancelled", "interrupted", "rolled_back"].includes(
             liveRun.status,
@@ -206,7 +219,9 @@ export class NativeMcp {
       return browserActionTool(await this.tools(claims)) ? BROWSER_ACT : null;
     const operation = browserOperation(name) ?? name;
     if (isBrowserManagementOperation(operation))
-      return (await this.tools(claims)).some((tool) => tool.name === "preview_open") ? operation : null;
+      return (await this.tools(claims)).some((tool) => tool.name === "preview_open")
+        ? operation
+        : null;
     return (await this.tools(claims)).some((tool) => tool.name === operation) ? operation : null;
   }
   /** Children retain their native credential and can never borrow Tot's persistent head-developer tools. */
@@ -273,13 +288,17 @@ export class NativeMcp {
   }
   /** Desktops retain their exact device; web/phone requests select a background browser on use. */
   private browserRoute(sourceWorkId: string): BrowserRoute {
-    const saved = this.chat.store.get<{ browserClientId?: string; nativePreview?: boolean }>(`work-client:${sourceWorkId}`);
+    const saved = this.chat.store.get<{ browserClientId?: string; nativePreview?: boolean }>(
+      `work-client:${sourceWorkId}`,
+    );
     const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
     if (!live && !saved) {
       // A worker-result turn has no client of its own; it finishes the original request,
       // so it shows pages on the computer that request came from.
       const original = this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
-      return original && original !== sourceWorkId ? this.browserRoute(original) : { binding: "unresolved" };
+      return original && original !== sourceWorkId
+        ? this.browserRoute(original)
+        : { binding: "unresolved" };
     }
     if (saved && !saved.browserClientId && live?.nativePreview) return { binding: "unresolved" };
     const id = saved ? saved.browserClientId : live?.browserClientId;
@@ -291,7 +310,11 @@ export class NativeMcp {
   }
   private storedRoute(value: unknown): BrowserRoute | undefined {
     if (!isRecord(value)) return undefined;
-    if (value.binding === "background" && typeof value.sourceWorkId === "string" && value.sourceWorkId)
+    if (
+      value.binding === "background" &&
+      typeof value.sourceWorkId === "string" &&
+      value.sourceWorkId
+    )
       return { binding: "background", sourceWorkId: value.sourceWorkId };
     if (value.binding === "unresolved") return { binding: "unresolved" };
     if (value.binding === "host") return { binding: "host", clientId: null };
@@ -325,13 +348,24 @@ export class NativeMcp {
   }
   private childBrowserRoute(projection: ChatProjection, claims?: unknown): BrowserRoute {
     const run = projection.runs.find((item) => {
-      const provider = projection.providerThreads.find((thread) => thread.id === item.providerThreadId);
-      return ["preparing", "starting", "running", "waiting"].includes(item.status) &&
-        isRecord(claims) && provider?.providerInstanceId === claims.providerInstanceId &&
-        provider?.providerSessionId === claims.runtimeProviderSessionId;
+      const provider = projection.providerThreads.find(
+        (thread) => thread.id === item.providerThreadId,
+      );
+      return (
+        ["preparing", "starting", "running", "waiting"].includes(item.status) &&
+        isRecord(claims) &&
+        provider?.providerInstanceId === claims.providerInstanceId &&
+        provider?.providerSessionId === claims.runtimeProviderSessionId
+      );
     });
-    const messageId = run && projection.messages.findLast(message => message.role === "user" &&
-      message.runId === run.id && this.chat.store.get(`persona-browser-input:${projection.thread.id}:${message.id}`))?.id;
+    const messageId =
+      run &&
+      projection.messages.findLast(
+        (message) =>
+          message.role === "user" &&
+          message.runId === run.id &&
+          this.chat.store.get(`persona-browser-input:${projection.thread.id}:${message.id}`),
+      )?.id;
     const inputId = messageId ?? run?.userMessageId;
     const personaInput = inputId
       ? this.chat.store.get<{ sourceWorkId?: string; route?: BrowserRoute }>(
@@ -340,12 +374,22 @@ export class NativeMcp {
       : undefined;
     if (personaInput?.sourceWorkId) {
       const source = personaInput.sourceWorkId;
-      const hasClient = this.chat.store.get(`work-client:${source}`) || this.chat.engine?.workArea?.clientFor(source);
-      const route = hasClient ? this.browserRoute(source) : (this.storedRoute(personaInput.route) ?? this.browserRoute(source));
+      const hasClient =
+        this.chat.store.get(`work-client:${source}`) ||
+        this.chat.engine?.workArea?.clientFor(source);
+      const route = hasClient
+        ? this.browserRoute(source)
+        : (this.storedRoute(personaInput.route) ?? this.browserRoute(source));
       // Preserve exact provenance for future routine turns, even after request records expire.
       if (route.binding !== "unresolved") {
-        this.chat.store.set(`persona-browser-input:${projection.thread.id}:${inputId}`, { sourceWorkId: source, route });
-        this.chat.store.set(`persona-browser-route-source:${projection.thread.id}:${source}`, route);
+        this.chat.store.set(`persona-browser-input:${projection.thread.id}:${inputId}`, {
+          sourceWorkId: source,
+          route,
+        });
+        this.chat.store.set(
+          `persona-browser-route-source:${projection.thread.id}:${source}`,
+          route,
+        );
       }
       return route;
     }
@@ -356,9 +400,7 @@ export class NativeMcp {
       this.chat.store.get(`desktop-browser-thread:${projection.thread.lineage.parentThreadId}`),
     );
     const adopted =
-      parent && parent.binding !== "unresolved"
-        ? parent
-        : this.receiptRoute(projection.thread.id);
+      parent && parent.binding !== "unresolved" ? parent : this.receiptRoute(projection.thread.id);
     if (adopted && adopted.binding !== "unresolved") {
       this.chat.store.set(key, adopted);
       return adopted;
@@ -369,17 +411,24 @@ export class NativeMcp {
   }
   /** Each queued persona input retains its own requesting device, including late client links. */
   bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string) {
-    const source = sourceWorkId ?? this.chat.store.get<string>(`persona-browser-source:${threadId}`);
+    const source =
+      sourceWorkId ?? this.chat.store.get<string>(`persona-browser-source:${threadId}`);
     if (sourceWorkId) this.chat.store.set(`persona-browser-source:${threadId}`, sourceWorkId);
     if (source) {
       const current = this.browserRoute(source);
-      const route = current.binding === "unresolved" && !this.chat.store.get(`work-client:${source}`)
-        ? this.storedRoute(this.chat.store.get(`persona-browser-route-source:${threadId}:${source}`)) ?? current
-        : current;
-      this.chat.store.set(`persona-browser-input:${threadId}:${messageId}`, { sourceWorkId: source, route });
-      if (route.binding !== "unresolved") this.chat.store.set(`persona-browser-route-source:${threadId}:${source}`, route);
-    }
-    else this.chat.store.set(`desktop-browser-thread:${threadId}`, { binding: "unresolved" });
+      const route =
+        current.binding === "unresolved" && !this.chat.store.get(`work-client:${source}`)
+          ? (this.storedRoute(
+              this.chat.store.get(`persona-browser-route-source:${threadId}:${source}`),
+            ) ?? current)
+          : current;
+      this.chat.store.set(`persona-browser-input:${threadId}:${messageId}`, {
+        sourceWorkId: source,
+        route,
+      });
+      if (route.binding !== "unresolved")
+        this.chat.store.set(`persona-browser-route-source:${threadId}:${source}`, route);
+    } else this.chat.store.set(`desktop-browser-thread:${threadId}`, { binding: "unresolved" });
   }
   private browserClient(route: BrowserRoute) {
     if (route.binding === "unresolved")
@@ -392,7 +441,10 @@ export class NativeMcp {
       if (saved?.binding === "device") return saved.clientId;
       if (saved?.binding === "host") return null;
       const clientId = this.browsers?.backgroundClientId?.() ?? null;
-      this.chat.store.set(key, clientId ? { binding: "device", clientId } : { binding: "host", clientId: null });
+      this.chat.store.set(
+        key,
+        clientId ? { binding: "device", clientId } : { binding: "host", clientId: null },
+      );
       return clientId;
     }
     return route.binding === "device" ? route.clientId : null;
@@ -437,57 +489,121 @@ export class NativeMcp {
     const operation = await this.operation(claims, name);
     if (!operation) throw new Error("This child session does not advertise that native tool.");
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
-    if (!browserOperation(operation) && operation !== BROWSER_ACT) return this.client(claims).rpc("tools/call", { name: operation, arguments: args }, nativeTimeout(args));
-    return this.callBrowser(this.childBrowserRoute(projection, claims), projection, operation, args,
-      (tool, input) => this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input)),
-      assertCurrent, await this.tools(claims));
+    if (!browserOperation(operation) && operation !== BROWSER_ACT)
+      return this.client(claims).rpc(
+        "tools/call",
+        { name: operation, arguments: args },
+        nativeTimeout(args),
+      );
+    return this.callBrowser(
+      this.childBrowserRoute(projection, claims),
+      projection,
+      operation,
+      args,
+      (tool, input) =>
+        this.client(claims).rpc(
+          "tools/call",
+          { name: tool, arguments: input },
+          nativeTimeout(input),
+        ),
+      assertCurrent,
+      await this.tools(claims),
+    );
   }
 
   /** Project workers keep native execution, but browser access retains the accepted request's device. */
-  async projectBrowserCall(claims: unknown, projection: ChatProjection, name: string,
-    args: Record<string, unknown>, assertCurrent: () => void, verify: () => Promise<void>) {
+  async projectBrowserCall(
+    claims: unknown,
+    projection: ChatProjection,
+    name: string,
+    args: Record<string, unknown>,
+    assertCurrent: () => void,
+    verify: () => Promise<void>,
+  ) {
     const environmentId = this.chat.rpc.runtime().environmentId;
     const routes = new Map<string, BrowserRoute>();
     const sources: { workId: string; sourceId: string; route: BrowserRoute }[] = [];
     for (const work of this.chat.store.all("work")) {
       if (this.chat.store.get(`stop:${work.id}`)) continue;
       for (const worker of this.chat.store.get(`workers:${work.id}`, [])) {
-        if (worker.environmentId !== environmentId || worker.threadId !== projection.thread.id ||
-          worker.projectId !== projection.thread.projectId || !worker.routingReceipt?.startsWith("native-mcp:")) continue;
+        if (
+          worker.environmentId !== environmentId ||
+          worker.threadId !== projection.thread.id ||
+          worker.projectId !== projection.thread.projectId ||
+          !worker.routingReceipt?.startsWith("native-mcp:")
+        )
+          continue;
         const receipt = this.chat.store.get(worker.routingReceipt as `native-mcp:${string}`);
-        if (receipt?.phase !== "accepted" || !receipt.native || receipt.environmentId !== environmentId ||
-          receipt.accepted?.threadId !== projection.thread.id || !isRecord(receipt.source) || typeof receipt.source.workId !== "string" || !receipt.source.workId ||
-          this.chat.store.get(`stop:${receipt.source.workId}`)) continue;
+        if (
+          receipt?.phase !== "accepted" ||
+          !receipt.native ||
+          receipt.environmentId !== environmentId ||
+          receipt.accepted?.threadId !== projection.thread.id ||
+          !isRecord(receipt.source) ||
+          typeof receipt.source.workId !== "string" ||
+          !receipt.source.workId ||
+          this.chat.store.get(`stop:${receipt.source.workId}`)
+        )
+          continue;
         const route = this.browserRoute(receipt.source.workId);
         routes.set(JSON.stringify(route), route);
         sources.push({ workId: work.id, sourceId: receipt.source.workId, route });
       }
     }
-    if (routes.size !== 1) throw new Error("This worker has no unambiguous accepted browser computer. Send its task from the Tot window on the computer to use; no other browser was used.");
+    if (routes.size !== 1)
+      throw new Error(
+        "This worker has no unambiguous accepted browser computer. Send its task from the Tot window on the computer to use; no other browser was used.",
+      );
     const current = () => {
       assertCurrent();
-      if (!sources.some(source => !this.chat.store.get(`stop:${source.workId}`) &&
-        !this.chat.store.get(`stop:${source.sourceId}`) &&
-        JSON.stringify(this.browserRoute(source.sourceId)) === JSON.stringify(source.route)))
-        throw new Error("The worker's accepted browser computer changed or its request stopped. No other computer was used.");
+      if (
+        !sources.some(
+          (source) =>
+            !this.chat.store.get(`stop:${source.workId}`) &&
+            !this.chat.store.get(`stop:${source.sourceId}`) &&
+            JSON.stringify(this.browserRoute(source.sourceId)) === JSON.stringify(source.route),
+        )
+      )
+        throw new Error(
+          "The worker's accepted browser computer changed or its request stopped. No other computer was used.",
+        );
     };
     const operation = await this.operation(claims, name);
     if (!operation || (!browserOperation(operation) && operation !== BROWSER_ACT))
       throw new Error("This is not an available Tot browser operation.");
     await verify();
     current();
-    return this.callBrowser([...routes.values()][0]!, projection, operation, args,
+    return this.callBrowser(
+      [...routes.values()][0]!,
+      projection,
+      operation,
+      args,
       async (tool, input) => {
         await verify();
         current();
-        return this.client(claims).rpc("tools/call", { name: tool, arguments: input }, nativeTimeout(input));
+        return this.client(claims).rpc(
+          "tools/call",
+          { name: tool, arguments: input },
+          nativeTimeout(input),
+        );
       },
-      current, await this.tools(claims));
+      current,
+      await this.tools(claims),
+    );
   }
 
-  private async callBrowser(route: BrowserRoute, projection: ChatProjection, operation: string,
-    args: Record<string, unknown>, invoke: (tool: string, input: Record<string, unknown>) => Promise<Awaited<ReturnType<T3["rpc"]>>>,
-    assertCurrent: () => void, tools: McpTool[]) {
+  private async callBrowser(
+    route: BrowserRoute,
+    projection: ChatProjection,
+    operation: string,
+    args: Record<string, unknown>,
+    invoke: (
+      tool: string,
+      input: Record<string, unknown>,
+    ) => Promise<Awaited<ReturnType<T3["rpc"]>>>,
+    assertCurrent: () => void,
+    tools: McpTool[],
+  ) {
     const clientId = this.browserClient(route);
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
@@ -503,47 +619,80 @@ export class NativeMcp {
     if (!browserOperation(operation)) return invoke(operation, args);
     if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
     if (isBrowserManagementOperation(operation))
-      return this.browsers.manage(clientId, projection.thread.id, operation, args, assertCurrent,
-        JSON.stringify(projection.runs.filter((run) => ["preparing", "queued", "starting", "running", "waiting"].includes(run.status)).map((run) => run.id).sort()));
+      return this.browsers.manage(
+        clientId,
+        projection.thread.id,
+        operation,
+        args,
+        assertCurrent,
+        JSON.stringify(
+          projection.runs
+            .filter((run) =>
+              ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
+            )
+            .map((run) => run.id)
+            .sort(),
+        ),
+      );
     return totBrowserResult(
       clientId
         ? await this.browsers.call(clientId, projection.thread.id, operation, args, invoke)
         : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
     );
   }
-  private async registerProject(claims: unknown, args: Record<string, unknown>, assertCurrent: () => void) {
+  private async registerProject(
+    claims: unknown,
+    args: Record<string, unknown>,
+    assertCurrent: () => void,
+  ) {
     if (typeof args.workspaceRoot !== "string" || !isAbsolute(args.workspaceRoot))
       throw new Error("Give the exact absolute project folder on the Tot host as workspaceRoot.");
     const runtime = this.chat.rpc.runtime();
     const connection = this.chat.worker.connection();
     if (connection?.owner !== "tot" || connection.environmentId !== runtime.environmentId)
       throw new Error("Tot-owned project registration is not ready on this host.");
-    const workspaceRoot = await realpath(args.workspaceRoot).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return args.workspaceRoot as string;
-      throw error;
-    });
-    if (workspaceRoot === await realpath(runtime.workspace))
+    const workspaceRoot = await realpath(args.workspaceRoot).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return args.workspaceRoot as string;
+        throw error;
+      },
+    );
+    if (workspaceRoot === (await realpath(runtime.workspace)))
       throw new Error("Tot's private conversation workspace cannot be a project.");
     assertCurrent();
-    if (this.chat.worker.connection()?.environmentId !== connection.environmentId ||
-      this.chat.worker.connection()?.owner !== "tot")
+    if (
+      this.chat.worker.connection()?.environmentId !== connection.environmentId ||
+      this.chat.worker.connection()?.owner !== "tot"
+    )
       throw new Error("The Tot project environment changed before registration.");
-    const result = await this.client(claims).rpc("tools/call", {
-      name: "t3_project_create", arguments: args,
-    }, nativeTimeout(args));
+    const result = await this.client(claims).rpc(
+      "tools/call",
+      {
+        name: "t3_project_create",
+        arguments: args,
+      },
+      nativeTimeout(args),
+    );
     assertCurrent();
     if (result.isError) return result;
     // Registration has already succeeded. A discovery outage must not invite another create.
     try {
-      if (this.chat.worker.connection()?.environmentId !== connection.environmentId ||
-        this.chat.worker.connection()?.owner !== "tot")
+      if (
+        this.chat.worker.connection()?.environmentId !== connection.environmentId ||
+        this.chat.worker.connection()?.owner !== "tot"
+      )
         throw new Error("The project list's environment changed.");
       await this.chat.worker.discover();
     } catch {
       return {
         ...result,
-        content: [...(result.content ?? []), { type: "text", text:
-          "Project registered. The project list refresh is pending; refresh discovery, do not create it again." }],
+        content: [
+          ...(result.content ?? []),
+          {
+            type: "text",
+            text: "Project registered. The project list refresh is pending; refresh discovery, do not create it again.",
+          },
+        ],
       };
     }
     assertCurrent();
@@ -609,15 +758,17 @@ export class NativeMcp {
     ];
   }
   /** Reading a retained result grants no execution or delegation authority. */
-  async retainedResult(claims: unknown, args: Record<string, unknown>, binding?: CoordinatorBinding) {
+  async retainedResult(
+    claims: unknown,
+    args: Record<string, unknown>,
+    _binding?: CoordinatorBinding,
+  ) {
     const session = this.chat.requireSession();
     const taskId = args.taskId;
     if (typeof taskId !== "string" || !taskId)
       throw new Error("Select the exact retained child task ID.");
     const receipt = this.chat.store.get<ChildReceipt>(`chat-child-receipt:${taskId}`);
-    const sourceWorkId = binding?.sourceWorkId ?? binding?.workId;
     const owner = session;
-    const original = receipt && this.chat.store.get(`work-source:${receipt.sourceWorkId}`);
     if (
       !receipt ||
       receipt.taskId !== taskId ||
@@ -680,7 +831,11 @@ export class NativeMcp {
       value.hasPendingChildRuns === false &&
       value.hasPendingQuestion === false
     )
-      this.chat.store.set(`chat-child-receipt:${taskId}`, { ...receipt, result, resultRetainedAt: new Date().toISOString() });
+      this.chat.store.set(`chat-child-receipt:${taskId}`, {
+        ...receipt,
+        result,
+        resultRetainedAt: new Date().toISOString(),
+      });
     return { ...result, structuredContent: { ...value, sourceWorkId: receipt.sourceWorkId } };
   }
   async call(
@@ -743,8 +898,17 @@ export class NativeMcp {
     if (name === CATALOG_TOOL)
       return this.catalogs.read(
         `native:${isRecord(claims) ? `${claims.environmentId}:${claims.mcpCredentialId}` : ""}`,
-        binding.coordinatorRunId, forwarded, freshCatalog, async () => invoke(operation,
-          backendCatalogArgs(forwarded, (await this.tools(claims)).find(tool => tool.name === operation))),
+        binding.coordinatorRunId,
+        forwarded,
+        freshCatalog,
+        async () =>
+          invoke(
+            operation,
+            backendCatalogArgs(
+              forwarded,
+              (await this.tools(claims)).find((tool) => tool.name === operation),
+            ),
+          ),
       );
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
@@ -759,8 +923,14 @@ export class NativeMcp {
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
     if (isBrowserManagementOperation(operation))
-      return this.browsers!.manage(browserId, sessionThread, operation, forwarded, assertCurrent,
-        JSON.stringify([binding.workId, binding.coordinatorRunId]));
+      return this.browsers!.manage(
+        browserId,
+        sessionThread,
+        operation,
+        forwarded,
+        assertCurrent,
+        JSON.stringify([binding.workId, binding.coordinatorRunId]),
+      );
     const result = !browserOperation(operation)
       ? await invoke(operation, forwarded)
       : totBrowserResult(

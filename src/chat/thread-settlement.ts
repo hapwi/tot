@@ -79,6 +79,8 @@ export class PrivateThreadSettlement {
         const key = this.pending.values().next().value!;
         this.pending.delete(key);
         try {
+          // Subjects settle shared task state; process one owner before consuming the next.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
           await this.subject(key);
         } catch {
           /* Native reconnects retry on the next relevant event or restart. */
@@ -139,6 +141,8 @@ export class PrivateThreadSettlement {
                     ) || this.taskClear(this.store.get(`work-goal:${other.id}`) ?? other.id),
               );
           if (clear())
+            // Settlements update the same task ownership and must not race another worker result.
+            // react-doctor-disable-next-line react-doctor/async-await-in-loop
             await this.settle(
               worker.threadId,
               hash([

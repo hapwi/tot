@@ -201,6 +201,8 @@ export async function verifyBundleTree(stage: string, app: string) {
     for (const name of await readdir(directory)) {
       if (++count > MAX_ENTRIES) throw new Error("The update archive has too many files.");
       const path = join(directory, name);
+      // The recursive archive walk shares one entry limit and must stop at the first unsafe path.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const info = await lstat(path);
       if (info.isSymbolicLink()) {
         const target = await readlink(path);
@@ -287,7 +289,12 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
       /^[a-f0-9]{64}$/.test(identity.blockmapSha256 ?? "")
     ) {
       try {
-        const blockmapHash = await save(options.fetchAsset, identity.blockmap, blockmap, 4 * 1024 ** 2);
+        const blockmapHash = await save(
+          options.fetchAsset,
+          identity.blockmap,
+          blockmap,
+          4 * 1024 ** 2,
+        );
         if (blockmapHash === identity.blockmapSha256)
           maps = JSON.parse(
             gunzipSync(await readFile(blockmap), { maxOutputLength: 16 * 1024 ** 2 }).toString(),
@@ -337,8 +344,12 @@ export async function stageMacUpdate(options: MacUpdateOptions): Promise<StagedM
     if (reused) archiveHash = await sha256(archive);
     else {
       report(0);
-      archiveHash = await save(options.fetchAsset, names.archive, archive, MAX_ARCHIVE, (fraction) =>
-        report(fraction * 100),
+      archiveHash = await save(
+        options.fetchAsset,
+        names.archive,
+        archive,
+        MAX_ARCHIVE,
+        (fraction) => report(fraction * 100),
       );
     }
     report(100, "verifying");

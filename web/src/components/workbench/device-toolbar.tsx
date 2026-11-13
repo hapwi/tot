@@ -165,7 +165,7 @@ export function DeviceToolbar({
           title="Lock aspect ratio"
           aria-pressed={locked}
           disabled={disabled || pending}
-          onClick={() => onLockChange ? onLockChange(!locked) : setLocked(!locked)}
+          onClick={() => (onLockChange ? onLockChange(!locked) : setLocked(!locked))}
         >
           {locked ? <Link2Icon /> : <Unlink2Icon />}
         </Button>

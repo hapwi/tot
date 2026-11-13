@@ -60,9 +60,7 @@ export function workerWorkflowContext(
   owned = false,
 ) {
   const policy = owned ? ownedWorkerHandoffInstructions : workerHandoffInstructions;
-  const handoff = message.includes(policy)
-    ? ""
-    : `\n\n${policy}`;
+  const handoff = message.includes(policy) ? "" : `\n\n${policy}`;
   const same =
     initialized &&
     initialized.enabled === workflow.enabled &&
@@ -75,7 +73,11 @@ export function workerWorkflowContext(
     const reminder = `For engineering work, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Apply the relevant hap-mode playbook under the existing project/user rules; ordinary chat/status needs no workflow. State the workflow actually applied in progress or the result, never unperformed steps.`;
     return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
   }
-  return withWorkflowContext(message, workflow) + handoff + (workflow.enabled
-    ? "\nFor engineering work apply hap-mode. Read project .agent-workflow/hapstack.md before global configuration; missing files keep documented defaults. Prefer the current provider’s available native tools, apps and plugins before recreating them or falling back to a browser. Name the workflow you actually applied in your progress or result; never claim unperformed steps."
-    : "");
+  return (
+    withWorkflowContext(message, workflow) +
+    handoff +
+    (workflow.enabled
+      ? "\nFor engineering work apply hap-mode. Read project .agent-workflow/hapstack.md before global configuration; missing files keep documented defaults. Prefer the current provider’s available native tools, apps and plugins before recreating them or falling back to a browser. Name the workflow you actually applied in your progress or result; never claim unperformed steps."
+      : "")
+  );
 }

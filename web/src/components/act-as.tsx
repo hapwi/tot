@@ -1,3 +1,4 @@
+import { PersonaGlyph } from "@/components/persona-glyph";
 // Act As personas: Tot-only skills invoked with /<command>. Chat can create and edit them; so can this page.
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -11,7 +12,7 @@ import {
 } from "@/components/icons";
 import { post } from "@/lib/api";
 import { refreshPersonas, usePersonaSettings, type PersonaSummary } from "@/lib/act-as";
-import { PersonaGlyph, personaGlyphs, personaSwatches, personaTiles } from "@/lib/act-as-icons";
+import { personaGlyphs, personaSwatches, personaTiles } from "@/lib/act-as-icons";
 import { cn } from "@/lib/utils";
 import { personaStatus } from "@/lib/persona-presentation";
 import type { AppReference } from "../../../src/shared/app-references.ts";
@@ -45,19 +46,35 @@ export type Persona = {
 };
 
 const IDEAS = [
-  { title: "Fantasy manager", prompt: "/actas my fantasy football manager", icon: "hi:football", color: "green" },
-  { title: "Inbox triage", prompt: "/actas an inbox triager that sorts my email each morning", icon: "hi:mail", color: "blue" },
-  { title: "Trip planner", prompt: "/actas a trip planner for weekend getaways", icon: "hi:travel", color: "violet" },
+  {
+    title: "Fantasy manager",
+    prompt: "/actas my fantasy football manager",
+    icon: "hi:football",
+    color: "green",
+  },
+  {
+    title: "Inbox triage",
+    prompt: "/actas an inbox triager that sorts my email each morning",
+    icon: "hi:mail",
+    color: "blue",
+  },
+  {
+    title: "Trip planner",
+    prompt: "/actas a trip planner for weekend getaways",
+    icon: "hi:travel",
+    color: "violet",
+  },
 ] as const;
 
-export const commandFor = (name: string) =>
+const commandFor = (name: string) =>
   name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 40);
 
-const compose = (text: string) => window.dispatchEvent(new CustomEvent("tot-compose", { detail: text }));
+const compose = (text: string) =>
+  window.dispatchEvent(new CustomEvent("tot-compose", { detail: text }));
 
 /** An uploaded picture, or its Hugeicons icon on a colored tile. */
 export function PersonaIcon({
@@ -126,7 +143,15 @@ What it may do independently and what needs your approval.
 The useful result, supporting evidence and any open work.
 `;
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+function Field({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint?: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
       <span className="text-xs font-medium text-foreground/80">{label}</span>
@@ -140,7 +165,10 @@ const PICKER_COLUMNS = 8;
 function IconPicker({ draft, set }: { draft: Draft; set: (patch: Partial<Draft>) => void }) {
   const [query, setQuery] = useState("");
   const file = useRef<HTMLInputElement>(null);
-  const keys = useMemo(() => PERSONA_ICON_KEYS.filter((key) => key.includes(query.trim().toLowerCase())), [query]);
+  const keys = useMemo(
+    () => PERSONA_ICON_KEYS.filter((key) => key.includes(query.trim().toLowerCase())),
+    [query],
+  );
   const hasPhoto = Boolean(draft.picture) || (draft.icon?.startsWith("file:") ?? false);
   return (
     <div className="flex w-[19.75rem] flex-col gap-3">
@@ -155,7 +183,9 @@ function IconPicker({ draft, set }: { draft: Draft; set: (patch: Partial<Draft>)
             className={cn(
               "size-5 rounded-full ring-offset-2 ring-offset-popover transition-shadow outline-none focus-visible:ring-2 focus-visible:ring-ring",
               personaSwatches[color],
-              draft.color === color ? "ring-2 ring-foreground/70" : "hover:ring-2 hover:ring-foreground/25",
+              draft.color === color
+                ? "ring-2 ring-foreground/70"
+                : "hover:ring-2 hover:ring-foreground/25",
             )}
           />
         ))}
@@ -171,7 +201,10 @@ function IconPicker({ draft, set }: { draft: Draft; set: (patch: Partial<Draft>)
         />
       </div>
       {/* Every icon fits without scrolling: eight 2.25rem columns, 0.25rem gaps. */}
-      <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${PICKER_COLUMNS}, 2.25rem)` }}>
+      <div
+        className="grid gap-1"
+        style={{ gridTemplateColumns: `repeat(${PICKER_COLUMNS}, 2.25rem)` }}
+      >
         {keys.map((key) => {
           const chosen = !hasPhoto && draft.icon === `hi:${key}`;
           return (
@@ -191,7 +224,11 @@ function IconPicker({ draft, set }: { draft: Draft; set: (patch: Partial<Draft>)
             </button>
           );
         })}
-        {!keys.length && <p className="col-span-full py-6 text-center text-xs text-muted-foreground">No icons match.</p>}
+        {!keys.length && (
+          <p className="col-span-full py-6 text-center text-xs text-muted-foreground">
+            No icons match.
+          </p>
+        )}
       </div>
       <div className="flex items-center gap-1 border-t border-border/70 pt-2.5">
         <input
@@ -213,7 +250,12 @@ function IconPicker({ draft, set }: { draft: Draft; set: (patch: Partial<Draft>)
             size="xs"
             variant="ghost"
             className="ml-auto text-muted-foreground"
-            onClick={() => set({ picture: null, icon: draft.icon && !draft.icon.startsWith("file:") ? draft.icon : "hi:acting" })}
+            onClick={() =>
+              set({
+                picture: null,
+                icon: draft.icon && !draft.icon.startsWith("file:") ? draft.icon : "hi:acting",
+              })
+            }
           >
             Remove photo
           </Button>
@@ -223,13 +265,29 @@ function IconPicker({ draft, set }: { draft: Draft; set: (patch: Partial<Draft>)
   );
 }
 
-function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona | null; onDone: (saved: boolean) => void }) {
+function Editor({
+  initial,
+  persona,
+  onDone,
+}: {
+  initial: Draft;
+  persona: Persona | null;
+  onDone: (saved: boolean) => void;
+}) {
   const [draft, setDraft] = useState(initial);
-  const [commandEdited, setCommandEdited] = useState(Boolean(initial.previousId));
+  const commandEdited = useRef(Boolean(initial.previousId));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const preview = useMemo(() => (draft.picture ? URL.createObjectURL(draft.picture) : null), [draft.picture]);
-  useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!draft.picture) {
+      setPreview(null);
+      return;
+    }
+    const url = URL.createObjectURL(draft.picture);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [draft.picture]);
   const set = (patch: Partial<Draft>) => setDraft((current) => ({ ...current, ...patch }));
 
   async function save() {
@@ -262,19 +320,31 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
     }
   }
 
-  const changed = (Object.keys(initial) as (keyof Draft)[]).some(key => draft[key] !== initial[key]);
-  const ready = draft.name.trim() && draft.id && draft.instructions.trim();
+  const changed = (Object.keys(initial) as (keyof Draft)[]).some(
+    (key) => draft[key] !== initial[key],
+  );
+  const ready = deriveEditorReady(draft);
   const tile = preview ? (
     <img src={preview} alt="" className="size-full object-cover" />
   ) : (
     <PersonaIcon
-      persona={{ id: draft.previousId ?? "new", icon: draft.icon, color: draft.color, updatedAt: persona?.updatedAt ?? "" }}
+      persona={{
+        id: draft.previousId ?? "new",
+        icon: draft.icon,
+        color: draft.color,
+        updatedAt: persona?.updatedAt ?? "",
+      }}
       className="size-full rounded-none"
     />
   );
   return (
     <div className="tot-card flex flex-col">
-      <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3"><h3 className="text-sm font-medium">{persona ? `Edit ${persona.name}` : "New persona"}</h3><span className="text-xs text-muted-foreground">{busy ? "Saving…" : changed ? "Unsaved changes" : persona ? "Editing" : "Draft"}</span></div>
+      <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
+        <h3 className="text-sm font-medium">{persona ? `Edit ${persona.name}` : "New persona"}</h3>
+        <span className="text-xs text-muted-foreground">
+          {busy ? "Saving…" : changed ? "Unsaved changes" : persona ? "Editing" : "Draft"}
+        </span>
+      </div>
       <div className="flex flex-col gap-5 p-5">
         <div className="flex items-start gap-4">
           <Popover>
@@ -300,7 +370,10 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
                 value={draft.name}
                 placeholder="Fantasy Manager"
                 onChange={(event) =>
-                  set({ name: event.target.value, ...(commandEdited ? {} : { id: commandFor(event.target.value) }) })
+                  set({
+                    name: event.target.value,
+                    ...(commandEdited.current ? {} : { id: commandFor(event.target.value) }),
+                  })
                 }
                 className="h-9"
                 aria-label="Persona name"
@@ -314,8 +387,13 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
                   placeholder="fantasy-manager"
                   aria-label="Command"
                   onChange={(event) => {
-                    setCommandEdited(true);
-                    set({ id: event.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 40) });
+                    commandEdited.current = true;
+                    set({
+                      id: event.target.value
+                        .toLowerCase()
+                        .replace(/[^a-z0-9-]/g, "-")
+                        .slice(0, 40),
+                    });
                   }}
                   className="h-full min-w-0 flex-1 bg-transparent pr-3 outline-none"
                 />
@@ -335,7 +413,10 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
           />
         </Field>
 
-        <Field label="Instructions" hint="Its role, responsibilities, boundaries and how it should report back.">
+        <Field
+          label="Instructions"
+          hint="Its role, responsibilities, boundaries and how it should report back."
+        >
           <div className="relative">
             <Textarea
               value={draft.instructions}
@@ -345,7 +426,12 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
               className="min-h-60 font-mono text-xs leading-relaxed"
             />
             {!draft.instructions && (
-              <Button size="xs" variant="outline" className="absolute right-2 bottom-2" onClick={() => set({ instructions: STARTER })}>
+              <Button
+                size="xs"
+                variant="outline"
+                className="absolute right-2 bottom-2"
+                onClick={() => set({ instructions: STARTER })}
+              >
                 Start from an outline
               </Button>
             )}
@@ -359,42 +445,74 @@ function Editor({ initial, persona, onDone }: { initial: Draft; persona: Persona
         )}
       </div>
       <div className="flex items-center justify-between gap-3 rounded-b-2xl border-t border-border/70 bg-muted/30 px-5 py-3">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">Changes apply to the persona’s next request.</p>
+        <p className="min-w-0 truncate text-xs text-muted-foreground">
+          Changes apply to the persona’s next request.
+        </p>
         <div className="flex shrink-0 gap-2">
           <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDone(false)}>
             Cancel
           </Button>
-          <Button size="sm" disabled={busy || !ready || Boolean(persona && !changed)} onClick={() => void save()}>
-            {busy && <Spinner data-icon="inline-start" />}
-            {persona ? "Save changes" : "Create persona"}
-          </Button>
+          <EditorButton sectionState={{ busy, ready, persona, changed, save }} />
         </div>
       </div>
     </div>
   );
 }
 
-function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; onEdit: () => void; onChange: () => Promise<void> }) {
+function PersonaRow({
+  persona,
+  onEdit,
+  onChange,
+}: {
+  persona: PersonaSummary;
+  onEdit: () => void;
+  onChange: () => Promise<void>;
+}) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const status = personaStatus(persona);
   return (
-    <li data-persona-state={status.state} className="group/persona flex flex-col gap-3 tot-card p-4">
+    <li
+      data-persona-state={status.state}
+      className="group/persona flex flex-col gap-3 tot-card p-4"
+    >
       <div className="flex items-start gap-3">
         <PersonaIcon persona={persona} className="size-11" />
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="truncate text-sm font-medium">{persona.name}</span>
-            <code className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">/{persona.id}</code>
+            <code className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
+              /{persona.id}
+            </code>
           </p>
           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
             {persona.description || "No description yet."}
           </p>
-          {persona.apps?.length ? <div className="mt-2"><AppMentionChips apps={persona.apps} /></div> : null}
+          {persona.apps?.length ? (
+            <div className="mt-2">
+              <AppMentionChips apps={persona.apps} />
+            </div>
+          ) : null}
           <p className="mt-1.5 flex flex-wrap gap-x-3 text-ui-2xs text-muted-foreground">
-            <span role="status" className={cn("inline-flex items-center gap-2", status.state === "attention" && "text-(--tot-waiting)")}>
-              <span aria-hidden className={cn("size-1.5 rounded-full", status.state === "attention" ? "bg-(--tot-waiting)" : status.state === "working" ? "bg-foreground/60" : "bg-muted-foreground/40")} />
+            <span
+              role="status"
+              className={cn(
+                "inline-flex items-center gap-2",
+                status.state === "attention" && "text-(--tot-waiting)",
+              )}
+            >
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 rounded-full",
+                  status.state === "attention"
+                    ? "bg-(--tot-waiting)"
+                    : status.state === "working"
+                      ? "bg-foreground/60"
+                      : "bg-muted-foreground/40",
+                )}
+              />
               {status.label}
             </span>
             {status.detail && <span>{status.detail}</span>}
@@ -407,7 +525,13 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; on
         </div>
         {!confirming && (
           <span className="flex shrink-0 items-center gap-0.5">
-            <Button size="icon-sm" variant="ghost" aria-label={`Edit ${persona.name}`} title="Edit" onClick={onEdit}>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={`Edit ${persona.name}`}
+              title="Edit"
+              onClick={onEdit}
+            >
               <PenLineIcon />
             </Button>
             <Button
@@ -441,7 +565,9 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; on
                   await post("/api/act-as", { action: "delete", id: persona.id });
                   await onChange();
                 } catch (cause) {
-                  setError(cause instanceof Error ? cause.message : "The persona could not be deleted.");
+                  setError(
+                    cause instanceof Error ? cause.message : "The persona could not be deleted.",
+                  );
                   setBusy(false);
                 }
               }}
@@ -455,7 +581,11 @@ function PersonaRow({ persona, onEdit, onChange }: { persona: PersonaSummary; on
           <Button size="xs" variant="outline" onClick={() => compose(`/${persona.id} `)}>
             <MessageCircleIcon data-icon="inline-start" /> Chat with persona
           </Button>
-          <Button size="xs" variant="ghost" onClick={() => compose(`Change my /${persona.id} persona so it `)}>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => compose(`Change my /${persona.id} persona so it `)}
+          >
             Edit with Tot
           </Button>
         </div>
@@ -484,7 +614,12 @@ export function ActAsSettings() {
               <MessageCircleIcon data-icon="inline-start" />
               Create with Tot
             </Button>
-            <Button size="sm" variant="outline" disabled={Boolean(editing)} onClick={() => setEditing({ draft: blank, persona: null })}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={Boolean(editing)}
+              onClick={() => setEditing({ draft: blank, persona: null })}
+            >
               <PlusIcon data-icon="inline-start" />
               New persona
             </Button>
@@ -495,7 +630,9 @@ export function ActAsSettings() {
         <Alert variant="destructive">
           <AlertDescription>
             {error}
-            <Button size="sm" variant="outline" disabled={loading} onClick={() => void load()}>Retry</Button>
+            <Button size="sm" variant="outline" disabled={loading} onClick={() => void load()}>
+              Retry
+            </Button>
           </AlertDescription>
         </Alert>
       )}
@@ -512,10 +649,10 @@ export function ActAsSettings() {
       )}
       {!loaded ? (
         !error && (
-        <div role="status" aria-label="Loading personas" className="flex flex-col gap-2">
-          <Skeleton className="h-24 rounded-xl" />
-          <Skeleton className="h-24 rounded-xl" />
-        </div>
+          <div role="status" aria-label="Loading personas" className="flex flex-col gap-2">
+            <Skeleton className="h-24 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
         )
       ) : personas.length ? (
         <ul className="flex flex-col gap-2">
@@ -559,7 +696,10 @@ export function ActAsSettings() {
                   onClick={() => compose(idea.prompt)}
                   className="tot-card tot-card-interactive focus-ring flex items-center gap-2.5 px-3 py-2.5 text-left text-sm hover:bg-accent"
                 >
-                  <PersonaIcon persona={{ id: idea.title, icon: idea.icon, color: idea.color, updatedAt: "" }} className="size-8 rounded-lg" />
+                  <PersonaIcon
+                    persona={{ id: idea.title, icon: idea.icon, color: idea.color, updatedAt: "" }}
+                    className="size-8 rounded-lg"
+                  />
                   <span className="font-medium">{idea.title}</span>
                 </button>
               ))}
@@ -568,5 +708,33 @@ export function ActAsSettings() {
         )
       )}
     </div>
+  );
+}
+
+function deriveEditorReady(draft: Draft): string {
+  return draft.name.trim() && draft.id && draft.instructions.trim();
+}
+
+function EditorButton({
+  sectionState,
+}: {
+  sectionState: {
+    busy: boolean;
+    ready: ReturnType<typeof deriveEditorReady>;
+    persona: Parameters<typeof Editor>[0]["persona"];
+    changed: boolean;
+    save: () => Promise<void>;
+  };
+}) {
+  const { busy, ready, persona, changed, save } = sectionState;
+  return (
+    <Button
+      size="sm"
+      disabled={busy || !ready || Boolean(persona && !changed)}
+      onClick={() => void save()}
+    >
+      {busy && <Spinner data-icon="inline-start" />}
+      {persona ? "Save changes" : "Create persona"}
+    </Button>
   );
 }

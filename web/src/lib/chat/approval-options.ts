@@ -11,8 +11,10 @@ export function approvalOptions(item: ApprovalItem | undefined): readonly Approv
   if (item?.options?.length) {
     return item.options.map((option) => ({
       ...option,
-      label: option.decision === "accept" && /^(approve|accept)$/i.test(option.label)
-        ? "Allow once" : option.label,
+      label:
+        option.decision === "accept" && /^(approve|accept)$/i.test(option.label)
+          ? "Allow once"
+          : option.label,
     }));
   }
   return [

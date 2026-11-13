@@ -23,28 +23,64 @@ export function updatePauseRuns(
   config: ChatMethods["server.getConfig"]["output"],
 ) {
   if (!config.environment.capabilities.threadRestartContinuation)
-    throw new HostUpdateBusyError("This backend needs an idle update before it supports safe continuation.");
+    throw new HostUpdateBusyError(
+      "This backend needs an idle update before it supports safe continuation.",
+    );
   const runs: UpdatePause["runs"] = [];
   for (const projection of projections) {
     const { thread } = projection;
-    const live = projection.runs.filter(run => ["running", "waiting", "starting", "queued"].includes(run.status));
+    const live = projection.runs.filter((run) =>
+      ["running", "waiting", "starting", "queued"].includes(run.status),
+    );
     if (!live.length) continue;
     const override = config.settings.projectSettingsOverrides?.[thread.projectId];
-    if ((override?.continueThreadsAfterServerUpdate ?? config.settings.continueThreadsAfterServerUpdate) !== true)
-      throw new HostUpdateBusyError("Automatic continuation is disabled for active work. Waiting for it to finish.");
-    if (thread.archivedAt || thread.deletedAt || thread.settledOverride === "settled" ||
+    if (
+      (override?.continueThreadsAfterServerUpdate ??
+        config.settings.continueThreadsAfterServerUpdate) !== true
+    )
+      throw new HostUpdateBusyError(
+        "Automatic continuation is disabled for active work. Waiting for it to finish.",
+      );
+    if (
+      thread.archivedAt ||
+      thread.deletedAt ||
+      thread.settledOverride === "settled" ||
       (thread.snoozedUntil && Date.parse(thread.snoozedUntil) > Date.now()) ||
-      projection.runtimeRequests.some(request => request.status === "pending" && request.kind !== "dynamic_tool_call" &&
-        !(request.kind === "user_input" && request.responseCapability.type === "message")))
-      throw new HostUpdateBusyError("Waiting for an active thread's hold or provider decision before updating.");
+      projection.runtimeRequests.some(
+        (request) =>
+          request.status === "pending" &&
+          request.kind !== "dynamic_tool_call" &&
+          !(request.kind === "user_input" && request.responseCapability.type === "message"),
+      )
+    )
+      throw new HostUpdateBusyError(
+        "Waiting for an active thread's hold or provider decision before updating.",
+      );
     for (const work of store.all("work")) {
       const source = store.get(`work-source:${work.id}`);
-      const belongs = (source?.environmentId === config.environment.environmentId && source.threadId === thread.id) ||
-        store.get(`workers:${work.id}`, []).some(worker => worker.environmentId === config.environment.environmentId && worker.threadId === thread.id);
+      const belongs =
+        (source?.environmentId === config.environment.environmentId &&
+          source.threadId === thread.id) ||
+        store
+          .get(`workers:${work.id}`, [])
+          .some(
+            (worker) =>
+              worker.environmentId === config.environment.environmentId &&
+              worker.threadId === thread.id,
+          );
       if (!belongs) continue;
       const goal = store.get(`work-goal:${work.id}`) ?? work.id;
-      if (store.get(`stop:${work.id}`) || store.get("ordered-work")?.items.some(item =>
-        item.workId && (store.get(`work-goal:${item.workId}`) ?? item.workId) === goal && item.gate !== "continue"))
+      if (
+        store.get(`stop:${work.id}`) ||
+        store
+          .get("ordered-work")
+          ?.items.some(
+            (item) =>
+              item.workId &&
+              (store.get(`work-goal:${item.workId}`) ?? item.workId) === goal &&
+              item.gate !== "continue",
+          )
+      )
         throw new HostUpdateBusyError("Waiting for held work to reach its pause before updating.");
     }
     for (const run of live) {
@@ -52,18 +88,36 @@ export function updatePauseRuns(
         throw new HostUpdateBusyError("Waiting for an explicit stop to finish before updating.");
       // Queued runs keep their native queue identity and held state across shutdown.
       if (run.status === "queued") continue;
-      const provider = projection.providerThreads.find(provider => provider.id === run.providerThreadId);
-      const session = provider && projection.providerSessions.find(session => session.id === provider.providerSessionId);
-      if (run.status === "starting" || !provider || provider.ownerNodeId !== null ||
-        !provider.nativeThreadRef?.nativeId || provider.nativeThreadRef.strength !== "strong" ||
-        provider.nativeThreadRef.driver !== provider.driver || !session ||
-        provider.providerInstanceId !== session.providerInstanceId || provider.driver !== session.driver ||
+      const provider = projection.providerThreads.find(
+        (provider) => provider.id === run.providerThreadId,
+      );
+      const session =
+        provider &&
+        projection.providerSessions.find((session) => session.id === provider.providerSessionId);
+      if (
+        run.status === "starting" ||
+        !provider ||
+        provider.ownerNodeId !== null ||
+        !provider.nativeThreadRef?.nativeId ||
+        provider.nativeThreadRef.strength !== "strong" ||
+        provider.nativeThreadRef.driver !== provider.driver ||
+        !session ||
+        provider.providerInstanceId !== session.providerInstanceId ||
+        provider.driver !== session.driver ||
         ["stopped", "error"].includes(session.status) ||
         provider.providerInstanceId !== run.providerInstanceId ||
         (run.status === "running" && provider.status !== "active") ||
-        (run.status === "running" && !projection.providerTurns.some(turn =>
-          turn.runAttemptId === run.activeAttemptId && turn.providerThreadId === provider.id && turn.status === "running")))
-        throw new HostUpdateBusyError("Waiting for active work to save a resumable provider session.");
+        (run.status === "running" &&
+          !projection.providerTurns.some(
+            (turn) =>
+              turn.runAttemptId === run.activeAttemptId &&
+              turn.providerThreadId === provider.id &&
+              turn.status === "running",
+          ))
+      )
+        throw new HostUpdateBusyError(
+          "Waiting for active work to save a resumable provider session.",
+        );
       runs.push({ threadId: thread.id, runId: run.id });
     }
   }

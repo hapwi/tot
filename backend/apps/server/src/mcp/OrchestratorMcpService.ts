@@ -309,6 +309,7 @@ function invalidOptionSelections(
 ): ReadonlyArray<string> {
   const problems: Array<string> = [];
   const seen = new Set<string>();
+  const descriptorsById = new Map([...(descriptors ?? [])].reverse().map(candidate => [candidate.id, candidate]));
   for (const selection of selections) {
     if (seen.has(selection.id)) {
       problems.push(`Option ${selection.id} was specified more than once.`);
@@ -316,7 +317,7 @@ function invalidOptionSelections(
     }
     seen.add(selection.id);
     if (descriptors === undefined) continue;
-    const descriptor = descriptors.find((candidate) => candidate.id === selection.id);
+    const descriptor = descriptorsById.get(selection.id);
     if (descriptor === undefined) {
       const known = descriptors.map((candidate) => candidate.id).join(", ");
       problems.push(`Unknown option ${selection.id}; supported options: ${known || "none"}.`);

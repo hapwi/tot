@@ -64,15 +64,25 @@ export const UserMessageRow = memo(function UserMessageRow({
 }) {
   const session = useDirectChat();
   const visibleText = stripAppMentionLinks(stripReplyLink(taskMessage(text).text));
-  const source = useSyncExternalStore(session?.subscribe ?? noSubscription,
-    () => session?.getState().projection?.messages.find(message => message.id === messageId),
-    () => undefined);
+  const source = useSyncExternalStore(
+    session?.subscribe ?? noSubscription,
+    () => session?.getState().projection?.messages.find((message) => message.id === messageId),
+    () => undefined,
+  );
   const reply = messageReply(taskMessage(text).text, source?.context ?? context);
   const apps = messageAppMentions(text, source?.context ?? context);
-  if (isAgentMessage(source)) return <AgentMessageRow text={visibleText}
-    senderThreadId={source?.senderThreadId} environmentId={session?.environmentId}>
-    {attachments.map(attachment => <ChatAttachment key={attachment.id} attachment={attachment} />)}
-  </AgentMessageRow>;
+  if (isAgentMessage(source))
+    return (
+      <AgentMessageRow
+        text={visibleText}
+        senderThreadId={source?.senderThreadId}
+        environmentId={session?.environmentId}
+      >
+        {attachments.map((attachment) => (
+          <ChatAttachment key={attachment.id} attachment={attachment} />
+        ))}
+      </AgentMessageRow>
+    );
   return (
     <div
       className="group/message flex flex-col items-end pt-3"
@@ -83,7 +93,11 @@ export const UserMessageRow = memo(function UserMessageRow({
       <ActAsMarker text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
         <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">
-          {apps.length > 0 && <div className={visibleText || reply ? "mb-2" : undefined}><AppMentionChips apps={apps.map(record => record.payload)} /></div>}
+          {apps.length > 0 && (
+            <div className={visibleText || reply ? "mb-2" : undefined}>
+              <AppMentionChips apps={apps.map((record) => record.payload)} />
+            </div>
+          )}
           {reply && <ReplyPreview reply={reply} />}
           {visibleText && (
             <Markdown

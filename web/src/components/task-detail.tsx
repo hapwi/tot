@@ -120,13 +120,15 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
   const threads = task.threads;
   const navigation = useContext(LocalNavigationContext);
   const agents = useAgentList();
-  const primary = useStoreSelector(state => state.meta?.connection?.environmentId);
+  const primary = useStoreSelector((state) => state.meta?.connection?.environmentId);
   const warm = useWarmThread();
   const active = useSurfaceActive();
   useEffect(() => {
     if (!active) return;
     for (const thread of threads.slice(0, 2)) {
-      const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [task]);
+      const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [
+        task,
+      ]);
       if (known) warm(known);
     }
   }, [active, threads, task, primary, agents, warm]);
@@ -135,7 +137,9 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
     <Section title="Threads" count={threads.length}>
       <ul className="-mx-2 flex flex-col">
         {threads.map((thread) => {
-          const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [task]);
+          const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [
+            task,
+          ]);
           const providerName =
             thread.provider?.name ??
             (known?.driverKind ? providerLabel(known.driverKind) : "Provider not reported");
@@ -144,9 +148,19 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
             <li key={thread.threadId}>
               <button
                 type="button"
-                onPointerEnter={() => { if (known) warm(known); }}
-                onFocus={() => { if (known) warm(known); }}
-                onClick={() => navigation?.thread(thread.threadId, known?.environmentId ?? thread.environmentId, known)}
+                onPointerEnter={() => {
+                  if (known) warm(known);
+                }}
+                onFocus={() => {
+                  if (known) warm(known);
+                }}
+                onClick={() =>
+                  navigation?.thread(
+                    thread.threadId,
+                    known?.environmentId ?? thread.environmentId,
+                    known,
+                  )
+                }
                 aria-label={`Open ${title}, ${thread.status.replaceAll("_", " ")}`}
                 className={`grid min-h-11 w-full grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent ${focusRing}`}
               >
@@ -158,7 +172,11 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
                 <span className="min-w-0">
                   <span className="block truncate text-ui">{title}</span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {[providerName, thread.model ?? known?.model, thread.status.replaceAll("_", " ")]
+                    {[
+                      providerName,
+                      thread.model ?? known?.model,
+                      thread.status.replaceAll("_", " "),
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>

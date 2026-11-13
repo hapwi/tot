@@ -318,7 +318,11 @@ describe("compact bounded snapshots", () => {
     const { turnItemsOmitLocalVisible: _marker, ...compactFields } = compact;
     expect({ ...compactFields, projection: full.projection }).toEqual(full);
 
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const decodedFull = decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(full))));
+    // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+    // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
     const decodedCompact = decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(compact))));
     if (decodedFull.kind !== "snapshot" || decodedCompact.kind !== "snapshot") {
       throw new Error("Expected snapshots");

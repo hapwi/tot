@@ -143,8 +143,13 @@ export async function prepareImage(original: File, modelId = ""): Promise<File> 
     );
   // Supported, bounded originals need no bitmap/canvas round trip. This also lets
   // screenshot uploads survive a browser decoder failure (as in T3's upload path).
-  if (size && ["image/png", "image/jpeg"].includes(file.type) &&
-    Math.max(size.width, size.height) <= MAX_PHOTO_EDGE && file.size <= budget) return file;
+  if (
+    size &&
+    ["image/png", "image/jpeg"].includes(file.type) &&
+    Math.max(size.width, size.height) <= MAX_PHOTO_EDGE &&
+    file.size <= budget
+  )
+    return file;
   const image = await decode(file);
   try {
     if (!image.width || !image.height || image.width * image.height > MAX_PHOTO_PIXELS)

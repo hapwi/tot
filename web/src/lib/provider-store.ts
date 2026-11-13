@@ -84,7 +84,10 @@ function accept(next: ProviderMaintenanceView, epoch: number) {
 }
 
 function active() {
-  return state.requested.length > 0 || Boolean(view()?.refreshing || view()?.providers.some(updateActive));
+  return (
+    state.requested.length > 0 ||
+    Boolean(view()?.refreshing || view()?.providers.some(updateActive))
+  );
 }
 function schedulePoll() {
   if (polling || !active()) return;
@@ -98,7 +101,9 @@ function schedulePoll() {
 export function refreshProviders() {
   if (loading) return loading;
   const epoch = machineEpoch();
-  loading = getJson<ProviderMaintenanceView>("/api/providers", { signal: AbortSignal.timeout(15_000) })
+  loading = getJson<ProviderMaintenanceView>("/api/providers", {
+    signal: AbortSignal.timeout(15_000),
+  })
     .then(
       (next) => accept(next, epoch),
       (error) => {
@@ -215,6 +220,8 @@ export async function startUpdates(rows: readonly ProviderRow[]) {
   for (const row of batch) {
     if (epoch !== machineEpoch()) break;
     try {
+      // Provider refreshes share profile state and retain a per-provider failure in request order.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       await send(row, epoch);
     } catch (error) {
       failures[row.instanceId] =

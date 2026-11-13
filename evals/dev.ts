@@ -116,6 +116,8 @@ setTimeout(() => {
     options: { reasoningEffort: process.env.TOT_EVAL_EFFORT ?? "high" },
     runtimeMode: "full-access",
   });
+  // Project registrations share the dev host registry and preserve fixture setup order.
+  // react-doctor-disable-next-line react-doctor/async-await-in-loop
   for (const workspaceRoot of folders) await post("/api/projects/add", { workspaceRoot });
   await stopAll();
   await rm(snapshot, { recursive: true, force: true });

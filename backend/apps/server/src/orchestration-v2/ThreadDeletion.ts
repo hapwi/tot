@@ -133,9 +133,10 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       .filter((task) => task.origin === "app_owned" && task.runId !== null)
       .map((task) => task.runId!),
   ]);
+  const runsById = new Map([...current.runs].reverse().map(run => [run.id, run]));
   for (const parentRunId of cohortRunIds) {
     // Use the projected cancellation so disposing a cohort cannot revive its run.
-    const parentRun = current.runs.find((run) => run.id === parentRunId);
+    const parentRun = runsById.get(parentRunId);
     if (parentRun === undefined) continue;
     const cohort = parentRun.delegatedCompletion;
     const tasks = current.subagents.filter(

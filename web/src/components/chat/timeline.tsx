@@ -1,4 +1,10 @@
-import { actAsReply, refreshPersonas, usePersonas, type PersonaSummary } from "@/lib/act-as";
+import {
+  directTimelineRows,
+  messageContent,
+  hasVisibleContent,
+  type Row,
+} from "@/lib/chat/timeline-rows";
+import { refreshPersonas, usePersonas } from "@/lib/act-as";
 import { connectionRecovery } from "@/lib/connection-recovery";
 import { PersonaIcon, type Persona } from "@/components/act-as";
 import {
@@ -16,9 +22,7 @@ import { LegendList } from "@legendapp/list/react";
 import { ArrowDownIcon, RefreshCwIcon, ReplyIcon, TriangleAlertIcon } from "@/components/icons";
 import { CopyButton } from "@/components/copy-button";
 import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat-context";
-import type { PendingMessage } from "@/lib/chat/session";
 import { activeChatRun } from "@/lib/chat/session";
-import { mergeOptimisticMessages } from "@/lib/chat/timeline-order";
 import { usePreferences } from "@/components/preferences";
 import { taskMessage } from "@/lib/task-context";
 import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
@@ -41,11 +45,9 @@ import {
 } from "@/components/task-outcome";
 import { WorkerFilesCard, WorkerUpdateCard } from "./worker-update";
 import { parseTaskReport, workerFiles, workerUpdate } from "@/lib/chat/worker-update";
-import { internalBackgroundItem, mainConversationNotice } from "@/lib/chat/background-visibility";
 import { outcomeHosts } from "@/lib/chat/outcome-hosts";
 import { resultStacks, type Stack } from "@/lib/chat/result-stacks";
-export { outcomeHosts } from "@/lib/chat/outcome-hosts";
-import { Activity, ConversationNotices, isActivityItem } from "./activity";
+import { Activity, ConversationNotices } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
@@ -53,7 +55,7 @@ import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { UserMessageRow } from "./user-message";
 import { PersonaSetupReply } from "./persona-setup";
-import { personaSetupMessages, type PersonaSetup } from "@/lib/persona-setup";
+import { type PersonaSetup } from "@/lib/persona-setup";
 import {
   useTimelineFollow,
   MAINTAIN_SCROLL_AT_END,
@@ -62,32 +64,9 @@ import {
 } from "@/hooks/use-timeline-follow";
 import { cn } from "@/lib/utils";
 import { WorkerActivity } from "./worker-activity";
-import { imageGenerationState, type ImageGenerationState } from "@/lib/chat/image-generation";
 import { ImageGeneration } from "./image-generation";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
-type ProjectedItem = Projection["visibleTurnItems"][number];
-type Row =
-  | { key: string; kind: "optimistic"; message: PendingMessage }
-  | { key: string; kind: "visual"; row: ProjectedItem }
-  | { key: string; kind: "image-generation"; state: ImageGenerationState; personaName?: string; sourceMessageId?: string }
-  | { key: string; kind: "message"; row: ProjectedItem; source?: Projection["messages"][number]; setup?: PersonaSetup; setupPersona?: Persona }
-  | { key: string; kind: "activity"; rows: ProjectedItem[] };
-
-function messageContent(item: TurnItem, source?: Projection["messages"][number]) {
-  const text =
-    "text" in item && typeof item.text === "string"
-      ? item.text
-      : item.type === "proposed_plan"
-        ? item.markdown
-        : "";
-  const attachments =
-    source?.attachments ?? ("attachments" in item && Array.isArray(item.attachments) ? item.attachments : []);
-  const visible = stripReplyLink(taskMessage(text).text);
-  const persona = item.type === "assistant_message" ? actAsReply(visible) : null;
-  return { text, visibleText: persona ? persona.text : visible, attachments, personaId: persona?.id ?? null };
-}
-
 /** A subtle header over a reply Tot relayed from one of its Act As personas. */
 function PersonaByline({ id }: { id: string }) {
   const persona = usePersonas().find((item) => item.id === id);
@@ -106,10 +85,6 @@ function PersonaByline({ id }: { id: string }) {
  * content. Wake notices that Tot answers with nothing produce these, and each would otherwise
  * reserve a blank padded row, or a bare task chip repeated down the thread.
  */
-function hasVisibleContent(item: TurnItem, source?: Projection["messages"][number]) {
-  const { visibleText, attachments } = messageContent(item, source);
-  return visibleText.trim() !== "" || attachments.length > 0;
-}
 
 /** Contentless assistant messages that still carry result cards, which must stay reachable. */
 function useResultOnlyMessages(
@@ -121,6 +96,9 @@ function useResultOnlyMessages(
       (state) => {
         const environmentId = state.meta?.coordinator?.session?.environmentId;
         const displays = state.meta?.coordinator?.resultCardDisplays;
+        const displaysByWork = new Map(
+          [...(displays ?? [])].reverse().map((entry) => [entry.workId, entry]),
+        );
         const previews = state.meta?.coordinator?.resultPreviews;
         const ids: string[] = [];
         for (const { item } of items) {
@@ -128,7 +106,7 @@ function useResultOnlyMessages(
           const id = String(item.messageId);
           const workId = state.messageById.get(`tot-chat-message:${environmentId}:${id}`)?.work_id;
           if (!workId) continue;
-          const display = displays?.find((entry) => entry.workId === workId);
+          const display = displaysByWork.get(workId);
           if (
             display?.pullRequests.length ||
             display?.releases.length ||
@@ -144,96 +122,6 @@ function useResultOnlyMessages(
     ),
   );
   return useMemo(() => new Set(joined ? joined.split("\n") : []), [joined]);
-}
-
-export function directTimelineRows(
-  items: Projection["visibleTurnItems"],
-  resultOnly: ReadonlySet<string> = new Set(),
-  optimistic: readonly PendingMessage[] = [],
-  messages: Projection["messages"] = [],
-  fullActivity = false,
-  personas: readonly PersonaSummary[] = [],
-): Row[] {
-  const rows: Row[] = [];
-  const personasById = new Map(personas.map(persona => [persona.id, persona]));
-  const messagesById = new Map(messages.map(message => [String(message.id), message]));
-  const ordered = mergeOptimisticMessages(items, optimistic, messages);
-  const setup = personaSetupMessages(ordered.map(row => {
-    if (!("item" in row)) return { id: row.command.messageId, type: "user_message", text: row.command.text, startedAt: row.submittedAt };
-    const item = row.item;
-    return item.type === "user_message" && !item.startedAt
-      ? { ...item, startedAt: messagesById.get(String(item.messageId))?.createdAt } : item;
-  }), personas);
-  const byId = new Map(ordered.flatMap(row => "item" in row ? [[String(row.item.id), row] as const] : []));
-  for (const row of ordered) {
-    if (!("item" in row)) {
-      rows.push({ key: `user:${row.command.messageId}`, kind: "optimistic", message: row });
-      continue;
-    }
-    const item = row.item;
-    const source = "messageId" in item ? messagesById.get(String(item.messageId)) : undefined;
-    if (!fullActivity && internalBackgroundItem(item)) continue;
-    const image = imageGenerationState(item);
-    if (image) {
-      rows.push({ key: `image-generation:${row.sourceThreadId}:${row.sourceItemId}`, kind: "image-generation", state: image });
-    } else if (
-      item.type === "dynamic_tool" &&
-      /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
-      item.status === "completed"
-    ) {
-      rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
-    } else if (
-      item.type === "user_message" ||
-      item.type === "assistant_message" ||
-      item.type === "proposed_plan"
-    ) {
-      if (
-        hasVisibleContent(item, source) ||
-        (item.type === "assistant_message" && resultOnly.has(String(item.messageId)))
-      ) {
-        const state = setup.get(item.id);
-        if (state && state.anchorId !== item.id) continue;
-        const content = state ? byId.get(state.contentId) ?? row : row;
-        const displayed = content.item;
-        rows.push({
-          key: state ? `persona-setup:${state.flowId}` : item.type === "user_message"
-            ? `user:${item.messageId}` : `${row.sourceThreadId}:${row.sourceItemId}`,
-          kind: "message",
-          row: content,
-          source: "messageId" in displayed ? messagesById.get(String(displayed.messageId)) : source,
-          setup: state,
-          setupPersona: state?.id ? personasById.get(state.id) : undefined,
-        });
-      }
-    } else if (mainConversationNotice(item) || (fullActivity && isActivityItem(item))) {
-      const previous = rows.at(-1);
-      if (previous?.kind === "activity") previous.rows.push(row);
-      else
-        rows.push({
-          key: `activity:${row.sourceThreadId}:${row.sourceItemId}`,
-          kind: "activity",
-          rows: [row],
-        });
-    }
-  }
-  if (!fullActivity) for (const persona of personas) {
-    if (!persona.working) continue;
-    for (const image of persona.imageGenerations ?? []) {
-      if (image.status !== "pending" && image.status !== "running") continue;
-      const key = `image-generation:${image.threadId}:${image.id}`;
-      if (rows.some(row => row.key === key)) continue;
-      const imageRow: Row = { key, kind: "image-generation", state: { status: image.status }, personaName: persona.name, sourceMessageId: image.sourceMessageId };
-      let index = image.sourceMessageId ? rows.findIndex(row => row.kind === "optimistic"
-        ? row.message.command.messageId === image.sourceMessageId
-        : row.kind === "message" && row.row.item.type === "user_message" && String(row.row.item.messageId) === image.sourceMessageId) : -1;
-      if (index < 0) rows.push(imageRow);
-      else {
-        while (rows[index + 1]?.kind === "image-generation" && (rows[index + 1] as Extract<Row, { kind: "image-generation" }>).sourceMessageId === image.sourceMessageId) index++;
-        rows.splice(index + 1, 0, imageRow);
-      }
-    }
-  }
-  return rows;
 }
 
 // LegendList estimates an unmeasured row from the running average of its type. One shared type
@@ -305,8 +193,15 @@ const MessageItem = memo(function MessageItem({
   if (update)
     return (
       <div data-chat-message={item.id}>
-        <WorkerUpdateCard update={update} narrative={narrative} onReply={replyToItem} stack={stack}
-          actions={outcomes.map(taskId => <MessageOutcome key={taskId} taskId={taskId} actionsOnly />)} />
+        <WorkerUpdateCard
+          update={update}
+          narrative={narrative}
+          onReply={replyToItem}
+          stack={stack}
+          actions={outcomes.map((taskId) => (
+            <MessageOutcome key={taskId} taskId={taskId} actionsOnly />
+          ))}
+        />
         <div className="flex flex-wrap gap-2">
           {attachments.map((attachment) => (
             <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
@@ -335,89 +230,31 @@ const MessageItem = memo(function MessageItem({
     );
   const report = !streaming ? parseTaskReport(text) : null;
   const body = (
-    <>
-      {text && (
-        <Markdown
-          text={report?.body ?? visibleText}
-          className={report ? "text-xs leading-relaxed" : undefined}
-          streaming={streaming}
-          resultCards={item.type === "assistant_message"}
-          inlineImageLinks={item.type === "assistant_message"}
-          messageId={
-            "messageId" in item
-              ? `tot-chat-message:${session.environmentId}:${String(item.messageId)}`
-              : undefined
-          }
-        />
-      )}
-      <div className="flex flex-wrap gap-2">
-        {attachments.map((attachment) => (
-          <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
-        ))}
-      </div>
-    </>
+    <MessageItemFragment
+      sectionState={{ text, report, visibleText, streaming, item, session, attachments }}
+    />
   );
   const foldedReport = Boolean(report);
   return (
-    <div className={cn("group/message pt-3", personaId && "border-l border-border pl-4")} data-chat-message={item.id}>
-      {!outcomes.length && !report && <MessageTask item={item} text={text} />}
-      {personaId && <PersonaByline id={personaId} />}
-      {!foldedReport && (setup && !personaId
-        ? <PersonaSetupReply setup={setup} persona={setupPersona}>{body}</PersonaSetupReply>
-        : <div className="min-w-0">{body}</div>)}
-      {report && !outcomes.length && (
-        <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
-          {body}
-        </EarlierReport>
-      )}
-      {showResults && !streaming && <MessageResults item={item} />}
-      {!streaming &&
-        outcomes.map((taskId, index) => (
-          <MessageOutcome key={taskId} taskId={taskId}>
-            {foldedReport && index === 0 ? body : undefined}
-          </MessageOutcome>
-        ))}
-      {visibleText && (
-        <div
-          className={cn(
-            "mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
-            streaming
-              ? "pointer-events-none"
-              : "group-hover/message:opacity-100 group-focus-within/message:opacity-100 [@media(hover:none)]:opacity-100",
-          )}
-          aria-hidden={streaming || undefined}
-          inert={streaming}
-        >
-          <CopyButton text={visibleText} className="text-muted-foreground" />
-          {item.type === "assistant_message" && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              aria-label="Reply to message"
-              title="Reply"
-              className="text-muted-foreground"
-              disabled={Boolean(pending)}
-              onClick={() =>
-                window.dispatchEvent(
-                  new CustomEvent(REPLY_EVENT, {
-                    detail: replyRecord({
-                      environmentId: session.environmentId,
-                      threadId: session.thread.threadId,
-                      messageId: item.messageId,
-                      runId: item.runId,
-                      text: visibleText,
-                    }),
-                  }),
-                )
-              }
-            >
-              <ReplyIcon />
-            </Button>
-          )}
-        </div>
-      )}
-    </div>
+    <MessageItemDetails2
+      sectionState={{
+        personaId,
+        item,
+        outcomes,
+        report,
+        text,
+        foldedReport,
+        setup,
+        setupPersona,
+        body,
+        replyToItem,
+        showResults,
+        streaming,
+        visibleText,
+        pending,
+        session,
+      }}
+    />
   );
 });
 
@@ -438,53 +275,31 @@ const TimelineRow = memo(
     stack?: Stack;
   }) {
     return (
-      <div className="tot-thread-content-lane">
-        {row.kind === "optimistic" ? (
-          <UserMessageRow
-            messageId={row.message.command.messageId}
-            text={row.message.command.text}
-            attachments={row.message.command.attachments}
-            phase={row.message.phase}
-            localAttachments={row.message.localAttachments}
-            context={row.message.command.context}
-          />
-        ) : row.kind === "message" ? (
-          row.row.item.type === "user_message" ? (
-            <UserMessageRow
-              messageId={row.row.item.messageId}
-              text={row.row.item.text}
-              attachments={messageContent(row.row.item, row.source).attachments}
-              item={row.row.item}
-              context={row.source?.context}
-            />
-          ) : (
-            <MessageItem item={row.row.item} source={row.source} showResults={showResults} outcomes={outcomes} setup={row.setup} setupPersona={row.setupPersona} stack={stack} />
-          )
-        ) : row.kind === "visual" ? (
-          <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
-        ) : row.kind === "image-generation" ? (
-          <ImageGeneration state={row.state} personaName={row.personaName} />
-        ) : (
-          row.kind === "activity" && (fullActivity ? <Activity rows={row.rows} /> : <ConversationNotices rows={row.rows} />)
-        )}
-      </div>
+      <TimelineRowContent sectionState={{ row, showResults, outcomes, stack, fullActivity }} />
     );
   },
   (previous, next) => {
-    if (previous.showResults !== next.showResults || previous.fullActivity !== next.fullActivity) return false;
+    if (previous.showResults !== next.showResults || previous.fullActivity !== next.fullActivity)
+      return false;
     if (previous.outcomes.join("\n") !== next.outcomes.join("\n")) return false;
     const a = previous.row,
       b = next.row;
     if (a.kind !== b.kind || a.key !== b.key) return false;
     if (a.kind === "optimistic" && b.kind === "optimistic") return a.message === b.message;
-    if (a.kind === "image-generation" && b.kind === "image-generation") return a.state.status === b.state.status && a.personaName === b.personaName;
+    if (a.kind === "image-generation" && b.kind === "image-generation")
+      return a.state.status === b.state.status && a.personaName === b.personaName;
     if (a.kind === "activity" && b.kind === "activity")
       return (
         a.rows.length === b.rows.length &&
         a.rows.every((row, index) => row.item === b.rows[index]?.item)
       );
     if (a.kind === "message" && b.kind === "message" && a.source !== b.source) return false;
-    if (a.kind === "message" && b.kind === "message" && JSON.stringify(a.setup) !== JSON.stringify(b.setup)) return false;
+    if (
+      a.kind === "message" &&
+      b.kind === "message" &&
+      JSON.stringify(a.setup) !== JSON.stringify(b.setup)
+    )
+      return false;
     if (
       (a.kind === "message" || a.kind === "visual") &&
       (b.kind === "message" || b.kind === "visual")
@@ -517,20 +332,42 @@ export function DirectTimeline({
   const onListLoad = useCallback(() => setPositioned(true), []);
   const initializing = hydratingShell || !positioned;
   const { animate } = usePreferences();
-  const smoothFollow = !initializing && animate && Boolean(activeChatRun(state.projection));
+  const smoothFollow = deriveDirectTimelineSmoothFollow(initializing, animate, state);
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
     useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection), smoothFollow);
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const personas = usePersonas();
   const rows = useMemo(
-    () => directTimelineRows(items, resultOnly, state.optimistic, state.projection?.messages, surface === "work-area", personas),
+    () =>
+      directTimelineRows(
+        items,
+        resultOnly,
+        state.optimistic,
+        state.projection?.messages,
+        surface === "work-area",
+        personas,
+      ),
     [items, resultOnly, state.optimistic, state.projection?.messages, surface, personas],
   );
   const refreshedSaves = useRef(new Set<string>());
-  const savedSetups = useMemo(() => rows.flatMap(row => row.kind === "message" && row.setup?.phase === "saved" && row.setup.savedVersion?.startsWith("receipt:") ? [row.setup.savedVersion] : []).join("\n"), [rows]);
+  const savedSetups = useMemo(
+    () =>
+      rows
+        .flatMap((row) =>
+          row.kind === "message" &&
+          row.setup?.phase === "saved" &&
+          row.setup.savedVersion?.startsWith("receipt:")
+            ? [row.setup.savedVersion]
+            : [],
+        )
+        .join("\n"),
+    [rows],
+  );
   useEffect(() => {
-    const unseen = savedSetups.split("\n").filter(version => version && !refreshedSaves.current.has(version));
+    const unseen = savedSetups
+      .split("\n")
+      .filter((version) => version && !refreshedSaves.current.has(version));
     if (!unseen.length) return;
     for (const version of unseen) refreshedSaves.current.add(version);
     void refreshPersonas();
@@ -539,27 +376,7 @@ export function DirectTimeline({
   // Resolve task labels before painting the measured rows. Adding them in a passive effect
   // changes message heights immediately after the initial scroll position has been shown.
   useLayoutEffect(() => {
-    setTotTaskContext(
-      tasks
-        .filter((task) => task.chatRuns?.length)
-        .map((task) => ({
-          reference: taskReference(task),
-          runs: task.chatRuns!,
-          status: taskListStatus(task).state,
-          working: taskWorking(task),
-          label: taskListStatus(task).label,
-        })),
-    );
-    // Read every message, including ones the timeline hides: a task reference can arrive on a
-    // message with no visible text and still name the task its run's replies belong to.
-    for (const { item } of items)
-      if (item.type === "user_message" || item.type === "assistant_message")
-        rememberTotTask({
-          id: item.messageId,
-          runId: item.runId,
-          role: item.type === "user_message" ? "user" : "assistant",
-          text: item.text,
-        });
+    syncTimelineTaskContext(items, tasks);
   }, [items, tasks]);
   const lastAssistant = useMemo(
     () =>
@@ -630,11 +447,7 @@ export function DirectTimeline({
     }
   }
   const outcomeTasks = useInlineOutcomeTasks();
-  const showStart = Boolean(
-    emptyState && state.projection && rows.length === 0 &&
-    state.projection.messages.length === 0 && state.projection.runs.length === 0 &&
-    !state.history.hasMore && !state.error,
-  );
+  const showStart = deriveDirectTimelineShowStart(emptyState, state, rows);
   const hosts = useMemo(() => outcomeHosts(rows, outcomeTasks), [rows, outcomeTasks]);
   const stacks = useMemo(() => resultStacks(rows), [rows]);
   const renderItem = useCallback(
@@ -650,6 +463,8 @@ export function DirectTimeline({
     [lastAssistant, hosts, stacks, surface],
   );
   return (
+    // Delegated observation also receives keyboard-generated clicks from the actual buttons.
+    // react-doctor-disable-next-line react-doctor/click-events-have-key-events
     <div
       className="relative flex min-h-0 flex-1 flex-col"
       data-timeline-surface={surface}
@@ -675,9 +490,16 @@ export function DirectTimeline({
             <TriangleAlertIcon className="size-4" />
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <strong className="text-ui font-semibold text-foreground">{connectionRecovery(state.error).title}</strong>
+            <strong className="text-ui font-semibold text-foreground">
+              {connectionRecovery(state.error).title}
+            </strong>
             <span className="leading-relaxed">{connectionRecovery(state.error).detail}</span>
-            <Button variant="outline" size="xs" className="mt-1.5 self-start" onClick={session.thread.reconnect}>
+            <Button
+              variant="outline"
+              size="xs"
+              className="mt-1.5 self-start"
+              onClick={session.thread.reconnect}
+            >
               <RefreshCwIcon data-icon="inline-start" />
               Retry connection
             </Button>
@@ -685,7 +507,10 @@ export function DirectTimeline({
         </p>
       )}
       {showStart ? (
-        <div className="flex min-h-0 flex-1 overflow-y-auto" style={{ paddingBottom: composerInset }}>
+        <div
+          className="flex min-h-0 flex-1 overflow-y-auto"
+          style={{ paddingBottom: composerInset }}
+        >
           {emptyState}
         </div>
       ) : state.projection ? (
@@ -698,13 +523,11 @@ export function DirectTimeline({
           onLoad={onListLoad}
           initialScrollOffset={initialScrollOffset}
           initialScrollAtEnd={initialScrollOffset === undefined}
-          maintainScrollAtEnd={
-            following && state.optimistic.length === 0
-              ? smoothFollow
-                ? MAINTAIN_SCROLL_AT_END_SMOOTH
-                : MAINTAIN_SCROLL_AT_END
-              : false
-          }
+          maintainScrollAtEnd={timelineFollowOptions(
+            following,
+            state.optimistic.length,
+            smoothFollow,
+          )}
           maintainScrollAtEndThreshold={1}
           maintainVisibleContentPosition={MAINTAIN_VISIBLE_CONTENT_POSITION}
           onScroll={onScroll}
@@ -716,13 +539,7 @@ export function DirectTimeline({
           aria-hidden={initializing || undefined}
           inert={initializing}
           ListHeaderComponent={
-            <div className={cn("pb-3 text-center", surface === "chat" ? "pt-[calc(8rem+var(--tot-safe-top))]" : "pt-3")}>
-              {state.history.hasMore && (
-                <Button variant="ghost" size="sm" disabled={loading} onClick={() => void older()}>
-                  {loading ? "Loading…" : "Load earlier messages"}
-                </Button>
-              )}
-            </div>
+            <DirectTimelineDetails sectionState={{ surface, state, loading, older }} />
           }
           renderItem={renderItem}
           // The conversation runs behind the floating composer and stays visible around it; the
@@ -746,6 +563,330 @@ export function DirectTimeline({
         >
           <ArrowDownIcon className="size-4" />
         </Button>
+      )}
+    </div>
+  );
+}
+
+function deriveDirectTimelineShowStart(
+  emptyState: ReactNode,
+  state: import("@/lib/chat/session").ChatSessionState,
+  rows: Row[],
+): boolean {
+  return Boolean(
+    emptyState &&
+    state.projection &&
+    rows.length === 0 &&
+    state.projection.messages.length === 0 &&
+    state.projection.runs.length === 0 &&
+    !state.history.hasMore &&
+    !state.error,
+  );
+}
+
+function deriveDirectTimelineSmoothFollow(
+  initializing: boolean,
+  animate: boolean,
+  state: import("@/lib/chat/session").ChatSessionState,
+): boolean {
+  return !initializing && animate && Boolean(activeChatRun(state.projection));
+}
+
+function DirectTimelineDetails({
+  sectionState,
+}: {
+  sectionState: {
+    surface: Parameters<typeof DirectTimeline>[0]["surface"];
+    state: ReturnType<typeof useDirectChatState>;
+    loading: boolean;
+    older: () => Promise<void>;
+  };
+}) {
+  const { surface, state, loading, older } = sectionState;
+  return (
+    <div
+      className={cn(
+        "pb-3 text-center",
+        surface === "chat" ? "pt-[calc(8rem+var(--tot-safe-top))]" : "pt-3",
+      )}
+    >
+      {state.history.hasMore && (
+        <Button variant="ghost" size="sm" disabled={loading} onClick={() => void older()}>
+          {loading ? "Loading…" : "Load earlier messages"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function MessageItemDetails({
+  sectionState,
+}: {
+  sectionState: {
+    streaming: boolean;
+    visibleText: ReturnType<typeof messageContent>["visibleText"];
+    item: Parameters<typeof MessageItem>[0]["item"];
+    pending: boolean;
+    session: NonNullable<ReturnType<typeof useDirectChat>>;
+  };
+}) {
+  const { streaming, visibleText, item, pending, session } = sectionState;
+  return (
+    <div
+      className={cn(
+        "mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
+        streaming
+          ? "pointer-events-none"
+          : "group-hover/message:opacity-100 group-focus-within/message:opacity-100 [@media(hover:none)]:opacity-100",
+      )}
+      aria-hidden={streaming || undefined}
+      inert={streaming}
+    >
+      <CopyButton text={visibleText} className="text-muted-foreground" />
+      {item.type === "assistant_message" && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          aria-label="Reply to message"
+          title="Reply"
+          className="text-muted-foreground"
+          disabled={Boolean(pending)}
+          onClick={() =>
+            window.dispatchEvent(
+              new CustomEvent(REPLY_EVENT, {
+                detail: replyRecord({
+                  environmentId: session.environmentId,
+                  threadId: session.thread.threadId,
+                  messageId: item.messageId,
+                  runId: item.runId,
+                  text: visibleText,
+                }),
+              }),
+            )
+          }
+        >
+          <ReplyIcon />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function MessageItemFragment({
+  sectionState,
+}: {
+  sectionState: {
+    text: ReturnType<typeof messageContent>["text"];
+    report: import("@/lib/chat/worker-update").TaskReport | null;
+    visibleText: ReturnType<typeof messageContent>["visibleText"];
+    streaming: boolean;
+    item: Parameters<typeof MessageItem>[0]["item"];
+    session: NonNullable<ReturnType<typeof useDirectChat>>;
+    attachments: ReturnType<typeof messageContent>["attachments"];
+  };
+}) {
+  const { text, report, visibleText, streaming, item, session, attachments } = sectionState;
+  return (
+    <>
+      {text && (
+        <Markdown
+          text={report?.body ?? visibleText}
+          className={report ? "text-xs leading-relaxed" : undefined}
+          streaming={streaming}
+          resultCards={item.type === "assistant_message"}
+          inlineImageLinks={item.type === "assistant_message"}
+          messageId={
+            "messageId" in item
+              ? `tot-chat-message:${session.environmentId}:${String(item.messageId)}`
+              : undefined
+          }
+        />
+      )}
+      <div className="flex flex-wrap gap-2">
+        {attachments.map((attachment) => (
+          <ChatAttachment key={attachment.id} attachment={attachment} variant="preview" />
+        ))}
+      </div>
+    </>
+  );
+}
+
+function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof TimelineRow>[0] }) {
+  const { row, showResults, outcomes, stack, fullActivity } = sectionState;
+  let content: ReactNode;
+  switch (row.kind) {
+    case "optimistic":
+      content = (
+        <UserMessageRow
+          messageId={row.message.command.messageId}
+          text={row.message.command.text}
+          attachments={row.message.command.attachments}
+          phase={row.message.phase}
+          localAttachments={row.message.localAttachments}
+          context={row.message.command.context}
+        />
+      );
+      break;
+    case "message":
+      content =
+        row.row.item.type === "user_message" ? (
+          <UserMessageRow
+            messageId={row.row.item.messageId}
+            text={row.row.item.text}
+            attachments={messageContent(row.row.item, row.source).attachments}
+            item={row.row.item}
+            context={row.source?.context}
+          />
+        ) : (
+          <MessageItem
+            item={row.row.item}
+            source={row.source}
+            showResults={showResults}
+            outcomes={outcomes}
+            setup={row.setup}
+            setupPersona={row.setupPersona}
+            stack={stack}
+          />
+        );
+      break;
+    case "visual":
+      content = <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />;
+      break;
+    case "image-generation":
+      content = <ImageGeneration state={row.state} personaName={row.personaName} />;
+      break;
+    case "activity":
+      content = fullActivity ? (
+        <Activity rows={row.rows} />
+      ) : (
+        <ConversationNotices rows={row.rows} />
+      );
+      break;
+  }
+  return <div className="tot-thread-content-lane">{content}</div>;
+}
+
+function MessageItemPersonaSetupReply({
+  sectionState,
+}: {
+  sectionState: {
+    foldedReport: boolean;
+    setup: Parameters<typeof MessageItem>[0]["setup"];
+    personaId: ReturnType<typeof messageContent>["personaId"];
+    setupPersona: Parameters<typeof MessageItem>[0]["setupPersona"];
+    body: import("react").JSX.Element;
+  };
+}) {
+  const { foldedReport, setup, personaId, setupPersona, body } = sectionState;
+  return (
+    !foldedReport &&
+    (setup && !personaId ? (
+      <PersonaSetupReply setup={setup} persona={setupPersona}>
+        {body}
+      </PersonaSetupReply>
+    ) : (
+      <div className="min-w-0">{body}</div>
+    ))
+  );
+}
+
+function syncTimelineTaskContext(
+  items: Projection["visibleTurnItems"],
+  tasks: ReturnType<typeof useWorkSummary>,
+) {
+  setTotTaskContext(
+    tasks
+      .filter((task) => task.chatRuns?.length)
+      .map((task) => ({
+        reference: taskReference(task),
+        runs: task.chatRuns!,
+        status: taskListStatus(task).state,
+        working: taskWorking(task),
+        label: taskListStatus(task).label,
+      })),
+  );
+  // Read every message, including ones the timeline hides: a task reference can arrive on a
+  // message with no visible text and still name the task its run's replies belong to.
+  for (const { item } of items)
+    if (item.type === "user_message" || item.type === "assistant_message")
+      rememberTotTask({
+        id: item.messageId,
+        runId: item.runId,
+        role: item.type === "user_message" ? "user" : "assistant",
+        text: item.text,
+      });
+}
+
+function timelineFollowOptions(following: boolean, optimisticCount: number, smooth: boolean) {
+  if (!following || optimisticCount !== 0) return false;
+  return smooth ? MAINTAIN_SCROLL_AT_END_SMOOTH : MAINTAIN_SCROLL_AT_END;
+}
+
+function MessageItemDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    personaId: ReturnType<typeof messageContent>["personaId"];
+    item: Parameters<typeof MessageItem>[0]["item"];
+    outcomes: Parameters<typeof MessageItem>[0]["outcomes"];
+    report: ReturnType<typeof parseTaskReport>;
+    text: ReturnType<typeof messageContent>["text"];
+    foldedReport: boolean;
+    setup: Parameters<typeof MessageItem>[0]["setup"];
+    setupPersona: Parameters<typeof MessageItem>[0]["setupPersona"];
+    body: import("react").JSX.Element;
+    replyToItem: () => void;
+    showResults: Parameters<typeof MessageItem>[0]["showResults"];
+    streaming: boolean;
+    visibleText: ReturnType<typeof messageContent>["visibleText"];
+    pending: boolean;
+    session: NonNullable<ReturnType<typeof useDirectChat>>;
+  };
+}) {
+  const {
+    personaId,
+    item,
+    outcomes,
+    report,
+    text,
+    foldedReport,
+    setup,
+    setupPersona,
+    body,
+    replyToItem,
+    showResults,
+    streaming,
+    visibleText,
+    pending,
+    session,
+  } = sectionState;
+  return (
+    <div
+      className={cn("group/message pt-3", personaId && "border-l border-border pl-4")}
+      data-chat-message={item.id}
+    >
+      {!outcomes.length && !report && <MessageTask item={item} text={text} />}
+      {personaId && <PersonaByline id={personaId} />}
+      {
+        <MessageItemPersonaSetupReply
+          sectionState={{ foldedReport, setup, personaId, setupPersona, body }}
+        />
+      }
+      {report && !outcomes.length && (
+        <EarlierReport report={report} runId={item.runId} onReply={replyToItem}>
+          {body}
+        </EarlierReport>
+      )}
+      {showResults && !streaming && <MessageResults item={item} />}
+      {!streaming &&
+        outcomes.map((taskId, index) => (
+          <MessageOutcome key={taskId} taskId={taskId}>
+            {foldedReport && index === 0 ? body : undefined}
+          </MessageOutcome>
+        ))}
+      {visibleText && (
+        <MessageItemDetails sectionState={{ streaming, visibleText, item, pending, session }} />
       )}
     </div>
   );

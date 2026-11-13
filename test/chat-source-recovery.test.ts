@@ -107,7 +107,11 @@ test("a historical task-reference steer cannot disconnect current-session contro
   assert.ok(brief && typeof brief === "object" && "sourceWorkId" in brief && "runId" in brief);
   assert.equal(brief.sourceWorkId, current.id);
   assert.equal(brief.runId, "current-run");
-  assert.equal("message" in brief, false, "the model receives a brief reference, not its serialized contract");
+  assert.equal(
+    "message" in brief,
+    false,
+    "the model receives a brief reference, not its serialized contract",
+  );
   const saved = preparedBriefForId(store, (brief as any).briefId);
   assert.match(saved.message, /Acceptance criteria\n- Retain exact ownership/);
   assert.equal(preparedBriefForMessage(store, saved.message)?.content, saved.message);
@@ -186,15 +190,16 @@ test("replayed steering still rejects changed native payloads and run identities
     assert.throws(() => chat.receiveMessage(changed), /steering acknowledgement changed/);
 });
 
-test("a late native steer promoted to its own V2 run survives reconnect and replay", async t => {
+test("a late native steer promoted to its own V2 run survives reconnect and replay", async (t) => {
   const { chat, store, projection, steer, current, replay } = fixture(t);
   projection.runs = [
     { ...projection.runs[0], status: "completed", ordinal: 1 },
     nativeRun("followup-run", "thread", "completed", { userMessageId: steer.id, ordinal: 2 }),
     { ...projection.runs[1], ordinal: 3 },
   ];
-  projection.messages = projection.messages.map(message =>
-    message.id === steer.id ? { ...message, runId: "followup-run" } : message);
+  projection.messages = projection.messages.map((message) =>
+    message.id === steer.id ? { ...message, runId: "followup-run" } : message,
+  );
   replay();
   replay();
   assert.equal(chat.synchronized, true);
@@ -209,13 +214,20 @@ test("a late native steer promoted to its own V2 run survives reconnect and repl
   assert.equal((context as { sourceWorkId: string }).sourceWorkId, current.id);
 });
 
-test("a live V2 follow-up retains its request and cannot rebind across source boundaries", t => {
+test("a live V2 follow-up retains its request and cannot rebind across source boundaries", (t) => {
   const { chat, store, steer } = fixture(t);
   const prior = { ...store.get("chat-run:session:old-run")!, status: "completed" };
   store.set("chat-run:session:old-run", prior);
-  const run = nativeRun("followup-run", "thread", "running", { userMessageId: steer.id, ordinal: 2 });
+  const run = nativeRun("followup-run", "thread", "running", {
+    userMessageId: steer.id,
+    ordinal: 2,
+  });
   const source = store.get("work-source:steer")!;
-  for (const patch of [{ epoch: "foreign" }, { environmentId: "foreign" }, { threadId: "foreign" }]) {
+  for (const patch of [
+    { epoch: "foreign" },
+    { environmentId: "foreign" },
+    { threadId: "foreign" },
+  ]) {
     store.set("work-source:steer", { ...source, ...patch });
     assert.throws(() => chat.receiveRun(run), /run acceptance changed/);
     assert.equal(store.get("provider-input:steer")?.runId, "old-run");
@@ -271,35 +283,57 @@ test("recovered control retains exact source, stop, child and synchronization ga
   assert.throws(() => authority.assertCurrent(), /exact active/);
 });
 
-test("an update continuation retains the original foreground requests and ignores replayed shutdown cancellation", async t => {
+test("an update continuation retains the original foreground requests and ignores replayed shutdown cancellation", async (t) => {
   const f = fixture(t);
   const { chat, store } = f;
   const session = chat.requireSession();
   const resumed = nativeRun("resumed", "thread", "running", {
-    ordinal: 2, userMessageId: "message:restart-continuation:old-run", restartContinuationOfRunId: "old-run",
+    ordinal: 2,
+    userMessageId: "message:restart-continuation:old-run",
+    restartContinuationOfRunId: "old-run",
   });
-  store.set("chat-update-pause", { environmentId: "tot", runs: [{ threadId: "thread", runId: "old-run" }] } as never);
+  store.set("chat-update-pause", {
+    environmentId: "tot",
+    runs: [{ threadId: "thread", runId: "old-run" }],
+  } as never);
   const cut = { ...f.projection.runs[0], status: "cancelled" as const };
   f.projection.runs = [cut, resumed];
-  f.projection.messages = f.projection.messages.filter(message => message.id !== "current");
-  chat.saveSession({ ...session, activeRunId: "old-run", activeInputId: "original", state: "running" });
+  f.projection.messages = f.projection.messages.filter((message) => message.id !== "current");
+  chat.saveSession({
+    ...session,
+    activeRunId: "old-run",
+    activeInputId: "original",
+    state: "running",
+  });
   f.replay();
   f.replay();
   assert.equal(store.all("work", "id=?", "original")[0].run_id, "resumed");
   assert.equal(store.all("work", "id=?", "steer")[0].run_id, "resumed");
   assert.equal(store.get("provider-input:original")?.restartSources?.[0].messageId, "original");
-  assert.equal(store.get("chat-message-work:session:message:restart-continuation:old-run"), "original");
+  assert.equal(
+    store.get("chat-message-work:session:message:restart-continuation:old-run"),
+    "original",
+  );
   assert.equal(store.get("stopped-run:old-run"), null);
   assert.equal(chat.requireSession().activeRunId, "resumed");
   assert.equal(store.all("work", "id=?", "original")[0].request, "Fix the task");
 });
 
-test("shutdown cancellation stays recovering while the native continuation is pending", t => {
-  const f = fixture(t), session = f.chat.requireSession();
-  f.store.set("chat-update-pause", { environmentId: "tot", runs: [{ threadId: "thread", runId: "old-run" }] } as never);
-  f.chat.saveSession({ ...session, activeRunId: "old-run", activeInputId: "original", state: "running" });
+test("shutdown cancellation stays recovering while the native continuation is pending", (t) => {
+  const f = fixture(t),
+    session = f.chat.requireSession();
+  f.store.set("chat-update-pause", {
+    environmentId: "tot",
+    runs: [{ threadId: "thread", runId: "old-run" }],
+  } as never);
+  f.chat.saveSession({
+    ...session,
+    activeRunId: "old-run",
+    activeInputId: "original",
+    state: "running",
+  });
   f.projection.runs = [{ ...f.projection.runs[0], status: "cancelled" }];
-  f.projection.messages = f.projection.messages.filter(message => message.id !== "current");
+  f.projection.messages = f.projection.messages.filter((message) => message.id !== "current");
   f.replay();
   assert.equal(f.store.all("work", "id=?", "original")[0].status, "recovering");
   assert.equal(f.chat.requireSession().state, "unverified");

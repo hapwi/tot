@@ -5,9 +5,9 @@ const invoke = (request: DesktopRequest) => ipcRenderer.invoke("tot:desktop", re
 const bridge: DesktopBridge = {
   chooseProjectFolder: () => invoke({ action: "project-folder" }),
   browserLogin: (input) => invoke({ action: "browser-login", input }),
-  pickPreview: (input) => invoke({action:"pick",input}),
-  cancelPreviewAnnotation: (input) => invoke({action:"cancel-pick",input}),
-  closeWindow: () => invoke({action:"close-window"}),
+  pickPreview: (input) => invoke({ action: "pick", input }),
+  cancelPreviewAnnotation: (input) => invoke({ action: "cancel-pick", input }),
+  closeWindow: () => invoke({ action: "close-window" }),
   subscribeWorkbenchShortcut: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, shortcut: unknown) => {
       if (shortcut === "close-tab" || shortcut === "open") listener(shortcut);
@@ -16,17 +16,27 @@ const bridge: DesktopBridge = {
     return () => ipcRenderer.removeListener("tot:workbench-shortcut", handler);
   },
   subscribeBrowserAnnotation: (listener) => {
-    let active=true;
-    const receive=()=>{void invoke({action:"annotations"}).then(rows=>{if(active)for(const row of rows)listener(row);}).catch(()=>{});};
-    ipcRenderer.on("tot:browser-annotation",receive);receive();
-    return ()=>{active=false;ipcRenderer.removeListener("tot:browser-annotation",receive);};
+    let active = true;
+    const receive = () => {
+      void invoke({ action: "annotations" })
+        .then((rows) => {
+          if (active) for (const row of rows) listener(row);
+        })
+        .catch(() => {});
+    };
+    ipcRenderer.on("tot:browser-annotation", receive);
+    receive();
+    return () => {
+      active = false;
+      ipcRenderer.removeListener("tot:browser-annotation", receive);
+    };
   },
-  setComposerOverlay: (input) => invoke({action:"composer-overlay",input}),
-  composerOverlaySize: (input) => invoke({action:"composer-overlay-size",input}),
+  setComposerOverlay: (input) => invoke({ action: "composer-overlay", input }),
+  composerOverlaySize: (input) => invoke({ action: "composer-overlay-size", input }),
   subscribeComposerOverlaySize: (listener) => {
-    const handler=(_event:Electron.IpcRendererEvent,height:number)=>listener(height);
-    ipcRenderer.on("tot:composer-overlay-size",handler);
-    return ()=>ipcRenderer.removeListener("tot:composer-overlay-size",handler);
+    const handler = (_event: Electron.IpcRendererEvent, height: number) => listener(height);
+    ipcRenderer.on("tot:composer-overlay-size", handler);
+    return () => ipcRenderer.removeListener("tot:composer-overlay-size", handler);
   },
 
   subscribeBrowserFocus: (listener) => {

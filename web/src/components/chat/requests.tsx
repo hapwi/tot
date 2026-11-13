@@ -5,8 +5,14 @@ import { Button } from "@/components/ui/button";
 import { approvalOptions, approvalTitle, type ApprovalDecision } from "@/lib/chat/approval-options";
 import { cn } from "@/lib/utils";
 
-export function ChatApprovals({ onError, owner = "Tot", embedded = false }: {
-  onError: (message: string) => void; owner?: string; embedded?: boolean;
+export function ChatApprovals({
+  onError,
+  owner = "Tot",
+  embedded = false,
+}: {
+  onError: (message: string) => void;
+  owner?: string;
+  embedded?: boolean;
 }) {
   const session = useDirectChat()!;
   const state = useDirectChatState();
@@ -24,7 +30,11 @@ export function ChatApprovals({ onError, owner = "Tot", embedded = false }: {
     const approval = item?.type === "approval_request" ? item : undefined;
     const respond = async (decision: ApprovalDecision) => {
       if (responding.has(request.id)) return;
-      setErrors(previous => { const next = { ...previous }; delete next[request.id]; return next; });
+      setErrors((previous) => {
+        const next = { ...previous };
+        delete next[request.id];
+        return next;
+      });
       setResponding((previous) => new Set([...previous, request.id]));
       try {
         await session.thread.dispatch({
@@ -41,10 +51,11 @@ export function ChatApprovals({ onError, owner = "Tot", embedded = false }: {
             next.delete(request.id);
             return next;
           });
-        const message = error instanceof Error
+        const message =
+          error instanceof Error
             ? error.message
             : "The response was not confirmed. Check Tot before answering again.";
-        if (embedded) setErrors(previous => ({ ...previous, [request.id]: message }));
+        if (embedded) setErrors((previous) => ({ ...previous, [request.id]: message }));
         else onError(message);
       }
     };
@@ -52,10 +63,17 @@ export function ChatApprovals({ onError, owner = "Tot", embedded = false }: {
       <section
         key={request.id}
         aria-label="Approval request"
-        className={cn("pointer-events-auto mb-2 space-y-2 text-sm", embedded ? "pb-2" : "tot-card p-3 shadow-(--tot-shadow-popover)")}
+        className={cn(
+          "pointer-events-auto mb-2 space-y-2 text-sm",
+          embedded ? "pb-2" : "tot-card p-3 shadow-(--tot-shadow-popover)",
+        )}
       >
         <p>{approvalTitle(approval, request.kind, owner)}</p>
-        {errors[request.id] && <p role="alert" className="text-xs text-destructive">{errors[request.id]}</p>}
+        {errors[request.id] && (
+          <p role="alert" className="text-xs text-destructive">
+            {errors[request.id]}
+          </p>
+        )}
         {item?.type === "approval_request" && item.prompt && (
           <pre className="max-h-40 overflow-auto rounded-lg bg-muted p-2 text-xs whitespace-pre-wrap break-words">
             {item.prompt}

@@ -6964,8 +6964,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 });
                 yield* Ref.update(runningCommandItemsByTurn, (current) => {
                   const updated = new Map(current);
+                  const settledContexts = new Set(settledTurnContexts);
                   for (const target of interruptTargets) {
-                    if (settledTurnContexts.includes(target.context)) continue;
+                    if (settledContexts.has(target.context)) continue;
                     updated.delete(target.context.nativeTurnId);
                   }
                   return updated;
@@ -6980,7 +6981,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   const newlyDiscovered: Array<ActiveCodexTurnContext> = [];
                   const activeLineage = yield* turnTerminalizationPermit.withPermits(1)(
                     Effect.gen(function* () {
-                      const lineage = Array.from((yield* Ref.get(activeTurns)).values()).filter(
+                      const roots = new Set(lineageRoots);
+                    const lineage = Array.from((yield* Ref.get(activeTurns)).values()).filter(
                         inLineage,
                       );
                       for (const context of lineage) {
@@ -7056,9 +7058,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const interruptLateDescendants = Effect.gen(function* () {
                 const activeLineage = yield* turnTerminalizationPermit.withPermits(1)(
                   Effect.gen(function* () {
+                    const roots = new Set(lineageRoots);
                     const lineage = Array.from((yield* Ref.get(activeTurns)).values()).filter(
                       (context) =>
-                        !lineageRoots.includes(context) &&
+                        !roots.has(context) &&
                         inLineage(context) &&
                         !trackedInterruptNativeTurnIds.has(context.nativeTurnId),
                     );

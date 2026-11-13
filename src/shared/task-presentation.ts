@@ -6,7 +6,8 @@ export const taskFinished = (item: WorkSummaryItem) =>
 export const taskVisible = (item: WorkSummaryItem, now: number) =>
   !item.dismissedAt &&
   (!taskFinished(item) ||
-    (!item.userAcceptedAt && now - Date.parse(item.finishedAt ?? item.updatedAt) < DONE_RETENTION_MS));
+    (!item.userAcceptedAt &&
+      now - Date.parse(item.finishedAt ?? item.updatedAt) < DONE_RETENTION_MS));
 export const taskMatches = (
   item: Pick<
     WorkSummaryItem,

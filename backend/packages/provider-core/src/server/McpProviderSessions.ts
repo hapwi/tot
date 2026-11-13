@@ -29,7 +29,9 @@ const make = Effect.gen(function* () {
         if (!endpoint && !conversation) return new Map(current).set(config.threadId, config);
         const secretFile = process.env.TOT_CHAT_GATEWAY_SECRET_FILE;
         if (!endpoint || !secretFile) throw new Error("Tot Chat requires its own scoped tool gateway.");
-        const url = new URL(endpoint);
+        let url: URL;
+        try { url = new URL(endpoint); }
+        catch (cause) { throw new Error("Invalid Tot Chat tool gateway URL.", { cause }); }
         if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/chat/mcp" || url.search || url.hash || url.username || url.password) throw new Error("Invalid Tot Chat tool gateway.");
         const secret = readFileSync(secretFile, "utf8").trim();
         if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) throw new Error("Invalid Tot Chat gateway key.");

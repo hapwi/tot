@@ -4,18 +4,51 @@ import { requestedModelSelection } from "../src/chat/requested-provider.ts";
 
 const catalog = {
   providers: [
-    { instanceId: "codex", driver: "codex", displayName: "Codex", enabled: true, models: [{ slug: "gpt-6.1-terra", name: "GPT-6.1 Terra" }, { slug: "gpt-6-astra", isDefault: true }] },
-    { instanceId: "claudeAgent", driver: "claudeAgent", displayName: "Claude", enabled: true, models: [{ slug: "claude-opus-5-5", isDefault: true }, { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" }] },
-    { instanceId: "grok", driver: "grok", displayName: "Grok", enabled: true, models: [{ slug: "grok-4.7", isDefault: true }, { slug: "grok-4.6" }] },
+    {
+      instanceId: "codex",
+      driver: "codex",
+      displayName: "Codex",
+      enabled: true,
+      models: [
+        { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra" },
+        { slug: "gpt-6-astra", isDefault: true },
+      ],
+    },
+    {
+      instanceId: "claudeAgent",
+      driver: "claudeAgent",
+      displayName: "Claude",
+      enabled: true,
+      models: [
+        { slug: "claude-opus-5-5", isDefault: true },
+        { slug: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      ],
+    },
+    {
+      instanceId: "grok",
+      driver: "grok",
+      displayName: "Grok",
+      enabled: true,
+      models: [{ slug: "grok-4.7", isDefault: true }, { slug: "grok-4.6" }],
+    },
     { instanceId: "cursor", driver: "cursor", displayName: "Cursor", enabled: false, models: [] },
   ],
 };
 const store = { get: (key: string) => (key === "chat-catalog" ? catalog : undefined) } as never;
 
 test("a request naming one provider picks it, and a named model", () => {
-  assert.deepEqual(requestedModelSelection(store, "the cards ui needs work. as claude to fix the ui please"), { instanceId: "claudeAgent", model: "claude-opus-5-5" });
-  assert.deepEqual(requestedModelSelection(store, "have grok try this with grok-4.6"), { instanceId: "grok", model: "grok-4.6" });
-  assert.deepEqual(requestedModelSelection(store, "use claude sonnet 5.5 for this"), { instanceId: "claudeAgent", model: "claude-sonnet-5-5" });
+  assert.deepEqual(
+    requestedModelSelection(store, "the cards ui needs work. as claude to fix the ui please"),
+    { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+  );
+  assert.deepEqual(requestedModelSelection(store, "have grok try this with grok-4.6"), {
+    instanceId: "grok",
+    model: "grok-4.6",
+  });
+  assert.deepEqual(requestedModelSelection(store, "use claude sonnet 5.5 for this"), {
+    instanceId: "claudeAgent",
+    model: "claude-sonnet-5-5",
+  });
 });
 
 test("no pick without a clear single provider request", () => {

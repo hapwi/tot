@@ -168,8 +168,13 @@ function providerCategory(value: string | undefined): Category | null {
 
 export function describeApp(entry: ProviderExtension, index: number): CatalogApp {
   const slug = appSlug(entry.id);
-  const match = entry.kind === "skill" ? undefined : knownApps[slug] ??
-    (entry.kind === "app" && entry.name ? knownApps[appSlug(entry.name.replace(/\s+/g, "-"))] : undefined);
+  const match =
+    entry.kind === "skill"
+      ? undefined
+      : (knownApps[slug] ??
+        (entry.kind === "app" && entry.name
+          ? knownApps[appSlug(entry.name.replace(/\s+/g, "-"))]
+          : undefined));
   const marketplace = marketplaceOf(entry.id);
   const unnamed = /^app-[0-9a-f]{16,}$/i.test(appSlug(entry.name || entry.id));
   const fallback =
@@ -180,14 +185,23 @@ export function describeApp(entry: ProviderExtension, index: number): CatalogApp
     key: `${entry.kind}-${entry.scope}-${entry.id}-${index}`,
     entry,
     // A provider name that is only the raw id ("github") reads worse than the known name ("GitHub").
-    name: unnamed ? "Unnamed app" :
-      (entry.name && !(match && /^[a-z0-9._-]+$/.test(entry.name)) ? entry.name : undefined) ??
-      match?.name ??
-      (titleCase(slug) || entry.id),
+    name: unnamed
+      ? "Unnamed app"
+      : ((entry.name && !(match && /^[a-z0-9._-]+$/.test(entry.name)) ? entry.name : undefined) ??
+        match?.name ??
+        (titleCase(slug) || entry.id)),
     description:
-      entry.description ?? match?.description ?? (unnamed ? "The provider has not supplied a display name" : entry.developer ? `By ${entry.developer}` : fallback),
+      entry.description ??
+      match?.description ??
+      (unnamed
+        ? "The provider has not supplied a display name"
+        : entry.developer
+          ? `By ${entry.developer}`
+          : fallback),
     category:
-      match?.category ?? providerCategory(entry.category) ?? (entry.kind === "skill" ? "Skills" : "Other"),
+      match?.category ??
+      providerCategory(entry.category) ??
+      (entry.kind === "skill" ? "Skills" : "Other"),
     icon: match?.icon || null,
     nativeIcon: entry.icon ?? null,
     recognized: Boolean(match),
@@ -201,10 +215,7 @@ export const isAdded = (entry: ProviderExtension) => entry.state !== "available"
 export function reconcileCatalog(catalog: ProviderExtension[], installed: ProviderExtension[]) {
   const key = (entry: ProviderExtension) => `${entry.kind}:${entry.scope}:${entry.id}`;
   const observed = new Set(installed.map(key));
-  return [
-    ...catalog.filter((entry) => !isAdded(entry) && !observed.has(key(entry))),
-    ...installed,
-  ];
+  return [...catalog.filter((entry) => !isAdded(entry) && !observed.has(key(entry))), ...installed];
 }
 
 export type CatalogFilter = { query: string; category: "all" | "added" | Category };

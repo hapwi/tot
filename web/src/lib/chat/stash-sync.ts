@@ -88,7 +88,8 @@ export function createPromptStashSync<E extends PromptStashSyncEntry>(options: {
       if ((await post({ remove: sent })) === "failed")
         throw new Error("Stash removal was not accepted.");
       state = load();
-      state.remove = state.remove.filter((id) => !sent.includes(id));
+      const sentIds = new Set(sent);
+      state.remove = state.remove.filter((id) => !sentIds.has(id));
       save(state);
     }
     for (const id of state.put) {
@@ -100,6 +101,8 @@ export function createPromptStashSync<E extends PromptStashSyncEntry>(options: {
         save(current);
       };
       if (!entry) {
+        // Each acknowledgement rereads and updates the same durable stash queue.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         await settled();
         continue;
       }

@@ -117,7 +117,12 @@ export function HostUpdateSettings({
     };
   }, []);
   // Report what the host can update to, so the page can offer one combined update.
-  useOfferReport(onOffer, offered && view && !view.request?.phase.match(/queued|downloading|installing/) ? { version: offered, instanceId: view.instanceId } : null);
+  useOfferReport(
+    onOffer,
+    offered && view && !view.request?.phase.match(/queued|downloading|installing/)
+      ? { version: offered, instanceId: view.instanceId }
+      : null,
+  );
   if (!view)
     return connectionError ? (
       <SettingsSection title="Hosting computer">
@@ -158,6 +163,8 @@ export function HostUpdateSettings({
       if (machineEpoch() === epoch)
         onError(error instanceof Error ? error.message : "The host update did not start.");
     } finally {
+      // This finally resets only its own host; a newer host owns its loading state.
+      // react-doctor-disable-next-line react-doctor/no-loading-flag-reset-outside-finally
       if (machineEpoch() === epoch) setBusy(false);
     }
   };
@@ -180,31 +187,19 @@ export function HostUpdateSettings({
         }
         control={
           manage && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || checking || Boolean(active) || !view.available}
-              onClick={() => void action()}
-            >
-              {(busy || checking || (active && view.available && !connectionError)) && (
-                <Spinner
-                  aria-label="Tot update in progress"
-                  className="motion-reduce:animate-none"
-                />
-              )}
-              {active
-                ? !view.available || connectionError
-                  ? "Waiting for host"
-                  : "Updating Tot"
-                : offered
-                  ? `Update to ${offered}`
-                  : "Check for updates"}
-            </Button>
+            <HostUpdateSettingsButton
+              sectionState={{ busy, checking, active, view, action, connectionError, offered }}
+            />
           )
         }
       />
-      <HostRecoverySettings key={view.instanceId} instanceId={view.instanceId}
-        active={pageActive} updating={Boolean(active)} manage={manage} />
+      <HostRecoverySettings
+        key={view.instanceId}
+        instanceId={view.instanceId}
+        active={pageActive}
+        updating={Boolean(active)}
+        manage={manage}
+      />
     </SettingsSection>
   );
 }
@@ -215,6 +210,43 @@ function useOfferReport(
 ) {
   const key = offer ? `${offer.version}:${offer.instanceId}` : "";
   useEffect(() => {
-    onOffer?.(key ? { version: key.split(":")[0], instanceId: key.slice(key.indexOf(":") + 1) } : null);
+    onOffer?.(
+      key ? { version: key.split(":")[0], instanceId: key.slice(key.indexOf(":") + 1) } : null,
+    );
   }, [onOffer, key]);
+}
+
+function HostUpdateSettingsButton({
+  sectionState,
+}: {
+  sectionState: {
+    busy: boolean;
+    checking: boolean;
+    active: boolean | null;
+    view: HostUpdateView;
+    action: () => Promise<void>;
+    connectionError: string | null;
+    offered: string | null;
+  };
+}) {
+  const { busy, checking, active, view, action, connectionError, offered } = sectionState;
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      disabled={busy || checking || Boolean(active) || !view.available}
+      onClick={() => void action()}
+    >
+      {(busy || checking || (active && view.available && !connectionError)) && (
+        <Spinner aria-label="Tot update in progress" className="motion-reduce:animate-none" />
+      )}
+      {active
+        ? !view.available || connectionError
+          ? "Waiting for host"
+          : "Updating Tot"
+        : offered
+          ? `Update to ${offered}`
+          : "Check for updates"}
+    </Button>
+  );
 }

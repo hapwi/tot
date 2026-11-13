@@ -1,4 +1,4 @@
-import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { type IconSvgElement } from "@hugeicons/react";
 import {
   AirplaneTakeOff01Icon,
   AmericanFootballIcon,
@@ -123,8 +123,3 @@ export const personaSwatches: Record<PersonaColor, string> = {
   violet: "bg-violet-500",
   pink: "bg-pink-500",
 };
-
-export function PersonaGlyph({ name, className }: { name: string | null | undefined; className?: string }) {
-  const key = name?.startsWith("hi:") ? (name.slice(3) as PersonaIconKey) : null;
-  return <HugeiconsIcon icon={(key && personaGlyphs[key]) || MaskTheater02Icon} strokeWidth={1.75} className={className} />;
-}

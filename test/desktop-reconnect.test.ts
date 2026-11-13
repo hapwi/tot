@@ -52,9 +52,13 @@ test("an unavailable host retries automatically and dismisses its screen after r
   const states: boolean[] = [];
   let hidden = 0;
   const recovery = serviceRecovery({
-    ready: async () => { if (++attempts === 1) throw new Error("Host unreachable"); },
+    ready: async () => {
+      if (++attempts === 1) throw new Error("Host unreachable");
+    },
     show: (state) => states.push(state.checking),
-    hide: () => { hidden++; },
+    hide: () => {
+      hidden++;
+    },
     closed: () => false,
     retryMs: 1,
   });
@@ -71,9 +75,13 @@ test("manual retries wake the same reconnect loop without overlapping attempts",
   const recovery = serviceRecovery({
     ready: async () => {
       if (++attempts === 1) throw new Error("offline");
-      await new Promise<void>((resolve) => { finish = resolve; });
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
     },
-    show: () => {}, hide: () => {}, closed: () => false,
+    show: () => {},
+    hide: () => {},
+    closed: () => false,
     retryMs: 60_000,
   });
   const pending = recovery.recover();
@@ -93,8 +101,15 @@ test("closing during backoff cancels further attempts and screen updates", async
   let attempts = 0;
   let hidden = 0;
   const recovery = serviceRecovery({
-    ready: async () => { attempts++; throw new Error("offline"); },
-    show: () => {}, hide: () => { hidden++; }, closed: () => false,
+    ready: async () => {
+      attempts++;
+      throw new Error("offline");
+    },
+    show: () => {},
+    hide: () => {
+      hidden++;
+    },
+    closed: () => false,
     retryMs: 60_000,
   });
   const pending = recovery.recover();

@@ -141,11 +141,24 @@ test("document images resolve relative Markdown and HTML references without exec
   assert.equal(heading.children![1].children![0].type, "strong");
 });
 
-
 test("the preview catalog exposes only the selected environment and public output identity", () => {
   const entries = [
-    { id: "mine", environmentId: "env", workId: "task", displayWorkId: "display", title: "Notes", path: "/private/worktree/notes.md", threadId: "private-thread" },
-    { id: "other", environmentId: "other", workId: "elsewhere", displayWorkId: "other-display", title: "Other notes" },
+    {
+      id: "mine",
+      environmentId: "env",
+      workId: "task",
+      displayWorkId: "display",
+      title: "Notes",
+      path: "/private/worktree/notes.md",
+      threadId: "private-thread",
+    },
+    {
+      id: "other",
+      environmentId: "other",
+      workId: "elsewhere",
+      displayWorkId: "other-display",
+      title: "Other notes",
+    },
   ];
   const store = { get: () => entries } as unknown as Store;
   assert.deepEqual(resultPreviewView(store, "env"), [

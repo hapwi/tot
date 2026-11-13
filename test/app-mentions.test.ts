@@ -28,6 +28,8 @@ test("native app mentions retain exact identities in sent and restored context",
   const otherProfile = appMentionRecord({ ...calendar, profileKey: "work" });
   assert.notEqual(record.contextId, otherProfile.contextId);
   const text = withAppMentionLinks("Plan tomorrow", [record, record, otherProfile]);
+  // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+  // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
   const context = JSON.parse(
     JSON.stringify({ version: 1, records: [record, record, otherProfile] }),
   );

@@ -557,8 +557,9 @@ const make = Effect.gen(function* () {
       if (defaultsToAppend.length > 0) {
         yield* writeConfigAtomically([...defaultsToAppend, ...customConfig]);
       }
+      const skipped = new Set(skippedDefaults);
       const settledLateDefaults = pendingLateDefaults.filter(
-        (late) => !skippedDefaults.includes(late.rule),
+        (late) => !skipped.has(late.rule),
       );
       if (settledLateDefaults.length > 0) {
         yield* recordAppliedMigrations([

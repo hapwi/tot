@@ -242,8 +242,9 @@ export class ThreadWatches<T extends WatchThread = WatchedThread> {
       return;
     const before = digest(state);
     if (sequence !== undefined) state.cursor = sequence;
+    const excluded = new Set(state.excluded);
     for (const thread of threads) {
-      if (!this.visible(thread) || state.excluded.includes(thread.id)) continue;
+      if (!this.visible(thread) || excluded.has(thread.id)) continue;
       const known = thread.id in state.threads;
       if (!known && !state.all) continue;
       if (sequence !== undefined && sequence <= (state.since?.[thread.id] ?? -1)) continue;

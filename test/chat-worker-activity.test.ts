@@ -79,7 +79,9 @@ test("worker activity uses the supported T3 read arguments and retains exact-run
     threadId: "thread",
     runId: "run",
   });
-  assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
+  assert.ok(
+    result && typeof result === "object" && "items" in result && Array.isArray(result.items),
+  );
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].text, "Done");
 });
@@ -140,7 +142,8 @@ test("accepted thread read includes newer provider runs without changing the acc
     "call",
     async (_name: T3ToolName, args: { maxCharsPerItem: number; afterPosition?: number }) => {
       calls.push(args);
-      if (args.maxCharsPerItem === 1) return { thread: { threadId: "thread", projectId: "project", itemCount: 42 } };
+      if (args.maxCharsPerItem === 1)
+        return { thread: { threadId: "thread", projectId: "project", itemCount: 42 } };
       return {
         thread: {
           threadId: "thread",
@@ -172,7 +175,9 @@ test("accepted thread read includes newer provider runs without changing the acc
     recent: true,
   });
   assert.equal(calls[1].afterPosition, 21);
-  assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
+  assert.ok(
+    result && typeof result === "object" && "items" in result && Array.isArray(result.items),
+  );
   assert.ok("runId" in result && "latestRunId" in result);
   assert.equal(result.runId, "original");
   assert.equal(result.latestRunId, "new-provider");
@@ -260,7 +265,9 @@ test("an advanced task rejects its superseded run, names the current accepted ru
     runId: "run2",
     scope: "thread",
   });
-  assert.ok(result && typeof result === "object" && "items" in result && Array.isArray(result.items));
+  assert.ok(
+    result && typeof result === "object" && "items" in result && Array.isArray(result.items),
+  );
   assert.deepEqual(
     result.items.map((item: { text: string }) => item.text),
     ["First run", "Follow-up run"],
@@ -322,7 +329,12 @@ function trackedWorker(t: test.TestContext) {
       : thread.filter((item) => item.position > after).slice(0, Number(args.limit));
     const rest = thread.filter((item) => item.position > (page.at(-1)?.position ?? after));
     return {
-      thread: { threadId: "thread", projectId: "project", latestRunId: "run2", itemCount: thread.length },
+      thread: {
+        threadId: "thread",
+        projectId: "project",
+        latestRunId: "run2",
+        itemCount: thread.length,
+      },
       items: page.map((item) => ({
         ...item,
         itemId: `item-${item.position}`,
@@ -362,10 +374,17 @@ function trackedWorker(t: test.TestContext) {
 test("accepted legacy results use their original connected environment and retain exact task/run scope", async (t) => {
   const f = trackedWorker(t);
   f.add("Legacy result");
-  const legacy = { connection: () => ({ environmentId: "env" }), call: f.worker.call.bind(f.worker) };
+  const legacy = {
+    connection: () => ({ environmentId: "env" }),
+    call: f.worker.call.bind(f.worker),
+  };
   t.mock.method(f.worker, "connection", () => ({ environmentId: "native" }));
-  f.worker.roles = { workerEnvironmentClient: (id: string) => id === "env" ? legacy : null } as never;
-  t.mock.method(f.worker, "call", async () => { throw new Error("Read reached the native environment"); });
+  f.worker.roles = {
+    workerEnvironmentClient: (id: string) => (id === "env" ? legacy : null),
+  } as never;
+  t.mock.method(f.worker, "call", async () => {
+    throw new Error("Read reached the native environment");
+  });
   const result = await f.read();
   assert.equal(result.items[0].text, "Legacy result");
   assert.equal((await f.read({ itemId: "item-0", textOffset: 7 })).items[0].text, "result");
@@ -396,7 +415,11 @@ test("a default worker read returns only new content in its exact scope, while e
   assert.equal(f.reads.at(-1)!.afterPosition, undefined);
   assert.deepEqual(texts(await f.read({ afterPosition: 1 })), ["Second", "Third"]);
   assert.equal(f.reads.at(-1)!.afterPosition, 1, "an explicit cursor is honored as given");
-  assert.equal((await f.read()).unchanged, true, "explicit and replay reads do not move the cursor");
+  assert.equal(
+    (await f.read()).unchanged,
+    true,
+    "explicit and replay reads do not move the cursor",
+  );
   assert.deepEqual(
     texts(await f.read({ scope: "thread" })),
     ["Older run", "First", "Second", "Third"],
@@ -421,13 +444,20 @@ test("a default read repeats an unfinished or truncated item until it is whole, 
   assert.equal((await f.read()).unchanged, true, "reading the rest of an item keeps the cursor");
   f.add("Two");
   f.add("Three");
-  assert.deepEqual((await f.read()).items.map((item) => item.text), ["Two", "Three"]);
+  assert.deepEqual(
+    (await f.read()).items.map((item) => item.text),
+    ["Two", "Three"],
+  );
   f.c.update("work", { run_id: "coordinator-run-2" });
   assert.equal((await f.read()).items.length, 3, "a new coordinator run reads the worker again");
   f.thread.length = 0;
   f.add("After a rollback");
   const rolledBack = await f.read();
-  assert.equal(rolledBack.items[0].text, "After a rollback", "a shorter thread is read from the start");
+  assert.equal(
+    rolledBack.items[0].text,
+    "After a rollback",
+    "a shorter thread is read from the start",
+  );
 });
 
 test("after a restart, a request check in Tot's conversation inspects only its own task's results", async (t) => {
@@ -435,64 +465,187 @@ test("after a restart, a request check in Tot's conversation inspects only its o
   const { T3 } = await import("../src/t3.ts");
   const { T3ChatCoordinator } = await import("../src/chat/coordinator.ts");
   const f = coordinatorFixture(t, T3ChatCoordinator);
-  const parent = { id: "main", backend: "tot-t3", epoch: "main-epoch", environmentId: "env", threadId: "main-thread",
-    projectId: "scratch", state: "running", activeInputId: "control", activeRunId: "control-run",
-    createdAt: "2026-10-25", updatedAt: "2026-10-25",
-    selection: { providerId: "codex", providerTitle: "Codex", modelId: "model", modelTitle: "Model", runtimeMode: "approval-required" } } as const;
+  const parent = {
+    id: "main",
+    backend: "tot-t3",
+    epoch: "main-epoch",
+    environmentId: "env",
+    threadId: "main-thread",
+    projectId: "scratch",
+    state: "running",
+    activeInputId: "control",
+    activeRunId: "control-run",
+    createdAt: "2026-10-25",
+    updatedAt: "2026-10-25",
+    selection: {
+      providerId: "codex",
+      providerTitle: "Codex",
+      modelId: "model",
+      modelTitle: "Model",
+      runtimeMode: "approval-required",
+    },
+  } as const;
   f.store.set("coordinator-backend", "tot-t3");
   f.store.set("chat-current-session", parent.id);
   f.store.set("chat-session:main", parent);
-  const row = { id: "task", project_id: "project", coordinator_id: "tot-t3:main", request: "Fix the UI", prompt: "",
-    status: "waiting_for_workers", run_id: "original-run", created_at: "2026-10-25", updated_at: "2026-10-25" };
+  const row = {
+    id: "task",
+    project_id: "project",
+    coordinator_id: "tot-t3:main",
+    request: "Fix the UI",
+    prompt: "",
+    status: "waiting_for_workers",
+    run_id: "original-run",
+    created_at: "2026-10-25",
+    updated_at: "2026-10-25",
+  };
   f.store.put("work", row);
-  const originalSource = { backend: "tot-t3", sessionId: parent.id, epoch: parent.epoch, environmentId: parent.environmentId,
-    threadId: parent.threadId, runId: "original-run", messageId: "original-message" } as const;
+  const originalSource = {
+    backend: "tot-t3",
+    sessionId: parent.id,
+    epoch: parent.epoch,
+    environmentId: parent.environmentId,
+    threadId: parent.threadId,
+    runId: "original-run",
+    messageId: "original-message",
+  } as const;
   f.store.set("work-source:task", originalSource);
-  const owner = { environmentId: "env", projectId: "project", threadId: "worker", runId: "worker-run", status: "completed" };
+  const owner = {
+    environmentId: "env",
+    projectId: "project",
+    threadId: "worker",
+    runId: "worker-run",
+    status: "completed",
+  };
   f.store.set("workers:task", [owner]);
   f.store.set("work-worker-environment:task", "env");
-  const pending = { workId: "task", sessionId: parent.id, epoch: parent.epoch, threadId: parent.threadId,
-    runId: "original-run", retained: true, status: "pending", reason: null, revision: 2 } as const;
+  const pending = {
+    workId: "task",
+    sessionId: parent.id,
+    epoch: parent.epoch,
+    threadId: parent.threadId,
+    runId: "original-run",
+    retained: true,
+    status: "pending",
+    reason: null,
+    revision: 2,
+  } as const;
   f.store.set("chat-retained-request:task", pending);
   f.store.put("work", { ...row, id: "control", run_id: "control-run", status: "running" });
   f.store.set("work-kind:control", "request-control");
-  f.store.set("work-source:control", { ...originalSource, runId: "control-run", messageId: "control-message", assignmentWorkId: "task" });
-  f.store.set("provider-input:control", { id: "control", workId: "control", sessionId: parent.id, phase: "accepted",
-    kind: "tool-result", assignmentWorkId: "task", runId: "control-run", createdAt: "2026-10-25" });
+  f.store.set("work-source:control", {
+    ...originalSource,
+    runId: "control-run",
+    messageId: "control-message",
+    assignmentWorkId: "task",
+  });
+  f.store.set("provider-input:control", {
+    id: "control",
+    workId: "control",
+    sessionId: parent.id,
+    phase: "accepted",
+    kind: "tool-result",
+    assignmentWorkId: "task",
+    runId: "control-run",
+    createdAt: "2026-10-25",
+  });
   f.store.set("chat-request-focus:control", { workId: "task", revision: 2 });
   f.store.set("chat-request-control:control", "review-run");
-  const scopeTo = (store: InstanceType<typeof Store>, workIds: string[]) => store.set("chat-request-review:main:review-run" as never,
-    { sessionId: parent.id, epoch: parent.epoch, runId: "review-run", workIds } as never);
+  const scopeTo = (store: InstanceType<typeof Store>, workIds: string[]) =>
+    store.set(
+      "chat-request-review:main:review-run" as never,
+      { sessionId: parent.id, epoch: parent.epoch, runId: "review-run", workIds } as never,
+    );
   scopeTo(f.store, ["task"]);
-  const receipt = { taskId: "child-task", childThreadId: "child-thread", sessionId: parent.id, environmentId: "env",
-    threadId: parent.threadId, sourceWorkId: "task", parentRunId: "original-run", accepted: true };
+  const receipt = {
+    taskId: "child-task",
+    childThreadId: "child-thread",
+    sessionId: parent.id,
+    environmentId: "env",
+    threadId: parent.threadId,
+    sourceWorkId: "task",
+    parentRunId: "original-run",
+    accepted: true,
+  };
   f.store.set("chat-child-receipt:child-task", receipt);
   // Open the persisted database through a fresh coordinator, with no borrowed in-memory authority.
-  const reopened = new Store(f.directory), worker = new T3(reopened);
-  const chat = new T3ChatCoordinator(reopened, worker, f.directory, "http://127.0.0.1:4317", () => {});
-  t.after(() => { chat.close(); reopened.close(); });
+  const reopened = new Store(f.directory),
+    worker = new T3(reopened);
+  const chat = new T3ChatCoordinator(
+    reopened,
+    worker,
+    f.directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
+  t.after(() => {
+    chat.close();
+    reopened.close();
+  });
   chat.synchronized = true;
   // A reopened coordinator holds the session unverified until its stream reports the live run again.
   reopened.set("chat-session:main", { ...reopened.get("chat-session:main")!, state: "running" });
   let workerReads = 0;
   t.mock.method(worker, "connection", () => ({ environmentId: "env" }));
   t.mock.method(worker, "call", async (name: any, args: any) => {
-    workerReads++; assert.equal(name, "t3_thread_read"); assert.equal(args.threadId, owner.threadId);
-    return { thread: { threadId: owner.threadId, projectId: owner.projectId, itemCount: 1 },
-      items: [{ itemId: "result", position: 0, runId: owner.runId, type: "assistant_message", status: "completed", text: "Original worker result" }],
-      nextPosition: 0, hasMore: false };
+    workerReads++;
+    assert.equal(name, "t3_thread_read");
+    assert.equal(args.threadId, owner.threadId);
+    return {
+      thread: { threadId: owner.threadId, projectId: owner.projectId, itemCount: 1 },
+      items: [
+        {
+          itemId: "result",
+          position: 0,
+          runId: owner.runId,
+          type: "assistant_message",
+          status: "completed",
+          text: "Original worker result",
+        },
+      ],
+      nextPosition: 0,
+      hasMore: false,
+    };
   });
   const binding = { workId: "task", sourceWorkId: "control", coordinatorRunId: "control-run" };
   assert.doesNotThrow(() => chat.source(binding).assertCurrent());
-  const activity = await chat.tool(parent.id, "tot_worker_activity", { workId: "task", threadId: owner.threadId, runId: owner.runId });
-  assert.ok(activity && typeof activity === "object" && "items" in activity && Array.isArray(activity.items));
+  const activity = await chat.tool(parent.id, "tot_worker_activity", {
+    workId: "task",
+    threadId: owner.threadId,
+    runId: owner.runId,
+  });
+  assert.ok(
+    activity &&
+      typeof activity === "object" &&
+      "items" in activity &&
+      Array.isArray(activity.items),
+  );
   assert.equal(activity.items[0].text, "Original worker result");
-  assert.deepEqual(chat.nativeMcp.requestChildren("task").items, [{ taskId: "child-task", childThreadId: "child-thread" }]);
-  for (const patch of [{ runId: "wrong-run" }, { threadId: "wrong-thread" }, { workId: "other-task" }])
-    await assert.rejects(chat.tool(parent.id, "tot_worker_activity", { workId: "task", threadId: owner.threadId, runId: owner.runId, ...patch }));
+  assert.deepEqual(chat.nativeMcp.requestChildren("task").items, [
+    { taskId: "child-task", childThreadId: "child-thread" },
+  ]);
+  for (const patch of [
+    { runId: "wrong-run" },
+    { threadId: "wrong-thread" },
+    { workId: "other-task" },
+  ])
+    await assert.rejects(
+      chat.tool(parent.id, "tot_worker_activity", {
+        workId: "task",
+        threadId: owner.threadId,
+        runId: owner.runId,
+        ...patch,
+      }),
+    );
   scopeTo(reopened, ["other-task"]);
-  await assert.rejects(chat.tool(parent.id, "tot_worker_activity", { workId: "task", threadId: owner.threadId, runId: owner.runId }),
-    /outside the tasks this notification concerns/);
+  await assert.rejects(
+    chat.tool(parent.id, "tot_worker_activity", {
+      workId: "task",
+      threadId: owner.threadId,
+      runId: owner.runId,
+    }),
+    /outside the tasks this notification concerns/,
+  );
   scopeTo(reopened, ["task"]);
   reopened.set("stop:task", true);
   assert.throws(() => chat.source(binding), /exact active/);

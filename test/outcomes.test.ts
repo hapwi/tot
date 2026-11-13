@@ -127,10 +127,12 @@ test("a shipment is named only from verified receipts", () => {
 });
 
 test("the outcome describes the worker's result before its internal assessment evidence", () => {
-  const outcome = taskOutcome(item({
-    activity: "Improved booking lists and payment details.",
-    result: "Read exact successful terminal and reconciled request closeout.",
-  }))!;
+  const outcome = taskOutcome(
+    item({
+      activity: "Improved booking lists and payment details.",
+      result: "Read exact successful terminal and reconciled request closeout.",
+    }),
+  )!;
   assert.equal(outcome.changed, "Improved booking lists and payment details.");
 });
 
@@ -295,17 +297,31 @@ test("companion mood follows evidence with hysteresis and a one-time settle", ()
 
 test("catch-up uses one short honest state while retaining shipment and pending decision details", async () => {
   const { catchUpStatus } = await import("../web/src/lib/outcomes.ts");
-  const done = taskOutcome(item({ title: "A long task title that needs to wrap on mobile", label: "Done", state: "done", pullRequests: [pr] }), [])!;
+  const done = taskOutcome(
+    item({
+      title: "A long task title that needs to wrap on mobile",
+      label: "Done",
+      state: "done",
+      pullRequests: [pr],
+    }),
+    [],
+  )!;
   assert.equal(catchUpStatus(done), "Done");
   assert.equal(done.shipment, "Not shipped");
-  assert.equal(catchUpStatus({ ...done, state: "blocked", status: "Closeout pending" }), "Needs attention");
+  assert.equal(
+    catchUpStatus({ ...done, state: "blocked", status: "Closeout pending" }),
+    "Needs attention",
+  );
   assert.equal(catchUpStatus({ ...done, needsYou: true }), "Needs you");
   assert.equal(catchUpStatus({ ...done, state: "ready-to-test" }), "Ready for review");
 });
 
-
 test("legacy cleanup reasons remain visible in task outcomes", () => {
-  const outcome = taskOutcome(item({remaining: ["Repository or branch changed", {title: "Confirm the result", gate: "check"}]}))!;
+  const outcome = taskOutcome(
+    item({
+      remaining: ["Repository or branch changed", { title: "Confirm the result", gate: "check" }],
+    }),
+  )!;
   assert.deepEqual(outcome.remaining, ["Repository or branch changed"]);
   assert.deepEqual(outcome.waiting, ["Confirm the result"]);
 });

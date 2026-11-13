@@ -4,55 +4,130 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { RoutineScheduler, type Routine, type RoutineRun, type RoutineProjectTarget } from "../src/routines.ts";
+import {
+  RoutineScheduler,
+  type Routine,
+  type RoutineRun,
+  type RoutineProjectTarget,
+} from "../src/routines.ts";
 import { RoutineChatRunner } from "../src/chat/routines.ts";
-import { assertProjectRoutineTarget, projectRoutineInspection } from "../src/chat/project-routines.ts";
+import {
+  assertProjectRoutineTarget,
+  projectRoutineInspection,
+} from "../src/chat/project-routines.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 
-const target: RoutineProjectTarget = { projectId: "project", title: "Project", environmentId: "owned", workspaceRoot: "/project", runtimeMode: "approval-required", interactionMode: "plan" };
+const target: RoutineProjectTarget = {
+  projectId: "project",
+  title: "Project",
+  environmentId: "owned",
+  workspaceRoot: "/project",
+  runtimeMode: "approval-required",
+  interactionMode: "plan",
+};
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-project-routines-"));
   const store = new Store(directory);
-  let at = Date.parse("2026-11-12T10:00:00Z"), ready = true;
+  let at = Date.parse("2026-11-12T10:00:00Z"),
+    ready = true;
   const events: unknown[][] = [];
-  const session = { id: "session", epoch: "epoch", backend: "tot-t3", environmentId: "owned", threadId: "tot", state: "idle" };
-  const chat = { store, synchronized: true, active: () => true, session: () => session, requireSession: () => session,
-    blockingPending: () => ready ? [] : [{}], work: (id: string) => store.all("work", "id=?", id)[0] ?? null,
-    dispatch: async (_work: unknown, batch: unknown[]) => { events.push(batch); store.set("provider-input:worker-placeholder", { workId: "occurrence" }); },
+  const session = {
+    id: "session",
+    epoch: "epoch",
+    backend: "tot-t3",
+    environmentId: "owned",
+    threadId: "tot",
+    state: "idle",
+  };
+  const chat = {
+    store,
+    synchronized: true,
+    active: () => true,
+    session: () => session,
+    requireSession: () => session,
+    blockingPending: () => (ready ? [] : [{}]),
+    work: (id: string) => store.all("work", "id=?", id)[0] ?? null,
+    dispatch: async (_work: unknown, batch: unknown[]) => {
+      events.push(batch);
+      store.set("provider-input:worker-placeholder", { workId: "occurrence" });
+    },
   } as unknown as T3ChatCoordinator;
   let live = target;
   const runner = new RoutineChatRunner(chat, async () => live);
   const scheduler = new RoutineScheduler(store, runner, () => at);
-  scheduler.projectTarget = id => id === target.projectId ? target : null;
-  scheduler.liveProjectTarget = async id => { if (id !== live.projectId) throw new Error("Unregistered project"); return live; };
-  scheduler.personaExists = id => id === "planner";
-  const input = { action: "create", clientRequestId: "job", title: "Project report", prompt: "Read the project and report its open issues. Do not edit files.",
-    timeZone: "UTC", schedule: { type: "once", runAt: "2026-11-12T10:01:00Z" }, projectId: "project" };
-  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
-  return { store, scheduler, runner, chat, session, input, events,
-    due: () => { at = Date.parse("2026-11-12T10:01:00Z"); }, busy: () => { ready = false; },
-    changeProject: (next: RoutineProjectTarget) => { live = next; } };
+  scheduler.projectTarget = (id) => (id === target.projectId ? target : null);
+  scheduler.liveProjectTarget = async (id) => {
+    if (id !== live.projectId) throw new Error("Unregistered project");
+    return live;
+  };
+  scheduler.personaExists = (id) => id === "planner";
+  const input = {
+    action: "create",
+    clientRequestId: "job",
+    title: "Project report",
+    prompt: "Read the project and report its open issues. Do not edit files.",
+    timeZone: "UTC",
+    schedule: { type: "once", runAt: "2026-11-12T10:01:00Z" },
+    projectId: "project",
+  };
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return {
+    store,
+    scheduler,
+    runner,
+    chat,
+    session,
+    input,
+    events,
+    due: () => {
+      at = Date.parse("2026-11-12T10:01:00Z");
+    },
+    busy: () => {
+      ready = false;
+    },
+    changeProject: (next: RoutineProjectTarget) => {
+      live = next;
+    },
+  };
 }
 
-test("project routine ownership is explicit, live-validated, exclusive and immutable for an occurrence", async t => {
+test("project routine ownership is explicit, live-validated, exclusive and immutable for an occurrence", async (t) => {
   const f = fixture(t);
   await f.scheduler.validateTarget(f.input);
   const routine = f.scheduler.command(f.input, "scheduling-request") as Routine;
   assert.equal(routine.projectId, "project");
   assert.deepEqual(routine.projectTarget, target);
   assert.equal((f.scheduler.command(f.input, "scheduling-request") as Routine).id, routine.id);
-  assert.throws(() => f.scheduler.command({ ...f.input, projectId: "missing" }, "other"), /registered local/);
+  assert.throws(
+    () => f.scheduler.command({ ...f.input, projectId: "missing" }, "other"),
+    /registered local/,
+  );
   assert.throws(() => f.scheduler.command({ ...f.input, actAs: "planner" }, "other"), /both/);
-  await assert.rejects(f.scheduler.validateTarget({ ...f.input, actAs: "planner" }), /never persona and project/);
-  f.busy(); f.due(); await f.scheduler.tick();
+  await assert.rejects(
+    f.scheduler.validateTarget({ ...f.input, actAs: "planner" }),
+    /never persona and project/,
+  );
+  f.busy();
+  f.due();
+  await f.scheduler.tick();
   const run = f.scheduler.history()[0]!;
   assert.deepEqual(run.projectTarget, target);
-  f.scheduler.command({ action: "update", id: routine.id, projectId: "", actAs: "planner" }, "change-request");
+  f.scheduler.command(
+    { action: "update", id: routine.id, projectId: "", actAs: "planner" },
+    "change-request",
+  );
   assert.equal(f.scheduler.history()[0]?.status, "cancelled");
-  assert.deepEqual(run.projectTarget, target, "the original occurrence does not borrow the new owner");
+  assert.deepEqual(
+    run.projectTarget,
+    target,
+    "the original occurrence does not borrow the new owner",
+  );
 });
 
-test("project intake uses a durable Tot occurrence and refuses a changed local project before dispatch", async t => {
+test("project intake uses a durable Tot occurrence and refuses a changed local project before dispatch", async (t) => {
   const f = fixture(t);
   f.scheduler.command(f.input, "scheduling-request");
   f.due();
@@ -68,39 +143,128 @@ test("project intake uses a durable Tot occurrence and refuses a changed local p
   assert.deepEqual(f.store.get<{ target?: unknown }>(`project-routine:${run.id}`)?.target, target);
   assert.equal(f.store.get(`work-kind:${run.id}`), "routine-control");
   f.store.put("work", { ...f.chat.work(run.id)!, status: "completed" });
-  assert.equal(f.runner.inspect(run).status, "failed", "ending the intake turn does not complete a project occurrence");
+  assert.equal(
+    f.runner.inspect(run).status,
+    "failed",
+    "ending the intake turn does not complete a project occurrence",
+  );
   await f.runner.start(run);
   assert.equal(f.events.length, 1, "a finished intake without a worker is not launched again");
 });
 
-test("project scope preserves the owned environment, folder, original stop and Plan/runtime ceilings", t => {
+test("project scope preserves the owned environment, folder, original stop and Plan/runtime ceilings", (t) => {
   const f = fixture(t);
-  f.store.set("project-routine:occurrence", { occurrenceId: "occurrence", routineId: "routine", target });
-  const valid = { projectId: "project", environmentId: "owned", workspaceRoot: "/project", runtimeMode: "approval-required", interactionMode: "plan", owned: true };
+  f.store.set("project-routine:occurrence", {
+    occurrenceId: "occurrence",
+    routineId: "routine",
+    target,
+  });
+  const valid = {
+    projectId: "project",
+    environmentId: "owned",
+    workspaceRoot: "/project",
+    runtimeMode: "approval-required",
+    interactionMode: "plan",
+    owned: true,
+  };
   assert.doesNotThrow(() => assertProjectRoutineTarget(f.store, "occurrence", valid));
-  for (const override of [{ projectId: "other" }, { environmentId: "external" }, { workspaceRoot: "/other" }, { owned: false }, { runtimeMode: "full-access" }, { interactionMode: "default" }])
-    assert.throws(() => assertProjectRoutineTarget(f.store, "occurrence", { ...valid, ...override }), /scheduled occurrence|ceiling|Plan/);
+  for (const override of [
+    { projectId: "other" },
+    { environmentId: "external" },
+    { workspaceRoot: "/other" },
+    { owned: false },
+    { runtimeMode: "full-access" },
+    { interactionMode: "default" },
+  ])
+    assert.throws(
+      () => assertProjectRoutineTarget(f.store, "occurrence", { ...valid, ...override }),
+      /scheduled occurrence|ceiling|Plan/,
+    );
   f.store.set("work-source:result-control", { assignmentWorkId: "occurrence" } as never);
   f.store.set("stop:occurrence", true);
   assert.throws(() => assertProjectRoutineTarget(f.store, "result-control", valid), /unstopped/);
 });
 
-test("project run history follows exact canonical native worker acceptance and visible result, not intake completion", t => {
+test("project run history follows exact canonical native worker acceptance and visible result, not intake completion", (t) => {
   const f = fixture(t);
-  const run: RoutineRun = { id: "occurrence", routineId: "routine", title: "Report", prompt: "Inspect", timeZone: "UTC", scheduledFor: "2026-11-12T10:01:00Z", status: "running", error: null, projectId: "project", projectTarget: target };
-  const worker = { environmentId: "owned", projectId: "project", threadId: "worker", runId: "worker-run", status: "running", routingReceipt: "native-mcp:occurrence" };
+  const run: RoutineRun = {
+    id: "occurrence",
+    routineId: "routine",
+    title: "Report",
+    prompt: "Inspect",
+    timeZone: "UTC",
+    scheduledFor: "2026-11-12T10:01:00Z",
+    status: "running",
+    error: null,
+    projectId: "project",
+    projectTarget: target,
+  };
+  const worker = {
+    environmentId: "owned",
+    projectId: "project",
+    threadId: "worker",
+    runId: "worker-run",
+    status: "running",
+    routingReceipt: "native-mcp:occurrence",
+  };
   f.store.set("workers:occurrence", [worker]);
-  f.store.set("native-mcp:occurrence", { phase: "uncertain", assignmentWorkId: "occurrence" } as never);
+  f.store.set("native-mcp:occurrence", {
+    phase: "uncertain",
+    assignmentWorkId: "occurrence",
+  } as never);
   assert.equal(projectRoutineInspection(f.chat, run)?.status, "unconfirmed");
-  f.store.set("native-mcp:occurrence", { phase: "accepted", assignmentWorkId: "occurrence", environmentId: "owned", projectId: "project", accepted: { threadId: "worker", runId: "worker-run" }, contract: { projectId: "project", workspaceRoot: "/project" }, native: { commandId: "command" } } as never);
+  f.store.set("native-mcp:occurrence", {
+    phase: "accepted",
+    assignmentWorkId: "occurrence",
+    environmentId: "owned",
+    projectId: "project",
+    accepted: { threadId: "worker", runId: "worker-run" },
+    contract: { projectId: "project", workspaceRoot: "/project" },
+    native: { commandId: "command" },
+  } as never);
   assert.equal(projectRoutineInspection(f.chat, run)?.status, "running");
-  worker.status = "completed"; f.store.set("workers:occurrence", [worker]);
+  worker.status = "completed";
+  f.store.set("workers:occurrence", [worker]);
   assert.equal(projectRoutineInspection(f.chat, run)?.status, "unconfirmed");
-  const report = { event: { workId: "occurrence", environmentId: "owned", threadId: "worker", runId: "wrong-run", update: { kind: "completed" } }, status: "completed", summary: "Actual project outcome", fact: { phase: "visible", messageId: "visible-result" } };
+  const report = {
+    event: {
+      workId: "occurrence",
+      environmentId: "owned",
+      threadId: "worker",
+      runId: "wrong-run",
+      update: { kind: "completed" },
+    },
+    status: "completed",
+    summary: "Actual project outcome",
+    fact: { phase: "visible", messageId: "visible-result" },
+  };
   f.store.set("worker-report:wrong", report as never);
-  assert.equal(projectRoutineInspection(f.chat, run)?.status, "unconfirmed", "another run's visible result is not this occurrence's result");
-  f.store.set("worker-report:progress", { ...report, event: { ...report.event, runId: "worker-run", update: { kind: "worker-progress" } } } as never);
-  assert.equal(projectRoutineInspection(f.chat, run)?.status, "unconfirmed", "visible progress is not the finished outcome");
-  f.store.set("worker-report:exact", { ...report, event: { ...report.event, runId: "worker-run" } } as never);
-  assert.deepEqual(projectRoutineInspection(f.chat, run), { status: "succeeded", error: null, outcome: { text: "Actual project outcome", runId: "worker-run", messageId: "visible-result", delivered: true } });
+  assert.equal(
+    projectRoutineInspection(f.chat, run)?.status,
+    "unconfirmed",
+    "another run's visible result is not this occurrence's result",
+  );
+  f.store.set("worker-report:progress", {
+    ...report,
+    event: { ...report.event, runId: "worker-run", update: { kind: "worker-progress" } },
+  } as never);
+  assert.equal(
+    projectRoutineInspection(f.chat, run)?.status,
+    "unconfirmed",
+    "visible progress is not the finished outcome",
+  );
+  f.store.set("worker-report:exact", {
+    ...report,
+    event: { ...report.event, runId: "worker-run" },
+  } as never);
+  assert.deepEqual(projectRoutineInspection(f.chat, run), {
+    status: "succeeded",
+    error: null,
+    outcome: {
+      text: "Actual project outcome",
+      runId: "worker-run",
+      messageId: "visible-result",
+      delivered: true,
+    },
+  });
 });

@@ -232,15 +232,16 @@ test("a turned-off remote keeps its work reachable and cannot be removed while w
 test("an absent worker environment falls back, and new writes do not store JSON null", (t) => {
   const { store } = fixture(t);
   const raw = (key: string) =>
-    store.statement("SELECT value FROM settings WHERE key=?").get(key) as { value: string } | undefined;
+    store.statement("SELECT value FROM settings WHERE key=?").get(key) as
+      | { value: string }
+      | undefined;
   store.set("work-environment:w-absent", "local-env");
   assert.equal(workerEnvironment(store, "w-absent"), "local-env");
   assert.equal(raw("work-worker-environment:w-absent"), undefined);
 
-  store.statement("INSERT INTO settings (key,value) VALUES (?,?)").run(
-    "work-worker-environment:w-legacy",
-    "null",
-  );
+  store
+    .statement("INSERT INTO settings (key,value) VALUES (?,?)")
+    .run("work-worker-environment:w-legacy", "null");
   store.set("work-environment:w-legacy", "mac-env");
   assert.equal(store.get("work-worker-environment:w-legacy"), null);
   assert.equal(workerEnvironment(store, "w-legacy"), "mac-env");
@@ -475,15 +476,36 @@ test("the launch schema names an environment only when additional computers are 
   (connections.worker as unknown as { rpc: unknown }).rpc = async () => ({ tools: [base] });
   const mcp = new WorkerMcp({ worker: connections.worker, store } as never);
   const [single] = await mcp.tools();
-  assert.deepEqual(Object.keys(single.inputSchema!.properties as Record<string, unknown>), ["projectId", "briefId", "label", "then", "project", "brief", "specialistId"]);
-  assert.deepEqual(Object.keys(base.inputSchema.properties), ["projectId"], "the T3 schema is not mutated");
+  assert.deepEqual(Object.keys(single.inputSchema!.properties as Record<string, unknown>), [
+    "projectId",
+    "briefId",
+    "label",
+    "then",
+    "project",
+    "brief",
+    "specialistId",
+  ]);
+  assert.deepEqual(
+    Object.keys(base.inputSchema.properties),
+    ["projectId"],
+    "the T3 schema is not mutated",
+  );
   addRemote("mac-env", [project("p-mac", "/Users/me/app")]);
   const [launch] = await mcp.tools();
   const schema = launch.inputSchema as {
     additionalProperties: boolean;
     properties: Record<string, unknown>;
   };
-  assert.deepEqual(Object.keys(schema.properties), ["projectId", "briefId", "label", "then", "project", "brief", "specialistId", "environmentId"]);
+  assert.deepEqual(Object.keys(schema.properties), [
+    "projectId",
+    "briefId",
+    "label",
+    "then",
+    "project",
+    "brief",
+    "specialistId",
+    "environmentId",
+  ]);
   assert.equal(schema.additionalProperties, false);
   assert.equal(
     (base.inputSchema.properties as Record<string, unknown>).environmentId,

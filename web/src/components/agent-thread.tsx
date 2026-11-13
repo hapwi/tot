@@ -132,8 +132,12 @@ function AgentThreadHeader({
 function AgentThreadContext({ agent }: { agent: Agent }) {
   const live = useStoreSelector(
     (state) =>
-      state.agents?.agents.find((item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId) ??
-      state.agents?.paused.find((item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId),
+      state.agents?.agents.find(
+        (item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId,
+      ) ??
+      state.agents?.paused.find(
+        (item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId,
+      ),
   );
   const { driverKind, providerInstanceId, model, projectTitle } = live ?? agent;
   const provider = driverKind ? providerLabel(driverKind) : providerInstanceId;
@@ -227,14 +231,44 @@ function AgentThreadJump({ showJump, onJump }: { showJump: boolean; onJump: () =
 
 /** T3 turn folds + supported recent-window reads. This view never sends to a worker. */
 export function AgentThreadView(props: {
-  agent: Agent; onBack: () => void; environmentKey: string; embedded?: boolean;
+  agent: Agent;
+  onBack: () => void;
+  environmentKey: string;
+  embedded?: boolean;
 }) {
   const native = useNativeThreadEnvironment(props.agent);
   const main = useDirectChat();
-  return native && main ? <NativeAgentThread agent={props.agent} environmentId={native} onBack={props.onBack} embedded={props.embedded} /> : <LegacyAgentThreadView {...props} />;
+  return native && main ? (
+    <NativeAgentThread
+      agent={props.agent}
+      environmentId={native}
+      onBack={props.onBack}
+      embedded={props.embedded}
+    />
+  ) : (
+    <LegacyAgentThreadView {...props} />
+  );
 }
 
 function LegacyAgentThreadView({
+  agent,
+  onBack,
+  environmentKey,
+  embedded = false,
+}: {
+  agent: Agent;
+  onBack: () => void;
+  environmentKey: string;
+  embedded?: boolean;
+}) {
+  return (
+    <LegacyAgentThreadViewContent
+      {...useLegacyAgentThreadViewController({ agent, onBack, environmentKey, embedded })}
+    />
+  );
+}
+
+function useLegacyAgentThreadViewController({
   agent,
   onBack,
   environmentKey,
@@ -471,6 +505,63 @@ function LegacyAgentThreadView({
     </div>
   );
   const historyEmpty = items.length === 0 && !error;
+
+  return {
+    agent,
+    artifacts,
+    completedAt,
+    embedded,
+    error,
+    expanded,
+    following,
+    historyBefore,
+    historyEmpty,
+    initialScrollOffset,
+    listRef,
+    loaded,
+    onBack,
+    onScroll,
+    pauseFollow,
+    read,
+    readingOlder,
+    renderItem,
+    rows,
+    scrollToEnd,
+    showJump,
+    startedAt,
+    status,
+    thread,
+    title,
+  };
+}
+
+function LegacyAgentThreadViewContent({
+  agent,
+  artifacts,
+  completedAt,
+  embedded,
+  error,
+  expanded,
+  following,
+  historyBefore,
+  historyEmpty,
+  initialScrollOffset,
+  listRef,
+  loaded,
+  onBack,
+  onScroll,
+  pauseFollow,
+  read,
+  readingOlder,
+  renderItem,
+  rows,
+  scrollToEnd,
+  showJump,
+  startedAt,
+  status,
+  thread,
+  title,
+}: ReturnType<typeof useLegacyAgentThreadViewController>) {
   return (
     <ThreadEnvironment.Provider value={agent.environmentId ?? undefined}>
       <section
@@ -551,17 +642,20 @@ function UserThreadItem({ item, threadId, onExpanded }: ThreadItemProps) {
   const environmentId = useContext(ThreadEnvironment);
   const text = item.text?.trim() ?? "";
   const task = isTaskUpdate(item);
-  if (task) return <AgentMessageRow text={text} senderThreadId={item.senderThreadId} environmentId={environmentId}>
-    <MoreText item={item} threadId={threadId} onExpanded={onExpanded} />
-  </AgentMessageRow>;
+  if (task)
+    return (
+      <AgentMessageRow
+        text={text}
+        senderThreadId={item.senderThreadId}
+        environmentId={environmentId}
+      >
+        <MoreText item={item} threadId={threadId} onExpanded={onExpanded} />
+      </AgentMessageRow>
+    );
   return (
     <Message align="end">
       <MessageContent>
-        <Bubble
-          variant="muted"
-          align="end"
-          className="max-w-[90%] sm:max-w-[85%]"
-        >
+        <Bubble variant="muted" align="end" className="max-w-[90%] sm:max-w-[85%]">
           <BubbleContent className="flex flex-col gap-3 rounded-2xl bg-(--message-surface) px-4 py-3">
             <Markdown text={text} />
             <MoreText item={item} threadId={threadId} onExpanded={onExpanded} />

@@ -2,13 +2,20 @@
 import type { WebContents } from "electron";
 import { capturePage } from "./capture.ts";
 import { isPreviewAnnotationPayload } from "./browser-annotation-payload.ts";
-import type { PreviewAnnotationPayload, DesktopPreviewAnnotationTheme } from "./browser-annotation-types.ts";
+import type {
+  PreviewAnnotationPayload,
+  DesktopPreviewAnnotationTheme,
+} from "./browser-annotation-types.ts";
 
 const active = new WeakMap<WebContents, () => void>();
 export function cancelBrowserAnnotation(wc: WebContents) {
   active.get(wc)?.();
 }
-export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnnotationTheme, viewportScale = 1): Promise<PreviewAnnotationPayload | null> {
+export function pickBrowserAnnotation(
+  wc: WebContents,
+  theme?: DesktopPreviewAnnotationTheme,
+  viewportScale = 1,
+): Promise<PreviewAnnotationPayload | null> {
   active.get(wc)?.();
   if (wc.isDestroyed()) return Promise.resolve(null);
   const ipc = wc.ipc;
@@ -23,9 +30,11 @@ export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnn
     };
     const finish = (value: PreviewAnnotationPayload | null, error?: unknown) => {
       if (settled) return;
-      settled = true; cleanup();
+      settled = true;
+      cleanup();
       if (!wc.isDestroyed()) wc.send("tot:browser-annotation:captured");
-      if (error) reject(error); else resolve(value);
+      if (error) reject(error);
+      else resolve(value);
     };
     const cancel = () => {
       if (!wc.isDestroyed()) wc.send("tot:browser-annotation:cancel");
@@ -34,12 +43,27 @@ export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnn
     const navigated = (_event: unknown, _url: string, _inPlace: boolean, mainFrame: boolean) => {
       if (mainFrame) cancel();
     };
-    const receive = async (event: Electron.IpcMainEvent, value: unknown, rawRect: unknown, _submission: unknown, rawScale: unknown) => {
+    const receive = async (
+      event: Electron.IpcMainEvent,
+      value: unknown,
+      rawRect: unknown,
+      _submission: unknown,
+      rawScale: unknown,
+    ) => {
       if (settled || capturing || wc.isDestroyed() || event.senderFrame !== wc.mainFrame) return;
-      if (value === null) { finish(null); return; }
-      const serialized=JSON.stringify(value);
-      if (!serialized || serialized.length > 1024 * 1024 || !isPreviewAnnotationPayload(value) || value.pageUrl !== wc.getURL()) {
-        finish(null, new Error("The selected page changed. Annotate it again.")); return;
+      if (value === null) {
+        finish(null);
+        return;
+      }
+      const serialized = JSON.stringify(value);
+      if (
+        !serialized ||
+        serialized.length > 1024 * 1024 ||
+        !isPreviewAnnotationPayload(value) ||
+        value.pageUrl !== wc.getURL()
+      ) {
+        finish(null, new Error("The selected page changed. Annotate it again."));
+        return;
       }
       capturing = true;
       const annotation: PreviewAnnotationPayload = { ...value, screenshot: null };
@@ -48,15 +72,30 @@ export function pickBrowserAnnotation(wc: WebContents, theme?: DesktopPreviewAnn
         if (settled || wc.isDestroyed()) return;
         const size = image.getSize();
         const rect = rawRect as { x?: number; y?: number; width?: number; height?: number } | null;
-        const scale = (typeof rawScale === "number" && Number.isFinite(rawScale) && rawScale > 0 && rawScale <= 8 ? rawScale : 1) * viewportScale;
-        if (rect && [rect.x, rect.y, rect.width, rect.height].every(v => typeof v === "number" && Number.isFinite(v))) {
+        const scale =
+          (typeof rawScale === "number" &&
+          Number.isFinite(rawScale) &&
+          rawScale > 0 &&
+          rawScale <= 8
+            ? rawScale
+            : 1) * viewportScale;
+        if (
+          rect &&
+          [rect.x, rect.y, rect.width, rect.height].every(
+            (v) => typeof v === "number" && Number.isFinite(v),
+          )
+        ) {
           const x = Math.max(0, Math.min(size.width - 1, Math.floor(rect.x! * scale)));
           const y = Math.max(0, Math.min(size.height - 1, Math.floor(rect.y! * scale)));
           const width = Math.min(size.width - x, Math.max(1, Math.ceil(rect.width! * scale)));
           const height = Math.min(size.height - y, Math.max(1, Math.ceil(rect.height! * scale)));
           const crop = image.crop({ x, y, width, height });
-          annotation.screenshot = { dataUrl: crop.toDataURL(), width, height,
-            cropRect: {x:x/scale,y:y/scale,width:width/scale,height:height/scale} };
+          annotation.screenshot = {
+            dataUrl: crop.toDataURL(),
+            width,
+            height,
+            cropRect: { x: x / scale, y: y / scale, width: width / scale, height: height / scale },
+          };
         }
         finish(annotation);
       } catch {

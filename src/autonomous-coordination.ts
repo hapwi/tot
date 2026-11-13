@@ -84,9 +84,11 @@ export function workerCheckouts(store: Store): Map<string, string> {
       workspace?: WorkspaceBinding;
     };
     const threadId = reservation.receiptKey
-      ? (store.get(reservation.receiptKey as `native-mcp:${string}`) as {
-          accepted?: { threadId?: string };
-        } | null)?.accepted?.threadId
+      ? (
+          store.get(reservation.receiptKey as `native-mcp:${string}`) as {
+            accepted?: { threadId?: string };
+          } | null
+        )?.accepted?.threadId
       : undefined;
     const workspace = reservation.workspace;
     if (threadId && workspace && workspace.type !== "root")
@@ -110,13 +112,23 @@ export function continuationGate(store: ReadStore, workId: string): string | nul
           (worker) =>
             store.get(`stopped-run:${worker.runId}`) ||
             (["interrupted", "cancelled", "rolled_back"].includes(worker.status) &&
-              !(worker.status === "cancelled" && pendingUpdateRun(store, worker.environmentId, worker.threadId, worker.runId))),
+              !(
+                worker.status === "cancelled" &&
+                pendingUpdateRun(store, worker.environmentId, worker.threadId, worker.runId)
+              )),
         ),
     )
   )
     return "Explicitly stopped. Await the user’s exact resume instruction.";
-  if (rows.some(work => (store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []).some(worker =>
-    worker.status === "cancelled" && pendingUpdateRun(store, worker.environmentId, worker.threadId, worker.runId))))
+  if (
+    rows.some((work) =>
+      (store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []).some(
+        (worker) =>
+          worker.status === "cancelled" &&
+          pendingUpdateRun(store, worker.environmentId, worker.threadId, worker.runId),
+      ),
+    )
+  )
     return "Waiting for the backend's saved update continuation. Reconcile that exact run; do not redispatch.";
   const hold = store
     .get<Plan>("ordered-work")
@@ -201,7 +213,8 @@ const sameCheckout = (a: WorkspaceBinding, b: WorkspaceBinding) =>
         (a.type === "existing_worktree" &&
           b.type === "existing_worktree" &&
           a.worktreePath === b.worktreePath));
-const ownerKey = (owner: AcceptedOwner) => digest([owner.environmentId, owner.threadId, owner.runId]);
+const ownerKey = (owner: AcceptedOwner) =>
+  digest([owner.environmentId, owner.threadId, owner.runId]);
 const trackedWriter = ["preparing", "queued", "starting", "running", "waiting"];
 export function reserveFocusedScope(
   store: Store,
@@ -438,11 +451,11 @@ export async function reserveAvailableScope(
   const availableOwners = new Set<string>();
   const owners = store
     .all("work")
-    .flatMap(work => store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []);
+    .flatMap((work) => store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []);
   const reservations = store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
     .all()
-    .map(row => objectJson(String(row.value)) as unknown as Reservation);
+    .map((row) => objectJson(String(row.value)) as unknown as Reservation);
   for (const reservation of reservations) {
     if (
       reservation.environmentId !== input.environmentId ||
@@ -465,10 +478,12 @@ export async function reserveAvailableScope(
     )
       continue;
     const statuses = await Promise.all(
-      acceptedOwners.map(owner => nativeWriter(t3, owner, receipt.accepted!.runId ?? owner.runId)),
+      acceptedOwners.map((owner) =>
+        nativeWriter(t3, owner, receipt.accepted!.runId ?? owner.runId),
+      ),
     );
-    if (statuses.every(status => status.idle)) idle.add(reservation.receiptKey);
-    if (statuses.every(status => status.retired)) retired.add(reservation.receiptKey);
+    if (statuses.every((status) => status.idle)) idle.add(reservation.receiptKey);
+    if (statuses.every((status) => status.retired)) retired.add(reservation.receiptKey);
   }
   if (input.workspace.type === "root")
     for (const owner of owners) {
@@ -477,11 +492,15 @@ export async function reserveAvailableScope(
         owner.projectId !== input.projectId ||
         owner.delegatedFrom ||
         !trackedWriter.includes(owner.status) ||
-        reservations.some(reservation =>
-          reservation.environmentId === input.environmentId &&
-          store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === owner.threadId)
+        reservations.some(
+          (reservation) =>
+            reservation.environmentId === input.environmentId &&
+            store.get<Receipt>(reservation.receiptKey)?.accepted?.threadId === owner.threadId,
+        )
       )
         continue;
+      // Owner probes are checked against the shared reservation snapshot one RPC at a time.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       const status = await nativeWriter(t3, owner);
       if (status.idle || status.worktreePath) availableOwners.add(ownerKey(owner));
     }
@@ -539,6 +558,8 @@ export async function assertWriterAvailable(
         sameCheckout(binding?.workspace ?? { type: "root" }, other?.workspace ?? { type: "root" })
       ) {
         const before = digest(store.get(`workers:${work.id}`));
+        // Each probe revalidates and updates shared accepted-worker ownership before the next.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         const native = await nativeWriter(t3, worker);
         // Without a recorded reservation, a native worktree is not the root checkout.
         const isolated =
@@ -974,8 +995,9 @@ export function taskReference(store: Store, text: string): { text: string; taskI
   } else
     selected = text.match(/\]\(t3-context:\/\/v1\/tot-task\/tot-task_([A-Za-z0-9-]{1,100})\)/)?.[1];
   const taskId =
-    typeof selected === "string" && !store.get(`task-closed:${selected}`) &&
-      store.all("work", "id=?", selected).length
+    typeof selected === "string" &&
+    !store.get(`task-closed:${selected}`) &&
+    store.all("work", "id=?", selected).length
       ? canonicalTaskId(store, selected)
       : null;
   return { text: suffix ? text.slice(0, suffix.index).trimEnd() : text, taskId };
@@ -1106,7 +1128,10 @@ export async function verifyFocusedReadiness(
         "Every focused track must have its exact completed result and no pending input before combined shipment.",
       );
     evidence.push([
-      track.receiptKey, owner.environmentId, owner.threadId, owner.runId,
+      track.receiptKey,
+      owner.environmentId,
+      owner.threadId,
+      owner.runId,
       page.thread.latestRunId ?? owner.runId,
     ]);
   }

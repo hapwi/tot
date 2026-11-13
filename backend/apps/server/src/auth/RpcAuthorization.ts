@@ -279,7 +279,8 @@ export const layer = (scopes: ReadonlyArray<AuthEnvironmentScope>, persistentBro
       message: conversationError,
     }));
     const requiredScopes = requiredScopesForRpcCall(rpc._tag, payload);
-    const requiredScope = requiredScopes.find((scope) => !scopes.includes(scope));
+    const allowedScopes = new Set(scopes);
+    const requiredScope = requiredScopes.find((scope) => !allowedScopes.has(scope));
     return requiredScope === undefined ? effect : Effect.fail(rpcAuthorizationError(requiredScope));
   });
 

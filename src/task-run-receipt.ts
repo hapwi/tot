@@ -147,9 +147,8 @@ function projectReceipt(store: ReadStore, taskId: string) {
     WHERE COALESCE(json_extract(value,'$.event.workId'),json_extract(value,'$.workId')) IN (SELECT value FROM json_each(?))
     ORDER BY key LIMIT ?`)
     .all(JSON.stringify(ids), LIMIT + 1);
-  const releases = store
-    .get("release-events", [])
-    .filter((release) => ids.includes(release.workId));
+  const workIds = new Set(ids);
+  const releases = store.get("release-events", []).filter((release) => workIds.has(release.workId));
   const bindings = [
     ...rows.slice(0, LIMIT).flatMap((row) => {
       const source = store.get(`work-source:${row.id}`);

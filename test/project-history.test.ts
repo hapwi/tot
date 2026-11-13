@@ -12,6 +12,18 @@ test("only a repository with a commit can host worktrees", async (t) => {
   assert.equal(await hasCommittedHistory(root), false);
   execFileSync("git", ["-C", root, "init", "-q"]);
   assert.equal(await hasCommittedHistory(root), false);
-  execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "commit",
+    "-q",
+    "--allow-empty",
+    "-m",
+    "x",
+  ]);
   assert.equal(await hasCommittedHistory(root), true);
 });

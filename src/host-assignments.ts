@@ -11,16 +11,19 @@ const id = (value: unknown, name: string) => {
     !value.trim() ||
     value !== value.trim() ||
     Buffer.byteLength(value) > 200 ||
-    /[\r\n\u0000]/.test(value)
+    value.includes("\r") ||
+    value.includes("\n") ||
+    value.includes("\0")
   )
     throw new Error(`Give an exact ${name} of 1–200 bytes.`);
   return value;
 };
 const fields = (value: unknown, names: string[], what: string) => {
+  const allowed = new Set(names);
   if (
     !isRecord(value) ||
     Object.keys(value).length !== names.length ||
-    Object.keys(value).some((key) => !names.includes(key))
+    Object.keys(value).some((key) => !allowed.has(key))
   )
     throw new Error(`Use the supported ${what} fields only.`);
   return value;

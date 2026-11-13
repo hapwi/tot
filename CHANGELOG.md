@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep attachment, annotation and result rows attached to their content when lists change. Persona photo previews allocate only after a committed render, folder browsing ignores cancelled requests, and event callbacks use the latest committed chat and browser state.
+
 - Lower the host's steady background work further. Merged-worktree cleanup no longer fetches every idle checkout's remote each minute; a checkout waits out its recheck delay before Git is asked again. Question polling parses its saved questions once per change instead of twice for each of about 290 worker threads every five seconds.
 
 ## 0.16.3 - 2026-11-13

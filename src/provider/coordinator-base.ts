@@ -2,7 +2,11 @@ import { controlMember } from "../chat/control-scope.ts";
 import { usageSummary } from "../run-usage.ts";
 import { specialistCommand } from "../specialists.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
-import { cleanupManagedWorktree, cleanupManagedRemoteBranch, assertManagedCleanupOwners } from "../managed-worktree-cleanup.ts";
+import {
+  cleanupManagedWorktree,
+  cleanupManagedRemoteBranch,
+  assertManagedCleanupOwners,
+} from "../managed-worktree-cleanup.ts";
 import type { ActAs } from "../act-as.ts";
 import { taskRunReceipt } from "../task-run-receipt.ts";
 import { workerResultRead } from "../worker-result-read.ts";
@@ -214,7 +218,11 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   }
   activity(workId: string, options: { beforePosition?: number; afterPosition?: number } = {}) {
     const work = this.work(workId),
-      binding = { sessionId: this.store.get(`work-activity-provider-session:${workId}`) ?? this.store.get(`work-source:${workId}`)?.sessionId };
+      binding = {
+        sessionId:
+          this.store.get(`work-activity-provider-session:${workId}`) ??
+          this.store.get(`work-source:${workId}`)?.sessionId,
+      };
     if (!work || !binding.sessionId)
       throw new Error("This activity has no saved Tot provider session.");
     const before = options.beforePosition ?? Number.MAX_SAFE_INTEGER,
@@ -267,9 +275,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       sourceWorkId: work.id,
       coordinatorRunId: work.run_id,
     };
-    if (name === "tot_task_update" || name === "tot_tasks" ||
+    if (
+      name === "tot_task_update" ||
+      name === "tot_tasks" ||
       (name === "tot_outcome" && args.status === "completed" && args.results?.length) ||
-      (name === "tot_task_activity" && (!args.action || ["read", "override-status", "clear-status"].includes(args.action))))
+      (name === "tot_task_activity" &&
+        (!args.action || ["read", "override-status", "clear-status"].includes(args.action)))
+    )
       binding.workId = work.id;
     if (
       (name === "tot_task_update" ||
@@ -328,11 +340,18 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         const authority = this.source(binding);
         const verified = await authority.verify();
         authority.assertCurrent();
-        await this.routines.validateTarget(rawArgs, isRecord(verified) && isRecord(verified.thread) &&
-          typeof verified.thread.runtimeMode === "string" && typeof verified.thread.interactionMode === "string" ? {
-            runtimeMode: verified.thread.runtimeMode,
-            interactionMode: verified.thread.interactionMode,
-          } : undefined);
+        await this.routines.validateTarget(
+          rawArgs,
+          isRecord(verified) &&
+            isRecord(verified.thread) &&
+            typeof verified.thread.runtimeMode === "string" &&
+            typeof verified.thread.interactionMode === "string"
+            ? {
+                runtimeMode: verified.thread.runtimeMode,
+                interactionMode: verified.thread.interactionMode,
+              }
+            : undefined,
+        );
         authority.assertCurrent();
       }
       return this.routines.command(rawArgs, work.id);
@@ -343,8 +362,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       const project = this.worker
         .catalog()
         ?.projects.find((project) => project.id === rawArgs.projectId);
-      if (!project?.workspaceRoot)
-        throw new Error("Pick a project from worker_t3_project_list.");
+      if (!project?.workspaceRoot) throw new Error("Pick a project from worker_t3_project_list.");
       return this.processes.run({
         projectId: project.id,
         cwd: project.workspaceRoot,
@@ -360,7 +378,10 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         ? this.store.get(proof.reportKey as `worker-report:${string}`)
         : null;
       if (
-        proof && report && args.kind !== "no-change" && report.phase !== "delivered" &&
+        proof &&
+        report &&
+        args.kind !== "no-change" &&
+        report.phase !== "delivered" &&
         ["completed", "local-review"].includes(report.text ? report.status! : args.status)
       ) {
         await this.checkVerifier?.verifyTask(proof.workId, [
@@ -405,7 +426,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         throw new Error("Use a nonnegative task offset and a search query up to 200 characters.");
       const query = args.query?.trim().toLowerCase();
       const now = Date.now();
-      const matches = workSummary(this.store, [], Date.now(), args.includeHistory === true).items.filter(
+      const matches = workSummary(
+        this.store,
+        [],
+        Date.now(),
+        args.includeHistory === true,
+      ).items.filter(
         (item) =>
           (!args.projectId || item.projectId === args.projectId) &&
           (!query || taskMatches(item, query)),
@@ -437,7 +463,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           state: item.state,
           label: item.label,
           isWorking: item.isWorking,
-          ...(item.statusOverride ? { statusOverride: item.statusOverride, observedStatus: item.observedStatus } : {}),
+          ...(item.statusOverride
+            ? { statusOverride: item.statusOverride, observedStatus: item.observedStatus }
+            : {}),
           blocked: item.blocked,
           reason: item.reason,
           next: item.next,
@@ -449,7 +477,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           pullRequests: item.pullRequests.slice(0, 8),
           morePullRequests: item.pullRequests.length > 8,
           shipments: item.shipments,
-          commits: [...new Set([...(item.releaseCoverage ?? []).map(entry => entry.commit), ...item.pullRequests.flatMap(pr => [pr.mergeCommit,pr.headCommit].filter((value): value is string => Boolean(value)))])].slice(0, 16),
+          commits: [
+            ...new Set([
+              ...(item.releaseCoverage ?? []).map((entry) => entry.commit),
+              ...item.pullRequests.flatMap((pr) =>
+                [pr.mergeCommit, pr.headCommit].filter((value): value is string => Boolean(value)),
+              ),
+            ]),
+          ].slice(0, 16),
           workIds: item.workIds.slice(-8),
           olderWorkCount: Math.max(0, item.workIds.length - 8),
           workers: taskWorkers(item.workIds),
@@ -460,12 +495,20 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     if (name === "tot_agent_control") {
       const authority = this.source(binding);
       await authority.verify();
-      const result = await controlAgent(this.store, this.worker, binding.sourceWorkId ?? binding.workId,
-        args, () => authority.assertCurrent());
+      const result = await controlAgent(
+        this.store,
+        this.worker,
+        binding.sourceWorkId ?? binding.workId,
+        args,
+        () => authority.assertCurrent(),
+      );
       this.notify(["agents", "work"]);
       return result;
     }
-    if (name === "tot_task_activity" && ["override-status", "clear-status"].includes(args.action ?? ""))
+    if (
+      name === "tot_task_activity" &&
+      ["override-status", "clear-status"].includes(args.action ?? "")
+    )
       return updateTaskStatus(this.store, binding, args, this.source(binding));
     if (name === "tot_task_activity")
       return updateTaskActivity(this.store, this.worker, binding, args);
@@ -584,8 +627,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         this.source(binding).assertCurrent();
       } finally {
         // Recording failure must not prevent independent cleanup/settlement progress.
-        if (id && closeoutAttempt(this.store, id))
-          this.scheduleCloseout(id);
+        if (id && closeoutAttempt(this.store, id)) this.scheduleCloseout(id);
       }
       return { ...release, closeoutId: release.id, reconciliation: "queued" };
     }
@@ -594,40 +636,64 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       if (args.target) {
         if (args.releaseId)
           throw new Error("Select an exact worktree target or a shipment, not both.");
-        if (this.worker.connection()?.owner !== "tot" ||
-            this.worker.connection()?.environmentId !== this.store.get("chat-t3-runtime")?.environmentId)
-          throw new Error("Managed worktree cleanup is available only in Tot's own connected backend.");
+        if (
+          this.worker.connection()?.owner !== "tot" ||
+          this.worker.connection()?.environmentId !==
+            this.store.get("chat-t3-runtime")?.environmentId
+        )
+          throw new Error(
+            "Managed worktree cleanup is available only in Tot's own connected backend.",
+          );
         const authorizationBinding = { ...binding, workId: args.workId ?? binding.workId };
         const authority = this.source(authorizationBinding);
         await authority.verify();
         authority.assertCurrent();
-        const evidenceWork = typeof args.evidence === "string" && work.request.includes(args.evidence)
-          ? work : this.work(authorizationBinding.workId);
-        const hasCleanupEvidence = evidenceWork && typeof args.evidence === "string" && args.evidence.trim() &&
-          evidenceWork.request.includes(args.evidence) && !this.store.get(`work-kind:${evidenceWork.id}`)?.endsWith("control");
+        const evidenceWork =
+          typeof args.evidence === "string" && work.request.includes(args.evidence)
+            ? work
+            : this.work(authorizationBinding.workId);
+        const hasCleanupEvidence =
+          evidenceWork &&
+          typeof args.evidence === "string" &&
+          args.evidence.trim() &&
+          evidenceWork.request.includes(args.evidence) &&
+          !this.store.get(`work-kind:${evidenceWork.id}`)?.endsWith("control");
         if (args.target.discardLocalChanges) {
           const key = `managed-discard-authorization:${hash([this.worker.connection()?.environmentId, args.target])}`;
           if (!this.store.get(key) && !hasCleanupEvidence)
-            throw new Error("Discarding local files needs explicit user cleanup authorization for this exact target.");
+            throw new Error(
+              "Discarding local files needs explicit user cleanup authorization for this exact target.",
+            );
           this.store.set(key, true);
         }
         if (!args.cleanupRemoteBranch) return cleanupManagedWorktree(this.store, args.target);
         const target = args.target;
         const receiptKey = `remote-cleanup:${hash([this.worker.connection()?.environmentId, target])}`;
-        const previous = this.store.get<{ authorized?: boolean; localRemoved?: boolean }>(receiptKey);
+        const previous = this.store.get<{ authorized?: boolean; localRemoved?: boolean }>(
+          receiptKey,
+        );
         if (!previous?.authorized && !hasCleanupEvidence)
           throw new Error("Remote branch cleanup needs the explicit user's cleanup authorization.");
         assertManagedCleanupOwners(this.store, target);
         this.store.set(receiptKey, { ...previous, authorized: true });
         if (!previous?.localRemoved) {
           const result = await cleanupManagedWorktree(this.store, target);
-          if (!result.entries.some(entry => entry.path === target.path && entry.outcome === "removed")) return result;
+          if (
+            !result.entries.some(
+              (entry) => entry.path === target.path && entry.outcome === "removed",
+            )
+          )
+            return result;
           this.store.set(receiptKey, { authorized: true, localRemoved: true });
         }
         const client = new T3ChatClient(this.store);
         try {
-          return await cleanupManagedRemoteBranch(this.store, client, target, () => authority.assertCurrent());
-        } finally { client.close(); }
+          return await cleanupManagedRemoteBranch(this.store, client, target, () =>
+            authority.assertCurrent(),
+          );
+        } finally {
+          client.close();
+        }
       }
       const release = closeoutSubjects(this.store).find((release) => release.id === args.releaseId);
       if (!release || !this.shipmentCleanup)
@@ -876,15 +942,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       const access = workerResultRead(this.store, binding, args, input);
       if (!this.checkVerifier) throw new Error("Native command verification is unavailable.");
       const authority = this.source({ ...binding, workId: binding.sourceWorkId ?? binding.workId });
-      if (!args.itemIds) return this.checkVerifier.inspectChecks(args.workId, args.threadId, args.runId, () => {
-        authority.assertCurrent();
-        access.assertCurrent();
-      });
+      if (!args.itemIds)
+        return this.checkVerifier.inspectChecks(args.workId, args.threadId, args.runId, () => {
+          authority.assertCurrent();
+          access.assertCurrent();
+        });
       await authority.verify();
-      return this.checkVerifier.reconcileChecks(args.workId, args.threadId, args.runId, args.itemIds, () => {
-        authority.assertCurrent();
-        access.assertCurrent();
-      });
+      return this.checkVerifier.reconcileChecks(
+        args.workId,
+        args.threadId,
+        args.runId,
+        args.itemIds,
+        () => {
+          authority.assertCurrent();
+          access.assertCurrent();
+        },
+      );
     }
     if (name === "tot_worker_activity") {
       const access = workerResultRead(this.store, binding, args, input);
@@ -901,8 +974,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         if (client.connection()?.environmentId !== worker.environmentId)
           throw new Error("The accepted worker environment changed during the read.");
         access.assertCurrent();
-        if (page.thread.threadId !== worker.threadId)
-          throw new Error("The worker thread changed.");
+        if (page.thread.threadId !== worker.threadId) throw new Error("The worker thread changed.");
         if (page.thread.projectId !== worker.projectId)
           throw new Error("The worker project changed.");
         return page;
@@ -1041,7 +1113,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (name !== "tot_context") throw new Error("Unknown Tot tool.");
     if (args.kind === "apps") {
-      if (!this.appCatalog) return { available: false, apps: [], note: "App discovery is unavailable on this host. Check Apps & connections for the selected provider." };
+      if (!this.appCatalog)
+        return {
+          available: false,
+          apps: [],
+          note: "App discovery is unavailable on this host. Check Apps & connections for the selected provider.",
+        };
       const result = await this.appCatalog((args.query ?? "").slice(0, 300));
       this.source(binding).assertCurrent();
       return result;
@@ -1091,10 +1168,12 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return {
         ...this.store.get("preferences"),
         identity: { name: providerInstructions(this.store).name, kind: "Tot Bot" },
-        instructionHistory: (this.store.get("instruction-history") ?? []).slice(0, 5).map((entry) => ({
-          replacedAt: entry.replacedAt,
-          text: entry.text.slice(0, 2000),
-        })),
+        instructionHistory: (this.store.get("instruction-history") ?? [])
+          .slice(0, 5)
+          .map((entry) => ({
+            replacedAt: entry.replacedAt,
+            text: entry.text.slice(0, 2000),
+          })),
       };
     if (args.kind === "usage") return usageSummary(this.store);
     if (args.kind === "guide") {
@@ -1116,7 +1195,10 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           };
     }
     if (args.kind === "recovery")
-      return { tasks: taskRecoveryContext(this.store), order: orderedWorkSummary(this.store, 2400) };
+      return {
+        tasks: taskRecoveryContext(this.store),
+        order: orderedWorkSummary(this.store, 2400),
+      };
     if (args.kind === "workers")
       return {
         environmentId: this.worker.connection()?.environmentId,

@@ -112,11 +112,13 @@ test("work area resolves exact authorized workers with public metadata and canno
   assert.equal(store.all("work")[0].thread_id, "persistent-main");
 });
 
-
 test("desktop requests retain their own instance even when an old client asks for shared host routing", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-host-browser-"));
   const store = new Store(directory);
-  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
   const roles = new Connections(store);
   const area = new WorkArea(store, roles.worker, "http://127.0.0.1:4317");
   for (const [device, nativePreview, sharedBrowser, browserClientId] of [
@@ -127,10 +129,15 @@ test("desktop requests retain their own instance even when an old client asks fo
     ["missing", true, true, undefined],
   ] as const) {
     const access = { device: { deviceId: device } };
-    const client = area.register({ nativePreview, sharedBrowser, browserClientId, visible: true }, access);
+    const client = area.register(
+      { nativePreview, sharedBrowser, browserClientId, visible: true },
+      access,
+    );
     const workId = `browser-request-${device}`;
     area.bind(workId, client.clientToken, access);
-    assert.equal(store.get<{ browserClientId?: string }>(`work-client:${workId}`)?.browserClientId,
-      nativePreview ? (browserClientId ?? `disconnected:${client.clientId}`) : undefined);
+    assert.equal(
+      store.get<{ browserClientId?: string }>(`work-client:${workId}`)?.browserClientId,
+      nativePreview ? (browserClientId ?? `disconnected:${client.clientId}`) : undefined,
+    );
   }
 });

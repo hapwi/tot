@@ -426,11 +426,12 @@ const make = Effect.gen(function* () {
         );
       } else {
         const session = yield* approvingBrowserSession(input.request, input.authorization);
+        const allowedScopes = new Set(session?.scopes);
         if (
           session === undefined ||
           !timingSafeEqualBase64Url(decision.csrfToken, session.csrfToken) ||
           !EnvironmentAuth.mcpClientScopes(decision.access).every((scope) =>
-            session.scopes.includes(scope),
+            allowedScopes.has(scope),
           )
         ) {
           return yield* new McpOAuthPageError({

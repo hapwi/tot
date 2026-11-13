@@ -40,20 +40,28 @@ export class ChatRpc {
   private abort = new AbortController();
   private connectionAbort = new AbortController();
   private generation = 0;
-  private probe: { socket: WebSocket; done: Promise<boolean>; finish: (live: boolean) => void } | null = null;
+  private probe: {
+    socket: WebSocket;
+    done: Promise<boolean>;
+    finish: (live: boolean) => void;
+  } | null = null;
 
   private readonly options: RpcOptions;
   constructor(options: RpcOptions) {
     this.options = options;
   }
 
-  isConnected() { return this.socket?.readyState === 1; }
+  isConnected() {
+    return this.socket?.readyState === 1;
+  }
   subscribeConnection(listener: (connected: boolean) => void) {
     this.connectionListeners.add(listener);
     // A new thread view can attach after the socket opened. Give it the current
     // transport state rather than waiting for another connection transition.
     listener(this.isConnected());
-    return () => { this.connectionListeners.delete(listener); };
+    return () => {
+      this.connectionListeners.delete(listener);
+    };
   }
   private connectionChanged() {
     for (const listener of this.connectionListeners) listener(this.isConnected());
@@ -63,10 +71,21 @@ export class ChatRpc {
   async initialSnapshot(threadId: string) {
     if (!this.options.initialHistory) return null;
     const response = await (this.options.fetch ?? fetch)(
-      new URL(`/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?compactTurnItems=1`, this.options.origin),
-      { credentials: "same-origin", redirect: "error", cache: "no-store",
+      new URL(
+        `/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?compactTurnItems=1`,
+        this.options.origin,
+      ),
+      {
+        credentials: "same-origin",
+        redirect: "error",
+        cache: "no-store",
         headers: { "x-t3-orchestration-protocol": "2" },
-        signal: AbortSignal.any([this.abort.signal, this.connectionAbort.signal, AbortSignal.timeout(6000)]) },
+        signal: AbortSignal.any([
+          this.abort.signal,
+          this.connectionAbort.signal,
+          AbortSignal.timeout(6000),
+        ]),
+      },
     );
     if (!response.ok) return null; // The stream retains authoritative loading/deletion/errors.
     return response.json();
@@ -79,11 +98,16 @@ export class ChatRpc {
       this.connectionAbort.signal,
       AbortSignal.timeout(this.options.timeoutMs ?? 15000),
     ]);
-    const post = (path: string) => (this.options.fetch ?? fetch)(
-      new URL(path, this.options.origin),
-      { method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
-        headers: { "x-tot-request": "1", "content-type": "application/json" }, body: "{}", signal },
-    );
+    const post = (path: string) =>
+      (this.options.fetch ?? fetch)(new URL(path, this.options.origin), {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "error",
+        cache: "no-store",
+        headers: { "x-tot-request": "1", "content-type": "application/json" },
+        body: "{}",
+        signal,
+      });
     let response = await post("/api/auth/websocket-ticket");
     if (response.status === 401 && this.options.environmentId) {
       await response.body?.cancel();
@@ -91,24 +115,35 @@ export class ChatRpc {
       if (!renewed.ok) {
         await renewed.body?.cancel();
         if (renewed.status === 401 || renewed.status === 403)
-          throw new ChatAccessRequired(`Device access needs attention (HTTP ${renewed.status}). Check this device's pairing on your Tot host.`);
-        throw new Error(`Tot could not renew its conversation connection (HTTP ${renewed.status}).`);
+          throw new ChatAccessRequired(
+            `Device access needs attention (HTTP ${renewed.status}). Check this device's pairing on your Tot host.`,
+          );
+        throw new Error(
+          `Tot could not renew its conversation connection (HTTP ${renewed.status}).`,
+        );
       }
       const browser = await renewed.json();
       if (browser.environmentId !== this.options.environmentId)
-        throw new ChatAccessRequired("The conversation environment changed. Reload Tot to reconnect.");
+        throw new ChatAccessRequired(
+          "The conversation environment changed. Reload Tot to reconnect.",
+        );
       response = await post("/api/auth/websocket-ticket");
     }
     if (!response.ok) {
       await response.body?.cancel();
       if (response.status === 401 || response.status === 403)
-        throw new ChatAccessRequired(`Device access needs attention (HTTP ${response.status}). Check this device's pairing on your Tot host.`);
-      throw new Error(`Tot could not authorize its conversation connection (HTTP ${response.status}).`);
+        throw new ChatAccessRequired(
+          `Device access needs attention (HTTP ${response.status}). Check this device's pairing on your Tot host.`,
+        );
+      throw new Error(
+        `Tot could not authorize its conversation connection (HTTP ${response.status}).`,
+      );
     }
     const ticket = await response.json();
     if (typeof ticket.ticket !== "string" || !ticket.ticket)
       throw new Error("Tot returned an invalid connection ticket.");
-    if (this.closed || generation !== this.generation) throw new Error("The conversation connection changed.");
+    if (this.closed || generation !== this.generation)
+      throw new Error("The conversation connection changed.");
     const url = new URL("/ws", this.options.origin);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("wsTicket", ticket.ticket);
@@ -182,8 +217,7 @@ export class ChatRpc {
     try {
       // The authenticated backend bounds snapshots/replay. An extra client-only size cutoff
       // closes valid history frames and can trap this conversation in a reconnect loop.
-      if (typeof event.data !== "string")
-        throw new Error("Invalid conversation frame.");
+      if (typeof event.data !== "string") throw new Error("Invalid conversation frame.");
       const frame = JSON.parse(event.data);
       this.probe?.finish(true);
       if (frame._tag === "Pong") return;

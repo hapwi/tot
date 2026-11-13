@@ -231,7 +231,11 @@ try {
       await hide.click();
       const show = page.getByRole("button", { name: "Show work area", exact: true });
       const closedToggle = await show.boundingBox();
-      assert.equal(openToggle!.x, closedToggle!.x, "work area toggle keeps its horizontal position");
+      assert.equal(
+        openToggle!.x,
+        closedToggle!.x,
+        "work area toggle keeps its horizontal position",
+      );
       assert.equal(openToggle!.y, closedToggle!.y, "work area toggle keeps its vertical position");
       await show.click();
       await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
@@ -281,13 +285,21 @@ try {
         const original = page.viewportSize()!;
         await page.setViewportSize({ width: 900, height: 700 });
         const openToggle = await hide.boundingBox();
-      await hide.click();
-      const show = page.getByRole("button", { name: "Show work area", exact: true });
-      const closedToggle = await show.boundingBox();
-      assert.equal(openToggle!.x, closedToggle!.x, "work area toggle keeps its horizontal position");
-      assert.equal(openToggle!.y, closedToggle!.y, "work area toggle keeps its vertical position");
-      await show.click();
-      await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
+        await hide.click();
+        const show = page.getByRole("button", { name: "Show work area", exact: true });
+        const closedToggle = await show.boundingBox();
+        assert.equal(
+          openToggle!.x,
+          closedToggle!.x,
+          "work area toggle keeps its horizontal position",
+        );
+        assert.equal(
+          openToggle!.y,
+          closedToggle!.y,
+          "work area toggle keeps its vertical position",
+        );
+        await show.click();
+        await page.getByRole("tab", { name: "Fixture page", exact: true }).click();
         await page.waitForFunction(() => {
           const host = document
             .querySelector('[aria-label="Native page preview"]')

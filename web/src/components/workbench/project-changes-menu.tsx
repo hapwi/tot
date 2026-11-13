@@ -55,19 +55,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
   // "No project" scratch folders are not repositories the user tracks; skipping them is expected.
   const scratch = new Set(projects.filter(isScratch).map((project) => project.id));
   const refresh = () => void refreshProjectChanges(scope);
-  const notShown = data
-    ? [
-        ...data.unavailable.filter((project) => !scratch.has(project.projectId ?? "")).map((project) => ({
-          ...project,
-          key: `u:${project.title}`,
-        })),
-        ...(data.nonGit ?? []).filter((project) => !scratch.has(project.projectId)).map((project) => ({
-          title: project.title,
-          error: "No Git repository",
-          key: `g:${project.projectId}`,
-        })),
-      ]
-    : [];
+  const notShown = deriveProjectChangesMenuNotShown(data, scratch);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -168,7 +156,10 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
                         <span className="min-w-0 flex-1 truncate" title={project.title}>
                           {project.title}
                         </span>
-                        <span className="max-w-[55%] shrink-0 truncate text-right text-muted-foreground" title={project.error}>
+                        <span
+                          className="max-w-[55%] shrink-0 truncate text-right text-muted-foreground"
+                          title={project.error}
+                        >
                           {project.error}
                         </span>
                       </li>
@@ -198,4 +189,27 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
       </PopoverContent>
     </Popover>
   );
+}
+
+function deriveProjectChangesMenuNotShown(
+  data: import("@/lib/project-changes").ProjectChanges | undefined,
+  scratch: Set<string>,
+): { title: string; error: string; key: string }[] {
+  return data
+    ? [
+        ...data.unavailable
+          .filter((project) => !scratch.has(project.projectId ?? ""))
+          .map((project) => ({
+            ...project,
+            key: `u:${project.title}`,
+          })),
+        ...(data.nonGit ?? [])
+          .filter((project) => !scratch.has(project.projectId))
+          .map((project) => ({
+            title: project.title,
+            error: "No Git repository",
+            key: `g:${project.projectId}`,
+          })),
+      ]
+    : [];
 }

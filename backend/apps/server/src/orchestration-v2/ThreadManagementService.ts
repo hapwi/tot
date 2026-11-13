@@ -469,9 +469,10 @@ function latestRestartContinuation(
   runs: ReadonlyArray<OrchestrationV2Run>,
   run: OrchestrationV2Run,
 ): OrchestrationV2Run {
+  const continuations = new Map([...runs].reverse().map(candidate => [candidate.restartContinuationOfRunId, candidate]));
   let current = run;
   for (let hops = 0; hops < runs.length; hops++) {
-    const next = runs.find((candidate) => candidate.restartContinuationOfRunId === current.id);
+    const next = continuations.get(current.id);
     if (next === undefined) break;
     current = next;
   }

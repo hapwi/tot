@@ -528,6 +528,8 @@ export const make = Effect.gen(function* () {
    */
   const revisionPatches = yield* Cache.makeWith(
     (key: string) => {
+      // This private cache key is produced by the matching JSON.stringify key encoder, not external JSON.
+      // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
       const [repository, number] = JSON.parse(key) as [string, number];
       return pullRequestDiff({ repository, number }).pipe(
         Effect.map((diff) => ({

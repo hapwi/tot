@@ -967,6 +967,8 @@ describe("orchestration V2 contracts", () => {
       ]) {
         const encode = Schema.encodeSync(codec);
         const decode = Schema.decodeUnknownSync(codec);
+        // Exercise the JSON wire/allocation boundary; structuredClone preserves values the wire drops.
+        // react-doctor-disable-next-line react-doctor/no-json-parse-stringify-clone
         const json: unknown = JSON.parse(JSON.stringify(encode(subagent)));
         expect(json).toMatchObject({
           workflow: { agents: [{ prompt: preview, result: preview }] },

@@ -20,56 +20,60 @@ function MigrationActions({
   busy: boolean;
   action: (path: string) => Promise<void>;
 }) {
-  const migration = status?.migration;
-  const phase = migration?.phase;
   return (
     <div className="flex flex-wrap gap-2">
-      {status?.chat.runtime ? (
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void action("catalog")}>
-          Refresh models
-        </Button>
-      ) : (
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void action("setup")}>
-          Set up Tot Chat
-        </Button>
-      )}
-      {!ownsConversation && status?.chat.selection && (!migration || phase === "cancelled") && (
-        <Button size="sm" disabled={busy} onClick={() => void action("prepare")}>
-          Prepare conversation migration
-        </Button>
-      )}
-      {phase === "prepared" && (
-        <Button size="sm" disabled={busy} onClick={() => void action("request-acknowledgement")}>
-          Request source handoff
-        </Button>
-      )}
-      {(phase === "acknowledged" || phase === "activation-blocked") && (
-        <Button size="sm" disabled={busy} onClick={() => void action("activate")}>
-          Use Tot Chat
-        </Button>
-      )}
-      {(phase === "prepared" || phase === "acknowledged" || phase === "activation-blocked") && (
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => void action("cancel")}>
-          Cancel migration
-        </Button>
-      )}
-      {ownsConversation && phase === "active" && (
+      {migrationCommands(status, ownsConversation).map((command) => (
         <Button
-          variant="outline"
+          key={command.path}
           size="sm"
-          disabled={busy || status?.chat.session?.state !== "idle"}
-          onClick={() => void action("pause")}
+          variant={command.variant}
+          disabled={busy || command.disabled}
+          onClick={() => void action(command.path)}
         >
-          Pause Tot
+          {command.label}
         </Button>
-      )}
-      {(phase === "paused" || phase === "resuming") && (
-        <Button size="sm" disabled={busy} onClick={() => void action("resume")}>
-          {phase === "resuming" ? "Retry resume" : "Resume Tot"}
-        </Button>
-      )}
+      ))}
     </div>
   );
+}
+
+type MigrationCommand = {
+  path: string;
+  label: string;
+  variant?: "outline" | "ghost";
+  disabled?: boolean;
+};
+function migrationCommands(
+  status: TotChatSetup | null,
+  ownsConversation: boolean,
+): MigrationCommand[] {
+  const migration = status?.migration,
+    phase = migration?.phase;
+  const commands: MigrationCommand[] = [
+    {
+      path: status?.chat.runtime ? "catalog" : "setup",
+      label: status?.chat.runtime ? "Refresh models" : "Set up Tot Chat",
+      variant: "outline",
+    },
+  ];
+  if (!ownsConversation && status?.chat.selection && (!migration || phase === "cancelled"))
+    commands.push({ path: "prepare", label: "Prepare conversation migration" });
+  if (phase === "prepared")
+    commands.push({ path: "request-acknowledgement", label: "Request source handoff" });
+  if (phase === "acknowledged" || phase === "activation-blocked")
+    commands.push({ path: "activate", label: "Use Tot Chat" });
+  if (phase === "prepared" || phase === "acknowledged" || phase === "activation-blocked")
+    commands.push({ path: "cancel", label: "Cancel migration", variant: "ghost" });
+  if (ownsConversation && phase === "active")
+    commands.push({
+      path: "pause",
+      label: "Pause Tot",
+      variant: "outline",
+      disabled: status?.chat.session?.state !== "idle",
+    });
+  if (phase === "paused" || phase === "resuming")
+    commands.push({ path: "resume", label: phase === "resuming" ? "Retry resume" : "Resume Tot" });
+  return commands;
 }
 
 function CoordinatorControls({

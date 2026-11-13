@@ -106,7 +106,10 @@ test("this host saves every appearance and color, and still rejects anything els
       assert.equal(asset.toString("ascii", 8, 12), "WEBP");
     }
     for (const color of companionChoices.colors)
-      assert.deepEqual(resolveCompanionSave(undefined, { appearance, color }), { appearance, color });
+      assert.deepEqual(resolveCompanionSave(undefined, { appearance, color }), {
+        appearance,
+        color,
+      });
   }
   for (const input of [
     { appearance: "unknown" },

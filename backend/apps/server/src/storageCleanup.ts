@@ -613,8 +613,10 @@ const make = Effect.gen(function* () {
       const defaultBranch = yield* git.resolveDefaultBranchName(workspaceRoot, primaryRemote);
       if (!defaultBranch || target.branch === defaultBranch) return "default branch is protected";
       const current = yield* readThreads(true);
+      const threadsById = new Map([...current.threads].reverse().map(shell => [shell.id, shell]));
+      const targetThreadIds = new Set(target.threadIds);
       for (const id of target.threadIds) {
-        const owner = current.threads.find((shell) => shell.id === id);
+        const owner = threadsById.get(id);
         if (
           !owner ||
           owner.projectId !== target.projectId ||
@@ -629,7 +631,7 @@ const make = Effect.gen(function* () {
       if (
         current.threads.some(
           (shell) =>
-            !target.threadIds.includes(shell.id) &&
+            !targetThreadIds.has(shell.id) &&
             (shell.worktreePath === target.path ||
               (shell.projectId === target.projectId && shell.branch === target.branch)),
         )
@@ -828,6 +830,7 @@ const make = Effect.gen(function* () {
       ...[...groups.values()].map((group) => worktreeOwner(group) ?? group[0]!),
       ...deletedThreads.filter((thread) => !groups.has(path.resolve(thread.worktreePath!))),
     ];
+    const projectsById = new Map([...snapshot.projects].reverse().map(entry => [entry.id, entry]));
     for (const thread of candidates) {
       if (target && (thread.projectId !== target.projectId || path.resolve(thread.worktreePath!) !== target.path)) continue;
       const originalSettings = resolveWorktreeCleanup(serverSettings, thread.projectId);
@@ -839,7 +842,7 @@ const make = Effect.gen(function* () {
       const deleted = "workspaceRoot" in thread;
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
-        : snapshot.projects.find((entry) => entry.id === thread.projectId);
+        : projectsById.get(thread.projectId);
       const entry: StorageCleanupReportEntry = {
         kind: "worktree",
         outcome: "kept",
@@ -852,11 +855,12 @@ const make = Effect.gen(function* () {
       };
       const keep = (reason: string) => entries.push({ ...entry, reason: sentence(reason) });
       yield* Effect.gen(function* () {
+        const targetThreadIds = target && new Set(target.threadIds);
         if (!(yield* fs.exists(worktreePath))) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
         if (target && (deleted || thread.branch !== target.branch ||
-            group.length !== new Set(target.threadIds).size ||
-            group.some(member => !target.threadIds.includes(member.id) || !storageCleanupThreadIdle(member, now))))
+            group.length !== targetThreadIds!.size ||
+            group.some(member => !targetThreadIds!.has(member.id) || !storageCleanupThreadIdle(member, now))))
           return keep("closeout owners or branch changed, or an owner is not idle");
         if (!target && group.length > 1 && worktreeOwner(group) === undefined)
           return keep(`shared by ${group.length} threads`);

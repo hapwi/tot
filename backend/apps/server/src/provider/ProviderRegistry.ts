@@ -959,7 +959,8 @@ export const layer = Layer.effect(
               ? { ...candidate, status: "error", message: "Provider refresh failed after update." } : candidate));
           }
         }
-        return (yield* Ref.get(providersRef)).filter(provider => refreshed.includes(provider.instanceId));
+        const refreshedIds = new Set(refreshed);
+        return (yield* Ref.get(providersRef)).filter(provider => refreshedIds.has(provider.instanceId));
       }),
       refresh: (provider?: ProviderDriverKind) =>
         refresh(provider).pipe(Effect.catchCause(recoverRefreshFailure)),

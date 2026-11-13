@@ -158,9 +158,13 @@ export async function checkMixedQuestionAnswer() {
   await tick();
   button("Send").click();
   await new Promise((resolve) => setTimeout(resolve, 1300));
-  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.getAttribute("aria-label") === "Back")!.click();
+  [...document.querySelectorAll<HTMLButtonElement>("button")]
+    .find((node) => node.getAttribute("aria-label") === "Back")!
+    .click();
   await tick();
-  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.getAttribute("aria-label") === "Back")!.click();
+  [...document.querySelectorAll<HTMLButtonElement>("button")]
+    .find((node) => node.getAttribute("aria-label") === "Back")!
+    .click();
   await tick();
   assert(
     document.querySelector<HTMLInputElement>('input[type="radio"]')!.checked &&

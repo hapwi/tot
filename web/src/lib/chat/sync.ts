@@ -8,7 +8,10 @@ const SYNCHRONIZATION_TIMEOUT_MS = 75000;
 
 type SyncView = {
   status: () => string;
-  connect: (current: () => boolean, progress: () => void) => { cancel: () => void; done: Promise<unknown> };
+  connect: (
+    current: () => boolean,
+    progress: () => void,
+  ) => { cancel: () => void; done: Promise<unknown> };
   disconnected: (error: Error) => void;
 };
 
@@ -28,7 +31,6 @@ export class ThreadSync {
     this.rpc = rpc;
     this.view = view;
   }
-
 
   start() {
     if (this.active) return;
@@ -73,7 +75,10 @@ export class ThreadSync {
       if (error instanceof ChatAccessRequired) return;
       // Equal jitter, as in the reference supervisor, avoids synchronized reconnect storms.
       const ceiling = Math.min(15000, 500 * 2 ** Math.min(this.failures++, 5));
-      this.retryTimer = setTimeout(() => this.connect(), Math.round(ceiling / 2 * (1 + Math.random())));
+      this.retryTimer = setTimeout(
+        () => this.connect(),
+        Math.round((ceiling / 2) * (1 + Math.random())),
+      );
     };
     void this.stream.done.then(
       () => ended(new Error("The conversation stream ended.")),
@@ -89,13 +94,16 @@ export class ThreadSync {
   };
 
   resume = (): Promise<void> => {
-    if (!this.active || ["connecting", "synchronizing"].includes(this.view.status())) return Promise.resolve();
+    if (!this.active || ["connecting", "synchronizing"].includes(this.view.status()))
+      return Promise.resolve();
     if (this.checking) return this.checking;
     const generation = this.generation;
     const attempt = (async () => {
-      if (this.view.status() === "live" && await this.rpc.checkConnection()) return;
+      if (this.view.status() === "live" && (await this.rpc.checkConnection())) return;
       if (this.active && generation === this.generation) this.reconnect();
-    })().finally(() => { if (this.checking === attempt) this.checking = undefined; });
+    })().finally(() => {
+      if (this.checking === attempt) this.checking = undefined;
+    });
     this.checking = attempt;
     return attempt;
   };

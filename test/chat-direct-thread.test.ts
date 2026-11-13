@@ -55,17 +55,30 @@ const snapshot = (sequence = 12): ChatThreadEvent => ({
   projection: nativeProjection(),
 });
 
-test("a valid large history frame does not close the socket or strand conversation replay", async t => {
+test("a valid large history frame does not close the socket or strand conversation replay", async (t) => {
   const { rpc, sockets } = connection();
   const store = new ChatThreadStore("thread", rpc);
   t.after(() => store.close());
-  store.start(); await tick();
+  store.start();
+  await tick();
   const socket = sockets[0];
-  const stream = socket.sent.find(frame => frame.tag === "orchestration.subscribeThread")!;
+  const stream = socket.sent.find((frame) => frame.tag === "orchestration.subscribeThread")!;
   const history = snapshot();
   if (history.kind !== "snapshot") throw new Error("Expected snapshot");
-  history.projection.messages = [{ id: "large", threadId: "thread", role: "assistant", text: "x".repeat(4 * 1024 * 1024), attachments: [] }] as never;
-  socket.receive({ _tag: "Chunk", requestId: stream.id, values: [history, { kind: "synchronized" }] });
+  history.projection.messages = [
+    {
+      id: "large",
+      threadId: "thread",
+      role: "assistant",
+      text: "x".repeat(4 * 1024 * 1024),
+      attachments: [],
+    },
+  ] as never;
+  socket.receive({
+    _tag: "Chunk",
+    requestId: stream.id,
+    values: [history, { kind: "synchronized" }],
+  });
   assert.equal(socket.readyState, 1);
   assert.equal(store.getState().status, "live");
   assert.equal(store.getState().projection?.messages[0].text.length, 4 * 1024 * 1024);
@@ -76,53 +89,93 @@ test("a thread attached to an open socket keeps loaded replay sendable", async (
   const read = rpc.request("orchestration.getThreadProjection", { threadId: "thread" });
   await tick();
   const socket = sockets[0];
-  socket.receive({ _tag: "Exit", requestId: socket.sent[0].id,
-    exit: { _tag: "Success", value: nativeProjection() } });
+  socket.receive({
+    _tag: "Exit",
+    requestId: socket.sent[0].id,
+    exit: { _tag: "Success", value: nativeProjection() },
+  });
   await read;
   const store = new ChatThreadStore("thread", rpc);
   try {
     store.start();
     await tick();
-    const stream = socket.sent.find(frame => frame.tag === "orchestration.subscribeThread")!;
+    const stream = socket.sent.find((frame) => frame.tag === "orchestration.subscribeThread")!;
     socket.receive({ _tag: "Chunk", requestId: stream.id, values: [snapshot(42)] });
     assert.equal(store.getState().status, "synchronizing");
     assert.equal(store.getState().connected, true);
     assert.equal(canSendChatMessage(store.getState()), true);
     assert.equal(sockets.length, 1);
     socket.close();
-    assert.equal(canSendChatMessage(store.getState()), true, "loaded history can stage a send during reconnect");
-  } finally { store.close(); }
+    assert.equal(
+      canSendChatMessage(store.getState()),
+      true,
+      "loaded history can stage a send during reconnect",
+    );
+  } finally {
+    store.close();
+  }
 });
 
-test("a failed replay refreshes its snapshot without disconnecting an in-flight send", async t => {
+test("a failed replay refreshes its snapshot without disconnecting an in-flight send", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const { rpc, sockets } = connection();
   const store = new ChatThreadStore("thread", rpc);
   t.after(() => store.close());
-  store.start(); await tick();
-  const socket = sockets[0], first = socket.sent[0];
-  socket.receive({ _tag: "Chunk", requestId: first.id, values: [snapshot(42), { kind: "synchronized" }] });
-  const sent = store.dispatch({ type: "message.dispatch", commandId: "send", messageId: "user", threadId: "thread" } as never);
+  store.start();
   await tick();
-  const command = socket.sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
-  socket.receive({ _tag: "Chunk", requestId: first.id, values: [{
-    kind: "event", sequence: null, event: { type: "message.updated" },
-  }] });
+  const socket = sockets[0],
+    first = socket.sent[0];
+  socket.receive({
+    _tag: "Chunk",
+    requestId: first.id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
+  const sent = store.dispatch({
+    type: "message.dispatch",
+    commandId: "send",
+    messageId: "user",
+    threadId: "thread",
+  } as never);
+  await tick();
+  const command = socket.sent.find((frame) => frame.tag === "orchestration.dispatchCommand")!;
+  socket.receive({
+    _tag: "Chunk",
+    requestId: first.id,
+    values: [
+      {
+        kind: "event",
+        sequence: null,
+        event: { type: "message.updated" },
+      },
+    ],
+  });
   await tick();
   assert.equal(socket.readyState, 1);
   assert.equal(store.getState().status, "synchronizing");
   assert.equal(canSendChatMessage(store.getState()), true);
-  socket.receive({ _tag: "Exit", requestId: command.id, exit: { _tag: "Success", value: { sequence: 43 } } });
+  socket.receive({
+    _tag: "Exit",
+    requestId: command.id,
+    exit: { _tag: "Success", value: { sequence: 43 } },
+  });
   assert.deepEqual(await sent, { sequence: 43 });
-  t.mock.timers.tick(500); await tick();
-  const streams = socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread");
+  t.mock.timers.tick(500);
+  await tick();
+  const streams = socket.sent.filter((frame) => frame.tag === "orchestration.subscribeThread");
   assert.equal(streams.length, 2);
   assert.equal((streams[1].payload as Record<string, unknown>).afterSequence, undefined);
-  socket.receive({ _tag: "Chunk", requestId: streams[1].id, values: [snapshot(44), { kind: "synchronized" }] });
+  socket.receive({
+    _tag: "Chunk",
+    requestId: streams[1].id,
+    values: [snapshot(44), { kind: "synchronized" }],
+  });
   assert.equal(store.getState().status, "live");
   assert.equal(store.getState().sequence, 44);
   assert.equal(sockets.length, 1);
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 1);
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    1,
+  );
 });
 
 test("foreground liveness keeps the healthy stream and an in-flight send on the same socket", async () => {
@@ -130,19 +183,29 @@ test("foreground liveness keeps the healthy stream and an in-flight send on the 
   const store = new ChatThreadStore("thread", rpc);
   store.start();
   await tick();
-  const socket = sockets[0], request = socket.sent[0];
-  socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(), { kind: "synchronized" }] });
+  const socket = sockets[0],
+    request = socket.sent[0];
+  socket.receive({
+    _tag: "Chunk",
+    requestId: request.id,
+    values: [snapshot(), { kind: "synchronized" }],
+  });
   const state = store.getState();
   const send = rpc.request("orchestration.dispatchCommand", {} as never, { mutation: true });
   await tick();
-  const command = socket.sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
-  const first = store.resume(), second = store.resume();
-  assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+  const command = socket.sent.find((frame) => frame.tag === "orchestration.dispatchCommand")!;
+  const first = store.resume(),
+    second = store.resume();
+  assert.equal(socket.sent.filter((frame) => frame._tag === "Ping").length, 1);
   socket.receive({ _tag: "Pong" });
   await Promise.all([first, second]);
   assert.equal(sockets.length, 1);
   assert.equal(store.getState(), state);
-  socket.receive({ _tag: "Exit", requestId: command.id, exit: { _tag: "Success", value: { sequence: 13 } } });
+  socket.receive({
+    _tag: "Exit",
+    requestId: command.id,
+    exit: { _tag: "Success", value: { sequence: 13 } },
+  });
   assert.deepEqual(await send, { sequence: 13 });
   store.close();
 });
@@ -154,24 +217,35 @@ test("an offline hint probes without interrupting a healthy mid-turn send", asyn
   store.start();
   await tick();
   const socket = sockets[0];
-  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(), { kind: "synchronized" }] });
+  socket.receive({
+    _tag: "Chunk",
+    requestId: socket.sent[0].id,
+    values: [snapshot(), { kind: "synchronized" }],
+  });
   const state = store.getState();
   const sent = rpc.request("orchestration.dispatchCommand", {} as never, { mutation: true });
   // Observe rejection too, so the regression fails at the socket assertion.
-  const outcome = sent.catch(error => error);
+  const outcome = sent.catch((error) => error);
   await tick();
-  const command = socket.sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  const command = socket.sent.find((frame) => frame.tag === "orchestration.dispatchCommand")!;
   store.offline();
   store.offline();
   assert.equal(socket.readyState, 1);
-  assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+  assert.equal(socket.sent.filter((frame) => frame._tag === "Ping").length, 1);
   socket.receive({ _tag: "Pong" });
   await tick();
   assert.equal(store.getState(), state);
-  socket.receive({ _tag: "Exit", requestId: command.id, exit: { _tag: "Success", value: { sequence: 13 } } });
+  socket.receive({
+    _tag: "Exit",
+    requestId: command.id,
+    exit: { _tag: "Success", value: { sequence: 13 } },
+  });
   assert.deepEqual(await outcome, { sequence: 13 });
   assert.equal(sockets.length, 1);
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 1);
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    1,
+  );
 });
 
 test("a foreground liveness timeout replaces a frozen socket while retaining the replay cursor", async () => {
@@ -179,7 +253,11 @@ test("a foreground liveness timeout replaces a frozen socket while retaining the
   const store = new ChatThreadStore("thread", rpc);
   store.start();
   await tick();
-  sockets[0].receive({ _tag: "Chunk", requestId: sockets[0].sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  sockets[0].receive({
+    _tag: "Chunk",
+    requestId: sockets[0].sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
   const projection = store.getState().projection;
   await store.resume();
   await tick();
@@ -202,54 +280,87 @@ test("a stalled replay resubscribes on the healthy socket without replaying comm
   const projection = store.getState().projection;
   t.mock.timers.tick(15000);
   await tick();
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1,
-    "a slow replay gets the reference synchronization allowance");
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.subscribeThread").length,
+    1,
+    "a slow replay gets the reference synchronization allowance",
+  );
   socket.receive({ _tag: "Pong" });
   t.mock.timers.tick(60000);
   await tick();
   assert.equal(sockets.length, 1);
   assert.equal(socket.readyState, 1);
   assert.equal(store.getState().projection, projection);
-  const requests = socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread");
+  const requests = socket.sent.filter((frame) => frame.tag === "orchestration.subscribeThread");
   assert.equal(requests.length, 2);
   assert.equal((requests[1].payload as { afterSequence: number }).afterSequence, 42);
   socket.receive({ _tag: "Chunk", requestId: requests[1].id, values: [{ kind: "synchronized" }] });
   assert.equal(store.getState().status, "live");
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 0);
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    0,
+  );
 });
 
 test("a slow mutation receipt keeps a healthy active stream and never resends", async () => {
   const { rpc, sockets } = connection(5);
   const store = new ChatThreadStore("thread", rpc);
-  store.start(); await tick();
+  store.start();
+  await tick();
   const socket = sockets[0];
-  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  socket.receive({
+    _tag: "Chunk",
+    requestId: socket.sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
   const state = store.getState();
-  await assert.rejects(store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }), ChatAcceptanceUnknown);
+  await assert.rejects(
+    store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }),
+    ChatAcceptanceUnknown,
+  );
   assert.equal(socket.readyState, 1);
-  assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
-  socket.receive({ _tag: "Pong" }); await tick();
+  assert.equal(socket.sent.filter((frame) => frame._tag === "Ping").length, 1);
+  socket.receive({ _tag: "Pong" });
+  await tick();
   assert.equal(store.getState(), state);
   assert.equal(sockets.length, 1);
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 1);
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    1,
+  );
   store.close();
 });
 
-test("an uncertain mutation reconnects only after its transport fails the liveness probe", async t => {
+test("an uncertain mutation reconnects only after its transport fails the liveness probe", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const { rpc, sockets } = connection(5), store = new ChatThreadStore("thread", rpc);
-  t.after(() => store.close()); store.start(); await tick();
+  const { rpc, sockets } = connection(5),
+    store = new ChatThreadStore("thread", rpc);
+  t.after(() => store.close());
+  store.start();
+  await tick();
   const socket = sockets[0];
-  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
-  const result = store.dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" }).catch(error => error);
-  await tick(); t.mock.timers.tick(5); await tick();
-  assert.ok(await result instanceof ChatAcceptanceUnknown);
+  socket.receive({
+    _tag: "Chunk",
+    requestId: socket.sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
+  const result = store
+    .dispatch({ type: "thread.archive", commandId: "original", threadId: "thread" })
+    .catch((error) => error);
+  await tick();
+  t.mock.timers.tick(5);
+  await tick();
+  assert.ok((await result) instanceof ChatAcceptanceUnknown);
   assert.equal(socket.readyState, 1);
-  t.mock.timers.tick(5); await tick();
+  t.mock.timers.tick(5);
+  await tick();
   assert.equal(socket.readyState, 3);
   assert.equal(sockets.length, 2);
   assert.equal(store.getState().status, "synchronizing");
-  assert.equal(sockets[1].sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 0);
+  assert.equal(
+    sockets[1].sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    0,
+  );
 });
 
 test("snapshot and replay use one native subscription and cancel it on stop", async () => {
@@ -263,7 +374,10 @@ test("snapshot and replay use one native subscription and cancel it on stop", as
   const request = sockets[0].sent[0];
   assert.equal(request.tag, "orchestration.subscribeThread");
   assert.equal((request.payload as { threadId: string }).threadId, "thread");
-  assert.equal((request.payload as { acceptCompactTurnItems: boolean }).acceptCompactTurnItems, true);
+  assert.equal(
+    (request.payload as { acceptCompactTurnItems: boolean }).acceptCompactTurnItems,
+    true,
+  );
   assert.match(tickets[0], /^wss:\/\/tot\.example\/ws\?/);
   sockets[0].receive({
     _tag: "Chunk",
@@ -519,22 +633,31 @@ test("foreground return replaces a silently suspended socket and resumes the exi
   store.start();
   await tick();
   const old = sockets[0];
-  old.receive({ _tag: "Chunk", requestId: old.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  old.receive({
+    _tag: "Chunk",
+    requestId: old.sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
   const projection = store.getState().projection;
-  const mutation = rpc.request("orchestration.dispatchCommand", { type: "message.dispatch", commandId: "send-once", threadId: "thread" } as never, { mutation: true });
+  const mutation = rpc.request(
+    "orchestration.dispatchCommand",
+    { type: "message.dispatch", commandId: "send-once", threadId: "thread" } as never,
+    { mutation: true },
+  );
   const unknown = assert.rejects(mutation, ChatAcceptanceUnknown);
   await tick();
-  const win = new EventTarget(), doc = Object.assign(new EventTarget(), { hidden: true });
+  const win = new EventTarget(),
+    doc = Object.assign(new EventTarget(), { hidden: true });
   const stop = watchForeground({ window: win, document: doc }, store.reconnect, store.offline);
   doc.dispatchEvent(new Event("visibilitychange"));
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(sockets.length, 1, "backgrounding alone does not create sockets");
   assert.equal(old.readyState, 1, "the suspended socket never reported close");
   doc.hidden = false;
   doc.dispatchEvent(new Event("visibilitychange"));
   win.dispatchEvent(new Event("pageshow"));
   win.dispatchEvent(new Event("online"));
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 5));
   await unknown;
   assert.equal(sockets.length, 2, "coalesced wake events open one replacement");
   assert.equal(old.readyState, 3);
@@ -543,7 +666,10 @@ test("foreground return replaces a silently suspended socket and resumes the exi
   assert.equal((next.payload as { threadId: string }).threadId, "thread");
   assert.equal((next.payload as { afterSequence: number }).afterSequence, 42);
   assert.equal(store.getState().projection, projection, "history survives the reconnect");
-  assert.equal(sockets[1].sent.filter(frame => frame.tag === "orchestration.dispatchCommand").length, 0);
+  assert.equal(
+    sockets[1].sent.filter((frame) => frame.tag === "orchestration.dispatchCommand").length,
+    0,
+  );
   sockets[1].receive({ _tag: "Chunk", requestId: next.id, values: [{ kind: "synchronized" }] });
   assert.equal(store.getState().status, "live");
   win.dispatchEvent(new Event("offline"));
@@ -552,7 +678,7 @@ test("foreground return replaces a silently suspended socket and resumes the exi
   await tick();
   assert.equal(store.getState().projection, projection);
   win.dispatchEvent(new Event("online"));
-  await new Promise(resolve => setTimeout(resolve, 5));
+  await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(sockets.length, 3);
   const restored = sockets[2].sent[0];
   sockets[2].receive({ _tag: "Chunk", requestId: restored.id, values: [{ kind: "synchronized" }] });
@@ -565,10 +691,21 @@ test("a retired ticket attempt cannot replace a newer foreground connection", as
   let release!: (response: Response) => void;
   let fetches = 0;
   const sockets: Socket[] = [];
-  const rpc = new ChatRpc({ origin: "https://tot.example", fetch: (async () => {
-    if (++fetches === 1) return new Promise<Response>(resolve => { release = resolve; });
-    return Response.json({ ticket: "new-ticket" });
-  }) as typeof fetch, socket: () => { const socket = new Socket(); sockets.push(socket); return socket as unknown as WebSocket; } });
+  const rpc = new ChatRpc({
+    origin: "https://tot.example",
+    fetch: (async () => {
+      if (++fetches === 1)
+        return new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+      return Response.json({ ticket: "new-ticket" });
+    }) as typeof fetch,
+    socket: () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket as unknown as WebSocket;
+    },
+  });
   const first = rpc.request("orchestration.getThreadProjection", { threadId: "thread" });
   const stale = assert.rejects(first, /connection changed/);
   rpc.reset();
@@ -578,7 +715,11 @@ test("a retired ticket attempt cannot replace a newer foreground connection", as
   release(Response.json({ ticket: "retired-ticket" }));
   await stale;
   const request = sockets[0].sent[0];
-  sockets[0].receive({ _tag: "Exit", requestId: request.id, exit: { _tag: "Success", value: { thread: { id: "thread" } } } });
+  sockets[0].receive({
+    _tag: "Exit",
+    requestId: request.id,
+    exit: { _tag: "Success", value: { thread: { id: "thread" } } },
+  });
   assert.equal((await second).thread.id, "thread");
   assert.equal(sockets.length, 1);
   rpc.close();
@@ -593,14 +734,18 @@ for (const withSnapshot of [false, true]) {
     await tick();
     const socket = sockets[0];
     const request = socket.sent[0];
-    if (withSnapshot) socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
+    if (withSnapshot)
+      socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
     await store.resume();
     await store.resume();
     await tick();
     assert.equal(sockets.length, 1, "pageshow/focus must not retire an unfinished subscription");
     assert.equal(socket.readyState, 1);
-    socket.receive({ _tag: "Chunk", requestId: request.id,
-      values: [...(withSnapshot ? [] : [snapshot(42)]), { kind: "synchronized" }] });
+    socket.receive({
+      _tag: "Chunk",
+      requestId: request.id,
+      values: [...(withSnapshot ? [] : [snapshot(42)]), { kind: "synchronized" }],
+    });
     assert.equal(store.getState().status, "live");
   });
 }
@@ -614,14 +759,18 @@ for (const responds of [false, true]) {
     store.start();
     await tick();
     const socket = sockets[0];
-    socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+    socket.receive({
+      _tag: "Chunk",
+      requestId: socket.sent[0].id,
+      values: [snapshot(42), { kind: "synchronized" }],
+    });
     t.mock.timers.tick(5000);
-    assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 1);
+    assert.equal(socket.sent.filter((frame) => frame._tag === "Ping").length, 1);
     t.mock.timers.setTime(66000);
     t.mock.timers.tick(1);
     await tick();
     assert.equal(socket.readyState, 1, "time spent suspended does not establish transport failure");
-    assert.equal(socket.sent.filter(frame => frame._tag === "Ping").length, 2);
+    assert.equal(socket.sent.filter((frame) => frame._tag === "Ping").length, 2);
     if (responds) socket.receive({ _tag: "Pong" });
     t.mock.timers.tick(15000);
     await tick();
@@ -631,7 +780,6 @@ for (const responds of [false, true]) {
   });
 }
 
-
 test("a busy host has fifteen seconds to answer a foreground probe without resynchronizing", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
   const { rpc, sockets } = connection(15000);
@@ -640,7 +788,11 @@ test("a busy host has fifteen seconds to answer a foreground probe without resyn
   store.start();
   await tick();
   const socket = sockets[0];
-  socket.receive({ _tag: "Chunk", requestId: socket.sent[0].id, values: [snapshot(42), { kind: "synchronized" }] });
+  socket.receive({
+    _tag: "Chunk",
+    requestId: socket.sent[0].id,
+    values: [snapshot(42), { kind: "synchronized" }],
+  });
   const state = store.getState();
   const resumed = store.resume();
   t.mock.timers.tick(6000);
@@ -659,12 +811,16 @@ test("a progressing replay keeps its cursor and does not restart after fifteen s
   t.after(() => store.close());
   store.start();
   await tick();
-  const socket = sockets[0], request = socket.sent[0];
+  const socket = sockets[0],
+    request = socket.sent[0];
   socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
   t.mock.timers.tick(16000);
   socket.receive({ _tag: "Pong" });
   await tick();
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1);
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.subscribeThread").length,
+    1,
+  );
   socket.receive({ _tag: "Chunk", requestId: request.id, values: [{ kind: "synchronized" }] });
   assert.equal(store.getState().status, "live");
 });
@@ -676,16 +832,19 @@ test("a synchronization deadline elapsed during sleep gets a fresh observation w
   t.after(() => store.close());
   store.start();
   await tick();
-  const socket = sockets[0], request = socket.sent[0];
+  const socket = sockets[0],
+    request = socket.sent[0];
   socket.receive({ _tag: "Chunk", requestId: request.id, values: [snapshot(42)] });
   t.mock.timers.setTime(180000);
   t.mock.timers.tick(1);
   await tick();
-  assert.equal(socket.sent.filter(frame => frame.tag === "orchestration.subscribeThread").length, 1);
+  assert.equal(
+    socket.sent.filter((frame) => frame.tag === "orchestration.subscribeThread").length,
+    1,
+  );
   socket.receive({ _tag: "Chunk", requestId: request.id, values: [{ kind: "synchronized" }] });
   assert.equal(store.getState().status, "live");
 });
-
 
 test("a loaded conversation can send independently of replay and socket reconnect", async (t) => {
   const { rpc, sockets } = connection();
@@ -697,25 +856,55 @@ test("a loaded conversation can send independently of replay and socket reconnec
   await tick();
   assert.equal(store.getState().status, "synchronizing");
   assert.equal(canSendChatMessage(store.getState()), true);
-  const command = { type: "message.dispatch", commandId: "new-command", messageId: "new-message",
-    threadId: "thread", text: "Continue", attachments: [], createdBy: "user", creationSource: "web",
-    deliveryIntent: "auto", dispatchMode: { type: "start_immediately" } } as const satisfies object;
+  const command = {
+    type: "message.dispatch",
+    commandId: "new-command",
+    messageId: "new-message",
+    threadId: "thread",
+    text: "Continue",
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+    deliveryIntent: "auto",
+    dispatchMode: { type: "start_immediately" },
+  } as const satisfies object;
   const mutable = { ...command, attachments: [] };
   const sent = store.dispatch(mutable);
   await tick();
-  const request = sockets[0].sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  const request = sockets[0].sent.find((frame) => frame.tag === "orchestration.dispatchCommand")!;
   assert.equal((request.payload as typeof command).deliveryIntent, "auto");
-  sockets[0].receive({ _tag: "Exit", requestId: request.id, exit: { _tag: "Success", value: { sequence: 43 } } });
+  sockets[0].receive({
+    _tag: "Exit",
+    requestId: request.id,
+    exit: { _tag: "Success", value: { sequence: 43 } },
+  });
   await sent;
-  assert.equal(store.getState().status, "synchronizing", "sending does not pretend replay is complete");
-  await assert.rejects(store.dispatch({ type: "thread.archive", commandId: "archive", threadId: "thread" }), /reconnect/);
+  assert.equal(
+    store.getState().status,
+    "synchronizing",
+    "sending does not pretend replay is complete",
+  );
+  await assert.rejects(
+    store.dispatch({ type: "thread.archive", commandId: "archive", threadId: "thread" }),
+    /reconnect/,
+  );
   sockets[0].close();
   assert.equal(canSendChatMessage(store.getState()), true);
-  const followup = store.dispatch({ ...mutable, commandId: "reconnect-command", messageId: "reconnect-message" });
+  const followup = store.dispatch({
+    ...mutable,
+    commandId: "reconnect-command",
+    messageId: "reconnect-message",
+  });
   await tick();
-  const reconnectRequest = sockets[1].sent.find(frame => frame.tag === "orchestration.dispatchCommand")!;
+  const reconnectRequest = sockets[1].sent.find(
+    (frame) => frame.tag === "orchestration.dispatchCommand",
+  )!;
   assert.ok(reconnectRequest, "send reconnects itself without a focus or reload event");
-  sockets[1].receive({ _tag: "Exit", requestId: reconnectRequest.id, exit: { _tag: "Success", value: { sequence: 44 } } });
+  sockets[1].receive({
+    _tag: "Exit",
+    requestId: reconnectRequest.id,
+    exit: { _tag: "Success", value: { sequence: 44 } },
+  });
   await followup;
 });
 
@@ -723,7 +912,8 @@ test("an open connection without initial conversation data cannot send", async (
   const { rpc } = connection();
   const store = new ChatThreadStore("thread", rpc);
   t.after(() => store.close());
-  store.start(); await tick();
+  store.start();
+  await tick();
   assert.equal(store.getState().connected, true);
   assert.equal(canSendChatMessage(store.getState()), false);
 });

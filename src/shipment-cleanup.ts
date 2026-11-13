@@ -311,7 +311,9 @@ export class ShipmentCleanup {
     const receipt = cleanupReceipt(this.store, release);
     if (!this.inflight.has(releaseId))
       this.store.set(`shipment-cleanup:${releaseId}`, {
-        ...receipt, status: "pending", checkedAt: undefined,
+        ...receipt,
+        status: "pending",
+        checkedAt: undefined,
         reason: "Cleanup verification is queued. Existing owners and gates remain in place.",
       });
     return this.store.get(`shipment-cleanup:${releaseId}`)!;
@@ -560,18 +562,39 @@ export class ShipmentCleanup {
         }
       }
       for (const candidate of candidates) {
-        if (ownership() !== before) throw new Error("Cleanup ownership changed before native removal.");
-        if (t3.connection()?.owner === "tot" &&
-            environmentId === store.get("chat-t3-runtime")?.environmentId &&
-            !retained.has(candidate.path) && candidate.observedHead && candidate.owners.length &&
-            candidate.owners.every(owner => verified.has(`${owner.workId}:${owner.threadId}:${owner.runId}`))) {
-          const result = await this.removeManaged(store, { projectId: release.projectId, path: candidate.path,
-            branch: candidate.branchRef.replace(/^refs\/heads\//, ""), expectedHead: candidate.observedHead,
-            deliveredCommit: release.commit, threadIds: candidate.owners.map(owner => owner.threadId) });
-          const entry = result.entries.find(entry => entry.path === candidate.path);
-          candidate.worktree = { status: entry?.outcome === "removed" ? "completed" : "retained",
-            reason: entry?.reason ?? "Native cleanup returned no exact checkout result.", nextAction };
-          if (entry?.outcome === "removed") candidate.localBranch = { status: "completed", reason: "Removed by the guarded native closeout." };
+        if (ownership() !== before)
+          throw new Error("Cleanup ownership changed before native removal.");
+        if (
+          t3.connection()?.owner === "tot" &&
+          environmentId === store.get("chat-t3-runtime")?.environmentId &&
+          !retained.has(candidate.path) &&
+          candidate.observedHead &&
+          candidate.owners.length &&
+          candidate.owners.every((owner) =>
+            verified.has(`${owner.workId}:${owner.threadId}:${owner.runId}`),
+          )
+        ) {
+          // Worktree removal changes shared repository state and must finish before another removal.
+          // react-doctor-disable-next-line react-doctor/async-await-in-loop
+          const result = await this.removeManaged(store, {
+            projectId: release.projectId,
+            path: candidate.path,
+            branch: candidate.branchRef.replace(/^refs\/heads\//, ""),
+            expectedHead: candidate.observedHead,
+            deliveredCommit: release.commit,
+            threadIds: candidate.owners.map((owner) => owner.threadId),
+          });
+          const entry = result.entries.find((entry) => entry.path === candidate.path);
+          candidate.worktree = {
+            status: entry?.outcome === "removed" ? "completed" : "retained",
+            reason: entry?.reason ?? "Native cleanup returned no exact checkout result.",
+            nextAction,
+          };
+          if (entry?.outcome === "removed")
+            candidate.localBranch = {
+              status: "completed",
+              reason: "Removed by the guarded native closeout.",
+            };
         }
         if (
           !candidate.owners.length ||

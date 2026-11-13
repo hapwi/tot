@@ -162,7 +162,11 @@ export function releaseDraft(action: string, tag: string, sha: string, target?: 
         prerelease: true,
       });
     } else {
-      release = writeApi("PATCH", `releases/${release.id}`, { tag_name: tag, target_commitish: sha, body });
+      release = writeApi("PATCH", `releases/${release.id}`, {
+        tag_name: tag,
+        target_commitish: sha,
+        body,
+      });
     }
     if (!release) throw new Error("Release draft was not prepared.");
     assertReleaseDraft(release, tag, sha);

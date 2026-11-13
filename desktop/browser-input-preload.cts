@@ -1,7 +1,18 @@
 // Adapted from T3 Code (MIT). Copyright T3 Tools Inc.
 // Source: /apps/desktop/src/preview/PickPreload.ts and /packages/contracts/src/ipc.ts.
 // See T3-LICENSE.txt.
-import type { DesktopPreviewAnnotationTheme, PickedElementStackFrame, PickedElementPayload, PreviewAnnotationRect, PreviewAnnotationPoint, PreviewAnnotationRegionTarget, PreviewAnnotationStrokeTarget, PreviewAnnotationStyleChange, PreviewAnnotationPayload, PreviewAnnotationSubmission } from "./browser-annotation-types.ts";
+import type {
+  DesktopPreviewAnnotationTheme,
+  PickedElementStackFrame,
+  PickedElementPayload,
+  PreviewAnnotationRect,
+  PreviewAnnotationPoint,
+  PreviewAnnotationRegionTarget,
+  PreviewAnnotationStrokeTarget,
+  PreviewAnnotationStyleChange,
+  PreviewAnnotationPayload,
+  PreviewAnnotationSubmission,
+} from "./browser-annotation-types.ts";
 const { ipcRenderer }: typeof import("electron") = require("electron");
 
 /* Static Hugeicons control glyphs from @hugeicons/core-free-icons 4.3.5.
@@ -28,18 +39,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 const annotationControlIcons = {
-  "adjust": "<svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M2.5 12C2.5 7.52166 2.5 5.28249 3.89124 3.89124C5.28249 2.5 7.52166 2.5 12 2.5C16.4783 2.5 18.7175 2.5 20.1088 3.89124C21.5 5.28249 21.5 7.52166 21.5 12C21.5 16.4783 21.5 18.7175 20.1088 20.1088C18.7175 21.5 16.4783 21.5 12 21.5C7.52166 21.5 5.28249 21.5 3.89124 20.1088C2.5 18.7175 2.5 16.4783 2.5 12Z\" stroke=\"currentColor\" stroke-linejoin=\"round\" stroke-width=\"1.5\"/><path d=\"M10 15.5C10 16.3284 9.32843 17 8.5 17C7.67157 17 7 16.3284 7 15.5C7 14.6716 7.67157 14 8.5 14C9.32843 14 10 14.6716 10 15.5Z\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M17 8.5C17 7.67157 16.3284 7 15.5 7C14.6716 7 14 7.67157 14 8.5C14 9.32843 14.6716 10 15.5 10C16.3284 10 17 9.32843 17 8.5Z\" stroke=\"currentColor\" stroke-width=\"1.5\"/><path d=\"M8.5 14V7\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.5\"/><path d=\"M15.5 10V17\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.5\"/></svg>",
-  "linked": "<svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M9.14339 10.691L9.35031 10.4841C11.329 8.50532 14.5372 8.50532 16.5159 10.4841C18.4947 12.4628 18.4947 15.671 16.5159 17.6497L13.6497 20.5159C11.671 22.4947 8.46279 22.4947 6.48405 20.5159C4.50532 18.5372 4.50532 15.329 6.48405 13.3503L6.9484 12.886\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.5\"/><path d=\"M17.0516 11.114L17.5159 10.6497C19.4947 8.67095 19.4947 5.46279 17.5159 3.48405C15.5372 1.50532 12.329 1.50532 10.3503 3.48405L7.48405 6.35031C5.50532 8.32904 5.50532 11.5372 7.48405 13.5159C9.46279 15.4947 12.671 15.4947 14.6497 13.5159L14.8566 13.309\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.5\"/></svg>",
-  "unlinked": "<svg viewBox=\"0 0 24 24\" width=\"15\" height=\"15\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12.1434 10.691L12.3503 10.4841C14.329 8.50532 17.5372 8.50532 19.5159 10.4841C21.4947 12.4628 21.4947 15.671 19.5159 17.6497L16.6497 20.5159C14.671 22.4947 11.4628 22.4947 9.48405 20.5159C7.50532 18.5372 7.50532 15.329 9.48405 13.3503L9.9484 12.886\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.5\"/><path d=\"M20.0516 11.114L20.5159 10.6497C22.4947 8.67095 22.4947 5.46279 20.5159 3.48405C18.5372 1.50532 15.329 1.50532 13.3503 3.48405L10.4841 6.35031C8.50532 8.32904 8.50532 11.5372 10.4841 13.5159C12.4628 15.4947 15.671 15.4947 17.6497 13.5159L17.8566 13.309\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-width=\"1.5\"/><path d=\"M4.5 4L6 6M2 8L5 9M3 13.5L5 12\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke-width=\"1.5\"/></svg>"
+  adjust:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12C2.5 7.52166 2.5 5.28249 3.89124 3.89124C5.28249 2.5 7.52166 2.5 12 2.5C16.4783 2.5 18.7175 2.5 20.1088 3.89124C21.5 5.28249 21.5 7.52166 21.5 12C21.5 16.4783 21.5 18.7175 20.1088 20.1088C18.7175 21.5 16.4783 21.5 12 21.5C7.52166 21.5 5.28249 21.5 3.89124 20.1088C2.5 18.7175 2.5 16.4783 2.5 12Z" stroke="currentColor" stroke-linejoin="round" stroke-width="1.5"/><path d="M10 15.5C10 16.3284 9.32843 17 8.5 17C7.67157 17 7 16.3284 7 15.5C7 14.6716 7.67157 14 8.5 14C9.32843 14 10 14.6716 10 15.5Z" stroke="currentColor" stroke-width="1.5"/><path d="M17 8.5C17 7.67157 16.3284 7 15.5 7C14.6716 7 14 7.67157 14 8.5C14 9.32843 14.6716 10 15.5 10C16.3284 10 17 9.32843 17 8.5Z" stroke="currentColor" stroke-width="1.5"/><path d="M8.5 14V7" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M15.5 10V17" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/></svg>',
+  linked:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.14339 10.691L9.35031 10.4841C11.329 8.50532 14.5372 8.50532 16.5159 10.4841C18.4947 12.4628 18.4947 15.671 16.5159 17.6497L13.6497 20.5159C11.671 22.4947 8.46279 22.4947 6.48405 20.5159C4.50532 18.5372 4.50532 15.329 6.48405 13.3503L6.9484 12.886" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M17.0516 11.114L17.5159 10.6497C19.4947 8.67095 19.4947 5.46279 17.5159 3.48405C15.5372 1.50532 12.329 1.50532 10.3503 3.48405L7.48405 6.35031C5.50532 8.32904 5.50532 11.5372 7.48405 13.5159C9.46279 15.4947 12.671 15.4947 14.6497 13.5159L14.8566 13.309" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/></svg>',
+  unlinked:
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.1434 10.691L12.3503 10.4841C14.329 8.50532 17.5372 8.50532 19.5159 10.4841C21.4947 12.4628 21.4947 15.671 19.5159 17.6497L16.6497 20.5159C14.671 22.4947 11.4628 22.4947 9.48405 20.5159C7.50532 18.5372 7.50532 15.329 9.48405 13.3503L9.9484 12.886" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M20.0516 11.114L20.5159 10.6497C22.4947 8.67095 22.4947 5.46279 20.5159 3.48405C18.5372 1.50532 15.329 1.50532 13.3503 3.48405L10.4841 6.35031C8.50532 8.32904 8.50532 11.5372 10.4841 13.5159C12.4628 15.4947 15.671 15.4947 17.6497 13.5159L17.8566 13.309" stroke="currentColor" stroke-linecap="round" stroke-width="1.5"/><path d="M4.5 4L6 6M2 8L5 9M3 13.5L5 12" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></svg>',
 };
-const START_PICK_CHANNEL = 'tot:browser-annotation:start';
-const CANCEL_PICK_CHANNEL = 'tot:browser-annotation:cancel';
-const ELEMENT_PICKED_CHANNEL = 'tot:browser-annotation:picked';
-const ANNOTATION_CAPTURED_CHANNEL = 'tot:browser-annotation:captured';
-const ANNOTATION_THEME_CHANNEL = 'tot:browser-annotation:theme';
-const ANNOTATION_SEND_ENABLED_CHANNEL = 'tot:browser-annotation:send-enabled';
-const HUMAN_INPUT_CHANNEL = 'tot:browser-human-input';
-const MOUSE_NAVIGATE_CHANNEL = 'tot:browser-mouse-navigate';
+const START_PICK_CHANNEL = "tot:browser-annotation:start";
+const CANCEL_PICK_CHANNEL = "tot:browser-annotation:cancel";
+const ELEMENT_PICKED_CHANNEL = "tot:browser-annotation:picked";
+const ANNOTATION_CAPTURED_CHANNEL = "tot:browser-annotation:captured";
+const ANNOTATION_THEME_CHANNEL = "tot:browser-annotation:theme";
+const ANNOTATION_SEND_ENABLED_CHANNEL = "tot:browser-annotation:send-enabled";
+const HUMAN_INPUT_CHANNEL = "tot:browser-human-input";
+const MOUSE_NAVIGATE_CHANNEL = "tot:browser-mouse-navigate";
 
 // Agent cursor presentation follows T3 Code's AgentBrowserCursor (MIT).
 // It stays in the isolated preload, above the local page, with no input interception.
@@ -52,16 +66,27 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
     if (agentCursor) agentCursor.style.opacity = "0";
     return;
   }
-  if (typeof point !== "object" || !("phase" in point) ||
-      !["move", "click"].includes(String(point.phase)) ||
-      !("x" in point) || typeof point.x !== "number" || !Number.isFinite(point.x) || point.x < 0 ||
-      !("y" in point) || typeof point.y !== "number" || !Number.isFinite(point.y) || point.y < 0 ||
-      !document.documentElement) return;
+  if (
+    typeof point !== "object" ||
+    !("phase" in point) ||
+    !["move", "click"].includes(String(point.phase)) ||
+    !("x" in point) ||
+    typeof point.x !== "number" ||
+    !Number.isFinite(point.x) ||
+    point.x < 0 ||
+    !("y" in point) ||
+    typeof point.y !== "number" ||
+    !Number.isFinite(point.y) ||
+    point.y < 0 ||
+    !document.documentElement
+  )
+    return;
   if (!agentCursor) {
     agentCursor = document.createElement("div");
     agentCursor.dataset.totAgentBrowserCursor = "";
     agentCursor.setAttribute("aria-hidden", "true");
-    agentCursor.style.cssText = "all:initial;color:#6198ff;position:fixed;left:0;top:0;width:24px;height:24px;z-index:2147483647;pointer-events:none;transition:transform 150ms ease-out,opacity 150ms ease-out";
+    agentCursor.style.cssText =
+      "all:initial;color:#6198ff;position:fixed;left:0;top:0;width:24px;height:24px;z-index:2147483647;pointer-events:none;transition:transform 150ms ease-out,opacity 150ms ease-out";
     const shadow = agentCursor.attachShadow({ mode: "closed" });
     shadow.innerHTML = `<style>
       svg{position:relative;width:22px;height:22px;filter:drop-shadow(0 1px 2px #0007)}
@@ -74,11 +99,18 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
   agentCursor.style.transform = `translate3d(${point.x}px,${point.y}px,0)`;
   agentCursor.style.opacity = "1";
   if (point.phase === "click" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    agentCursorRing?.getAnimations().forEach(animation => animation.cancel());
-    agentCursorRing?.animate([{ transform: "scale(.5)", opacity: .7 },
-      { transform: "scale(2)", opacity: 0 }], { duration: 450 });
+    agentCursorRing?.getAnimations().forEach((animation) => animation.cancel());
+    agentCursorRing?.animate(
+      [
+        { transform: "scale(.5)", opacity: 0.7 },
+        { transform: "scale(2)", opacity: 0 },
+      ],
+      { duration: 450 },
+    );
   }
-  agentCursorTimer = setTimeout(() => { if (agentCursor) agentCursor.style.opacity = ".35"; }, 700);
+  agentCursorTimer = setTimeout(() => {
+    if (agentCursor) agentCursor.style.opacity = ".35";
+  }, 700);
 });
 /**
  * Id source for picker annotations and their targets, one per page load.
@@ -124,21 +156,41 @@ function getElementContext(element: Element) {
   const path: string[] = [];
   let current: Element | null = element;
   while (current && path.length < 8) {
-    if (current.id) { path.unshift(`#${CSS.escape(current.id)}`); break; }
+    if (current.id) {
+      path.unshift(`#${CSS.escape(current.id)}`);
+      break;
+    }
     const testId = current.getAttribute("data-testid");
-    if (testId) { path.unshift(`[data-testid=${JSON.stringify(testId)}]`); break; }
+    if (testId) {
+      path.unshift(`[data-testid=${JSON.stringify(testId)}]`);
+      break;
+    }
     let part = current.tagName.toLowerCase();
     if (current.parentElement) {
-      const siblings = Array.from(current.parentElement.children).filter(child => child.tagName === current!.tagName);
+      const siblings = Array.from(current.parentElement.children).filter(
+        (child) => child.tagName === current!.tagName,
+      );
       if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
     }
-    path.unshift(part); current = current.parentElement;
+    path.unshift(part);
+    current = current.parentElement;
   }
   const clone = element.cloneNode(true) as Element;
   for (const input of [clone, ...Array.from(clone.querySelectorAll("input"))])
-    if (input.matches('input[type="password"],input[type="hidden"]')) input.removeAttribute("value");
-  return { selector: path.join(" > "), htmlPreview: clone.outerHTML.slice(0, 4000),
-    componentName: null, stack: [] as {functionName?:string;fileName?:string;lineNumber?:number;columnNumber?:number}[], styles: "" };
+    if (input.matches('input[type="password"],input[type="hidden"]'))
+      input.removeAttribute("value");
+  return {
+    selector: path.join(" > "),
+    htmlPreview: clone.outerHTML.slice(0, 4000),
+    componentName: null,
+    stack: [] as {
+      functionName?: string;
+      fileName?: string;
+      lineNumber?: number;
+      columnNumber?: number;
+    }[],
+    styles: "",
+  };
 }
 
 const OVERLAY_ATTRIBUTE = "data-t3code-annotation-ui";
@@ -220,9 +272,13 @@ const reportHumanKeyInput = (event: KeyboardEvent): void => {
 
 window.addEventListener("pointerdown", reportHumanPointerInput, true);
 window.addEventListener("keydown", reportHumanKeyInput, true);
-window.addEventListener("wheel", event => {
-  if (event.isTrusted) ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "wheel" });
-}, { capture: true, passive: true });
+window.addEventListener(
+  "wheel",
+  (event) => {
+    if (event.isTrusted) ipcRenderer.send(HUMAN_INPUT_CHANNEL, { kind: "wheel" });
+  },
+  { capture: true, passive: true },
+);
 
 const MOUSE_BUTTON_BACK = 3;
 const MOUSE_BUTTON_FORWARD = 4;
@@ -938,7 +994,9 @@ function startAnnotation(sendEnabled: boolean): void {
   let aspectLocked = true;
   let aspectRatio = 1;
   const refreshAspectButton = (): void => {
-    aspectLock.innerHTML = aspectLocked ? annotationControlIcons.linked : annotationControlIcons.unlinked;
+    aspectLock.innerHTML = aspectLocked
+      ? annotationControlIcons.linked
+      : annotationControlIcons.unlinked;
     aspectLock.setAttribute("aria-pressed", String(aspectLocked));
     aspectLock.classList.toggle("bg-primary/10", aspectLocked);
     aspectLock.classList.toggle("text-primary", aspectLocked);

@@ -1730,6 +1730,8 @@ const make = Effect.gen(function* () {
           closeIdleAgentTabs();
           assertTabCapacity(request.agentSessionId);
         }
+        // Nullish coalescing already opens a tab only when there is no existing tab.
+        // react-doctor-disable-next-line react-doctor/async-defer-await
         const tab =
           existing ??
           (await ensureTab(

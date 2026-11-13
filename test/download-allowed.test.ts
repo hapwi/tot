@@ -10,15 +10,21 @@ test("app-origin file download is allowed", () => {
   assert.equal(downloadAllowed(file, [app]), true);
   assert.equal(downloadAllowed("http://tot.example/memory.txt", [app]), true);
   assert.equal(
-    downloadAllowed("http://localhost:5173/api/preview-stream/download?id=1", ["http://127.0.0.1:5173"]),
+    downloadAllowed("http://localhost:5173/api/preview-stream/download?id=1", [
+      "http://127.0.0.1:5173",
+    ]),
     true,
   );
   assert.equal(
-    downloadAllowed("http://127.0.0.1:5173/api/preview-stream/download?id=1", ["http://localhost:5173"]),
+    downloadAllowed("http://127.0.0.1:5173/api/preview-stream/download?id=1", [
+      "http://localhost:5173",
+    ]),
     true,
   );
   assert.equal(
-    downloadAllowed("http://[::1]:5173/api/preview-stream/download?id=1", ["http://127.0.0.1:5173"]),
+    downloadAllowed("http://[::1]:5173/api/preview-stream/download?id=1", [
+      "http://127.0.0.1:5173",
+    ]),
     true,
   );
 });

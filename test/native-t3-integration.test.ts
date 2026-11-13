@@ -481,8 +481,14 @@ test("native browser transport requires its authorized cookie and observes devic
   t.mock.method(pairing, "devices", () => [device]);
   const bridge = new NativeWebClient(store, chat, pairing, new Set(["https://tot.example"]));
   t.after(() => bridge.close());
-  assert.throws(() => bridge.check({ headers: {} }), error =>
-    error instanceof Error && /authorized/.test(error.message) && "status" in error && error.status === 401);
+  assert.throws(
+    () => bridge.check({ headers: {} }),
+    (error) =>
+      error instanceof Error &&
+      /authorized/.test(error.message) &&
+      "status" in error &&
+      error.status === 401,
+  );
   const req = new IncomingMessage(new Socket());
   const res = Object.assign(new ServerResponse(req), { req });
   await assert.rejects(
@@ -502,8 +508,10 @@ test("native browser transport requires its authorized cookie and observes devic
   );
   const now = Date.now();
   const clock = t.mock.method(Date, "now", () => now + 10001);
-  assert.throws(() => bridge.check(request), error =>
-    error instanceof Error && "status" in error && error.status === 401);
+  assert.throws(
+    () => bridge.check(request),
+    (error) => error instanceof Error && "status" in error && error.status === 401,
+  );
   clock.mock.restore();
   active = false;
   assert.throws(() => bridge.check(request), /authorized/);
@@ -724,7 +732,10 @@ test("shared task release metadata supplies launch and agent labels without dupl
     second.agents.find((agent) => agent.threadId === "worker")?.targetVersion,
     "0.4.0-alpha.4",
   );
-  assert.equal(first.agents.find((agent) => agent.threadId === "other-worker"), undefined);
+  assert.equal(
+    first.agents.find((agent) => agent.threadId === "other-worker"),
+    undefined,
+  );
   assert.equal(taskTarget(store, "user", "other"), null);
   assert.equal(versionedTitle(calls[0].title, "0.4.0-alpha.4"), calls[0].title);
   assert.equal(versionedTitle("Review 2.1.0-beta.2", "0.4.0-alpha.4"), "Review 2.1.0-beta.2");

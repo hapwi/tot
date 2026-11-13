@@ -563,7 +563,11 @@ export function BrowserMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-52">
-        <DropdownMenuItem {...control("deviceToolbar")} disabled={unavailable("deviceToolbar") || !onToggleDeviceToolbar} onSelect={onToggleDeviceToolbar}>
+        <DropdownMenuItem
+          {...control("deviceToolbar")}
+          disabled={unavailable("deviceToolbar") || !onToggleDeviceToolbar}
+          onSelect={onToggleDeviceToolbar}
+        >
           {tab.viewport ? "Hide device toolbar" : "Show device toolbar"}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
@@ -646,14 +650,17 @@ function BrowserToolbar({
   const [capturing, setCapturing] = useState(false);
   const [picking, setPicking] = useState(false);
   const cancelPicking = () =>
-    run(async (api) => { await api.cancelPreviewAnnotation?.({ tabId: tab.id }); });
+    run(async (api) => {
+      await api.cancelPreviewAnnotation?.({ tabId: tab.id });
+    });
+  const cancelFromEffect = useEffectEvent(() => cancelPicking());
   useEffect(() => {
     if (!picking) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      void cancelPicking();
+      void cancelFromEffect();
     };
     document.addEventListener("keydown", escape, true);
     return () => document.removeEventListener("keydown", escape, true);
@@ -676,32 +683,51 @@ function BrowserToolbar({
     >
       <Address initial={tab.url} onOpen={onOpen} />
       <Button
-        variant="ghost" size="icon-sm"
+        variant="ghost"
+        size="icon-sm"
         aria-label="Annotate elements, regions, and drawings"
         title={picking ? "Exit annotation mode (Esc)" : "Annotate elements, regions, and drawings"}
         aria-pressed={picking}
         disabled={!web || unavailable("annotate")}
         className={picking ? "bg-accent text-accent-foreground" : undefined}
         onClick={() => {
-          if (picking) { void cancelPicking(); return; }
+          if (picking) {
+            void cancelPicking();
+            return;
+          }
           setPicking(true);
-          void run(async api => {
+          void run(async (api) => {
             if (!api.pickPreview) return;
-            const style=getComputedStyle(document.documentElement);
-            const color=(name:string,fallback:string)=>style.getPropertyValue(name).trim()||fallback;
-            await api.pickPreview({tabId:tab.id,theme:{
-              colorScheme:style.colorScheme.includes("dark")?"dark":"light",
-              radius:"8px",background:color("--background","#202126"),foreground:color("--foreground","#eeeeee"),
-              popover:color("--popover","#26272b"),popoverForeground:color("--popover-foreground","#eeeeee"),
-              primary:color("--primary","#6d83f2"),primaryForeground:color("--primary-foreground","#ffffff"),
-              muted:color("--muted","#303136"),mutedForeground:color("--muted-foreground","#a0a0a8"),
-              accent:color("--accent","#383a41"),accentForeground:color("--accent-foreground","#eeeeee"),
-              border:color("--border","#45464d"),input:color("--input","#45464d"),ring:color("--ring","#6d83f2"),
-              fontSans:"system-ui, sans-serif",fontMono:"ui-monospace, monospace",
-            }});
-          }).finally(()=>setPicking(false));
+            const style = getComputedStyle(document.documentElement);
+            const color = (name: string, fallback: string) =>
+              style.getPropertyValue(name).trim() || fallback;
+            await api.pickPreview({
+              tabId: tab.id,
+              theme: {
+                colorScheme: style.colorScheme.includes("dark") ? "dark" : "light",
+                radius: "8px",
+                background: color("--background", "#202126"),
+                foreground: color("--foreground", "#eeeeee"),
+                popover: color("--popover", "#26272b"),
+                popoverForeground: color("--popover-foreground", "#eeeeee"),
+                primary: color("--primary", "#6d83f2"),
+                primaryForeground: color("--primary-foreground", "#ffffff"),
+                muted: color("--muted", "#303136"),
+                mutedForeground: color("--muted-foreground", "#a0a0a8"),
+                accent: color("--accent", "#383a41"),
+                accentForeground: color("--accent-foreground", "#eeeeee"),
+                border: color("--border", "#45464d"),
+                input: color("--input", "#45464d"),
+                ring: color("--ring", "#6d83f2"),
+                fontSans: "system-ui, sans-serif",
+                fontMono: "ui-monospace, monospace",
+              },
+            });
+          }).finally(() => setPicking(false));
         }}
-      ><MousePointer2Icon /></Button>
+      >
+        <MousePointer2Icon />
+      </Button>
       <Button
         variant="ghost"
         size="icon-sm"
@@ -728,7 +754,13 @@ function BrowserToolbar({
       >
         <ExternalLinkIcon />
       </Button>
-      <BrowserMenu tab={tab} web={web} unavailable={unavailable} command={command} onToggleDeviceToolbar={onToggleDeviceToolbar} />
+      <BrowserMenu
+        tab={tab}
+        web={web}
+        unavailable={unavailable}
+        command={command}
+        onToggleDeviceToolbar={onToggleDeviceToolbar}
+      />
     </BrowserChrome>
   );
 }
@@ -1034,7 +1066,9 @@ function OpenBrowser({
     if (!element) return;
     const measure = () => {
       const next = { width: element.clientWidth, height: element.clientHeight };
-      setAvailable((previous) => previous.width === next.width && previous.height === next.height ? previous : next);
+      setAvailable((previous) =>
+        previous.width === next.width && previous.height === next.height ? previous : next,
+      );
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -1043,12 +1077,15 @@ function OpenBrowser({
   }, []);
   const [dragViewport, setDragViewport] = useState<PreviewTab["viewport"]>(null);
   const [aspectLocked, setAspectLocked] = useState(false);
-  const viewport = tab.viewport ? dragViewport ?? tab.viewport : null;
-  const viewportSpace = { width: Math.max(1, available.width - 36), height: Math.max(1, available.height - 36) };
+  const viewport = deriveOpenBrowserViewport(tab, dragViewport);
+  const viewportSpace = {
+    width: Math.max(1, available.width - 36),
+    height: Math.max(1, available.height - 36),
+  };
   const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
   const { prefs } = usePreferences();
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
-  const blank = !tab.loading && !tab.error && blankUrl(tab.url);
+  const blank = deriveOpenBrowserBlank(tab);
   const frozen = usePreviewBounds(host, tab.id, active && !blank);
   const runForTab: DesktopRun = (fn) => run(fn, tab.id);
   const activateSurface = useEffectEvent(() => {
@@ -1057,16 +1094,22 @@ function OpenBrowser({
   });
   // Select when the user changes surfaces, not on every automation snapshot.
   // Otherwise an agent opening another tab triggers a focus-command loop.
-  useEffect(() => { activateSurface(); }, [active, tab.id]);
+  useEffect(() => {
+    activateSurface();
+  }, [active, tab.id]);
   useEffect(() => {
     if (!tab.loading && !tab.error) remember(tab.projectId, tab.url);
   }, [tab.url, tab.loading, tab.error, tab.projectId]);
   const command = (input: PreviewCommand) => void runForTab((api) => api.command(input));
   const navigate = (url: string) => command({ type: "navigate", tabId: tab.id, url });
-  const changeViewport = (value: PreviewTab["viewport"]) => runForTab((api) => api.command({ type: "viewport", tabId: tab.id, value: value ?? null }));
+  const changeViewport = (value: PreviewTab["viewport"]) =>
+    runForTab((api) => api.command({ type: "viewport", tabId: tab.id, value: value ?? null }));
   const toggleDeviceToolbar = () => {
     const width = Math.max(240, Math.min(MAX_VIEWPORT, available.width - 16));
-    const height = Math.max(240, Math.min(MAX_VIEWPORT, available.height - 54, Math.floor(MAX_VIEWPORT_AREA / width)));
+    const height = Math.max(
+      240,
+      Math.min(MAX_VIEWPORT, available.height - 54, Math.floor(MAX_VIEWPORT_AREA / width)),
+    );
     void changeViewport(tab.viewport ? null : { width, height });
   };
   return (
@@ -1080,7 +1123,14 @@ function OpenBrowser({
         onCapture={onCapture}
         onToggleDeviceToolbar={toggleDeviceToolbar}
       />
-      {tab.viewport && <DeviceToolbar viewport={viewport!} onChange={changeViewport} locked={aspectLocked} onLockChange={setAspectLocked} />}
+      {tab.viewport && (
+        <DeviceToolbar
+          viewport={viewport!}
+          onChange={changeViewport}
+          locked={aspectLocked}
+          onLockChange={setAspectLocked}
+        />
+      )}
       {tab.origin === "tot" && (
         <p className="shrink-0 px-3 py-1 text-ui-xs text-muted-foreground">
           Opened by {prefs.nickname.trim() || "Tot"} · Manual browser
@@ -1094,26 +1144,23 @@ function OpenBrowser({
           onRetry={() => command({ type: "reload", tabId: tab.id })}
         />
       )}
-      <div ref={viewportArea} className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-[18px]" : ""}`}>
-      <div className={layout ? "relative shrink-0" : "flex min-h-0 flex-1"}>
       <div
-        ref={host}
-        className={`relative flex min-h-0 flex-col bg-background ${layout ? "shrink-0 shadow-sm ring-1 ring-border/70" : "flex-1"}`}
-        style={layout ? { width: layout.width, height: layout.height } : undefined}
-        aria-label="Native page preview"
+        ref={viewportArea}
+        className={`flex min-h-0 flex-1 overflow-hidden ${layout ? "items-start justify-center bg-muted/30 p-[18px]" : ""}`}
       >
-        {blank && <NewTabPage onOpen={navigate} />}
-        {frozen && (
-          <img
-            src={frozen}
-            alt="Browser page behind the open menu"
-            className="pointer-events-none absolute inset-0 h-full w-full"
-          />
-        )}
-      </div>
-      {layout && tab.viewport && <ViewportResizeHandles viewport={tab.viewport} scale={layout.scale}
-        available={viewportSpace} locked={aspectLocked} onPreview={setDragViewport} onChange={changeViewport} />}
-      </div>
+        <div className={layout ? "relative shrink-0" : "flex min-h-0 flex-1"}>
+          <OpenBrowserDetails sectionState={{ host, layout, blank, navigate, frozen }} />
+          {layout && tab.viewport && (
+            <ViewportResizeHandles
+              viewport={tab.viewport}
+              scale={layout.scale}
+              available={viewportSpace}
+              locked={aspectLocked}
+              onPreview={setDragViewport}
+              onChange={changeViewport}
+            />
+          )}
+        </div>
       </div>
     </section>
   );
@@ -1236,21 +1283,10 @@ export function BrowserSurfaceView({
         onRebind={onRebind}
       />
     ) : (
-      <ClosedBrowser
-        surface={surface}
-        bridge={bridge}
-        error={error}
-        onRebind={onRebind}
-      />
+      <ClosedBrowser surface={surface} bridge={bridge} error={error} onRebind={onRebind} />
     );
   return (
-    <OpenBrowser
-      tab={tab}
-      snapshot={snapshot}
-      error={error}
-      run={run}
-      onCapture={onCapture}
-    />
+    <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
   );
 }
 
@@ -1293,5 +1329,47 @@ function LocalBrowserMigration({
         )}
       </BlankPage>
     </section>
+  );
+}
+
+function deriveOpenBrowserBlank(tab: PreviewTab): boolean {
+  return !tab.loading && !tab.error && blankUrl(tab.url);
+}
+
+function deriveOpenBrowserViewport(
+  tab: PreviewTab,
+  dragViewport: import("../../../../desktop/browser-viewport").BrowserViewport | null | undefined,
+): import("../../../../desktop/browser-viewport").BrowserViewport | null {
+  return tab.viewport ? (dragViewport ?? tab.viewport) : null;
+}
+
+function OpenBrowserDetails({
+  sectionState,
+}: {
+  sectionState: {
+    host: import("react").RefObject<HTMLDivElement | null>;
+    layout: { width: number; height: number; scale: number } | null;
+    blank: ReturnType<typeof deriveOpenBrowserBlank>;
+    navigate: (url: string) => undefined;
+    frozen: ReturnType<typeof usePreviewBounds>;
+  };
+}) {
+  const { host, layout, blank, navigate, frozen } = sectionState;
+  return (
+    <div
+      ref={host}
+      className={`relative flex min-h-0 flex-col bg-background ${layout ? "shrink-0 shadow-sm ring-1 ring-border/70" : "flex-1"}`}
+      style={layout ? { width: layout.width, height: layout.height } : undefined}
+      aria-label="Native page preview"
+    >
+      {blank && <NewTabPage onOpen={navigate} />}
+      {frozen && (
+        <img
+          src={frozen}
+          alt="Browser page behind the open menu"
+          className="pointer-events-none absolute inset-0 h-full w-full"
+        />
+      )}
+    </div>
   );
 }

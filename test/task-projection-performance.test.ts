@@ -43,16 +43,27 @@ test("task snapshots share one history read and refresh task membership on the n
 
 test("pending decision checks use the existing settings key index instead of scanning unrelated history", (t) => {
   const { store, worker, directory, coordinator: chat } = coordinatorFixture(t, T3ChatCoordinator);
-  const native = new ProviderCoordinator(store, worker, directory, "http://127.0.0.1:4317", () => {});
+  const native = new ProviderCoordinator(
+    store,
+    worker,
+    directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
   t.after(() => native.close());
   const reads = t.mock.method(store.db, "prepare");
   assert.deepEqual(chat.pending(), []);
   assert.deepEqual(native.pending(), []);
-  const queries = reads.mock.calls.map(call => call.arguments[0]).filter(sql => sql.startsWith("SELECT value FROM settings WHERE key"));
+  const queries = reads.mock.calls
+    .map((call) => call.arguments[0])
+    .filter((sql) => sql.startsWith("SELECT value FROM settings WHERE key"));
   assert.equal(queries.length, 2);
   for (const sql of queries) {
     const plan = store.db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all();
-    assert.ok(plan.some(row => String(row.detail).includes("SEARCH settings USING INDEX")), JSON.stringify(plan));
+    assert.ok(
+      plan.some((row) => String(row.detail).includes("SEARCH settings USING INDEX")),
+      JSON.stringify(plan),
+    );
   }
 });
 
@@ -67,8 +78,15 @@ test("idle lifecycle reads are reused and transaction writes and rollback invali
   store.set("worker-stream-cursor:worker", 20);
   store.set("push-run:fixture", { status: "running", checkedAt: Date.now() });
   store.set("push-task-seen:fixture", true);
-  assert.ok(store.readRevision > generalRevision, "transport cursors remain visible to general readers");
-  assert.equal(lifecycleSnapshot(store), initial, "transport progress does not reload task history");
+  assert.ok(
+    store.readRevision > generalRevision,
+    "transport cursors remain visible to general readers",
+  );
+  assert.equal(
+    lifecycleSnapshot(store),
+    initial,
+    "transport progress does not reload task history",
+  );
   let during: ReturnType<typeof lifecycleSnapshot> | undefined;
   assert.throws(
     () =>
@@ -174,7 +192,11 @@ test("unchanged report recovery skips historical reads and a persisted message i
   store.set("push-task-seen:fixture", true);
   const cursorReads = reads.mock.callCount();
   reconcileTaskReports(store);
-  assert.equal(reads.mock.callCount(), cursorReads, "cursor traffic cannot rearm a report history scan");
+  assert.equal(
+    reads.mock.callCount(),
+    cursorReads,
+    "cursor traffic cannot rearm a report history scan",
+  );
   store.put("messages", {
     id: "new",
     project_id: "project",

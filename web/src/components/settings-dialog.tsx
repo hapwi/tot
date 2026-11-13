@@ -18,7 +18,14 @@ import {
   SunIcon,
 } from "@/components/icons";
 
-import { getJson, post, relativeTime, type HapstackInfo, type Preferences, type Theme } from "@/lib/api";
+import {
+  getJson,
+  post,
+  relativeTime,
+  type HapstackInfo,
+  type Preferences,
+  type Theme,
+} from "@/lib/api";
 import { appearances, colors, companionArt, companionColors, devLook } from "@/lib/companion";
 import { settingsSources, useSetting } from "@/lib/settings-data";
 import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
@@ -253,18 +260,15 @@ export function SettingsDialog({
   const state = useMeta();
   const projects = useDiscoveryProjects();
   const mobile = useMediaQuery(mobileWorkbenchQuery);
-  const tab = mobile && requestedTab === "browser" ? "instructions" : requestedTab;
+  const tab = deriveSettingsDialogTab(mobile, requestedTab);
   const client = useClientVersion();
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
   const [appsProvider, setAppsProvider] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const visiblePages = settingsPages.filter(
-    (page) =>
-      (!mobile || page.tab !== "browser") &&
-      terms.every((term) => `${page.label} ${page.keywords}`.toLowerCase().includes(term)),
-  );
+  const visiblePages = deriveSettingsDialogVisiblePages(mobile, terms);
+  const visiblePageSet = new Set(visiblePages);
   // Every page stays mounted while the dialog is open, so switching tabs never refetches or re-lays out.
   const page = (value: SettingsTab, children: ReactNode) => {
     const info = settingsPages.find((entry) => entry.tab === value)!;
@@ -276,17 +280,21 @@ export function SettingsDialog({
         aria-labelledby={`settings-page-${value}`}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background data-[state=inactive]:hidden"
       >
-        <header
-          className={
-            wide
-              ? "sticky top-0 z-10 bg-background px-8 pt-7 pb-4"
-              : "sr-only"
-          }
-        >
+        <header className={wide ? "sticky top-0 z-10 bg-background px-8 pt-7 pb-4" : "sr-only"}>
           <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
-            <h2 id={`settings-page-${value}`} className="flex items-center gap-2.5 text-xl font-medium">
+            <h2
+              id={`settings-page-${value}`}
+              className="flex items-center gap-2.5 text-xl font-medium"
+            >
               {info.label}
-              {value === "apps" && <Badge variant="warning" title="Experimental: apps and connections may be unstable.">Alpha</Badge>}
+              {value === "apps" && (
+                <Badge
+                  variant="warning"
+                  title="Experimental: apps and connections may be unstable."
+                >
+                  Alpha
+                </Badge>
+              )}
             </h2>
           </div>
         </header>
@@ -298,7 +306,10 @@ export function SettingsDialog({
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-settings-dialog className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20">
+      <DialogContent
+        data-settings-dialog
+        className="flex h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 max-sm:top-[calc(var(--tot-viewport-top,0px)+var(--tot-safe-top)+0.5rem)] max-sm:h-[calc(var(--tot-viewport-height)-var(--tot-safe-top)-var(--tot-safe-bottom)-1rem)] max-sm:max-w-[calc(100%-1rem)] max-sm:translate-y-0 max-sm:transition-none sm:max-w-[60rem] [&>[data-slot=dialog-close]]:top-3.5 [&>[data-slot=dialog-close]]:right-3.5 [&>[data-slot=dialog-close]]:z-20"
+      >
         <DialogDescription className="sr-only">
           Preferences, appearance, models, connections and updates.
         </DialogDescription>
@@ -341,18 +352,16 @@ export function SettingsDialog({
                   <p className="px-2.5 text-ui-xs text-muted-foreground">No settings match.</p>
                 )}
                 {settingsGroups
-                  .filter((group) => group.pages.some((page) => visiblePages.includes(page)))
+                  .filter((group) => group.pages.some((page) => visiblePageSet.has(page)))
                   .map((group) => (
                     <div key={group.label} className="flex flex-col gap-1">
-                      <p className="px-2.5 pb-1 text-xs text-muted-foreground">
-                        {group.label}
-                      </p>
+                      <p className="px-2.5 pb-1 text-xs text-muted-foreground">{group.label}</p>
                       <TabsList
                         aria-label={group.label}
                         className="h-auto w-full items-stretch gap-0.5 bg-transparent p-0"
                       >
                         {group.pages
-                          .filter((page) => visiblePages.includes(page))
+                          .filter((page) => visiblePageSet.has(page))
                           .map(({ tab: value, label, icon: Icon }) => (
                             <TabsTrigger key={value} value={value} className={navTriggerClass}>
                               <Icon />
@@ -374,7 +383,14 @@ export function SettingsDialog({
                     className="w-full min-w-0 data-[size=default]:h-11"
                   >
                     <SelectValue />
-                    {tab === "apps" && <Badge variant="warning" title="Experimental: apps and connections may be unstable.">Alpha</Badge>}
+                    {tab === "apps" && (
+                      <Badge
+                        variant="warning"
+                        title="Experimental: apps and connections may be unstable."
+                      >
+                        Alpha
+                      </Badge>
+                    )}
                   </SelectTrigger>
                   <SelectContent
                     position="popper"
@@ -659,23 +675,7 @@ export function AppUpdateSection({ active }: { active: boolean }) {
   const checked = state.checkedAt
     ? ` · checked ${relativeTime(new Date(state.checkedAt).toISOString())}`
     : "";
-  const status =
-    error ??
-    state.hostUpdate?.reason ??
-    (state.phase === "error"
-      ? (state.error ?? "The update failed. Try again.")
-      : undefined) ??
-    (state.phase === "checking"
-      ? "Checking for updates…"
-      : step === "downloading"
-        ? `Downloading v${state.version} · ${state.progress ?? 0}%`
-        : step === "install"
-          ? `v${state.version} is downloaded and ready to install.`
-          : step
-            ? `Outdated · v${state.version} is available.`
-            : state.phase === "current"
-              ? `Up to date${checked}`
-              : "Not checked yet.");
+  const status = deriveAppUpdateSectionStatus(error, state, step, checked);
   return (
     <SettingsSection title="This app">
       <SettingsRow
@@ -692,7 +692,8 @@ export function AppUpdateSection({ active }: { active: boolean }) {
             <span
               role="status"
               className={cn(
-                (error || state.hostUpdate?.phase === "error" ||
+                (error ||
+                  state.hostUpdate?.phase === "error" ||
                   (!state.hostUpdate && state.phase === "error")) &&
                   "text-destructive",
               )}
@@ -858,11 +859,13 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
     if (next !== saved.nickname) void save({ nickname: next });
   }
   // A host that cannot save a choice keeps its button, disabled, with one plain explanation.
+  const availableAppearances = new Set(choices.appearances);
+  const availableColors = new Set(choices.colors);
   const unavailable = [
     ...appearances
-      .filter((appearance) => !choices.appearances.includes(appearance))
+      .filter((appearance) => !availableAppearances.has(appearance))
       .map((appearance) => companionArt[appearance].label),
-    ...(colors.some((color) => !choices.colors.includes(color)) ? ["more colors"] : []),
+    ...(colors.some((color) => !availableColors.has(color)) ? ["more colors"] : []),
   ];
   return (
     <>
@@ -901,10 +904,25 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
 
       <SettingsSection title="Companion">
         <SettingsRow title="Preview expression">
-          <ToggleGroup type="single" size="sm" value={previewMood} aria-label="Preview expression"
-            onValueChange={value => value && setPreviewMood(value as CompanionMood)}>
-            {([ ["idle", "Idle"], ["working", "Working"], ["waiting", "Waiting"], ["settled", "Done"] ] as const).map(([value, label]) =>
-              <ToggleGroupItem key={value} value={value}>{label}</ToggleGroupItem>)}
+          <ToggleGroup
+            type="single"
+            size="sm"
+            value={previewMood}
+            aria-label="Preview expression"
+            onValueChange={(value) => value && setPreviewMood(value as CompanionMood)}
+          >
+            {(
+              [
+                ["idle", "Idle"],
+                ["working", "Working"],
+                ["waiting", "Waiting"],
+                ["settled", "Done"],
+              ] as const
+            ).map(([value, label]) => (
+              <ToggleGroupItem key={value} value={value}>
+                {label}
+              </ToggleGroupItem>
+            ))}
           </ToggleGroup>
         </SettingsRow>
         <div className="p-3">
@@ -924,7 +942,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
                 key={appearance}
                 value={appearance}
                 aria-label={companionArt[appearance].label}
-                disabled={!choices.appearances.includes(appearance)}
+                disabled={!availableAppearances.has(appearance)}
                 className="h-auto flex-col gap-1.5 rounded-lg border-border/60 py-3 data-[state=on]:border-primary data-[state=on]:bg-primary/5"
               >
                 <Companion
@@ -953,7 +971,7 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
                 value={color}
                 aria-label={companionColors[color].label}
                 title={companionColors[color].label}
-                disabled={!choices.colors.includes(color)}
+                disabled={!availableColors.has(color)}
                 className="size-8 min-w-8 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-[var(--swatch)] data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-card"
                 style={{ "--swatch": companionColors[color].accent } as React.CSSProperties}
               >
@@ -1133,56 +1151,112 @@ function HapstackPage({
         }
       />
       {hapstack?.version && (
-        <SettingsRow
-          title={
-            <span className="flex items-baseline gap-2">
-              Version
-              <span className="font-normal text-muted-foreground tabular-nums">
-                {hapstack.version}
-                {hapstack.commit && (
-                  <code className="ml-1.5 font-mono text-xs" title={hapstack.commit}>
-                    {hapstack.commit.slice(0, 7)}
-                  </code>
-                )}
-              </span>
-            </span>
-          }
-          description={
-            <>
-              <span
-                role="status"
-                className={update?.status === "check_failed" ? "text-destructive" : undefined}
-              >
-                {status ?? (hapstack.source === "app-managed" ? "Updated by Tot" : "Bundled")}
-              </span>
-              {update?.status === "check_failed" && update.error && (
-                <span className="block">{update.error}</span>
-              )}
-              {update?.automatic && (
-                <span className="block">
-                  Checks every {Math.round(update.checkIntervalMs / 3600000) || 1} hours.
-                </span>
-              )}
-            </>
-          }
-          control={
-            update && (
-              <Button size="sm" variant="outline" disabled={checking} onClick={() => void check()}>
-                {checking && <Spinner data-icon="inline-start" />}
-                {update.status === "check_failed" ? "Retry" : "Check now"}
-              </Button>
-            )
-          }
-        />
+        <HapstackPageSettingsRow sectionState={{ hapstack, update, status, checking, check }} />
       )}
       {hapstack?.usage && (
         <SettingsRow
           title="Worker guidance"
-          description={hapstack.usage.workerCount > 0
-            ? `Supplied to ${hapstack.usage.workerCount} project ${hapstack.usage.workerCount === 1 ? "worker" : "workers"}${hapstack.usage.lastVersion ? `; last supplied version ${hapstack.usage.lastVersion}` : ""}. This confirms delivery of guidance, not completion of every workflow step.`
-            : "No accepted project worker has received Hapstack guidance yet."}
+          description={
+            hapstack.usage.workerCount > 0
+              ? `Supplied to ${hapstack.usage.workerCount} project ${hapstack.usage.workerCount === 1 ? "worker" : "workers"}${hapstack.usage.lastVersion ? `; last supplied version ${hapstack.usage.lastVersion}` : ""}. This confirms delivery of guidance, not completion of every workflow step.`
+              : "No accepted project worker has received Hapstack guidance yet."
+          }
         />
       )}
     </SettingsSection>
+  );
+}
+
+function deriveAppUpdateSectionStatus(
+  error: string | null,
+  state: import("../../../desktop/updates.ts").UpdateState,
+  step: import("@/hooks/use-desktop-updates").UpdateStep | null,
+  checked: string,
+): string {
+  return (
+    error ??
+    state.hostUpdate?.reason ??
+    (state.phase === "error" ? (state.error ?? "The update failed. Try again.") : undefined) ??
+    (state.phase === "checking"
+      ? "Checking for updates…"
+      : step === "downloading"
+        ? `Downloading v${state.version} · ${state.progress ?? 0}%`
+        : step === "install"
+          ? `v${state.version} is downloaded and ready to install.`
+          : step
+            ? `Outdated · v${state.version} is available.`
+            : state.phase === "current"
+              ? `Up to date${checked}`
+              : "Not checked yet.")
+  );
+}
+
+function deriveSettingsDialogVisiblePages(mobile: boolean, terms: string[]): SettingsPage[] {
+  return settingsPages.filter(
+    (page) =>
+      (!mobile || page.tab !== "browser") &&
+      terms.every((term) => `${page.label} ${page.keywords}`.toLowerCase().includes(term)),
+  );
+}
+
+function deriveSettingsDialogTab(mobile: boolean, requestedTab: SettingsTab): SettingsTab {
+  return mobile && requestedTab === "browser" ? "instructions" : requestedTab;
+}
+
+function HapstackPageSettingsRow({
+  sectionState,
+}: {
+  sectionState: {
+    hapstack: Parameters<typeof HapstackPage>[0]["hapstack"];
+    update: NonNullable<Parameters<typeof HapstackPage>[0]["hapstack"]>["update"];
+    status: ReturnType<typeof hapstackStatusText>;
+    checking: boolean;
+    check: () => Promise<void>;
+  };
+}) {
+  const { hapstack, update, status, checking, check } = sectionState;
+  if (!hapstack) return null;
+  return (
+    <SettingsRow
+      title={
+        <span className="flex items-baseline gap-2">
+          Version
+          <span className="font-normal text-muted-foreground tabular-nums">
+            {hapstack.version}
+            {hapstack.commit && (
+              <code className="ml-1.5 font-mono text-xs" title={hapstack.commit}>
+                {hapstack.commit.slice(0, 7)}
+              </code>
+            )}
+          </span>
+        </span>
+      }
+      description={
+        <>
+          <span
+            role="status"
+            className={update?.status === "check_failed" ? "text-destructive" : undefined}
+          >
+            {status ?? (hapstack.source === "app-managed" ? "Updated by Tot" : "Bundled")}
+          </span>
+          {update?.status === "check_failed" && update.error && (
+            <span className="block">{update.error}</span>
+          )}
+          {update?.automatic && (
+            <span className="block">
+              Checks every {Math.round(update.checkIntervalMs / 3600000) || 1} hours.
+            </span>
+          )}
+        </>
+      }
+      control={
+        update && (
+          <Button size="sm" variant="outline" disabled={checking} onClick={() => void check()}>
+            {checking && <Spinner data-icon="inline-start" />}
+            {update.status === "check_failed" ? "Retry" : "Check now"}
+          </Button>
+        )
+      }
+    />
   );
 }

@@ -159,7 +159,10 @@ test("Tot hosts pair through the supported grant flow, keep credentials off view
   assert.equal(host.control, true);
   assert.equal(host.environmentId, "peer-environment");
   assert.ok(!JSON.stringify(links.view()).includes(links.require(host.id).accessToken));
-  await assert.rejects(links.call(host.id, { operation: "projects", projectId: "private" }), /registered project/);
+  await assert.rejects(
+    links.call(host.id, { operation: "projects", projectId: "private" }),
+    /registered project/,
+  );
   assert.equal(pairing.devices()[0]?.origin, origin);
   assert.equal(
     (await links.call(host.id, { operation: "projects" })).projects instanceof Array,
@@ -253,10 +256,20 @@ test("paired hosts reserve durable assignment identities without launching or ex
   );
   const snapshot = await chat.rpc.shellSnapshot();
   t.mock.method(chat.rpc, "shellSnapshot", async () => ({
-    ...snapshot, projects: snapshot.projects.filter((project) => project.id !== "project"),
+    ...snapshot,
+    projects: snapshot.projects.filter((project) => project.id !== "project"),
   }));
-  await assert.rejects(links.reserveAssignment(host.id, "assignment-request", assignment, () => {}), /registered project/);
-  await assert.rejects(links.call(host.id, { operation: "assignment_reservation", clientRequestId: "assignment-request" }), /no longer visible/);
+  await assert.rejects(
+    links.reserveAssignment(host.id, "assignment-request", assignment, () => {}),
+    /registered project/,
+  );
+  await assert.rejects(
+    links.call(host.id, {
+      operation: "assignment_reservation",
+      clientRequestId: "assignment-request",
+    }),
+    /no longer visible/,
+  );
 });
 
 test("reservation replies cannot rebind the primary task identity or export additional peer fields", async (t) => {
@@ -276,18 +289,21 @@ test("reservation replies cannot rebind the primary task identity or export addi
       runId: "run",
     },
   };
-  let wrongTask = true, wrongScope = true;
+  let wrongTask = true,
+    wrongScope = true;
   const altered = new TotHostLinks(
     links.store,
     () => origin,
     async (input, init) => {
       const response = await links.fetch(input, init);
       if (!String(input).endsWith("/api/fleet") || init?.method !== "POST") return response;
-    const body = (await response.json()) as { reservation?: { taskId: string; scopeBasis?: string; extra?: string } };
+      const body = (await response.json()) as {
+        reservation?: { taskId: string; scopeBasis?: string; extra?: string };
+      };
       assert.ok(body.reservation);
       body.reservation.extra = "peer-private-config-must-not-propagate";
       if (wrongTask) body.reservation.taskId = "another-task";
-    if (wrongScope) body.reservation.scopeBasis = "c".repeat(64);
+      if (wrongScope) body.reservation.scopeBasis = "c".repeat(64);
       return Response.json(body, { status: response.status, headers: response.headers });
     },
   );
@@ -296,7 +312,10 @@ test("reservation replies cannot rebind the primary task identity or export addi
     /reservation changed identity/,
   );
   wrongTask = false;
-  await assert.rejects(altered.reserveAssignment(host.id, "request", assignment, () => {}), /reservation changed identity/);
+  await assert.rejects(
+    altered.reserveAssignment(host.id, "request", assignment, () => {}),
+    /reservation changed identity/,
+  );
   wrongScope = false;
   const reservation = await altered.reserveAssignment(host.id, "request", assignment, () => {});
   assert.equal("extra" in reservation, false);
@@ -306,10 +325,14 @@ test("reservation replies cannot rebind the primary task identity or export addi
 test("read-only peer watches authenticate, filter private activity, and close on grant revocation", async (t) => {
   type ShellEvent = ChatMethods["orchestration.subscribeShell"]["event"];
   const handlers: ((event: ShellEvent) => void)[] = [];
-  t.mock.method(T3ChatClient.prototype, "request", async (_name: string, _input: unknown, options?: Parameters<T3ChatClient["request"]>[2]) => {
-    handlers.push(options!.onItem!);
-    return new Promise(() => {});
-  });
+  t.mock.method(
+    T3ChatClient.prototype,
+    "request",
+    async (_name: string, _input: unknown, options?: Parameters<T3ChatClient["request"]>[2]) => {
+      handlers.push(options!.onItem!);
+      return new Promise(() => {});
+    },
+  );
   const { links, pairing } = await peer(t, "read");
   const id = links.records()[0]!.id;
   const baseline = await links.watchSnapshot(id);
@@ -585,8 +608,15 @@ test("an uncertain question answer is never sent twice", async (t) => {
     fleet.invoke(answer, "paired-host", true),
     fleet.invoke(answer, "paired-host", true),
   ]);
-  assert.ok(overlapping.every(row => row.status === "rejected" && /connection lost/.test(row.reason.message)));
-  await assert.rejects(new TotHostFleet(chat).invoke(answer, "paired-host", true), /acceptance is uncertain/);
+  assert.ok(
+    overlapping.every(
+      (row) => row.status === "rejected" && /connection lost/.test(row.reason.message),
+    ),
+  );
+  await assert.rejects(
+    new TotHostFleet(chat).invoke(answer, "paired-host", true),
+    /acceptance is uncertain/,
+  );
   assert.equal(attempts, 1);
 });
 

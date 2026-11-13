@@ -64,6 +64,13 @@ function iconKey(project: Project) {
 }
 
 function set(key: string, entry: ProjectIconEntry) {
+  const previous = entries.get(key);
+  if (
+    previous?.status === "ready" &&
+    previous.url.startsWith("blob:") &&
+    (entry.status !== "ready" || entry.url !== previous.url)
+  )
+    URL.revokeObjectURL(previous.url);
   entries.set(key, entry);
   for (const listener of listeners) listener();
 }
@@ -90,6 +97,8 @@ async function toDataUrl(blob: Blob) {
 // A load event (unlike decode()) settles even while the page is not being painted.
 async function displayable(blob: Blob) {
   const persistable = blob.size <= PERSIST_MAX_BYTES;
+  // The icon cache owns successful URLs; set() releases replacements, and the catch below releases failed decodes.
+  // react-doctor-disable-next-line react-doctor/no-create-object-url-without-revoke
   const url = persistable ? await toDataUrl(blob) : URL.createObjectURL(blob);
   try {
     if (typeof Image !== "undefined") {
@@ -193,14 +202,18 @@ export function peekProjectIcon(project: Project | undefined): ProjectIconEntry 
 
 export function useProjectIcon(project: Project | undefined): ProjectIconEntry {
   const key = project ? iconKey(project) : null;
+  // This cache owns request deduplication, retries and a four-request concurrency limit.
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect
   useEffect(() => {
     requestProjectIcon(project);
-  }, [key, project?.location]);
+  }, [key, project]);
   return useSyncExternalStore(subscribe, () => peekProjectIcon(project));
 }
 
 /** Warms every known icon as soon as discovery lists it, so rows that mount later paint it at once. */
 export function usePrefetchProjectIcons(projects: readonly Project[]) {
+  // Warm the same deduplicated cache; this is not a second fetching layer.
+  // react-doctor-disable-next-line react-doctor/no-fetch-in-effect
   useEffect(() => {
     prefetchProjectIcons(projects);
   }, [projects]);

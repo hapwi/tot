@@ -19,7 +19,11 @@ const reference = {
 
 test("task attachment round trips outside visible prose without exposing IDs", () => {
   const sent = attachTaskReference("Please continue.", reference);
-  assert.deepEqual(taskMessage(sent), { text: "Please continue.", reference, references: [reference] });
+  assert.deepEqual(taskMessage(sent), {
+    text: "Please continue.",
+    reference,
+    references: [reference],
+  });
   assert.equal(publicTaskText(sent), "Please continue.");
   assert.equal(attachTaskReference(sent, reference), sent);
 });

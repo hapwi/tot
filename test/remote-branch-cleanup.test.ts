@@ -40,8 +40,10 @@ for (const scenario of [
         return JSON.stringify(scenario === "dependent" ? [{ number: 2 }] : []);
       }
       if (args.includes("get-url")) {
-        if (scenario === "pushurls" && args.includes("--push")) return "https://github.com/owner/repo.git\nhttps://github.com/other/repo.git";
-        if (scenario === "destinations" && !args.includes("--push")) return "https://github.com/other/repo.git";
+        if (scenario === "pushurls" && args.includes("--push"))
+          return "https://github.com/owner/repo.git\nhttps://github.com/other/repo.git";
+        if (scenario === "destinations" && !args.includes("--push"))
+          return "https://github.com/other/repo.git";
         return "https://github.com/owner/repo.git";
       }
       if (args.includes("--symref"))

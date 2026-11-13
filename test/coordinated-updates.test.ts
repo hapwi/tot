@@ -223,17 +223,24 @@ test("PWA status distinguishes a failed or disconnected update and reloads only 
   assert.equal(completedHostUpdate(view("completed"), "request", "other-host"), false);
 });
 
-test("preparation failures on the original app reach controllers without pretending the target started", async t => {
+test("preparation failures on the original app reach controllers without pretending the target started", async (t) => {
   const { hostUpdateFeedback } = await import("../desktop/host-update-progress.ts");
   const f = await fixture(t);
   f.controller();
   const id = (await f.host.request(target)).request!.id;
   f.controller({ requestId: id, phase: "downloading" });
   const v = f.controller({ requestId: id, phase: "installing" });
-  const result = f.controller(hostUpdateFeedback(v.request, {
-    currentVersion: old, version: target, phase: "error", mode: "automatic", track: "alpha",
-    errorContext: "install", error: "Automatic continuation is disabled for active work.",
-  }));
+  const result = f.controller(
+    hostUpdateFeedback(v.request, {
+      currentVersion: old,
+      version: target,
+      phase: "error",
+      mode: "automatic",
+      track: "alpha",
+      errorContext: "install",
+      error: "Automatic continuation is disabled for active work.",
+    }),
+  );
   assert.equal(result.request?.phase, "error");
   assert.match(result.request?.error ?? "", /continuation is disabled/);
   assert.equal(result.appVersion, old);
@@ -311,10 +318,14 @@ test("one Tot version is shown only for a complete host, including partial updat
   }
 });
 
-
 test("the coordinated host update accepts the first stable release after an alpha installation", async (t) => {
   const f = await fixture(t);
-  const host = new HostAppUpdates(f.store, old, async () => ({ version: "0.1.0" }), () => 1000);
+  const host = new HostAppUpdates(
+    f.store,
+    old,
+    async () => ({ version: "0.1.0" }),
+    () => 1000,
+  );
   host.controller({ id: "stable-transition", version: old });
   const requested = await host.request("0.1.0");
   assert.equal(requested.request?.version, "0.1.0");
@@ -322,14 +333,20 @@ test("the coordinated host update accepts the first stable release after an alph
   assert.doesNotThrow(() => host.controller({ id: "stable-transition", version: "0.1.0" }));
 });
 
-test("the exact app/backend pair cannot complete an update while execution remains held", async t => {
+test("the exact app/backend pair cannot complete an update while execution remains held", async (t) => {
   const f = await fixture(t);
   f.controller();
   const id = (await f.host.request(target)).request!.id;
   f.controller({ requestId: id, phase: "downloading" });
   f.controller({ requestId: id, phase: "installing" });
   let ready = false;
-  const restarted = new HostAppUpdates(f.store, target, async () => ({ version: target }), Date.now, () => ready);
+  const restarted = new HostAppUpdates(
+    f.store,
+    target,
+    async () => ({ version: target }),
+    Date.now,
+    () => ready,
+  );
   assert.equal(restarted.controller({ id: "new", version: target }).request?.phase, "installing");
   ready = true;
   assert.equal(restarted.controller({ id: "new", version: target }).request?.phase, "completed");

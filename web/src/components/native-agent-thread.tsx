@@ -50,11 +50,7 @@ export function NativeAgentThread({
   useEffect(() => {
     if (!active) return;
     session.thread.start();
-    return watchForeground(
-      { window, document },
-      session.thread.resume,
-      session.thread.offline,
-    );
+    return watchForeground({ window, document }, session.thread.resume, session.thread.offline);
   }, [session, active]);
   return (
     <ThreadConversationProvider session={session}>

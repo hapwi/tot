@@ -16,7 +16,10 @@ const artifact = JSON.parse(
 const manifest = JSON.parse(await readFile(artifact.manifestPath, "utf8"));
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const version = JSON.parse(await readFile(join(root, "package.json"), "utf8")).version;
-const tagged = process.env.GITHUB_REF === `refs/tags/v${version}` || !!process.env.TOT_RELEASE_TAG || !!process.env.TOT_LOCAL_RELEASE_TAG;
+const tagged =
+  process.env.GITHUB_REF === `refs/tags/v${version}` ||
+  !!process.env.TOT_RELEASE_TAG ||
+  !!process.env.TOT_LOCAL_RELEASE_TAG;
 if (tagged) assertReleaseSource(`v${version}`, manifest.sourceCommit);
 if (
   manifest.version !== version ||
@@ -74,7 +77,10 @@ if (target === "linux-x64") {
     hash(await readFile(artifact.appImage)) !== manifest.appImageSha256
   )
     throw new Error("AppImage checksum failed.");
-  const feed = await readFile(join(root, "out/install/linux-x64", releaseFeedName(version)), "utf8");
+  const feed = await readFile(
+    join(root, "out/install/linux-x64", releaseFeedName(version)),
+    "utf8",
+  );
   if (!feed.includes(`version: ${version}\n`) || !feed.includes(manifest.appImage))
     throw new Error("The Linux updater feed does not match this release.");
 }
@@ -83,9 +89,11 @@ if (target === "darwin-arm64") {
   try {
     // Match the updater's extraction and verification, not just the build directory.
     execFileSync("/usr/bin/ditto", ["-x", "-k", artifact.archive, extracted]);
-    execFileSync("/usr/bin/codesign", [
-      "--verify", "--deep", "--strict", join(extracted, "Tot.app"),
-    ], { stdio: "inherit" });
+    execFileSync(
+      "/usr/bin/codesign",
+      ["--verify", "--deep", "--strict", join(extracted, "Tot.app")],
+      { stdio: "inherit" },
+    );
   } finally {
     await rm(extracted, { recursive: true, force: true });
   }

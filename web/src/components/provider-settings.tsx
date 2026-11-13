@@ -1,10 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  ChevronDownIcon,
-  DownloadIcon,
-  LayoutGridIcon,
-  RefreshCwIcon,
-} from "@/components/icons";
+import { ChevronDownIcon, DownloadIcon, LayoutGridIcon, RefreshCwIcon } from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
 import {
   SettingsCard,
@@ -44,15 +39,9 @@ type Report = (message: string) => void;
 const fail = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
 
-
 function Fields({ row, report, local }: { row: ProviderRow; report: Report; local: boolean }) {
   const config = row.config;
-  const initial = {
-    displayName: row.name === row.instanceId ? "" : row.name,
-    binaryPath: config?.binaryPath ?? "",
-    homePath: config?.homePath ?? "",
-    launchArgs: config?.launchArgs ?? "",
-  };
+  const initial = deriveFieldsInitial(row, config);
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
   const changed = Object.entries(draft).filter(
@@ -147,7 +136,7 @@ function ProviderItem({
   const running = updateActive(row) || starting;
   const outcome = outcomes[row.instanceId]?.outcome;
   const state = row.update;
-  const removable = local && !row.inUse && row.instanceId !== row.driver && row.config !== null;
+  const removable = deriveProviderItemRemovable(local, row);
   async function run(kind: "toggle" | "remove", work: () => Promise<void>) {
     setBusy(kind);
     try {
@@ -167,15 +156,9 @@ function ProviderItem({
       setError(fail(cause, "The update could not start."));
     }
   }
-  const ready = row.enabled && row.installed && row.auth === "authenticated";
-  const needsSignIn = row.enabled && row.installed && row.auth !== "authenticated";
-  const chip = !row.enabled
-    ? { label: "Off", tone: "text-muted-foreground before:hidden" }
-    : !row.installed
-      ? { label: "Not installed", tone: "text-muted-foreground before:hidden" }
-      : ready
-        ? { label: row.authLabel ?? "Signed in", tone: "text-(--tot-settled)" }
-        : { label: "Sign in needed", tone: "text-(--tot-waiting)" };
+  const ready = deriveProviderItemReady(row);
+  const needsSignIn = deriveProviderItemNeedsSignIn(row);
+  const chip = deriveProviderItemChip(row, ready);
   return (
     <li
       className={cn(
@@ -183,145 +166,34 @@ function ProviderItem({
         row.enabled ? "tot-card" : "border-dashed bg-transparent",
       )}
     >
-      <div className="flex min-w-0 items-center gap-3.5 p-4">
-        <span
-          className={cn(
-            "tot-card-tile size-10 [&_svg]:size-5",
-            !row.enabled && "opacity-50",
-          )}
-        >
-          <ProviderIcon driverKind={row.driver} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <p className={cn("flex items-center gap-2 text-sm font-medium", !row.enabled && "text-muted-foreground")}>
-            {row.name}
-            {row.version && (
-              <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                {versionLabel(row.version)}
-              </span>
-            )}
-          </p>
-          <span className={cn("tot-status-chip mt-1 truncate", chip.tone)}>
-            {chip.label}
-          </span>
-        </div>
-        <Switch
-          aria-label={`Enable ${row.name}`}
-          checked={row.enabled}
-          disabled={busy !== null || row.inUse || running}
-          onCheckedChange={(enabled) =>
-            void run("toggle", () => changeProviders("settings", { instanceId: row.instanceId, enabled }))
-          }
-        />
-      </div>
+      <ProviderItemDetails2 sectionState={{ row, chip, busy, running, run }} />
 
-      {(needsSignIn || (row.message && row.status !== "ready" && row.enabled) || outdated(row) || running || error ||
-        (!running && state && (state.status === "failed" || state.status === "unchanged")) ||
-        (!running && outcome === "succeeded")) && (
-        <div className="flex flex-col gap-1 px-4 pb-3 text-xs text-muted-foreground">
-          {needsSignIn && (
-            <p className="text-(--tot-waiting)">
-              Sign in with {row.name}’s own CLI on the Tot host, then refresh.
-            </p>
-          )}
-          {row.message && row.status !== "ready" && row.enabled && (
-            <p>{row.message.replace("T3 Code settings", "Tot settings")}</p>
-          )}
-          {outdated(row) && (
-            <p className="text-foreground">
-              Update available: {versionLabel(row.latestVersion!)}
-              {!row.canUpdate && `. ${row.versionMessage ?? "Update it with the app or tool that installed it."}`}
-              {row.incompatible && ". It is not compatible with this Tot Chat build yet."}
-            </p>
-          )}
-          {running && (
-            <p className="flex items-center gap-1.5">
-              <Spinner className="size-3" />
-              {starting && !updateActive(row) ? "Starting the update" : updateProgress(row)}
-            </p>
-          )}
-          {!running && state && (state.status === "failed" || state.status === "unchanged") && (
-            <div className={cn(state.status === "failed" && "text-destructive")}>
-              {state.message}
-              {state.output && (
-                <details>
-                  <summary className="cursor-pointer">Installer output</summary>
-                  <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-ui-2xs whitespace-pre-wrap">
-                    {state.output}
-                  </pre>
-                </details>
-              )}
-            </div>
-          )}
-          {!running && outcome === "succeeded" && <p>Updated.</p>}
-          {error && <p className="text-destructive">{error}</p>}
-        </div>
-      )}
+      <ProviderStatusNotes
+        row={row}
+        needsSignIn={needsSignIn}
+        running={running}
+        starting={starting}
+        outcome={outcome}
+        error={error}
+      />
 
       {row.enabled && (
-        <Collapsible className="border-t border-border/50">
-          <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!row.installed}
-              onClick={() => onOpenApps(row.instanceId)}
-            >
-              <LayoutGridIcon data-icon="inline-start" />
-              Apps &amp; connections
-            </Button>
-            {(updateCandidate(row) || running) && (
-              <Button size="sm" disabled={running} onClick={() => void update()}>
-                {running ? <Spinner data-icon="inline-start" /> : <DownloadIcon data-icon="inline-start" />}
-                {state?.status === "failed" ? "Retry" : row.targetVersion ? "Use recommended version" : "Update"}
-              </Button>
-            )}
-            <CollapsibleTrigger asChild>
-              <Button size="sm" variant="ghost" className="group ml-auto text-muted-foreground">
-                Settings
-                <ChevronDownIcon
-                  data-icon="inline-end"
-                  className="transition-transform group-data-[state=open]:rotate-180"
-                />
-              </Button>
-            </CollapsibleTrigger>
-          </div>
-          <CollapsibleContent className="flex flex-col gap-3 border-t border-border/50 px-4 py-3">
-            <div className="space-y-1 text-xs text-muted-foreground">
-              <p>Instance: {row.instanceId}</p>
-              {row.config?.binaryPath && <p className="break-all">Executable: {row.config.binaryPath}</p>}
-              {row.installationMethod && <p>Installation: {row.installationMethod}</p>}
-              {row.checkedAt && <p>Last update check: {relativeTime(row.checkedAt)}</p>}
-              {row.targetVersion && row.targetVersion !== row.version && (
-                <p>Compatibility recommendation: {versionLabel(row.targetVersion)}. This may be older than the latest release.</p>
-              )}
-            </div>
-            <Fields row={row} report={report} local={local} />
-            {removable &&
-              (confirming ? (
-                <div className="flex items-center gap-2 text-xs">
-                  Remove this provider’s settings from the host? Its login stays where it is.
-                  <Button
-                    size="sm"
-                    variant="destructive"
-                    disabled={busy !== null || running}
-                    onClick={() => void run("remove", () => changeProviders("remove", { instanceId: row.instanceId }))}
-                  >
-                    Remove
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
-                    Keep
-                  </Button>
-                </div>
-              ) : (
-                <div>
-                  <Button size="sm" variant="outline" onClick={() => setConfirming(true)}>
-                    Remove
-                  </Button>
-                </div>
-              ))}
-          </CollapsibleContent>
-        </Collapsible>
+        <ProviderItemDetails
+          sectionState={{
+            row,
+            onOpenApps,
+            running,
+            update,
+            state,
+            report,
+            local,
+            removable,
+            confirming,
+            busy,
+            run,
+            setConfirming,
+          }}
+        />
       )}
     </li>
   );
@@ -477,50 +349,124 @@ export function ProviderSettings({
   const { view } = snapshot;
   const eligible = updatable(view.providers, requested);
   return (
+    <ProviderSettingsSection
+      sectionState={{
+        view,
+        eligible,
+        starting,
+        updateAll,
+        checking,
+        check,
+        onError,
+        local,
+        onOpenApps,
+      }}
+    />
+  );
+}
+
+function deriveProviderItemChip(row: ProviderRow, ready: boolean): { label: string; tone: string } {
+  return !row.enabled
+    ? { label: "Off", tone: "text-muted-foreground before:hidden" }
+    : !row.installed
+      ? { label: "Not installed", tone: "text-muted-foreground before:hidden" }
+      : ready
+        ? { label: row.authLabel ?? "Signed in", tone: "text-(--tot-settled)" }
+        : { label: "Sign in needed", tone: "text-(--tot-waiting)" };
+}
+
+function deriveProviderItemNeedsSignIn(row: ProviderRow): boolean {
+  return row.enabled && row.installed && row.auth !== "authenticated";
+}
+
+function deriveProviderItemReady(row: ProviderRow): boolean {
+  return row.enabled && row.installed && row.auth === "authenticated";
+}
+
+function deriveProviderItemRemovable(local: boolean, row: ProviderRow): boolean {
+  return local && !row.inUse && row.instanceId !== row.driver && row.config !== null;
+}
+
+function deriveFieldsInitial(
+  row: ProviderRow,
+  config: {
+    binaryPath: string;
+    homePath: string;
+    launchArgs: string;
+    customModels: number;
+    environment: string[];
+  } | null,
+): { displayName: string; binaryPath: string; homePath: string; launchArgs: string } {
+  return {
+    displayName: row.name === row.instanceId ? "" : row.name,
+    binaryPath: config?.binaryPath ?? "",
+    homePath: config?.homePath ?? "",
+    launchArgs: config?.launchArgs ?? "",
+  };
+}
+
+function ProviderSettingsSection({
+  sectionState,
+}: {
+  sectionState: {
+    view: Extract<ReturnType<typeof useProviders>["snapshot"], { phase: "ready" }>["view"];
+    eligible: ReturnType<typeof updatable>;
+    starting: boolean;
+    updateAll: (rows: ProviderRow[]) => Promise<void>;
+    checking: ReturnType<typeof useProviders>["checking"];
+    check: () => Promise<void>;
+    onError: Parameters<typeof ProviderSettings>[0]["onError"];
+    local: boolean;
+    onOpenApps: Parameters<typeof ProviderSettings>[0]["onOpenApps"];
+  };
+}) {
+  const { view, eligible, starting, updateAll, checking, check, onError, local, onOpenApps } =
+    sectionState;
+  return (
     <section className="flex flex-col gap-3">
       <SettingsSectionHeader
         title="Providers"
         description={`The AI tools Tot can use on ${view.host.name}. Each signs in through its own CLI.`}
         action={
           <>
-          {(eligible.length >= 2 || starting) && (
-            <Button size="sm" disabled={starting} onClick={() => void updateAll(eligible)}>
-              {starting ? (
+            {(eligible.length >= 2 || starting) && (
+              <Button size="sm" disabled={starting} onClick={() => void updateAll(eligible)}>
+                {starting ? (
+                  <Spinner data-icon="inline-start" />
+                ) : (
+                  <DownloadIcon data-icon="inline-start" />
+                )}
+                {starting
+                  ? "Updating…"
+                  : updateAllLabel(eligible.length, view.providers.filter(outdated).length)}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={checking || !view.updateChecks}
+              onClick={() => void check()}
+            >
+              {checking ? (
                 <Spinner data-icon="inline-start" />
               ) : (
-                <DownloadIcon data-icon="inline-start" />
+                <RefreshCwIcon data-icon="inline-start" />
               )}
-              {starting
-                ? "Updating…"
-                : updateAllLabel(eligible.length, view.providers.filter(outdated).length)}
+              Check for updates
             </Button>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={checking || !view.updateChecks}
-            onClick={() => void check()}
-          >
-            {checking ? (
-              <Spinner data-icon="inline-start" />
-            ) : (
-              <RefreshCwIcon data-icon="inline-start" />
-            )}
-            Check for updates
-          </Button>
           </>
         }
       />
       <ul className="flex flex-col gap-2.5">
-      {view.providers.map((row) => (
-        <ProviderItem
-          key={row.instanceId}
-          row={row}
-          report={onError}
-          local={local}
-          onOpenApps={onOpenApps}
-        />
-      ))}
+        {view.providers.map((row) => (
+          <ProviderItem
+            key={row.instanceId}
+            row={row}
+            report={onError}
+            local={local}
+            onOpenApps={onOpenApps}
+          />
+        ))}
       </ul>
       <SettingsCard className="mt-2">
         <SettingsRow
@@ -548,5 +494,293 @@ export function ProviderSettings({
         )}
       </SettingsCard>
     </section>
+  );
+}
+
+function ProviderItemContent({
+  sectionState,
+}: {
+  sectionState: {
+    row: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["row"];
+    report: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["report"];
+    local: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["local"];
+    removable: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["removable"];
+    confirming: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["confirming"];
+    busy: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["busy"];
+    running: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["running"];
+    run: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["run"];
+    setConfirming: Parameters<typeof ProviderItemDetails>[0]["sectionState"]["setConfirming"];
+  };
+}) {
+  const { row, report, local, removable, confirming, busy, running, run, setConfirming } =
+    sectionState;
+  return (
+    <CollapsibleContent className="flex flex-col gap-3 border-t border-border/50 px-4 py-3">
+      <div className="space-y-1 text-xs text-muted-foreground">
+        <p>Instance: {row.instanceId}</p>
+        {row.config?.binaryPath && <p className="break-all">Executable: {row.config.binaryPath}</p>}
+        {row.installationMethod && <p>Installation: {row.installationMethod}</p>}
+        {row.checkedAt && <p>Last update check: {relativeTime(row.checkedAt)}</p>}
+        {row.targetVersion && row.targetVersion !== row.version && (
+          <p>
+            Compatibility recommendation: {versionLabel(row.targetVersion)}. This may be older than
+            the latest release.
+          </p>
+        )}
+      </div>
+      <Fields row={row} report={report} local={local} />
+      {removable &&
+        (confirming ? (
+          <div className="flex items-center gap-2 text-xs">
+            Remove this provider’s settings from the host? Its login stays where it is.
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busy !== null || running}
+              onClick={() =>
+                void run("remove", () => changeProviders("remove", { instanceId: row.instanceId }))
+              }
+            >
+              Remove
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirming(false)}>
+              Keep
+            </Button>
+          </div>
+        ) : (
+          <div>
+            <Button size="sm" variant="outline" onClick={() => setConfirming(true)}>
+              Remove
+            </Button>
+          </div>
+        ))}
+    </CollapsibleContent>
+  );
+}
+
+function ProviderItemDetails({
+  sectionState,
+}: {
+  sectionState: {
+    row: Parameters<typeof ProviderItem>[0]["row"];
+    onOpenApps: Parameters<typeof ProviderItem>[0]["onOpenApps"];
+    running: boolean;
+    update: () => Promise<void>;
+    state: NonNullable<Parameters<typeof ProviderItem>[0]["row"]>["update"];
+    report: Parameters<typeof ProviderItem>[0]["report"];
+    local: Parameters<typeof ProviderItem>[0]["local"];
+    removable: ReturnType<typeof deriveProviderItemRemovable>;
+    confirming: boolean;
+    busy: "toggle" | "remove" | null;
+    run: (kind: "toggle" | "remove", work: () => Promise<void>) => Promise<void>;
+    setConfirming: import("react").Dispatch<import("react").SetStateAction<boolean>>;
+  };
+}) {
+  const {
+    row,
+    onOpenApps,
+    running,
+    update,
+    state,
+    report,
+    local,
+    removable,
+    confirming,
+    busy,
+    run,
+    setConfirming,
+  } = sectionState;
+  return (
+    <Collapsible className="border-t border-border/50">
+      <div className="flex flex-wrap items-center gap-1.5 px-3 py-2">
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!row.installed}
+          onClick={() => onOpenApps(row.instanceId)}
+        >
+          <LayoutGridIcon data-icon="inline-start" />
+          Apps &amp; connections
+        </Button>
+        {(updateCandidate(row) || running) && (
+          <Button size="sm" disabled={running} onClick={() => void update()}>
+            {running ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <DownloadIcon data-icon="inline-start" />
+            )}
+            {state?.status === "failed"
+              ? "Retry"
+              : row.targetVersion
+                ? "Use recommended version"
+                : "Update"}
+          </Button>
+        )}
+        <CollapsibleTrigger asChild>
+          <Button size="sm" variant="ghost" className="group ml-auto text-muted-foreground">
+            Settings
+            <ChevronDownIcon
+              data-icon="inline-end"
+              className="transition-transform group-data-[state=open]:rotate-180"
+            />
+          </Button>
+        </CollapsibleTrigger>
+      </div>
+      <ProviderItemContent
+        sectionState={{
+          row,
+          report,
+          local,
+          removable,
+          confirming,
+          busy,
+          running,
+          run,
+          setConfirming,
+        }}
+      />
+    </Collapsible>
+  );
+}
+
+function ProviderItemDetails2({
+  sectionState,
+}: {
+  sectionState: {
+    row: Parameters<typeof ProviderItem>[0]["row"];
+    chip: ReturnType<typeof deriveProviderItemChip>;
+    busy: "toggle" | "remove" | null;
+    running: boolean;
+    run: (kind: "toggle" | "remove", work: () => Promise<void>) => Promise<void>;
+  };
+}) {
+  const { row, chip, busy, running, run } = sectionState;
+  return (
+    <div className="flex min-w-0 items-center gap-3.5 p-4">
+      <span className={cn("tot-card-tile size-10 [&_svg]:size-5", !row.enabled && "opacity-50")}>
+        <ProviderIcon driverKind={row.driver} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p
+          className={cn(
+            "flex items-center gap-2 text-sm font-medium",
+            !row.enabled && "text-muted-foreground",
+          )}
+        >
+          {row.name}
+          {row.version && (
+            <span className="text-xs font-normal text-muted-foreground tabular-nums">
+              {versionLabel(row.version)}
+            </span>
+          )}
+        </p>
+        <span className={cn("tot-status-chip mt-1 truncate", chip.tone)}>{chip.label}</span>
+      </div>
+      <Switch
+        aria-label={`Enable ${row.name}`}
+        checked={row.enabled}
+        disabled={busy !== null || row.inUse || running}
+        onCheckedChange={(enabled) =>
+          void run("toggle", () =>
+            changeProviders("settings", { instanceId: row.instanceId, enabled }),
+          )
+        }
+      />
+    </div>
+  );
+}
+
+function ProviderItemDetails3({
+  sectionState,
+}: {
+  sectionState: {
+    running: boolean;
+    state: NonNullable<Parameters<typeof ProviderItem>[0]["row"]>["update"];
+  };
+}) {
+  const { running, state } = sectionState;
+  return (
+    !running &&
+    state &&
+    (state.status === "failed" || state.status === "unchanged") && (
+      <div className={cn(state.status === "failed" && "text-destructive")}>
+        {state.message}
+        {state.output && (
+          <details>
+            <summary className="cursor-pointer">Installer output</summary>
+            <pre className="mt-1 max-h-32 overflow-auto rounded-md bg-muted p-2 text-ui-2xs whitespace-pre-wrap">
+              {state.output}
+            </pre>
+          </details>
+        )}
+      </div>
+    )
+  );
+}
+
+function providerNoteVisibility(
+  row: ProviderRow,
+  needsSignIn: boolean,
+  running: boolean,
+  outcome: string | undefined,
+  error: string | null,
+) {
+  const flags = {
+    signIn: needsSignIn,
+    message: Boolean(row.message && row.status !== "ready" && row.enabled),
+    outdated: outdated(row),
+    running,
+    result:
+      !running &&
+      Boolean(row.update && (row.update.status === "failed" || row.update.status === "unchanged")),
+    updated: !running && outcome === "succeeded",
+    error: Boolean(error),
+  };
+  return { ...flags, any: Object.values(flags).some(Boolean) };
+}
+function ProviderStatusNotes({
+  row,
+  needsSignIn,
+  running,
+  starting,
+  outcome,
+  error,
+}: {
+  row: ProviderRow;
+  needsSignIn: boolean;
+  running: boolean;
+  starting: boolean;
+  outcome: string | undefined;
+  error: string | null;
+}) {
+  const state = row.update;
+  const flags = providerNoteVisibility(row, needsSignIn, running, outcome, error);
+  if (!flags.any) return null;
+  return (
+    <div className="flex flex-col gap-1 px-4 pb-3 text-xs text-muted-foreground">
+      {flags.signIn && (
+        <p className="text-(--tot-waiting)">
+          Sign in with {row.name}’s own CLI on the Tot host, then refresh.
+        </p>
+      )}
+      {flags.message && <p>{row.message!.replace("T3 Code settings", "Tot settings")}</p>}
+      {flags.outdated && (
+        <p className="text-foreground">
+          Update available: {versionLabel(row.latestVersion!)}
+          {!row.canUpdate &&
+            `. ${row.versionMessage ?? "Update it with the app or tool that installed it."}`}
+          {row.incompatible && ". It is not compatible with this Tot Chat build yet."}
+        </p>
+      )}
+      {running && (
+        <p className="flex items-center gap-1.5">
+          <Spinner className="size-3" />
+          {starting && !updateActive(row) ? "Starting the update" : updateProgress(row)}
+        </p>
+      )}
+      {<ProviderItemDetails3 sectionState={{ running, state }} />}
+      {flags.updated && <p>Updated.</p>}
+      {error && <p className="text-destructive">{error}</p>}
+    </div>
   );
 }

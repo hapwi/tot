@@ -6,7 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { hostIdentityView, hostUpdateBoundaryView } from "../src/host-update-boundary.ts";
-import { hostControllerPollMs, hostReconnectWaitMs, updatePlanPollMs } from "../src/update-timing.ts";
+import {
+  hostControllerPollMs,
+  hostReconnectWaitMs,
+  updatePlanPollMs,
+} from "../src/update-timing.ts";
 import { writeHashedBody } from "../src/update-download.ts";
 
 const root = new URL("..", import.meta.url);

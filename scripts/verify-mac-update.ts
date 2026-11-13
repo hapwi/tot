@@ -6,9 +6,15 @@ import { Readable } from "node:stream";
 import { stageMacUpdate } from "../desktop/mac-update.ts";
 
 const [version, directory] = process.argv.slice(2);
-if (process.platform !== "darwin" || process.arch !== "arm64" ||
-    !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version ?? "") || !directory)
-  throw new Error("Run on Apple Silicon with an exact release version and downloaded asset directory.");
+if (
+  process.platform !== "darwin" ||
+  process.arch !== "arm64" ||
+  !/^\d+\.\d+\.\d+(?:-alpha\.[1-9]\d*)?$/.test(version ?? "") ||
+  !directory
+)
+  throw new Error(
+    "Run on Apple Silicon with an exact release version and downloaded asset directory.",
+  );
 
 const assets = resolve(directory);
 const temporary = await mkdtemp(join(tmpdir(), "tot-mac-update-check-"));

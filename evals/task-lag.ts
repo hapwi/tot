@@ -19,6 +19,8 @@ for (let i = 0; i < 480; i++) {
   const list = item ? `${item.state}${item.isWorking ? "+working" : ""}` : "none";
   if (list !== lastList) events.push(`${seconds()}s list: ${list}`), (lastList = list);
   const row = tot.db.prepare("SELECT value FROM settings WHERE key GLOB 'workers:*' LIMIT 1").get() as { value: string } | undefined;
+  // This row is JSON-encoded by the private store; malformed saved data must fail through the caller boundary.
+  // react-doctor-disable-next-line react-doctor/no-unsafe-json-parse
   const worker = row ? (JSON.parse(row.value) as { threadId: string }[])[0] : undefined;
   if (worker) {
     const projection = await tot.projection(worker.threadId).catch(() => null);

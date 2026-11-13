@@ -50,7 +50,7 @@ export function useChatAsset(resource: Resource) {
   const [attempt, setAttempt] = useState(0);
   const retry = () => {
     if (session) sessionAssets(session).delete(key);
-    setAttempt(value => value + 1);
+    setAttempt((value) => value + 1);
   };
   useEffect(() => {
     if (!session) return;
@@ -72,11 +72,11 @@ export function useChatAsset(resource: Resource) {
     };
   }, [session, key, attempt]);
   const cached = session && sessionAssets(session).get(key);
-  const result: AssetValue = cached && cached.expiresAt > Date.now() && cached.value
-    ? cached.value
-    : value?.key === key
-      ? value
-      : { key, url: null };
+  const result: AssetValue =
+    cached && cached.expiresAt > Date.now() && cached.value
+      ? cached.value
+      : value?.key === key
+        ? value
+        : { key, url: null };
   return { ...result, retry };
 }
-

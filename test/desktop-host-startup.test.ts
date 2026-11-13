@@ -14,13 +14,18 @@ import {
 } from "../desktop/host-startup.ts";
 import { serviceConnection } from "../desktop/service-startup.ts";
 
-test("released host source loads host links without the development checkout", async t => {
+test("released host source loads host links without the development checkout", async (t) => {
   const output = await mkdtemp(join(tmpdir(), "tot-host-module-"));
   t.after(() => rm(output, { recursive: true, force: true }));
   const root = resolve(import.meta.dirname, "..");
-  const files = hostBundleFiles(root).filter(name =>
-    name.startsWith("src/") || name.startsWith("desktop/") || name.startsWith("vendor/hapstack/") ||
-    name === "scripts/desktop-host-session.ts" || name === "package.json");
+  const files = hostBundleFiles(root).filter(
+    (name) =>
+      name.startsWith("src/") ||
+      name.startsWith("desktop/") ||
+      name.startsWith("vendor/hapstack/") ||
+      name === "scripts/desktop-host-session.ts" ||
+      name === "package.json",
+  );
   for (const name of files) {
     await mkdir(dirname(join(output, name)), { recursive: true });
     await cp(join(root, name), join(output, name));
@@ -30,14 +35,22 @@ test("released host source loads host links without the development checkout", a
   // Load the actual packaged IPC entrypoint without acquiring a host. Stop on
   // an unowned session must import cleanly and touch no installed service.
   const child = spawn(process.execPath, [join(output, "scripts/desktop-host-session.ts")], {
-    cwd: output, stdio: ["ignore", "ignore", "pipe", "ipc"],
+    cwd: output,
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
   });
   let diagnostic = "";
-  child.stderr?.on("data", chunk => { diagnostic += chunk.toString(); });
+  child.stderr?.on("data", (chunk) => {
+    diagnostic += chunk.toString();
+  });
   const exited = once(child, "exit");
   const replied = once(child, "message");
   child.send!({ id: "package-check", action: "stop" });
-  const [reply] = await Promise.race([replied, exited.then(() => { throw Error(diagnostic); })]);
+  const [reply] = await Promise.race([
+    replied,
+    exited.then(() => {
+      throw Error(diagnostic);
+    }),
+  ]);
   // With no recorded instance the helper refuses to stop anything, so no service is touched.
   assert.deepEqual(reply, {
     id: "package-check",
@@ -109,7 +122,10 @@ test("recovery leaves a deliberately stopped host to its installer and resumes a
   let starts = 0;
   let running = false;
   const service = serviceConnection({
-    origin: "http://127.0.0.1:4317", manageLocal: true, timeoutMs: 300, retryMs: 1,
+    origin: "http://127.0.0.1:4317",
+    manageLocal: true,
+    timeoutMs: 300,
+    retryMs: 1,
     canStartLocal: () => !installing,
     fetchService: async () => {
       if (++probes === 4) {
@@ -119,7 +135,10 @@ test("recovery leaves a deliberately stopped host to its installer and resumes a
       if (!running) throw Object.assign(Error("offline"), { cause: { code: "ECONNREFUSED" } });
       return Response.json({ preview: "desktop-only", authorizedProjectIds: [] });
     },
-    startLocal: async () => { starts++; running = true; },
+    startLocal: async () => {
+      starts++;
+      running = true;
+    },
   });
   t.after(() => service.close());
   await service.connect();
@@ -127,10 +146,13 @@ test("recovery leaves a deliberately stopped host to its installer and resumes a
 });
 
 for (const failure of ["opaque network failure", "slow starting host"])
-  test(`a known installed host is started without depending on refusal encoding: ${failure}`, async t => {
+  test(`a known installed host is started without depending on refusal encoding: ${failure}`, async (t) => {
     let starts = 0;
     const service = serviceConnection({
-      origin: "http://127.0.0.1:4317", manageLocal: true, timeoutMs: 300, retryMs: 1,
+      origin: "http://127.0.0.1:4317",
+      manageLocal: true,
+      timeoutMs: 300,
+      retryMs: 1,
       fetchService: async () => {
         if (!starts) {
           if (failure === "opaque network failure") throw Error("Network unavailable");
@@ -138,7 +160,9 @@ for (const failure of ["opaque network failure", "slow starting host"])
         }
         return Response.json({ preview: "desktop-only", authorizedProjectIds: [] });
       },
-      startLocal: async () => { starts++; },
+      startLocal: async () => {
+        starts++;
+      },
     });
     t.after(() => service.close());
     await service.connect();
@@ -147,14 +171,19 @@ for (const failure of ["opaque network failure", "slow starting host"])
     assert.equal(starts, 1, "an already-ready host is left running");
   });
 
-
 test("stable host receipts remain valid and stable updates cannot return to the alpha series", async (t) => {
   const home = await mkdtemp(join(tmpdir(), "tot-stable-host-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const directory = join(home, ".local/share/tot-host");
   await mkdir(directory, { recursive: true });
-  await writeFile(join(directory, "installation.json"), JSON.stringify({ version: "0.1.0", origin: "http://127.0.0.1:4317" }));
-  assert.equal((await readHostInstallation(home, "linux", join(home, ".local/share")))?.version, "0.1.0");
+  await writeFile(
+    join(directory, "installation.json"),
+    JSON.stringify({ version: "0.1.0", origin: "http://127.0.0.1:4317" }),
+  );
+  assert.equal(
+    (await readHostInstallation(home, "linux", join(home, ".local/share")))?.version,
+    "0.1.0",
+  );
   assert.equal(hostUpdateAvailable("0.6.0-alpha.37", "0.1.0"), true);
   assert.equal(hostUpdateAvailable("0.1.0", "0.1.1"), true);
   assert.equal(hostUpdateAvailable("0.1.0", "0.6.0-alpha.38"), false);

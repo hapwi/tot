@@ -1,7 +1,7 @@
 // The composer can float over a native browser page only from a native view stacked above it. That
 // view loads this app with `?tot-composer-overlay=1` and renders the composer alone; the main window
 // stops mounting its own, so exactly one composer writes the durable draft at a time.
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { machineStorageKey } from "@/lib/machines";
 import { hasCapability } from "@/lib/workbench-bridge";
@@ -72,13 +72,22 @@ export type OverlayOpenRequest = {
   target: OverlayOpen;
   complete: (error?: string) => void;
 };
-type GuestMessage = { type: "ready" } | StatusMessage |
-  { type: "open"; target: OverlayOpen; id?: string };
+type GuestMessage =
+  | { type: "ready" }
+  | StatusMessage
+  | { type: "open"; target: OverlayOpen; id?: string };
 /** Raised in the main window for each open the overlay hands over. */
 export const OVERLAY_OPEN_EVENT = "tot-overlay-open";
 
 type Peer = Omit<StatusMessage, "type"> & { connected: boolean };
-const NO_PEER: Peer = { connected: false, lease: "", active: false, height: 0, expanded: false, seq: 0 };
+const NO_PEER: Peer = {
+  connected: false,
+  lease: "",
+  active: false,
+  height: 0,
+  expanded: false,
+  seq: 0,
+};
 const newLease = () => Math.random().toString(36).slice(2);
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -91,7 +100,10 @@ const openChannel = () =>
 
 function composerLayout(area: Rect) {
   const width = Math.max(0, Math.min(COMPOSER_MAX_WIDTH, area.width - 2 * SIDE_MARGIN));
-  const maxHeight = Math.max(0, area.height - CHROME_RESERVE - OVERLAY_PAD.top - OVERLAY_PAD.bottom);
+  const maxHeight = Math.max(
+    0,
+    area.height - CHROME_RESERVE - OVERLAY_PAD.top - OVERLAY_PAD.bottom,
+  );
   return { width, maxHeight };
 }
 
@@ -151,7 +163,9 @@ export function useComposerOverlayHost(
   // Settings or menu open from re-rendering the whole shell during its opening animation.
   const menuOpen = useOverlayOpen(active);
   const activeNow = useRef(active);
-  activeNow.current = active;
+  useLayoutEffect(() => {
+    activeNow.current = active;
+  }, [active]);
 
   useEffect(() => {
     if (!capable) return;
@@ -171,16 +185,21 @@ export function useComposerOverlayHost(
         // A release answering a stale state must not hand back a composer this window still wants floating.
         if (!message.active && !activeNow.current) setOwner("dom");
       } else if (message.type === "open")
-        window.dispatchEvent(new CustomEvent<OverlayOpenRequest>(OVERLAY_OPEN_EVENT, {
-          detail: {
-            target: message.target,
-            complete: (error) => {
-              if (message.id) port.postMessage({
-                type: "opened", id: message.id, ...(error && { error }),
-              } satisfies HostMessage);
+        window.dispatchEvent(
+          new CustomEvent<OverlayOpenRequest>(OVERLAY_OPEN_EVENT, {
+            detail: {
+              target: message.target,
+              complete: (error) => {
+                if (message.id)
+                  port.postMessage({
+                    type: "opened",
+                    id: message.id,
+                    ...(error && { error }),
+                  } satisfies HostMessage);
+              },
             },
-          },
-        }));
+          }),
+        );
     };
     // An overlay still open from before this window (re)loaded answers, and drops any composer.
     port.postMessage(latest.current);
@@ -192,6 +211,8 @@ export function useComposerOverlayHost(
 
   // Claim only after this window's composer has unmounted and saved its draft.
   useEffect(() => {
+    // A post-commit handoff is required: the DOM composer must unmount and save its draft first.
+    // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
     if (active && owner === "dom") setOwner("native");
   }, [active, owner]);
   // Hand back: the overlay unmounts its composer (saving the draft), then this window remounts.
@@ -287,7 +308,9 @@ export function useComposerOverlayHost(
     };
     if (sent.current === key && !focus) {
       if (placement.current?.key === key)
-        void placement.current.ready.then(applied => { if (applied) confirm(); });
+        void placement.current.ready.then((applied) => {
+          if (applied) confirm();
+        });
       else confirm();
       return;
     }
@@ -296,17 +319,32 @@ export function useComposerOverlayHost(
       focusHandled.current = focusRequest;
       channel.current?.postMessage({ type: "focus" } satisfies HostMessage);
     }
-    const ready = bridge.setComposerOverlay({ visible, bounds, ...(focus && { focus }) }).then(() => {
-      confirm();
-      return true;
-    }, () => {
-      if (sent.current === key) sent.current = "";
-      // The view could not be shown or placed: give this claim back to the docked composer.
-      if (visible) setFailedLease(lease);
-      return false;
-    });
+    const ready = bridge.setComposerOverlay({ visible, bounds, ...(focus && { focus }) }).then(
+      () => {
+        confirm();
+        return true;
+      },
+      () => {
+        if (sent.current === key) sent.current = "";
+        // The view could not be shown or placed: give this claim back to the docked composer.
+        if (visible) setFailedLease(lease);
+        return false;
+      },
+    );
     placement.current = { key, ready };
-  }, [bridge, active, native, shown, peer, area, width, menuOpen, focusRequest, lease]);
+  }, [
+    bridge,
+    active,
+    native,
+    shown,
+    peer,
+    area,
+    width,
+    menuOpen,
+    focusRequest,
+    lease,
+    overlaySurface,
+  ]);
   useEffect(
     () => () => {
       if (!sent.current) return;
@@ -334,9 +372,11 @@ export function useComposerOverlayHost(
         reference: (event as CustomEvent).detail,
       } satisfies HostMessage);
     window.addEventListener("tot-task-reference", forward);
-    const reply = (event: Event) => channel.current?.postMessage({
-      type: "reply", record: (event as CustomEvent).detail,
-    } satisfies HostMessage);
+    const reply = (event: Event) =>
+      channel.current?.postMessage({
+        type: "reply",
+        record: (event as CustomEvent).detail,
+      } satisfies HostMessage);
     window.addEventListener(REPLY_EVENT, reply);
     return () => {
       window.removeEventListener("tot-task-reference", forward);
@@ -437,27 +477,36 @@ export function useComposerOverlayGuest({
 }) {
   const [state, setState] = useState({ lease: "", active: false, width: 0, maxHeight: 0 });
   const channel = useRef<BroadcastChannel | null>(null);
-  const openings = useRef(new Map<string, {
-    resolve: () => void;
-    reject: (error: Error) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }>());
+  const openings = useRef(
+    new Map<
+      string,
+      {
+        resolve: () => void;
+        reject: (error: Error) => void;
+        timer: ReturnType<typeof setTimeout>;
+      }
+    >(),
+  );
   const handlers = useRef({ onAttach, onInsert, onFocus });
-  handlers.current = { onAttach, onInsert, onFocus };
+  useLayoutEffect(() => {
+    handlers.current = { onAttach, onInsert, onFocus };
+  }, [onAttach, onInsert, onFocus]);
   const menuOpen = useOverlayOpen();
   const expansionSurface = useNativeOverlaySurface(state.active);
   const report = useRef(() => {});
-  report.current = () => {
-    const element = dock.current;
-    channel.current?.postMessage({
-      type: "status",
-      lease: state.lease,
-      active: state.active,
-      height: state.active && element ? Math.ceil(element.getBoundingClientRect().height) : 0,
-      expanded: menuOpen || popups.holds > 0,
-      seq: popups.seq,
-    } satisfies GuestMessage);
-  };
+  useLayoutEffect(() => {
+    report.current = () => {
+      const element = dock.current;
+      channel.current?.postMessage({
+        type: "status",
+        lease: state.lease,
+        active: state.active,
+        height: state.active && element ? Math.ceil(element.getBoundingClientRect().height) : 0,
+        expanded: menuOpen || popups.holds > 0,
+        seq: popups.seq,
+      } satisfies GuestMessage);
+    };
+  }, [dock, state.lease, state.active, menuOpen]);
 
   useEffect(() => {
     if (!menuOpen || !state.active) return;
@@ -491,16 +540,14 @@ export function useComposerOverlayGuest({
       else if (message.type === "reply") {
         window.dispatchEvent(new CustomEvent(REPLY_EVENT, { detail: message.record }));
         handlers.current.onFocus();
-      }
-      else if (message.type === "opened") {
+      } else if (message.type === "opened") {
         const pending = openings.current.get(message.id);
         if (!pending) return;
         openings.current.delete(message.id);
         clearTimeout(pending.timer);
         if (message.error) pending.reject(new Error(message.error));
         else pending.resolve();
-      }
-      else if (message.type === "bounds") {
+      } else if (message.type === "bounds") {
         popups.acked = Math.max(popups.acked, message.seq);
         popups.height = message.height;
         notify(popups.confirmed);
@@ -525,23 +572,25 @@ export function useComposerOverlayGuest({
   const [navigation] = useState(() => {
     const open = (target: OverlayOpen) =>
       channel.current?.postMessage({ type: "open", target } satisfies GuestMessage);
-    const confirmedOpen = (target: OverlayOpen) => new Promise<void>((resolve, reject) => {
-      if (!channel.current) {
-        reject(new Error("The work area is not connected. Try opening the result again."));
-        return;
-      }
-      const id = newLease();
-      const timer = setTimeout(() => {
-        openings.current.delete(id);
-        reject(new Error("The work area did not confirm opening. Try again."));
-      }, 30_000);
-      openings.current.set(id, { resolve, reject, timer });
-      channel.current.postMessage({ type: "open", id, target } satisfies GuestMessage);
-    });
+    const confirmedOpen = (target: OverlayOpen) =>
+      new Promise<void>((resolve, reject) => {
+        if (!channel.current) {
+          reject(new Error("The work area is not connected. Try opening the result again."));
+          return;
+        }
+        const id = newLease();
+        const timer = setTimeout(() => {
+          openings.current.delete(id);
+          reject(new Error("The work area did not confirm opening. Try again."));
+        }, 30_000);
+        openings.current.set(id, { resolve, reject, timer });
+        channel.current.postMessage({ type: "open", id, target } satisfies GuestMessage);
+      });
     return {
       work: (workId: string) => open({ kind: "work", workId }),
       preview: (id: string) => confirmedOpen({ kind: "preview", id }),
-      changes: (projectId: string, threadId: string) => open({ kind: "changes", projectId, threadId }),
+      changes: (projectId: string, threadId: string) =>
+        open({ kind: "changes", projectId, threadId }),
       browser: (url: string) => confirmedOpen({ kind: "browser", url }),
       thread: (threadId: string, environmentId?: string) =>
         open({ kind: "thread", threadId, environmentId }),

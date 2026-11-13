@@ -19,7 +19,8 @@ export function normalizeBrowserUrl(raw: string) {
 export function automationPageUrl(value: unknown) {
   if (value === "about:blank") return value;
   const protocol = typeof value === "string" && URL.canParse(value) ? new URL(value).protocol : "";
-  if (protocol !== "http:" && protocol !== "https:") throw new Error("Use an HTTP or HTTPS address.");
+  if (protocol !== "http:" && protocol !== "https:")
+    throw new Error("Use an HTTP or HTTPS address.");
   return value as string;
 }
 

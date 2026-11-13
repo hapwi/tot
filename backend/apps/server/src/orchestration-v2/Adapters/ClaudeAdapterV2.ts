@@ -8469,6 +8469,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 );
                 for (const entry of drained) {
                   if (
+                    // The wake buffer can change after each yielded SDK frame; re-read live membership.
+                    // react-doctor-disable-next-line react-doctor/js-set-map-lookups
                     !(yield* Ref.get(wakeBuffers)).get(nativeThreadId)?.messages.includes(entry)
                   ) {
                     continue;

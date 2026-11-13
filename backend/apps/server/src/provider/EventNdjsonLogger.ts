@@ -440,6 +440,8 @@ async function enforceRetention(input: {
     if (!entry.isFile()) continue;
     const filePath = NodePath.join(input.directory, entry.name);
     try {
+      // Log pruning deliberately limits filesystem probes to one file at a time.
+      // react-doctor-disable-next-line react-doctor/async-await-in-loop
       if (!(await isProviderLogFile(filePath, entry.name, input.filePrefix))) continue;
       const stat = await NodeFS.promises.stat(filePath);
       files.push({ filePath, mtimeMs: stat.mtimeMs, size: stat.size });

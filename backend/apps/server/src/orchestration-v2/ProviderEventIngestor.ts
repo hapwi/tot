@@ -489,8 +489,9 @@ export const layer: Layer.Layer<
           payload: { ...checkpoint, status: "stale" },
         });
       }
+      const nodesById = new Map([...projection.nodes].reverse().map(node => [node.id, node]));
       for (const run of runs) {
-        const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
+        const rootNode = run.rootNodeId === null ? undefined : nodesById.get(run.rootNodeId);
         events.push({
           id: yield* eventId(),
           type: "run.updated",

@@ -342,7 +342,11 @@ export interface ChatHandoffRecord {
   activatedAt?: string;
   pausedAt?: string;
   pauseId?: string;
-  queueResumes?: { holdCommandId: string; commandId: string; state: "pending" | "resumed" | "rejected" }[];
+  queueResumes?: {
+    holdCommandId: string;
+    commandId: string;
+    state: "pending" | "resumed" | "rejected";
+  }[];
   rollback?: string;
   queueHolds?: {
     sessionId: string;
@@ -479,7 +483,12 @@ export interface Settings {
   "hapstack-active": InstalledHapstackBundle;
   "hapstack-previous": InstalledHapstackBundle;
   "hapstack-update": HapstackUpdate;
-  "paused-agents": (WorkerRecord & { runId: string; resumable: boolean; stoppedByUser: boolean; stopMode?: "pause" | "stop" })[];
+  "paused-agents": (WorkerRecord & {
+    runId: string;
+    resumable: boolean;
+    stoppedByUser: boolean;
+    stopMode?: "pause" | "stop";
+  })[];
   "agent-run-starts": { key: string; startedAt?: string | null; requestedAt?: string | null }[];
   [key: `resume-run:${string}`]: {
     environmentId?: string;
@@ -497,7 +506,13 @@ export interface Settings {
   };
   "pairing:instanceId": string;
   "pairing:devices": PairedDevice[];
-  "private-network": { endpoint: string; port: number; enabled: boolean; mode?: "system" | "embedded"; hostname?: string };
+  "private-network": {
+    endpoint: string;
+    port: number;
+    enabled: boolean;
+    mode?: "system" | "embedded";
+    hostname?: string;
+  };
   [key: `chat-card-display:${string}`]: {
     workId: string;
     pullRequests: string[];
@@ -506,14 +521,28 @@ export interface Settings {
   [key: `developer-brief:${string}`]: DeveloperBrief;
   [key: `message-task:${string}`]: { taskId: string; goalWorkId: string };
   /** The user's questions tracked with a task until Tot answers them. */
-  [key: `task-questions:${string}`]: { questions: string[]; sourceWorkId: string; recordedAt: string };
+  [key: `task-questions:${string}`]: {
+    questions: string[];
+    sourceWorkId: string;
+    recordedAt: string;
+  };
   [key: `task-then:${string}`]: { then: string; sourceWorkId: string; recordedAt: string };
   [key: `task-current:${string}`]: { label: string; threadId: string; recordedAt: string };
-  [key: `queued-launch:${string}`]: { blockingWorkId: string; inputHash?: string; recordedAt: string } | null;
+  [key: `queued-launch:${string}`]: {
+    blockingWorkId: string;
+    inputHash?: string;
+    recordedAt: string;
+  } | null;
   [key: `native-mcp:${string}`]: NativeMcpReceipt;
   [key: `native-mcp-pending:${string}`]: `native-mcp:${string}`;
   "work-area-actions": WorkAreaRecord[];
-  [key: `work-client:${string}`]: { clientId: string; bootId: string; environmentId?: string; browserClientId?: string; nativePreview?: boolean };
+  [key: `work-client:${string}`]: {
+    clientId: string;
+    bootId: string;
+    environmentId?: string;
+    browserClientId?: string;
+    nativePreview?: boolean;
+  };
   [key: `task-wake:${string}`]: DurableWake;
   [key: `worker-wake:${string}`]: WorkerWake;
   [key: `shipment-settlement:${string}`]: ShipmentSettlementRecord;
@@ -561,7 +590,9 @@ export interface Settings {
   [key: `task-closed:${string}`]: { taskId: string; recordedAt: string };
   [key: `closed-worker:${string}`]: { taskId: string };
   [key: `task-change:${string}`]: TaskChange;
-  [key: `chat-thread-settlement:${string}`]: import("../chat/thread-settlement.ts").ThreadSettlementReceipt;
+  [
+    key: `chat-thread-settlement:${string}`
+  ]: import("../chat/thread-settlement.ts").ThreadSettlementReceipt;
   [key: `task-user-acceptance:${string}`]: import("../task-acceptance.ts").UserTaskAcceptance;
   [key: `task-dismissal:${string}`]: import("../task-acceptance.ts").UserTaskDismissal;
   [key: `task-activity:${string}`]: TaskActivityReceipt;
@@ -690,7 +721,13 @@ export interface Settings {
   "managed-runtime": ManagedRuntimeRecord;
   "chat-t3-runtime": ChatRuntimeRecord;
   "chat-background-session": string;
-  [key: `chat-background-result:${string}`]: { text: string; messageId: string; parentSessionId: string; parentEpoch: string; delivered?: boolean };
+  [key: `chat-background-result:${string}`]: {
+    text: string;
+    messageId: string;
+    parentSessionId: string;
+    parentEpoch: string;
+    delivered?: boolean;
+  };
   "chat-provider-source": {
     environmentId: string;
     checkedAt: string;
@@ -713,7 +750,10 @@ export interface Settings {
   "tot-project-import-source": { environmentId: string; projects: DiscoveryRecord["projects"] };
   "tot-project-import-connection": ConnectionRecord;
   "tot-project-import-pending-auth": PendingAuth;
-  "tot-project-import-completed": { imported: string[]; unavailable: { title: string; reason: string }[] };
+  "tot-project-import-completed": {
+    imported: string[];
+    unavailable: { title: string; reason: string }[];
+  };
   "runtime-migration": RuntimeMigration;
   [key: `runtime-handoff:${string}`]: RuntimeHandoff;
   pendingAuth: PendingAuth;
@@ -776,7 +816,13 @@ export interface Settings {
   [key: `work-source:${string}`]: WorkSource;
   [key: `stop:${string}`]: { requestedAt: string; completed?: boolean; runId?: string };
   [key: `stopped-run:${string}`]:
-    | { requestedAt?: string; observedAt?: string; reason?: string; threadId?: string; stopMode?: "pause" | "stop" }
+    | {
+        requestedAt?: string;
+        observedAt?: string;
+        reason?: string;
+        threadId?: string;
+        stopMode?: "pause" | "stop";
+      }
     | boolean;
   [key: `release-required:${string}`]: boolean;
   [key: `runtime-retired:${string}`]: boolean | { epoch: string; acknowledgedAt?: string };

@@ -38,7 +38,9 @@ function fixture(t: test.TestContext) {
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const worker = { connection: () => ({ environmentId: "env", endpoint: "http://t3.test" }) } as unknown as T3;
+  const worker = {
+    connection: () => ({ environmentId: "env", endpoint: "http://t3.test" }),
+  } as unknown as T3;
   const stream = new WorkerStream(store, worker, undefined, () => {});
   store.set(stream.authKey, {
     environmentId: "env",
@@ -48,12 +50,16 @@ function fixture(t: test.TestContext) {
     grantId: "grant",
   });
   const sockets: FakeSocket[] = [];
-  t.mock.method(stream as unknown as { publicSocket: () => Promise<FakeSocket> }, "publicSocket", async () => {
-    const socket = new FakeSocket();
-    sockets.push(socket);
-    setImmediate(() => socket.open());
-    return socket;
-  });
+  t.mock.method(
+    stream as unknown as { publicSocket: () => Promise<FakeSocket> },
+    "publicSocket",
+    async () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      setImmediate(() => socket.open());
+      return socket;
+    },
+  );
   // Waits for the subscription to reach the expected socket count and send its request, not a fixed delay.
   const settle = async (count = sockets.length || 1) => {
     const deadline = Date.now() + 5000;
@@ -75,9 +81,17 @@ test("the worker list follows one live thread-list subscription instead of a sna
   ]);
   sockets[0]!.chunk({
     kind: "snapshot",
-    snapshot: { snapshotSequence: 1, projects: [], threads: [thread("a"), thread("b")], archivedThreads: [] },
+    snapshot: {
+      snapshotSequence: 1,
+      projects: [],
+      threads: [thread("a"), thread("b")],
+      archivedThreads: [],
+    },
   });
-  assert.deepEqual((await first).threads.map((item) => item.id), ["a", "b"]);
+  assert.deepEqual(
+    (await first).threads.map((item) => item.id),
+    ["a", "b"],
+  );
 
   // Later reads come from the live list; the backend builds no new snapshot.
   sockets[0]!.chunk(
@@ -86,10 +100,22 @@ test("the worker list follows one live thread-list subscription instead of a sna
     { kind: "thread.updated", sequence: 4, location: "archive", thread: thread("b") },
   );
   const updated = await stream.agentInventory();
-  assert.deepEqual(updated.threads.map((item) => [item.id, item.title]), [["a", "renamed"], ["c", "c"]]);
-  assert.deepEqual(updated.archivedThreads.map((item) => item.id), ["b"]);
+  assert.deepEqual(
+    updated.threads.map((item) => [item.id, item.title]),
+    [
+      ["a", "renamed"],
+      ["c", "c"],
+    ],
+  );
+  assert.deepEqual(
+    updated.archivedThreads.map((item) => item.id),
+    ["b"],
+  );
   sockets[0]!.chunk({ kind: "thread.removed", sequence: 5, location: "active", threadId: "c" });
-  assert.deepEqual((await stream.agentInventory()).threads.map((item) => item.id), ["a"]);
+  assert.deepEqual(
+    (await stream.agentInventory()).threads.map((item) => item.id),
+    ["a"],
+  );
   assert.equal(sockets.length, 1);
 
   // A closed subscription is followed again on the next read.
@@ -101,7 +127,10 @@ test("the worker list follows one live thread-list subscription instead of a sna
     kind: "snapshot",
     snapshot: { snapshotSequence: 9, projects: [], threads: [thread("d")], archivedThreads: [] },
   });
-  assert.deepEqual((await again).threads.map((item) => item.id), ["d"]);
+  assert.deepEqual(
+    (await again).threads.map((item) => item.id),
+    ["d"],
+  );
 });
 
 test("a new read grant or stream shutdown ends the live thread list", async (t) => {

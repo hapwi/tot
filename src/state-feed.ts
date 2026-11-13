@@ -166,7 +166,10 @@ function reader(store: ReadStore): ProjectionRead {
 const FEED_WORK_COLUMNS =
   "id, project_id, coordinator_id, request, status, thread_id, run_id, message_id, result, error, activity, created_at, updated_at";
 export class StateProjector {
-  private workCache = new Map<string, { value: ReturnType<StateProjector["work"]>; dependencies: Set<string> }>();
+  private workCache = new Map<
+    string,
+    { value: ReturnType<StateProjector["work"]>; dependencies: Set<string> }
+  >();
   store: Store;
   t3: T3;
   engine: Engine;
@@ -198,9 +201,15 @@ export class StateProjector {
     this.agents = options.agents;
     options.store.subscribe((table, key) => {
       const dependency = `${table}:${key}`;
-      const selectionChanged = table === "settings" && /^(native-mcp:|project-route:)/.test(key ?? "");
+      const selectionChanged =
+        table === "settings" && /^(native-mcp:|project-route:)/.test(key ?? "");
       for (const [id, cached] of this.workCache)
-        if (!key || selectionChanged || cached.dependencies.has(dependency) || cached.dependencies.has(`${table}:*`))
+        if (
+          !key ||
+          selectionChanged ||
+          cached.dependencies.has(dependency) ||
+          cached.dependencies.has(`${table}:*`)
+        )
           this.workCache.delete(id);
     });
   }
@@ -423,7 +432,13 @@ export class StateProjector {
       }
       if (topic === "pendingInputs") result.pendingInputs = this.pendingInputs.view();
       if (topic === "workSummary")
-        result.workSummary = workSummary(this.store, this.pendingInputs.view(), Date.now(), false, true);
+        result.workSummary = workSummary(
+          this.store,
+          this.pendingInputs.view(),
+          Date.now(),
+          false,
+          true,
+        );
       if (topic === "pullRequests") result.pullRequests = store.get("pull-request-cards", []);
       if (topic === "releases")
         result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));
@@ -439,8 +454,10 @@ export class StateProjector {
       if (topic === "hapstack") result.hapstack = this.hapstack.view();
       if (topic === "connection") {
         const c = this.t3.connection(),
-          coordinator = this.t3.roles?.ownedProjects && !this.provider?.active()
-            ? this.provider?.chat.view() : this.provider?.view(),
+          coordinator =
+            this.t3.roles?.ownedProjects && !this.provider?.active()
+              ? this.provider?.chat.view()
+              : this.provider?.view(),
           source = this.t3.roles?.current() ?? this.t3,
           saved = store.get(source.selectionKey);
         const {
@@ -480,7 +497,9 @@ export class StateProjector {
                 scope: c.scope,
               }
             : null,
-          connectionError: this.t3.roles?.ownedProjects ? store.get("tot-project-error") ?? store.get("connectionError") : store.get("connectionError"),
+          connectionError: this.t3.roles?.ownedProjects
+            ? (store.get("tot-project-error") ?? store.get("connectionError"))
+            : store.get("connectionError"),
           selection: saved
             ? {
                 ...selection,
@@ -528,7 +547,7 @@ export class StateProjector {
       },
       all: (table: string, where?: string, ...args: unknown[]) => {
         dependencies.add(`${table}:${where === "id=?" && args.length === 1 ? args[0] : "*"}`);
-        return store.all(table as "work", where, ...args as never[]);
+        return store.all(table as "work", where, ...(args as never[]));
       },
     } as ProjectionRead;
     const value = this.work(row, tracked);
@@ -537,8 +556,12 @@ export class StateProjector {
     return value;
   }
 }
-const same = (a: unknown, b: unknown) => a === b ||
-  (Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((row, index) => row === b[index])) ||
+const same = (a: unknown, b: unknown) =>
+  a === b ||
+  (Array.isArray(a) &&
+    Array.isArray(b) &&
+    a.length === b.length &&
+    a.every((row, index) => row === b[index])) ||
   JSON.stringify(a) === JSON.stringify(b);
 function entities(before: Entity[], after: Entity[], patches = false): EntityDelta {
   const old = new Map(before.map((row) => [row.id, row])),
@@ -655,7 +678,10 @@ export class StateFeed {
   invalidate(topics: string[]) {
     for (const topic of topics) if (topic in fields) this.dirty.add(topic);
     if (this.dirty.size && !this.timer)
-      this.timer = setTimeout(() => this.flush(), Math.min(1000, Math.max(50, this.lastReadMs * 2)));
+      this.timer = setTimeout(
+        () => this.flush(),
+        Math.min(1000, Math.max(50, this.lastReadMs * 2)),
+      );
   }
   flush() {
     clearTimeout(this.timer ?? undefined);
@@ -666,10 +692,9 @@ export class StateFeed {
     const started = performance.now();
     const update = this.projector.read(requested);
     this.lastReadMs = performance.now() - started;
-    const
-      topics = requested.filter((topic) =>
-        fields[topic].some((key: string | number) => !same(this.value[key], update[key])),
-      );
+    const topics = requested.filter((topic) =>
+      fields[topic].some((key: string | number) => !same(this.value[key], update[key])),
+    );
     if (!topics.length) return;
     const before = this.value;
     this.value = { ...before, ...update };

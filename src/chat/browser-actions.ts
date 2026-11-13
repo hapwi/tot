@@ -235,7 +235,8 @@ export async function runBrowserAction(
             }
           : {}),
     };
-    const guidance = typeof structuredContent.guidance === "string" ? structuredContent.guidance : "";
+    const guidance =
+      typeof structuredContent.guidance === "string" ? structuredContent.guidance : "";
     const nested = isRecord(observation.result?.structuredContent)
       ? observation.result.structuredContent
       : undefined;
@@ -262,10 +263,7 @@ export async function runBrowserAction(
     return {
       isError: observation.status !== "success",
       structuredContent,
-      content: [
-        ...parts().map((text) => ({ type: "text" as const, text })),
-        ...images,
-      ],
+      content: [...parts().map((text) => ({ type: "text" as const, text })), ...images],
     };
   });
 }

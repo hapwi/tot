@@ -236,7 +236,8 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
     if (!node) return;
     const measure = () => {
       const activity = node.querySelector('[data-slot="work-summary"]');
-      const reserve = activity && getComputedStyle(activity).display === "none" ? ACTIVITY_RESERVE : 0;
+      const reserve =
+        activity && getComputedStyle(activity).display === "none" ? ACTIVITY_RESERVE : 0;
       setComposerInset(Math.ceil(node.getBoundingClientRect().height) + reserve);
     };
     const observer = new ResizeObserver(() => flushSync(measure));
@@ -252,9 +253,7 @@ function useComposerCollapse(covering: boolean) {
   // area covers the chat and stays as the user leaves it while tabs come and go: Tot opening or
   // switching pages while it works must not fold the composer away under the user's cursor.
   const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (!covering) setOpen(false);
-  }, [covering]);
+  if (!covering && open) setOpen(false);
   const toggle = useCallback(() => setOpen((current) => !current), []);
   return { collapsed: covering && !open, toggle };
 }
@@ -507,18 +506,34 @@ function useShellNavigation(
 ) {
   const browsers = useSharedBrowsers();
   const store = useTotStore();
-  const navigateThread = useMemo(() => createThreadNavigation(target => {
-    if (target.kind === "conversation") returnConversation();
-    else if (target.kind !== "preview") open(surfaceForTarget(target));
-  }, error => showNotice(error.message), (threadId, environmentId) => {
-    const state = store.getState();
-    const primary = state.meta?.connection?.environmentId;
-    const agent = knownThreadAgent(threadId, environmentId, primary,
-      state.agents?.agents ?? [], state.meta?.workSummary?.items ?? []);
-    if (agent?.environmentId && agent.environmentId === state.meta?.coordinator?.session?.environmentId)
-      nativeThreadSessions.warm(agent.environmentId, threadId);
-    return agent;
-  }), [open, returnConversation, showNotice, store]);
+  const navigateThread = useMemo(
+    () =>
+      createThreadNavigation(
+        (target) => {
+          if (target.kind === "conversation") returnConversation();
+          else if (target.kind !== "preview") open(surfaceForTarget(target));
+        },
+        (error) => showNotice(error.message),
+        (threadId, environmentId) => {
+          const state = store.getState();
+          const primary = state.meta?.connection?.environmentId;
+          const agent = knownThreadAgent(
+            threadId,
+            environmentId,
+            primary,
+            state.agents?.agents ?? [],
+            state.meta?.workSummary?.items ?? [],
+          );
+          if (
+            agent?.environmentId &&
+            agent.environmentId === state.meta?.coordinator?.session?.environmentId
+          )
+            nativeThreadSessions.warm(agent.environmentId, threadId);
+          return agent;
+        },
+      ),
+    [open, returnConversation, showNotice, store],
+  );
   const navigation = useMemo(
     () => ({
       browser: async (url: string) => {
@@ -534,7 +549,9 @@ function useShellNavigation(
             open(surfaces.browser(tab.id, false, tab.projectId));
           } else throw new Error("Tot's browser is not connected. Refresh Tot and try again.");
         } catch (error) {
-          showNotice(error instanceof Error ? error.message : "Tot's browser could not open the link.");
+          showNotice(
+            error instanceof Error ? error.message : "Tot's browser could not open the link.",
+          );
         }
       },
       preview: async (id: string) => {
@@ -670,7 +687,8 @@ function useWorkbenchFrame(narrow: boolean) {
 function Shell() {
   const ownsChat = useStoreSelector(
     (state) =>
-      (state.meta?.coordinator?.backend === "tot-t3" || state.meta?.coordinator?.backend === "paused") &&
+      (state.meta?.coordinator?.backend === "tot-t3" ||
+        state.meta?.coordinator?.backend === "paused") &&
       Boolean(
         state.meta.coordinator.session?.environmentId && state.meta.coordinator.session.threadId,
       ),
@@ -716,26 +734,26 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   };
   const composerOverlay = useRef<HTMLDivElement>(null);
   const measuredInset = useComposerInset(composerOverlay);
-  const {
-    collapsed: composerCollapsed,
-    toggle: toggleComposer,
-  } = useComposerCollapse(overlay && Boolean(current));
+  const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(
+    overlay && Boolean(current),
+  );
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
-  const nativeBrowser =
-    current?.kind === "browser" &&
-    !(browsers && (current.pending || current.tabId.startsWith("t3:")));
+  const nativeBrowser = deriveShellContentNativeBrowser(current, browsers);
   const composerHost = useComposerOverlayHost(
     overlay && nativeBrowser && !composerCollapsed,
     "workbench",
     attachRef,
   );
-  const composerInset = composerCollapsed || composerHost.floating ? 0 : measuredInset;
+  const composerInset = deriveShellContentComposerInset(
+    composerCollapsed,
+    composerHost,
+    measuredInset,
+  );
   // Without the native overlay (an older shell, or one that failed) a desktop page would cover the
   // DOM composer, so that page alone ends above it. Every other surface runs behind it.
-  const composerReserved =
-    nativeBrowser && desktopAvailable() && !composerHost.floating;
+  const composerReserved = deriveShellContentComposerReserved(nativeBrowser, composerHost);
   const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
     overlay,
     dispatch,
@@ -1054,7 +1072,7 @@ function ShellHeader({
   return (
     <header
       className={cn(
-        "tot-shell-header pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex h-[52px] items-center gap-1 px-3",
+        "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex h-[52px] items-center gap-1 px-3",
         macWindowControls && "pl-20",
       )}
     >
@@ -1272,10 +1290,14 @@ function ShellComposerDock({
         <div
           className={cn(
             "tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card",
-            stage === "connect" && !directChat && !pendingInputs.length && !notice && "hidden",
+            dockTrayHidden(stage, directChat, pendingInputs.length, notice) && "hidden",
           )}
         >
-          <PendingInputPanel key={environmentId} requests={pendingInputs} onChanged={store.refresh} />
+          <PendingInputPanel
+            key={environmentId}
+            requests={pendingInputs}
+            onChanged={store.refresh}
+          />
           {directChat && <ChatApprovals onError={showNotice} />}
           {directChat && <NativeQuestions title={name} />}
           {directChat && <BackgroundRequests onError={showNotice} />}
@@ -1287,7 +1309,12 @@ function ShellComposerDock({
             >
               <AlertDescription>{notice}</AlertDescription>
               <AlertAction>
-                <Button variant="ghost" size="icon-xs" aria-label="Dismiss" onClick={onDismissNotice}>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label="Dismiss"
+                  onClick={onDismissNotice}
+                >
                   <XIcon />
                 </Button>
               </AlertAction>
@@ -1375,18 +1402,25 @@ function useOverlayOpens(
       const request = (event as CustomEvent<OverlayOpenRequest>).detail;
       if (!request?.target || typeof request.complete !== "function") return;
       const { target, complete } = request;
-      void Promise.resolve().then(() => {
-        if (target.kind === "work") return navigation.work(target.workId);
-        if (target.kind === "activity") return navigation.activity(target.workId);
-        if (target.kind === "changes") return navigation.changes?.(target.projectId, target.threadId);
-        if (target.kind === "thread") return navigation.thread(target.threadId, target.environmentId);
-        if (target.kind === "browser") return navigation.browser?.(target.url);
-        if (target.kind === "preview") return navigation.preview(target.id);
-      }).then(() => complete(), (error: unknown) => {
-        const message = error instanceof Error ? error.message : "The result could not open.";
-        complete(message);
-        showNotice(message);
-      });
+      void Promise.resolve()
+        .then(() => {
+          if (target.kind === "work") return navigation.work(target.workId);
+          if (target.kind === "activity") return navigation.activity(target.workId);
+          if (target.kind === "changes")
+            return navigation.changes?.(target.projectId, target.threadId);
+          if (target.kind === "thread")
+            return navigation.thread(target.threadId, target.environmentId);
+          if (target.kind === "browser") return navigation.browser?.(target.url);
+          if (target.kind === "preview") return navigation.preview(target.id);
+        })
+        .then(
+          () => complete(),
+          (error: unknown) => {
+            const message = error instanceof Error ? error.message : "The result could not open.";
+            complete(message);
+            showNotice(message);
+          },
+        );
     };
     window.addEventListener(OVERLAY_OPEN_EVENT, receive);
     return () => window.removeEventListener(OVERLAY_OPEN_EVENT, receive);
@@ -1394,3 +1428,49 @@ function useOverlayOpens(
 }
 
 const noop = () => {};
+
+function deriveShellContentComposerReserved(
+  nativeBrowser: boolean,
+  composerHost: {
+    floating: boolean;
+    domComposer: boolean;
+    native: boolean;
+    insert: (text: string, replace: boolean) => void | undefined;
+    focus: () => void;
+  },
+): boolean {
+  return nativeBrowser && desktopAvailable() && !composerHost.floating;
+}
+
+function deriveShellContentComposerInset(
+  composerCollapsed: boolean,
+  composerHost: {
+    floating: boolean;
+    domComposer: boolean;
+    native: boolean;
+    insert: (text: string, replace: boolean) => void | undefined;
+    focus: () => void;
+  },
+  measuredInset: number,
+): number {
+  return composerCollapsed || composerHost.floating ? 0 : measuredInset;
+}
+
+function deriveShellContentNativeBrowser(
+  current: Surface | null,
+  browsers: import("./lib/browser/store").SharedBrowsers | null,
+): boolean {
+  return (
+    current?.kind === "browser" &&
+    !(browsers && (current.pending || current.tabId.startsWith("t3:")))
+  );
+}
+
+function dockTrayHidden(
+  stage: ReturnType<typeof useShellFrame>["stage"],
+  directChat: boolean,
+  pendingCount: number,
+  notice: string | null,
+) {
+  return stage === "connect" && !directChat && pendingCount === 0 && !notice;
+}

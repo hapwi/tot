@@ -351,12 +351,16 @@ test("evidence inspection exposes exact native command IDs without private reaso
   assert.throws(() => assertTaskEvidence(f.store, "task"), /independently verified/);
 });
 
-test("reconciliation records actual failing native exits and cannot complete the task", async t => {
+test("reconciliation records actual failing native exits and cannot complete the task", async (t) => {
   const f = fixture(t);
   f.item.exitCode = 2;
   const verifier = new TaskCheckVerifier(f.store, async () => f.projection);
   const result = await verifier.reconcileChecks("task", "worker", "run", ["check"], () => {});
   assert.equal(result.verification.checks[0].result, "failed");
-  assert.equal(f.store.get<{ previousReceiptId?: string }>(`handoff-reconciliation:${result.receiptId}`)?.previousReceiptId, f.receipt.receiptId);
+  assert.equal(
+    f.store.get<{ previousReceiptId?: string }>(`handoff-reconciliation:${result.receiptId}`)
+      ?.previousReceiptId,
+    f.receipt.receiptId,
+  );
   assert.throws(() => assertTaskEvidence(f.store, "task"), /failed check/);
 });

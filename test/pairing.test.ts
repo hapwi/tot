@@ -384,30 +384,56 @@ test("paired Settings and task reads use existing approval for bearer and cookie
   try {
     const pairing = new Pairing(store, { endpoint, localOrigins: new Set() });
     pairing.requireRemoteDevices = true;
-    store.set("pairing:devices", [{
-      deviceId: "reader", instanceId: pairing.instanceId, endpoint, origin: endpoint,
-      label: "Reader", deviceLabel: "Mac", scopes: ["read"], createdAt: Date.now(),
-      expiresAt: null, revokedAt: null, tokenHash: createHash("sha256").update(token).digest("hex"),
-    }]);
+    store.set("pairing:devices", [
+      {
+        deviceId: "reader",
+        instanceId: pairing.instanceId,
+        endpoint,
+        origin: endpoint,
+        label: "Reader",
+        deviceLabel: "Mac",
+        scopes: ["read"],
+        createdAt: Date.now(),
+        expiresAt: null,
+        revokedAt: null,
+        tokenHash: createHash("sha256").update(token).digest("hex"),
+      },
+    ]);
     for (const cookie of [false, true]) {
       const req = Object.assign(new IncomingMessage(new Socket()), {
         method: "GET",
         headers: {
-          host: "private.example", origin: endpoint,
-          ...(cookie ? { cookie: `tot-device=${token}` } : {
-            authorization: `Bearer ${token}`, "x-tot-instance": pairing.instanceId,
-          }),
+          host: "private.example",
+          origin: endpoint,
+          ...(cookie
+            ? { cookie: `tot-device=${token}` }
+            : {
+                authorization: `Bearer ${token}`,
+                "x-tot-instance": pairing.instanceId,
+              }),
         },
       });
       const res = Object.assign(new ServerResponse(req), { req });
-      for (const path of ["/api/projects", "/api/provider-plugins/detail", "/api/workbench/result-preview", "/api/work/task-id"])
-        assert.equal((await pairing.guard(req, res, new URL(path, endpoint)))?.device?.deviceId, "reader");
+      for (const path of [
+        "/api/projects",
+        "/api/provider-plugins/detail",
+        "/api/workbench/result-preview",
+        "/api/work/task-id",
+      ])
+        assert.equal(
+          (await pairing.guard(req, res, new URL(path, endpoint)))?.device?.deviceId,
+          "reader",
+        );
       for (const path of ["/api/private", "/api/work/task-id/delete", "/api/projects/add"])
-        await assert.rejects(pairing.guard(req, res, new URL(path, endpoint)),
-          (error: unknown) => isRecord(error) && error.status === 403);
+        await assert.rejects(
+          pairing.guard(req, res, new URL(path, endpoint)),
+          (error: unknown) => isRecord(error) && error.status === 403,
+        );
       req.method = "POST";
-      await assert.rejects(pairing.guard(req, res, new URL("/api/work/task-id", endpoint)),
-        (error: unknown) => isRecord(error) && error.status === 403);
+      await assert.rejects(
+        pairing.guard(req, res, new URL("/api/work/task-id", endpoint)),
+        (error: unknown) => isRecord(error) && error.status === 403,
+      );
       req.method = "GET";
       req.headers.origin = "https://foreign.example";
       await assert.rejects(pairing.guard(req, res, new URL("/api/projects", endpoint)));
@@ -547,12 +573,26 @@ test("a full-control connected client pairs another device to the same host with
     const updateView = await (await call(host, "/api/host-app-update", { record: owner })).json();
     assert.equal(updateView.instanceId, owner.instanceId);
     assert.equal(updateView.available, false);
-    assert.equal((await call(host, "/api/host-app-update-policy", {
-      record: viewer, method: "POST", body: { instanceId: owner.instanceId, enabled: true },
-    })).status, 403);
-    assert.equal((await call(host, "/api/host-app-update-policy", {
-      record: owner, method: "POST", body: { instanceId: "another-host", enabled: true },
-    })).status, 409);
+    assert.equal(
+      (
+        await call(host, "/api/host-app-update-policy", {
+          record: viewer,
+          method: "POST",
+          body: { instanceId: owner.instanceId, enabled: true },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await call(host, "/api/host-app-update-policy", {
+          record: owner,
+          method: "POST",
+          body: { instanceId: "another-host", enabled: true },
+        })
+      ).status,
+      409,
+    );
     assert.equal(
       (
         await call(host, "/api/host-app-update", {

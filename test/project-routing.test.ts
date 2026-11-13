@@ -579,18 +579,21 @@ test("HTTP-routed workers can report through their exact accepted capability", a
   );
 });
 
-test("a local gateway observation does not advertise private reporting to remote routed workers", async t => {
+test("a local gateway observation does not advertise private reporting to remote routed workers", async (t) => {
   const f = fixture(t);
   f.store.set("connection", { ...f.store.get("connection")!, endpoint: "https://peer.example" });
   f.store.set("worker-gateway-seen", { at: "2026-10-25" });
-  f.store.set("worker-transport", { phase: "listening", reportUrl: "http://127.0.0.1:43210/report" } as never);
+  f.store.set("worker-transport", {
+    phase: "listening",
+    reportUrl: "http://127.0.0.1:43210/report",
+  } as never);
   await f.router.dispatch(f.input);
   const message = String(mutations(f)[0].args.message);
   assert.doesNotMatch(message, /totcap_|tot_report|127\.0\.0\.1/);
   assert.match(message, /native completion and final reply/);
 });
 
-test("closed task identities and worker threads cannot be reused, while new requests launch fresh", async t => {
+test("closed task identities and worker threads cannot be reused, while new requests launch fresh", async (t) => {
   const f = fixture(t);
   f.store.set("task-closed:prior", { taskId: "prior", recordedAt: "now" });
   f.store.set("closed-worker:regular:owner", { taskId: "prior" });
@@ -599,7 +602,7 @@ test("closed task identities and worker threads cannot be reused, while new requ
   assert.equal(mutations(f)[0].name, "t3_thread_launch");
 });
 
-test("an explicit old thread reference cannot reopen closed worker history", async t => {
+test("an explicit old thread reference cannot reopen closed worker history", async (t) => {
   const f = fixture(t);
   f.store.set(`closed-worker:${f.t3.connection()!.environmentId}:owner`, { taskId: "prior" });
   await assert.rejects(f.router.dispatch(continuation(f)), /closed out/);

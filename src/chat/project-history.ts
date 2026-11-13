@@ -11,7 +11,9 @@ const run = promisify(execFile);
 export async function hasCommittedHistory(root: string): Promise<boolean> {
   // A folder that is not on this host cannot be inspected here; keep the normal worktree route.
   if (!existsSync(root)) return true;
-  return run("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], { timeout: 15_000 }).then(
+  return run("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], {
+    timeout: 15_000,
+  }).then(
     () => true,
     () => false,
   );

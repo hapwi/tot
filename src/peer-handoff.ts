@@ -163,6 +163,8 @@ export async function inspectPeerHandoff(
       run = chain[index + 1]!;
     if (link.runId !== run.runId || !link.senderThreadId || link.senderThreadId === owner.threadId)
       fail();
+    // Verify bounded handoff evidence in order and stop at the first invalid source.
+    // react-doctor-disable-next-line react-doctor/async-await-in-loop
     const item = await readItem(link.itemId);
     if (
       item.runId !== run.runId ||

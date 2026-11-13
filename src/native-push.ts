@@ -42,7 +42,10 @@ export class NativePush {
     send: NativePushSend = sendAPNs,
     now = Date.now,
   ) {
-    this.store = store; this.pairing = pairing; this.send = send; this.now = now;
+    this.store = store;
+    this.pairing = pairing;
+    this.send = send;
+    this.now = now;
     let configuration: PushConfiguration | null = null;
     try {
       if (env.TOT_APNS_CREDENTIALS_FILE) {
@@ -103,7 +106,13 @@ export class NativePush {
       environment: this.configuration?.environment ?? null,
       topic: this.configuration?.topic ?? null,
       subscribed: this.subscriptions().some((row) => row.device_id === deviceId),
-      lastDelivery: deviceId ? (this.store.db.prepare("SELECT state,status_code AS statusCode FROM native_push_deliveries WHERE device_id=? ORDER BY attempted_at DESC LIMIT 1").get(deviceId) ?? null) : null,
+      lastDelivery: deviceId
+        ? (this.store.db
+            .prepare(
+              "SELECT state,status_code AS statusCode FROM native_push_deliveries WHERE device_id=? ORDER BY attempted_at DESC LIMIT 1",
+            )
+            .get(deviceId) ?? null)
+        : null,
     };
   }
 
@@ -213,6 +222,8 @@ export class NativePush {
       if (!claim.changes) continue;
       let code: number | null = null;
       try {
+        // Persist each delivery result before attempting the next subscription; uncertain sends are retained.
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
         code = await this.send(subscription.token, String(row.payload), this.configuration);
       } catch {
         /* Uncertain sends are not blindly repeated. */
@@ -249,7 +260,10 @@ async function sendAPNs(
   const content = `${encoded({ alg: "ES256", kid: configuration.keyId })}.${encoded({ iss: configuration.teamId, iat: Math.floor(Date.now() / 1000) })}`;
   let cached = providerTokens.get(configuration);
   if (!cached || Date.now() - cached.issuedAt >= 50 * 60_000) {
-    cached = { value: `${content}.${sign("sha256", Buffer.from(content), { key: configuration.key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`, issuedAt: Date.now() };
+    cached = {
+      value: `${content}.${sign("sha256", Buffer.from(content), { key: configuration.key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`,
+      issuedAt: Date.now(),
+    };
     providerTokens.set(configuration, cached);
   }
   const jwt = cached.value;

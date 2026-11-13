@@ -11,7 +11,6 @@ import type { WorkerReport } from "./shared/task-records.ts";
 import type { TerminalReport } from "./shared/worker-events.ts";
 import { FACT_VISIBLE_CHARS, terminalNotes, taskSubject } from "./worker-facts.ts";
 import { acceptedRun } from "./accepted-runs.ts";
-import { handoffState } from "./worker-handoff.ts";
 import type { TotToolArguments } from "./shared/tool-contracts.ts";
 import { isRecord } from "./shared/json.ts";
 type ReportInput = TotToolArguments["tot_task_update"];
@@ -135,15 +134,18 @@ function reportFacts(context: ReportContext, status?: string) {
     );
   if (context.shipment)
     facts.push(`- Shipped${context.shipment.version ? ` in ${context.shipment.version}` : ""}`);
-  else if (status === "completed" || status === "local-review")
-    facts.push("- Not shipped");
+  else if (status === "completed" || status === "local-review") facts.push("- Not shipped");
   return facts;
 }
 
 /** Keep delivery facts when the private relay removes the report's internal packaging. */
 export function taskReportNarrative(report: WorkerReport) {
-  return [report.summary?.trim(), ...(report.context ? reportFacts(report.context, report.status) : [])]
-    .filter(Boolean).join("\n\n");
+  return [
+    report.summary?.trim(),
+    ...(report.context ? reportFacts(report.context, report.status) : []),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function prepareTaskReport(store: Store, control: WorkRow, input: ReportInput) {
@@ -408,7 +410,8 @@ export function acknowledgeSupersededResult(store: Store, key: `worker-report:${
 const reconciled = new WeakMap<Store, number>();
 
 export function reconcileTaskReports(store: Store) {
-  if (store.taskReadRevision !== undefined && reconciled.get(store) === store.taskReadRevision) return;
+  if (store.taskReadRevision !== undefined && reconciled.get(store) === store.taskReadRevision)
+    return;
   for (const row of store.db
     .prepare(
       "SELECT key FROM settings WHERE key GLOB 'worker-report:*' AND json_extract(value,'$.phase') NOT IN ('delivered','dismissed') AND json_extract(value,'$.fact.phase')='visible'",

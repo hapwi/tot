@@ -7,7 +7,7 @@ const device = process.argv[2] ?? 'Tot Standard Review';
 const label = process.argv[3] ?? 'standard';
 if (!device.startsWith('Tot ') || !/^[A-Za-z0-9 -]+$/.test(device) || !/^[a-z0-9-]+$/.test(label)) throw new Error('Use a simulator name and a simple evidence label.');
 const directory = process.env.TOT_DATA_DIR ?? join(homedir(), '.local/share/tot');
-const machine = await fetch('http://127.0.0.1:4317/api/machines').then(r => r.json());
+const machine = await fetch('http://127.0.0.1:4317/api/machines').then(r => { if (!r.ok) throw new Error(`Host read failed: ${r.status}`); return r.json(); });
 const invitation = await pairingCommand(directory, { command: 'grant', origin: machine.host.endpoint, label: `Tot iOS ${label}`, access: 'control' });
 const link = invitation.origin + '/#tot-pair=' + encodeURIComponent(JSON.stringify(invitation));
 const input = { link, device, label, tail: machine.host.endpoint, category: process.env.TOT_TEST_TEXT_CATEGORY ?? 'UICTContentSizeCategoryL', probe: process.env.TOT_TEST_SEND_PROBE ?? '0', appearance: process.env.TOT_TEST_APPEARANCE ?? 'light', visual: process.env.TOT_TEST_VISUAL_ONLY ?? '0', filter: process.env.TOT_UI_TEST_FILTER ?? '', configuration: process.env.TOT_TEST_CONFIGURATION ?? 'Debug' };
@@ -55,7 +55,9 @@ const result = await new Promise((resolve, reject) => {
 });
 if (result !== 0) process.exitCode = result;
 
-const after = await fetch('http://127.0.0.1:4317/api/machines').then(r => r.json());
+const after = await fetch('http://127.0.0.1:4317/api/machines').then(r => { if (!r.ok) throw new Error(`Host read failed: ${r.status}`); return r.json(); });
 const owned = after.devices.filter(device => !priorDevices.has(device.deviceId) && device.label === invitation.label);
+// Pairing revocations share one device registry and are acknowledged in order.
+// react-doctor-disable-next-line react-doctor/async-await-in-loop
 for (const device of owned) await pairingCommand(directory, { command: 'revoke', deviceId: device.deviceId });
 console.log(`Revoked ${owned.length} temporary simulator pairing grant(s).`);

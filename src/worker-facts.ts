@@ -43,7 +43,9 @@ export function totFactProof(
         createHash("sha256").update(claim.text).digest("hex"),
         ...(claim.attachments?.length ? [attachmentDigest(claim.attachments)] : []),
         ...(claim.role === "user" ? ["user"] : []),
-        ...(claim.context ? [createHash("sha256").update(JSON.stringify(claim.context)).digest("hex")] : []),
+        ...(claim.context
+          ? [createHash("sha256").update(JSON.stringify(claim.context)).digest("hex")]
+          : []),
       ]),
     )
     .digest("base64url");
@@ -71,23 +73,34 @@ export function terminalNotes(terminal: TerminalReport, shown: number): string[]
 }
 
 /** The project and outcome title a task reads as in chat. */
-export function taskSubject(store: Store, workId: string, projectId?: string, environmentId?: string) {
+export function taskSubject(
+  store: Store,
+  workId: string,
+  projectId?: string,
+  environmentId?: string,
+) {
   const work = workById(store, workId);
   const workers = store.get(`workers:${workId}`, []);
-  const worker = workers.find(worker => (!projectId || worker.projectId === projectId) &&
-    (!environmentId || worker.environmentId === environmentId));
+  const worker = workers.find(
+    (worker) =>
+      (!projectId || worker.projectId === projectId) &&
+      (!environmentId || worker.environmentId === environmentId),
+  );
   projectId ??= worker?.projectId ?? work?.project_id;
   environmentId ??= worker?.environmentId;
   const goalId = store.get(`work-goal:${workId}`) ?? workId;
   const catalogs = [
     { connection: store.get("connection"), catalog: store.get("discovery") },
-    ...(store.get("environment-registry")?.remotes ?? []).map(entry => ({
+    ...(store.get("environment-registry")?.remotes ?? []).map((entry) => ({
       connection: store.get(`connection:${entry.slot}` as `connection:env-${string}`),
       catalog: store.get(`discovery:${entry.slot}` as `discovery:env-${string}`),
     })),
   ];
-  const projects = catalogs.filter(entry => !environmentId || entry.connection?.environmentId === environmentId)
-    .flatMap(entry => entry.catalog?.projects.filter(project => project.id === projectId) ?? []);
+  const projects = catalogs
+    .filter((entry) => !environmentId || entry.connection?.environmentId === environmentId)
+    .flatMap(
+      (entry) => entry.catalog?.projects.filter((project) => project.id === projectId) ?? [],
+    );
   const project = plain(
     (projects.length === 1 ? projects[0]?.title : undefined) ?? projectId ?? "",
   );
