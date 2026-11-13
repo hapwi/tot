@@ -4,11 +4,14 @@ import type { WorkRow } from "./shared/records.ts";
 
 const settled = new Set(["completed", "failed", "cancelled", "interrupted"]);
 const finishedAt = (worker: WorkerRecord) => Date.parse(worker.completedAt ?? "") || 0;
+const STOPPED_GRACE_MS = 60 * 60_000;
+const UNREPORTED_GRACE_MS = 24 * 60 * 60_000;
 
 /**
  * A task waiting on its workers takes its status from what they did, like a Grok Bot task: once
  * every worker run has ended and the conversation has been told each result, the latest run's
- * result is the task's status. It needs no model bookkeeping. A stopped task stays stopped, and
+ * result is the task's status. It needs no model bookkeeping. A task whose runs were all stopped
+ * takes the last stop's status once no restart can continue it. A stopped task stays stopped, and
  * cleanup still requires its own verified evidence; a later result reopens the task.
  */
 export function settleToldTasks(store: Store, now = new Date().toISOString()) {
@@ -20,8 +23,17 @@ export function settleToldTasks(store: Store, now = new Date().toISOString()) {
     const workers = store.get(`workers:${id}`, []);
     if (!workers.length || workers.some((worker) => !settled.has(worker.status))) continue;
     const ran = workers.filter((worker) => ["completed", "failed"].includes(worker.status));
-    // Only stopped runs: the task stays as the stop left it.
-    if (!ran.length) continue;
+    const latestAt = Math.max(...workers.map(finishedAt));
+    const age = Date.parse(now) - latestAt;
+    // Only stopped runs: a restart continues an interrupted run within minutes. Once the last
+    // stop is an hour old, nothing will continue it, so the task takes that stop's status.
+    if (!ran.length) {
+      if (!latestAt || age < STOPPED_GRACE_MS) continue;
+      const latest = [...workers].sort((a, b) => finishedAt(b) - finishedAt(a))[0]!;
+      store.put("work", { ...work, status: latest.status, updated_at: now });
+      changed++;
+      continue;
+    }
     const told = ran.every((worker) => {
       const report = store.db
         .prepare(
@@ -31,7 +43,8 @@ export function settleToldTasks(store: Store, now = new Date().toISOString()) {
            AND json_extract(value,'$.event.update.kind') IN ('completed','failed') LIMIT 1`,
         )
         .get(worker.environmentId ?? "", worker.threadId, worker.runId ?? "");
-      if (!report) return false;
+      // Results from before worker reports existed have no report to tell; after a day they count.
+      if (!report) return Boolean(finishedAt(worker)) && Date.parse(now) - finishedAt(worker) >= UNREPORTED_GRACE_MS;
       const value = JSON.parse(String(report.value)) as {
         toldAt?: string;
         phase?: string;
