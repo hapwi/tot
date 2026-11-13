@@ -65,7 +65,8 @@ jobs:
           - target: darwin-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    # Mac releases wait for Apple's notarization, which can take several minutes.
+    timeout-minutes: 60
     env:
       NODE_OPTIONS: --max-old-space-size=4096
       TOT_RELEASE_TAG: ${{ needs.prepare.result == 'success' && (inputs.releaseTag || github.ref_name) || '' }}
@@ -111,6 +112,45 @@ jobs:
         run: |
           npm run build
           npm run chat:build
+      - name: Load the Developer ID signing identity and notarization key
+        # Mac releases are signed and notarized so installed apps update through Squirrel.Mac.
+        if: matrix.target == 'darwin-arm64' && env.TOT_BUILD_CHANNEL == 'release'
+        env:
+          CERTIFICATE_P12: ${{ secrets.TOT_MAC_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.TOT_MAC_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.TOT_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.TOT_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.TOT_NOTARY_ISSUER }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in CERTIFICATE_P12 CERTIFICATE_PASSWORD NOTARY_KEY NOTARY_KEY_ID NOTARY_ISSUER; do
+            if [[ -z "${!name}" ]]; then echo "Missing Mac signing secret for $name." >&2; exit 1; fi
+          done
+          keychain="$RUNNER_TEMP/tot-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/tot-signing.p12"
+          security import "$RUNNER_TEMP/tot-signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          rm -f "$RUNNER_TEMP/tot-signing.p12"
+          curl -fsSL -o "$RUNNER_TEMP/DeveloperIDG2CA.cer" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
+          security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          existing=()
+          while IFS= read -r line; do existing+=("$(echo "$line" | tr -d ' "')"); done < <(security list-keychains -d user)
+          security list-keychains -d user -s "$keychain" "${existing[@]}"
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"$/\1/p' | head -1)"
+          if [[ -z "$identity" ]]; then echo "The signing certificate is not a Developer ID Application identity." >&2; exit 1; fi
+          umask 077
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/tot-notary.p8"
+          {
+            echo "TOT_MAC_SIGN_IDENTITY=$identity"
+            echo "TOT_NOTARY_KEY=$RUNNER_TEMP/tot-notary.p8"
+            echo "TOT_NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "TOT_NOTARY_ISSUER=$NOTARY_ISSUER"
+          } >> "$GITHUB_ENV"
       - name: Package exact release client
         env:
           TARGET: ${{ matrix.target }}
@@ -129,6 +169,12 @@ jobs:
         run: |
           if [[ "$TARGET" == "darwin-arm64" ]]; then node node_modules/electron/install.js; fi
           node scripts/release-smoke.ts "$TARGET"
+      - name: Remove the signing keychain and notarization key
+        if: always() && matrix.target == 'darwin-arm64'
+        shell: bash
+        run: |
+          security delete-keychain "$RUNNER_TEMP/tot-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/tot-notary.p8" "$RUNNER_TEMP/tot-signing.p12"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'workflow_dispatch' && !inputs.releaseTag
         with:
