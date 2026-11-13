@@ -41,7 +41,7 @@ describe("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = () =>
+  const takeSnapshot = (includeImage = false) =>
     ServerBrowserPage.snapshot({
       page,
       cdp,
@@ -49,6 +49,7 @@ describe("server browser element refs", () => {
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
+      includeImage,
     });
   const locators = (tree: unknown) => {
     expect(typeof tree).toBe("string");
@@ -66,6 +67,28 @@ describe("server browser element refs", () => {
     return locator!;
   };
   const repeatedRows = `<ul>${Array.from({ length: 5 }, (_, i) => `<li>row ${i + 1}<button data-testid="delete-row" onclick="this.parentElement.remove()">delete</button></li>`).join("")}</ul>`;
+
+  it("reports a blocking dialog and inspects it without clicking the page behind it", async () => {
+    await page.setContent(`<button id="lineup" onclick="window.clicked=true">Edit lineup</button>
+      <dialog id="modal"><p>Confirm changes</p><button>Cancel</button></dialog>
+      <script>document.querySelector('#modal').showModal()</script>`);
+    const cause = await ServerBrowserPage.click(page, { locator: "#lineup", timeoutMs: 300 }).catch(
+      (error: unknown) => error,
+    );
+    const failure = ServerBrowserPage.toOperationError(cause);
+    expect(failure.tag).toBe("PreviewAutomationTimeoutError");
+    expect(failure.message).toContain("intercepts pointer events");
+    const snapshot = await takeSnapshot(true);
+    expect(snapshot.accessibilityTree).toContain("dialog");
+    expect(snapshot.accessibilityTree).toContain("Cancel");
+    expect(snapshot.screenshot.data?.length).toBeGreaterThan(0);
+    expect(await page.evaluate("Boolean(window.clicked)")).toBe(false);
+    await ServerBrowserPage.click(page, {
+      locator: buttonLocator(snapshot.accessibilityTree, "Cancel"),
+      timeoutMs: 1_000,
+    });
+    expect(await page.evaluate("Boolean(window.clicked)")).toBe(false);
+  });
 
   it("clicks the fifth repeated delete control without touching row one", async () => {
     await page.setContent(repeatedRows);

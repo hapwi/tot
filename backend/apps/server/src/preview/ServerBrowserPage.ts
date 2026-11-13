@@ -21,6 +21,7 @@ import {
 import { constVoid } from "effect/Function";
 import type { CDPSession, Frame, Locator, Page } from "playwright-core";
 import * as NodeCrypto from "node:crypto";
+import * as NodeUtil from "node:util";
 import { BrowserControlInterrupted } from "./SessionControl.ts";
 
 const MAX_EVALUATION_BYTES = 64_000;
@@ -51,7 +52,10 @@ export const toOperationError = (cause: unknown): ServerBrowserOperationError =>
   const message = cause instanceof Error ? cause.message : String(cause);
   const firstLine = message.split("\n")[0] ?? message;
   if (cause instanceof Error && cause.name === "TimeoutError") {
-    return new ServerBrowserOperationError("PreviewAutomationTimeoutError", firstLine);
+    return new ServerBrowserOperationError(
+      "PreviewAutomationTimeoutError",
+      withActionabilityReason(firstLine, cause),
+    );
   }
   if (
     /while parsing selector|Unknown engine|Unexpected token|strict mode violation/i.test(message)
@@ -62,6 +66,18 @@ export const toOperationError = (cause: unknown): ServerBrowserOperationError =>
     return new ServerBrowserOperationError("PreviewAutomationTargetNotEditableError", firstLine);
   }
   return new ServerBrowserOperationError("PreviewAutomationExecutionError", firstLine);
+};
+
+// Adapted from T3's ServerBrowserPage (MIT; backend/LICENSE). Preserve the actionable
+// call-log reason, including an overlay intercepting clicks, instead of only "Timeout".
+const withActionabilityReason = (message: string, cause: Error) => {
+  const reason = NodeUtil.stripVTControlCharacters(cause.message)
+    .split("\n")
+    .map((line) => line.trim())
+    .findLast((line) => /(?:^- element is |intercepts pointer events)/.test(line))
+    ?.replace(/^-\s*/, "")
+    .slice(0, 500);
+  return reason ? `${message} Playwright last saw: ${reason}.` : message;
 };
 
 const DEFAULT_TIMEOUT_MS = 15_000;
