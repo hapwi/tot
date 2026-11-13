@@ -2,20 +2,16 @@
 
 ## Unreleased
 
-- Fixed bugs found while repairing the backend test suite and type checks:
-  - Tot no longer forks a running Codex conversation to change its provider; it waits until the thread is idle. The check compared against a status Codex never reports.
-  - Upgrading an older database on Node 26 no longer stores saved model options as a JSON string instead of a list.
-  - Worktree cleanup keeps a checkout whose Git link is broken instead of reporting a failure on Git 2.56 and newer.
-  - Refreshing providers no longer fails with an untyped error when settings can't be read; it skips only the manual update check.
-  - Sending to a thread and refreshing plugins now get tracing spans, and `tot-chat help` reports its own name.
-  - A fleet request can no longer pass the environment check when the host has no environment ID.
-- All backend server tests, all host tests and both type checks pass.
+Candidate: 0.16.0
 
-- Tot's bundled backend no longer sends usage analytics to T3 Code's analytics service. It inherited T3 Code's default, which reported events to T3 Code's PostHog project; your installed backend sent a batch every few seconds. Setting `T3CODE_TELEMETRY_ENABLED=true` turns it back on.
+- Tot waits until a Codex conversation is idle before changing its provider. Older databases preserve saved model options when upgrading on Node 26, and unreadable provider settings no longer prevent a provider refresh.
+- Worktree cleanup preserves checkouts with broken Git links. Fleet requests require the host to have an environment identity, and the backend command help uses Tot's name.
 
-- Tasks no longer stay "waiting for workers" forever. A task whose worker runs were all interrupted or cancelled takes the last run's status once an hour has passed with no restart picking it up, and a restart that does continue one reopens the task. Results from before worker reports existed count as told after a day. On one install's data this closes all 155 stuck tasks.
+- Tot's bundled backend no longer sends usage analytics to T3 Code's analytics service. Setting `T3CODE_TELEMETRY_ENABLED=true` turns it back on.
 
-- Opening Tot, reconnecting and refreshing the thread list no longer cost the backend most of a second. The thread list scanned every run in the database once per thread, looking for a pending secret request; it now reads only active runs, as T3 Code does. On an install with 188 threads the query went from about 650 ms to 52 ms, with identical results, and other database work no longer waits behind it.
+- Tasks no longer stay "waiting for workers" forever. A task whose worker runs were all interrupted or cancelled takes the last run's status once an hour has passed with no restart picking it up, and a restart that does continue one reopens the task. Results from before worker reports existed count as told after a day.
+
+- Opening Tot, reconnecting and refreshing the thread list no longer cost the backend most of a second. The thread list scanned every run in the database once per thread, looking for a pending secret request; it now reads only active runs, as T3 Code does.
 
 - Tot's host no longer asks the backend for a fresh copy of the whole thread list every five seconds while the app is open. It keeps one live thread-list subscription, like T3 Code, and serves the worker list from it. On a large install each copy cost the backend about 0.8 seconds.
 
@@ -23,7 +19,7 @@
 
 - A change you send while Tot is replying no longer lets the live turn act on an earlier task after Tot recorded that task's outcome, or on a message whose ownership moved. Tot also no longer refuses to resend a brief it prepared again after its first send with "Prepared content has ambiguous source or track identities".
 
-- Tot's first reply after a restart or update no longer waits 20–30 seconds. Tot's own Codex home shared your Codex session history but not Codex's index of it, so each cold start re-indexed every session first (about 5 GB on one machine). Tot's main chat and personas now share that index, as T3 Code's own Codex homes do. Memories and logs stay Tot's own.
+- Tot's first reply after a restart or update no longer waits 20–30 seconds. Tot's own Codex home shared your Codex session history but not Codex's index of it, so each cold start re-indexed every session first. Tot's main chat and personas now share that index, as T3 Code's own Codex homes do. Memories and logs stay Tot's own.
 
 - You can send Tot a second, separate change while it is still replying to the first, and each change gets its own task and worker. Tot used to file the first change under your newest message, then refuse the second with "This task already has a worker" and fold it into the first worker's run.
 
@@ -47,7 +43,7 @@
 
 - Worker results and unfinished-request checks now arrive in your conversation. Tot answers them there after its current reply. The hidden background thread that used to handle them and then copy Tot's answer into the chat is gone, so a reply can no longer be dropped in that copy step or stranded by a restart.
 
-- Restarting the Tot host no longer strands Tot's in-flight background coordination. Recovery could run before the background coordinator was ready and hand that work to the project-worker route, which rejected it and left it stuck as recovering. One host had collected 2,432 such entries.
+- Restarting the Tot host no longer strands Tot's in-flight background coordination. Recovery could run before the background coordinator was ready and hand that work to the project-worker route, which rejected it and left it stuck as recovering.
 
 - Internal coordination entries that were never sent, and that no pending retry still needs, are retired after an hour instead of staying queued forever.
 
@@ -135,6 +131,7 @@
 - Host install refuses settings that contain control characters, so a value cannot add lines to the Linux service file.
 - Browser automation can open only web addresses in the preview, not local files or browser-internal pages.
 - A command that fails to start no longer stops the Tot host.
+
 ## 0.15.4 - 2026-11-11
 
 Published as [`v0.15.4`](https://github.com/hapwi/tot/releases/tag/v0.15.4) from `0d3e7d756d68492dc2ced24ed425259577d29c8a` using native local builds. GitHub release ID `442137976` is Latest stable with twelve verified assets, including both native build receipts. Linux passed 22 milestone checks and 1,117 focused checks (one skipped). Both platforms passed packaging, asset verification, isolated packaged host/backend startup and the real desktop-entry check. Mac verification resumed successfully after freeing duplicate temporary build staging; the CI-only LaunchAgent installation/reopen test was not run locally. Publication does not install or restart either app.
