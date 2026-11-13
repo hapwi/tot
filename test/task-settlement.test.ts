@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Store } from "../src/store.ts";
 import { settleToldTasks } from "../src/task-settlement.ts";
 import { adoptRestartedRun } from "../src/chat/restart-ownership.ts";
+import { retainUnassessedAssignment } from "../src/coordinator-source.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-task-settlement-"));
@@ -102,4 +103,28 @@ test("a restart that continues a stopped worker run reopens its settled task", (
   } as never);
   assert.equal(f.status(), "waiting_for_workers");
   assert.equal(f.store.get("workers:task")![0]!.runId, "a2");
+});
+
+test("an unassessed conversation task that settled is not reopened, so the two writers converge", (t) => {
+  // 0.16.1 hosts never answered after start: 143 such tasks flipped between these two writers on
+  // every pass, and each write re-ran the store listeners until the update was rolled back.
+  const f = fixture(t);
+  f.store.set("chat-current-session", "session");
+  f.store.set("chat-session:session" as never, { id: "session", epoch: "epoch" } as never);
+  f.store.set("work-source:task" as never, { backend: "tot-t3", sessionId: "session", epoch: "epoch" } as never);
+  f.store.set("provider-input:task" as never, { nativeClient: true, phase: "terminal", status: "completed" } as never);
+  f.store.set("workers:task", [f.worker("run", "completed", "2026-11-12T09:00:00Z")]);
+  f.report("run", "completed", false);
+  const retain = () => retainUnassessedAssignment(f.store, f.store.all("work", "id=?", "task")[0]!).status;
+  f.store.put("work", { ...f.store.all("work", "id=?", "task")[0]!, status: "completed" });
+  assert.equal(retain(), "waiting_for_workers", "an untold result keeps the task waiting for its assessment");
+  f.report("run", "completed", true);
+  let writes = 0;
+  f.store.subscribe((table) => { if (table === "work") writes++; });
+  assert.equal(settleToldTasks(f.store), 1);
+  for (let pass = 0; pass < 3; pass++) {
+    assert.equal(retain(), "completed");
+    assert.equal(settleToldTasks(f.store), 0);
+  }
+  assert.equal(writes, 1, "one settlement write, then no further writes");
 });
