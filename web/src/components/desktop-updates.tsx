@@ -1,10 +1,11 @@
 import { keyedEntries } from "@/lib/keyed-entries";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useUpdateEverythingRunner } from "@/hooks/use-update-everything";
 import {
   ArrowDownIcon,
   ArrowRightIcon,
   CircleArrowDownIcon,
+  CircleCheckIcon,
   PackageCheckIcon,
   RotateCwIcon,
   TriangleAlertIcon,
@@ -251,7 +252,10 @@ export function DesktopUpdateButton({
   const providers = deriveDesktopUpdateButtonProviders(view, busy);
   const providersBusy = providers.some(busy);
   const hostUpdate = state?.hostUpdate;
-  if ((!state || !step) && !hostUpdate && providers.length === 0) return null;
+  if ((!state || !step) && !hostUpdate && providers.length === 0)
+    return state?.phase === "current" && state.confirmedCurrentAt ? (
+      <UpToDate key={state.confirmedCurrentAt} at={state.confirmedCurrentAt} />
+    ) : null;
   const act = () => {
     if (!step && hostUpdate) return setOpen(true);
     if (!step) return onOpenProviderSettings();
@@ -629,5 +633,25 @@ function DesktopUpdateButtonAnchor({
         )}
       </Button>
     </PopoverAnchor>
+  );
+}
+
+const UP_TO_DATE_MS = 4000;
+/** A check the user asked for answers in the header for a moment, the way T3 Code's toast does. */
+function UpToDate({ at }: { at: number }) {
+  const [visible, setVisible] = useState(() => Date.now() - at < UP_TO_DATE_MS);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(false), UP_TO_DATE_MS - (Date.now() - at));
+    return () => window.clearTimeout(timer);
+  }, [at]);
+  if (!visible) return null;
+  return (
+    <span
+      role="status"
+      className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground motion-safe:animate-in motion-safe:fade-in"
+    >
+      <CircleCheckIcon aria-hidden className="size-3.5 text-(--tot-settled)" />
+      Tot is up to date
+    </span>
   );
 }

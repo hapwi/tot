@@ -28,6 +28,8 @@ export type UpdateState = {
   releases?: { version: string; notes?: { items: string[]; more: number } }[];
   /** When the host last answered a check, in epoch milliseconds. */
   checkedAt?: number;
+  /** When a check the user asked for found this app current, so the header can say so briefly. */
+  confirmedCurrentAt?: number;
   error?: string;
   errorContext?: "check" | "download" | "install";
 };
@@ -170,6 +172,11 @@ export class DesktopUpdates {
     this.options.emit(this.state);
     return this.state;
   }
+  /** Shows a message in the update control instead of a dialog; checking again clears it. */
+  report(error: string) {
+    if (["checking", "downloading", "ready"].includes(this.state.phase)) return this.state;
+    return this.set({ phase: "error", errorContext: "check", error });
+  }
   setHostUpdate(hostUpdate: HostUpdateStatus | undefined) {
     return this.set({ hostUpdate });
   }
@@ -229,7 +236,12 @@ export class DesktopUpdates {
         );
       const release = await response.json();
       const checkedAt = (this.options.now ?? Date.now)();
-      if (!release.available) return this.set({ phase: "current", checkedAt });
+      if (!release.available)
+        return this.set({
+          phase: "current",
+          checkedAt,
+          confirmedCurrentAt: options.background ? undefined : checkedAt,
+        });
       if (
         typeof release.version !== "string" ||
         !releaseVersion(release.version) ||
