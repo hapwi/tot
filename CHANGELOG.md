@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show the local connection screen and installation progress while Tot's backend updates. Automatic update checks wait for the workbench to connect and retry temporary failures instead of leaving a startup error until Try again is clicked.
+- Hide idle saved persona chats from the live activity menu; show only conversations working or waiting for a response.
+
 - Tot answers quick questions directly instead of announcing "I'll check…" before every lookup, reuses what the conversation already established, and fetches only what is missing. It still says what it is starting before longer work such as project threads.
 
 Candidate: 0.17.2

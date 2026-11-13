@@ -113,8 +113,13 @@ test("persona thread links follow exact native descendants without crossing envi
     environmentId: "elsewhere",
   });
   const unrelated = agent({ threadId: "unrelated", parentThreadId: "other" });
+  const idle = agent({ threadId: "idle", parentThreadId: "persona", status: "completed" });
   assert.deepEqual(
-    personaThreadAgents([grandchild, foreign, unrelated, child, root], "persona", "worker-env")
+    personaThreadAgents(
+      [grandchild, foreign, unrelated, child, root, idle],
+      "persona",
+      "worker-env",
+    )
       .map((value) => value.threadId)
       .sort(),
     ["child", "grandchild"],

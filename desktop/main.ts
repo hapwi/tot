@@ -36,6 +36,7 @@ import { promisify } from "node:util";
 import { savedConnection, chooseConnection } from "./connection.ts";
 import { installBundledClient } from "./client-assets.ts";
 import { DesktopUpdates } from "./updates.ts";
+import { backgroundUpdateChecks } from "./update-checks.ts";
 import {
   ReleaseDownloads,
   createDirectLinuxUpdater,
@@ -1027,9 +1028,11 @@ async function start() {
         let result: Awaited<ReturnType<typeof setupLocalHost>>;
         hostInstallerRunning = true;
         try {
-          result = await setupLocalHost((reason) =>
-            updates.setHostUpdate({ phase: "waiting", version: app.getVersion(), reason }),
-          );
+          result = await setupLocalHost((reason) => {
+            updates.setHostUpdate({ phase: "waiting", version: app.getVersion(), reason });
+            if (serviceScreen.visible)
+              serviceScreen.show({ checking: true, updating: true, detail: reason });
+          });
         } finally {
           hostInstallerRunning = false;
         }
@@ -1152,7 +1155,11 @@ async function start() {
       webSecurity: true,
     },
   });
-  rememberWindowState(window, windowStateFile, { ...initialBounds, maximized, fullscreen });
+  const presentWindow = rememberWindowState(window, windowStateFile, {
+    ...initialBounds,
+    maximized,
+    fullscreen,
+  });
   lifecycle.mainWindowOpened();
   window.webContents.on("before-input-event", interceptWorkbenchClose);
   if (process.platform === "darwin")
@@ -1337,14 +1344,7 @@ async function start() {
     annotationQueue.clear();
     window = null;
   });
-  // As T3 Code does: one check shortly after launch, then every four hours. Background checks never
-  // download or install.
-  const backgroundCheck = () => void updates.check({ background: true });
-  const updateStartup = setTimeout(backgroundCheck, 15000);
-  const updatePoll = setInterval(backgroundCheck, 4 * 60 * 60 * 1000);
   window.once("closed", () => {
-    clearTimeout(updateStartup);
-    clearInterval(updatePoll);
     cancelHostUpdate();
   });
   const desktopWindow = window;
@@ -1365,6 +1365,18 @@ async function start() {
     connect: () => service.connect(),
     load: () => desktopWindow.loadURL(origin),
     closed: () => desktopWindow.isDestroyed(),
+  });
+  const updateChecks = backgroundUpdateChecks(async () => {
+    if (
+      desktopWindow.isDestroyed() ||
+      preparingAppUpdate ||
+      updatingHost ||
+      updates.state.hostUpdate?.phase === "waiting" ||
+      (await service.probe(8000)) !== "ready"
+    )
+      return "waiting";
+    const state = await updates.check({ background: true });
+    return state.phase === "error" && state.errorContext === "check" ? "retry" : "done";
   });
   let monitor: NodeJS.Timeout | undefined;
   // A connected page stays put through a slow or dropped health check (a Tailscale hiccup, a busy
@@ -1392,7 +1404,10 @@ async function start() {
   const recovery = serviceRecovery({
     ready: async () => {
       await page.ready();
-      if (!desktopWindow.isDestroyed()) watchService();
+      if (!desktopWindow.isDestroyed()) {
+        updateChecks.ready();
+        watchService();
+      }
     },
     show: (state) => {
       connectionScreen?.show(state);
@@ -1403,6 +1418,7 @@ async function start() {
   });
   const serviceScreen = createServiceScreen(desktopWindow, {
     origin,
+    ready: presentWindow,
     retry: () => {
       clearTimeout(monitor);
       void recovery.retry();
@@ -1423,6 +1439,7 @@ async function start() {
     return recovery.recover();
   };
   desktopWindow.on("closed", () => {
+    updateChecks.close();
     clearTimeout(monitor);
     recovery.close();
     service.close();
@@ -1476,8 +1493,18 @@ async function start() {
   if (hostingHere) {
     const owned = await installedLocalHost();
     const intent = await readUpdateIntent(updateIntentFile);
-    if (owned && intent && matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId))
+    if (
+      owned &&
+      intent &&
+      matchesUpdateIntent(intent, app.getVersion(), origin, owned.instanceId)
+    ) {
+      serviceScreen.show({
+        checking: true,
+        updating: true,
+        detail: "Installing the update. Tot will reconnect automatically.",
+      });
       await updateLocalHost(true);
+    }
   }
   await loadService();
   if (hostingHere && !desktopWindow.isDestroyed()) {

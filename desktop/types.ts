@@ -71,6 +71,8 @@ export type ServiceScreenState = {
   checking: boolean;
   error: string;
   canOpenTailscale: boolean;
+  updating?: boolean;
+  detail?: string;
 };
 declare global {
   interface Window {

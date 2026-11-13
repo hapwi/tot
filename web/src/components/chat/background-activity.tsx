@@ -41,6 +41,7 @@ import { chatWorking } from "@/lib/chat/session";
 import { WorkingCard, useLingeringCard, useSteadyStart } from "./working-indicator";
 import { workStartedAt } from "@/lib/chat/work-started";
 import { personaThreadAgent } from "@/lib/native-thread-agent";
+import { personaActivityThreads } from "@/lib/persona-presentation";
 
 const subscribeNothing = () => () => {};
 const noChat = () => null;
@@ -135,11 +136,11 @@ function PersonaActivityCard({
 }) {
   const navigation = useContext(LocalNavigationContext);
   const [open, setOpen] = useState(false);
-  const working = Boolean(persona.working);
+  const roots = personaActivityThreads(persona);
+  const working = roots.length > 0;
   const card = useLingeringCard(working, animate);
   const since = useSteadyStart(working && !persona.attention, persona.startedAt);
   if (!card.mounted) return null;
-  const roots = derivePersonaActivityCardRoots(persona);
   const children = environmentId
     ? [
         ...new Map(
@@ -149,7 +150,7 @@ function PersonaActivityCard({
         ).values(),
       ]
     : [];
-  const needsInput = Boolean(persona.attention);
+  const needsInput = roots.some((root) => root.attention);
   const label = `${persona.name} ${needsInput ? "needs you" : "is working"}`;
   const visit = (threadId: string) => {
     setOpen(false);
@@ -435,24 +436,6 @@ function ElapsedTime({ since }: { since: number }) {
       {elapsedLabel(since)}
     </span>
   );
-}
-
-function derivePersonaActivityCardRoots(
-  persona: PersonaSummary,
-): import("@/lib/act-as").PersonaThreadSummary[] {
-  return persona.threads?.length
-    ? persona.threads
-    : persona.threadId
-      ? [
-          {
-            threadId: persona.threadId,
-            title: "Main conversation",
-            working: persona.working,
-            attention: persona.attention,
-            startedAt: persona.startedAt,
-          },
-        ]
-      : [];
 }
 
 function ActivityCardContent({
