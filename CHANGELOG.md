@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.17.0
+## 0.17.0 - 2026-11-13
+
+Published as [`v0.17.0`](https://github.com/hapwi/tot/releases/tag/v0.17.0) from `09abbf10fdeb133038c607a97c25f5cd9c87b8d5` using native local builds. GitHub release ID `444688819` is Latest stable with twelve verified assets, including both native build receipts. The Mac app is signed with Developer ID Application (team `6GM9XG5F45`), notarized and stapled; both platforms started their packaged host and native backend with isolated state. Publication did not install or restart either machine.
 
 - Organize Tasks into Active, Up next, Scheduled and Resolved, with an always-available add action, readable decisions and retained result history. Selecting a task opens its details; scheduled work shows the same Tot-owned routines with pause/resume controls.
 - Bring exact worker reports, changed files, independently verified checks, posted proof, risks and unfinished work together in task review. PR heads are captured with new reports and later pushes mark those reports stale; older or unbound evidence stays explicitly unverified. Detailed evidence loads only when a task is opened.
