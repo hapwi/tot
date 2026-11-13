@@ -635,7 +635,8 @@ test("terminal coordinator turns retain every steered assignment with unassessed
     }),
   );
   assert.equal(chat.work("steer").status, "waiting_for_workers");
-  assert.equal(chat.work("user").status, "awaiting_request_review");
+  // The first message was ordinary chat, not an accepted task, so its turn ending finishes it.
+  assert.equal(chat.work("user").status, "completed");
 });
 
 test("shared task release metadata supplies launch and agent labels without duplicate or cross-project versions", async (t) => {

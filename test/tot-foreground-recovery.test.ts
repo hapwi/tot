@@ -43,7 +43,7 @@ test("reopening retries an unfinished native bootstrap and renews authorization 
   }, load(url, context, next) {
     const loaded = next(url, context);
     if (url.endsWith("/hooks/use-outgoing-messages.ts")) return {
-      ...loaded, format: "module", source: stripTypeScriptTypes(String(loaded.source), { mode: "transform" } as never),
+      ...loaded, format: "module", source: stripTypeScriptTypes(String(loaded.source)),
     };
     return loaded;
   } });

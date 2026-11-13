@@ -1,7 +1,7 @@
 import { runtimeSource } from "../src/runtime-source.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -457,7 +457,10 @@ test("real subscription routes preserve auth, origin, request-header and paired-
   }
   const brandHead = await fetch(`${origin}/assets/pwa/tot-v3-180.png`, { method: "HEAD" });
   assert.equal(brandHead.status, 200);
-  for (const path of ["/", "/code/", "/manifest.webmanifest", "/manifest-light.webmanifest"]) {
+  // The web build writes both manifests; a source-only checkout serves the fallback page.
+  const built = existsSync(new URL("../dist/manifest-light.webmanifest", import.meta.url));
+  if (!built) t.diagnostic("No web build: manifest HEAD checks skipped.");
+  for (const path of ["/", "/code/", ...(built ? ["/manifest.webmanifest", "/manifest-light.webmanifest"] : [])]) {
     const head = await fetch(`${origin}${path}`, { method: "HEAD" });
     assert.equal(head.status, 200, `HEAD ${path}`);
     assert.equal((await head.arrayBuffer()).byteLength, 0);
