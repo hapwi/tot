@@ -259,7 +259,12 @@ test("action success survives failed wait or observation, without replay", async
     assert.equal((result.structuredContent as any).action.status, "success");
     assert.match((result.structuredContent as any).guidance, /Do not replay/);
     assert.equal(r.calls.filter((c) => c.name === "preview_click").length, 1);
-    if (failure === "preview_wait_for") assert.equal(r.calls.length, 2);
+    if (failure === "preview_wait_for") {
+      assert.equal(r.calls.length, 3);
+      assert.equal((result.structuredContent as any).wait.status, "failed");
+      assert.equal((result.structuredContent as any).observation.status, "success");
+      assert.equal(r.calls.at(-1)?.args.includeImage, true);
+    }
   }
 });
 
@@ -271,14 +276,17 @@ test("rejected action has unknown outcome and never implies timeout cancellation
   const result = await r.run();
   assert.equal((result.structuredContent as any).action.status, "unknown");
   assert.match((result.structuredContent as any).guidance, /does not prove cancellation/);
-  assert.equal(r.calls.length, 1);
+  assert.equal(r.calls.length, 2);
+  assert.equal(r.calls.at(-1)?.name, "preview_snapshot");
+  assert.equal(result.isError, true);
 });
 
-test("failed action, stale routing or inactive authority prevents later backend operations", async () => {
+test("failed action is inspected, while stale routing or inactive authority prevents later operations", async () => {
   const failed = runner();
   failed.respond(async () => ({ isError: true, content: [] }));
   await failed.run();
-  assert.equal(failed.calls.length, 1);
+  assert.equal(failed.calls.length, 2);
+  assert.equal(failed.calls.at(-1)?.name, "preview_snapshot");
   for (const before of [true, false]) {
     for (const change of ["cancel", "disconnect"] as const) {
       const r = runner();
@@ -295,6 +303,73 @@ test("failed action, stale routing or inactive authority prevents later backend 
         before ? "not_started" : "success",
       );
     }
+  }
+});
+
+test("a blocked click returns a dialog image without replay or hiding the failed action", async () => {
+  for (const includeImage of [undefined, false]) {
+    const r = runner();
+    r.respond(async (name) =>
+      name === "preview_click"
+        ? { isError: true, content: [{ type: "text", text: "Dialog intercepts pointer events" }] }
+        : {
+            structuredContent: {
+              accessibilityTree: "dialog: Confirm lineup",
+              visibleText: "Cancel",
+            },
+            content: [{ type: "image", data: "modal-image", mimeType: "image/png" }],
+          },
+    );
+    const result = await r.run({
+      ...input,
+      ...(includeImage === undefined ? {} : { observation: { includeImage } }),
+    });
+    const steps = result.structuredContent as any;
+    assert.equal(result.isError, true);
+    assert.equal(steps.action.status, "failed");
+    assert.equal(steps.observation.status, "success");
+    assert.match(steps.observation.result.structuredContent.accessibilityTree, /dialog/);
+    assert.match(steps.guidance, /before deciding whether to retry/);
+    assert.equal(r.calls.filter((call) => call.name === "preview_click").length, 1);
+    assert.equal(r.resolutions, 1);
+    assert.equal(
+      result.content?.filter((block) => block.type === "image").length,
+      includeImage === false ? 0 : 1,
+    );
+  }
+});
+
+test("an uncertain click can be inspected without falsely reporting success", async () => {
+  const r = runner();
+  r.respond(async (name) => {
+    if (name === "preview_click") throw new Error("Timeout");
+    return { structuredContent: { accessibilityTree: "dialog: Submitted" } };
+  });
+  const result = await r.run();
+  const steps = result.structuredContent as any;
+  assert.equal(result.isError, true);
+  assert.equal(steps.action.status, "unknown");
+  assert.equal(steps.observation.status, "success");
+  assert.match(steps.guidance, /does not prove cancellation/);
+  assert.deepEqual(
+    r.calls.map((call) => call.name),
+    ["preview_click", "preview_snapshot"],
+  );
+});
+
+test("failed actions cannot inspect after cancellation or disconnection", async () => {
+  for (const change of ["cancel", "disconnect"] as const) {
+    const r = runner();
+    r.respond(async () => {
+      r[change]();
+      throw new Error("Timeout");
+    });
+    const result = await r.run();
+    assert.equal(result.isError, true);
+    assert.deepEqual(
+      r.calls.map((call) => call.name),
+      ["preview_click"],
+    );
   }
 });
 

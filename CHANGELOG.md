@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Inspect the same browser tab after a failed agent action or wait, including a screenshot unless explicitly disabled. Keep the original action outcome and forbid automatic replay, so a blocked click can reveal a dialog instead of being treated as a broken browser. Retain Playwright's blocking-element reason in timeout errors, following T3's browser implementation. Shared agent guidance now calls out stale refs and controls behind overlays.
+
 - Show the local connection screen and installation progress while Tot's backend updates. Automatic update checks wait for the workbench to connect and retry temporary failures instead of leaving a startup error until Try again is clicked.
 - Hide idle saved persona chats from the live activity menu; show only conversations working or waiting for a response.
 

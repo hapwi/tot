@@ -29,7 +29,7 @@ export function browserActionTool(tools: McpTool[]): McpTool | undefined {
   return {
     name: BROWSER_ACT,
     description:
-      "Prefer this to separate action and snapshot calls. Perform ONE grounded action in Tot's requesting-device browser, then an optional semantic wait for hydration (default 5s, maximum 30s), then observe the same pinned tab. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree; a visible label alone is not a locator. Navigation defaults to domContentLoaded; explicit readiness is preserved. Observation is text-only unless observation.includeImage=true for visual ambiguity. Use observation.confirm for requested literal facts before text truncation. Bounded or unread-frame text cannot prove absence. Prefer a focused read to another full snapshot. A failed read never replays a successful action. Unknown action outcome or timeout never proves cancellation. Children use their own authorized tabs.",
+      "Prefer this to separate action and snapshot calls. Perform ONE grounded action in Tot's requesting-device browser, then an optional semantic wait for hydration (default 5s, maximum 30s), then observe the same pinned tab. Use action.input.locator='aria-ref=<ref>' from the current accessibilityTree; a visible label alone is not a locator. Navigation defaults to domContentLoaded; explicit readiness is preserved. Inspect the returned state before another action: dialogs and overlays may block controls still present in page text. After a failed action or wait, inspect the same tab with an image by default (observation.includeImage=false opts out); never replay the action automatically. Otherwise observation is text-only unless observation.includeImage=true. Use observation.confirm for requested literal facts before text truncation. Bounded or unread-frame text cannot prove absence. Prefer a focused read to another full snapshot. A failed read never replays a successful action. Unknown action outcome or timeout never proves cancellation. Children use their own authorized tabs.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -107,6 +107,7 @@ export function prepareBrowserAction(tools: McpTool[], args: Record<string, unkn
     input,
     wait: wait ? { ...wait, timeoutMs: wait.timeoutMs ?? 5000 } : undefined,
     observation: { ...observation, includeImage: observation.includeImage ?? false },
+    recoveryObservation: { ...observation, includeImage: observation.includeImage ?? true },
   };
 }
 
@@ -157,6 +158,12 @@ type Step = {
   error?: string;
 };
 
+const stepError = (error: unknown) =>
+  (error instanceof Error ? error.message : "Browser step failed.")
+    .split(/\r?\n/)[0]!
+    .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
+    .slice(0, 1000);
+
 /** Never retry: a rejected transport call may already have changed the page. */
 export async function runBrowserAction(
   plan: ReturnType<typeof prepareBrowserAction>,
@@ -170,13 +177,20 @@ export async function runBrowserAction(
     const observation: Step = { status: "not_started" };
     let step = action;
     let tabId: string | undefined;
+    let run:
+      | ((
+          phase: "action" | "wait" | "observation",
+          operation: string,
+          input: Record<string, unknown>,
+        ) => Promise<boolean>)
+      | undefined;
     let images: NonNullable<McpResult["content"]> = [];
     const diagnostics: string[] = [];
     try {
       assertCurrent();
       const target = await pin();
       tabId = target.tabId;
-      const run = async (
+      run = async (
         phase: "action" | "wait" | "observation",
         operation: string,
         input: Record<string, unknown>,
@@ -190,7 +204,7 @@ export async function runBrowserAction(
           }),
         );
         if (phase === "observation") {
-          if (plan.observation.includeImage === true)
+          if (input.includeImage === true)
             images = value.content?.filter((block) => block.type === "image") ?? [];
           diagnostics.push(...diagnosticText(value.content, value.structuredContent));
         }
@@ -213,27 +227,40 @@ export async function runBrowserAction(
         }
       }
     } catch (error) {
-      step.error = (error instanceof Error ? error.message : "Browser step failed.")
-        .split(/\r?\n/)[0]!
-        .replace(/Bearer\s+\S+|\bsk-[A-Za-z0-9_-]+/gi, "[redacted]")
-        .slice(0, 1000);
+      step.error = stepError(error);
+    }
+    // Keep the action's failure/uncertainty, but give the model evidence of a blocking modal.
+    // Reuse the pinned route and authority checks; never replay an action or move devices.
+    if (run && action.status !== "not_started" && observation.status === "not_started") {
+      step = observation;
+      try {
+        await run("observation", "preview_snapshot", plan.recoveryObservation);
+      } catch (error) {
+        observation.error = stepError(error);
+      }
     }
     const structuredContent = {
       ...(tabId ? { tabId } : {}),
       action,
       ...(plan.wait ? { wait } : {}),
       observation,
-      ...(action.status === "success" && observation.status !== "success"
+      ...(action.status === "success" &&
+      (observation.status !== "success" || (plan.wait && wait.status !== "success"))
         ? {
             guidance:
-              "The action succeeded. Do not replay it to recover observation; inspect the tab separately.",
+              "The action succeeded, but its wait or observation did not. Do not replay it; inspect the returned state or the same tab separately.",
           }
         : action.status === "unknown"
           ? {
               guidance:
                 "Action outcome is unknown; timeout does not prove cancellation. Inspect before deciding whether to retry.",
             }
-          : {}),
+          : action.status === "failed"
+            ? {
+                guidance:
+                  "The action failed. Inspect the returned page and image for dialogs, overlays or a changed target before deciding whether to retry. A timeout is not proof of a broken browser.",
+              }
+            : {}),
     };
     const guidance =
       typeof structuredContent.guidance === "string" ? structuredContent.guidance : "";
@@ -261,7 +288,10 @@ export async function runBrowserAction(
       }
     }
     return {
-      isError: observation.status !== "success",
+      isError:
+        action.status !== "success" ||
+        (Boolean(plan.wait) && wait.status !== "success") ||
+        observation.status !== "success",
       structuredContent,
       content: [...parts().map((text) => ({ type: "text" as const, text })), ...images],
     };

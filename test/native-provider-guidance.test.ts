@@ -34,6 +34,8 @@ test("Tot, personas and workers prefer observed provider capabilities before bro
     assert.match(instructions, /connected apps, plugins and native web\/search tools/);
     assert.match(instructions, /native tool search or the current tool catalog/);
     assert.match(instructions, /website login is separate from a provider app connection/);
+    assert.match(instructions, /page text may include controls behind a dialog/);
+    assert.match(instructions, /inspect the same tab before retrying/);
     assert.match(
       instructions,
       /respect disabled tools, account permissions, task scope and user stops/,
