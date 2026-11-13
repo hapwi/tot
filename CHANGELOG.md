@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updating an older Tot host uses its supported chat-state check when the newer update-boundary endpoint is unavailable. Settings shows the same installation failure as the top-right updater and disables installation while the host update is running.
+
 ## 0.16.0 - 2026-11-13
 
 Published as [`v0.16.0`](https://github.com/hapwi/tot/releases/tag/v0.16.0) from `e0795e766a645b2ffc1298c30196a9223769623f` using native local builds. GitHub release ID `443798115` is Latest stable with twelve verified assets, including both native build receipts. Publication does not install or restart either app.

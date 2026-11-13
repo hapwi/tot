@@ -620,7 +620,7 @@ function UpdateEverythingSection({
 }
 
 /** Installed-app version and update status; the header button owns the quick download/install path. */
-function AppUpdateSection({ active }: { active: boolean }) {
+export function AppUpdateSection({ active }: { active: boolean }) {
   const client = useClientVersion();
   const { supported, state, error, run } = useDesktopUpdates();
   const checkedOnOpen = useRef(false);
@@ -655,12 +655,17 @@ function AppUpdateSection({ active }: { active: boolean }) {
       </SettingsSection>
     );
   const step = updateStep(state);
-  const busy = state.phase === "checking" || step === "downloading";
+  const hostBusy = state.hostUpdate?.phase === "waiting";
+  const busy = state.phase === "checking" || step === "downloading" || hostBusy;
   const checked = state.checkedAt
     ? ` · checked ${relativeTime(new Date(state.checkedAt).toISOString())}`
     : "";
   const status =
     error ??
+    state.hostUpdate?.reason ??
+    (state.phase === "error"
+      ? (state.error ?? "The update failed. Try again.")
+      : undefined) ??
     (state.phase === "checking"
       ? "Checking for updates…"
       : step === "downloading"
@@ -671,15 +676,13 @@ function AppUpdateSection({ active }: { active: boolean }) {
             ? `Outdated · v${state.version} is available.`
             : state.phase === "current"
               ? `Up to date${checked}`
-              : state.phase === "error"
-                ? (state.error ?? "The update check failed.")
-                : "Not checked yet.");
-  const actionLabel = {
+              : "Not checked yet.");
+  const actionLabel = state.phase === "error" ? "Try again" : {
     download: "Download",
     release: "Open download",
     install: "Install and restart",
     downloading: "Downloading…",
-    check: state.phase === "error" ? "Try again" : "Check for updates",
+    check: "Check for updates",
   }[step ?? "check"];
   return (
     <SettingsSection title="This app">
@@ -694,7 +697,7 @@ function AppUpdateSection({ active }: { active: boolean }) {
         }
         description={
           <>
-            <span className={cn(state.phase === "error" && !step && "text-destructive")}>
+            <span role="status" className={cn((error || state.phase === "error" || state.hostUpdate?.phase === "error") && "text-destructive")}>
               {status}
             </span>
             <span className="block">Stable release channel.</span>
@@ -707,7 +710,7 @@ function AppUpdateSection({ active }: { active: boolean }) {
             disabled={busy}
             onClick={() => step !== "downloading" && void run(step ?? "check")}
           >
-            {actionLabel}
+            {hostBusy ? "Updating host…" : actionLabel}
           </Button>
         }
       />

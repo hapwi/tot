@@ -82,6 +82,7 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   let activeRunId: string | null = "busy-run";
   let controlled = false;
   let statusInstance = identity.instanceId;
+  let boundaryStatus = 200;
   const services = {
     serviceFile: (unit: keyof typeof units) => units[unit],
     serviceStatus: async (unit: string) => (unit === "tot-local.service" ? hostState : controlled ? "active" : "inactive"),
@@ -170,6 +171,8 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
     if (hostState === "active") {
       const path = new URL(target).pathname;
       if (path === "/api/machines") return Response.json({ ...identity, ...(controlled ? { projectExecution: "tot" } : {}) });
+      if (path === "/api/host-update-boundary" && boundaryStatus !== 200)
+        return Response.json({ error: "Boundary unavailable" }, { status: boundaryStatus });
       return Response.json({
         instanceId: statusInstance,
         coordinator: {
@@ -197,6 +200,24 @@ test("Linux host updates defer busy turns, recheck after stopping intake, and re
   });
   assert.equal(calls.length, 0, "busy preflight must not stop either service");
   await assert.rejects(lstat(join(base, "releases")), { code: "ENOENT" });
+  boundaryStatus = 404;
+  const legacyBusy = await installHost(bundle);
+  assert.deepEqual(legacyBusy.deferred, busy.deferred);
+  assert.ok(fetched.some((url) => url.endsWith("/api/state?messages=1&native=1")));
+  assert.equal(calls.length, 0, "a busy older host must stay untouched");
+  statusInstance = "other-host";
+  await assert.rejects(installHost(bundle), /identity could not be verified/);
+  assert.equal(calls.length, 0, "fallback must still verify the exact host identity");
+  statusInstance = identity.instanceId;
+  const legacyFetches = fetched.filter((url) => url.includes("/api/state")).length;
+  for (const status of [403, 500]) {
+    boundaryStatus = status;
+    await assert.rejects(installHost(bundle), /could not confirm its chat update boundary/);
+  }
+  assert.equal(fetched.filter((url) => url.includes("/api/state")).length, legacyFetches,
+    "authorization and server errors must not use the legacy fallback");
+  assert.equal(calls.length, 0);
+  boundaryStatus = 200;
   statusInstance = "other-host";
   await assert.rejects(installHost(bundle), /identity could not be verified/);
   assert.equal(calls.length, 0, "unverified host must stay untouched");
