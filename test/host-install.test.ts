@@ -139,7 +139,7 @@ test("failed Mac host activation restores both databases and services, including
           );
         if (specifier.endsWith("/host-service.ts"))
           return next(
-            "data:text/javascript,export const {serviceFile,serviceStart,serviceStop,serviceReload,serviceStatus,launchAgent}=globalThis.__totHostFixture.services",
+            "data:text/javascript,export const {serviceFile,serviceStart,serviceStop,serviceReload,serviceStatus,launchAgent}=globalThis.__totHostFixture.services;export const supervisorDirectory=()=>null,supervisorSpecText=(s)=>JSON.stringify(s);",
             context,
           );
         if (specifier.endsWith("/chat/runtime.ts"))

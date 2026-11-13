@@ -129,7 +129,8 @@ export class ServiceSupervisor {
   }
 
   private launch(unit: string, spec: SupervisorSpec) {
-    const child = spawn(spec.args[0], spec.args.slice(1), {
+    // UMask=0077 as the systemd units had: everything Tot writes stays private to the user.
+    const child = spawn("/bin/sh", ["-c", 'umask 077; exec "$0" "$@"', ...spec.args], {
       cwd: spec.cwd,
       env: spec.environment,
       stdio: ["ignore", "pipe", "pipe"],

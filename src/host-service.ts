@@ -104,8 +104,7 @@ export const serviceFile = (
           serviceName(unit),
         );
 const target = (unit: TotService) => `gui/${process.getuid!()}/${serviceLabel(unit)}`;
-export async function serviceStatus(unit: TotService) {
-  const supervisor = supervisorDirectory();
+export async function serviceStatus(unit: TotService, supervisor = supervisorDirectory()) {
   if (supervisor) return supervise(supervisor, { action: "status", unit: serviceName(unit) });
   if (process.platform !== "darwin")
     return (
@@ -131,8 +130,11 @@ export async function serviceStatus(unit: TotService) {
 }
 // Some Linux launchers propagate SIGINT as exit 130 after a requested stop.
 // Only accept that specific stopped state, never a running or differently failed service.
-export async function serviceStoppedAfterInterrupt(unit: TotService) {
-  if (process.platform === "darwin" || supervisorDirectory()) return false;
+export async function serviceStoppedAfterInterrupt(
+  unit: TotService,
+  supervisor = supervisorDirectory(),
+) {
+  if (process.platform === "darwin" || supervisor) return false;
   const output = (
     await exec(
       "systemctl",
@@ -171,8 +173,7 @@ export async function serviceStoppedAfterInterrupt(unit: TotService) {
     fields.ExecMainStatus === "130"
   );
 }
-export async function serviceStart(unit: TotService) {
-  const supervisor = supervisorDirectory();
+export async function serviceStart(unit: TotService, supervisor = supervisorDirectory()) {
   if (supervisor) {
     await supervise(supervisor, { action: "start", unit: serviceName(unit) });
     return;
@@ -181,17 +182,16 @@ export async function serviceStart(unit: TotService) {
     await exec("systemctl", ["--user", "start", serviceName(unit)], options);
     return;
   }
-  if ((await serviceStatus(unit)) === "active") return;
+  if ((await serviceStatus(unit, null)) === "active") return;
   try {
     await exec("launchctl", ["print", target(unit)], options);
   } catch {
     await exec("launchctl", ["bootstrap", `gui/${process.getuid!()}`, serviceFile(unit)], options);
   }
-  if ((await serviceStatus(unit)) !== "active")
+  if ((await serviceStatus(unit, null)) !== "active")
     await exec("launchctl", ["kickstart", target(unit)], options);
 }
-export async function serviceStop(unit: TotService) {
-  const supervisor = supervisorDirectory();
+export async function serviceStop(unit: TotService, supervisor = supervisorDirectory()) {
   if (supervisor) {
     await supervise(supervisor, { action: "stop", unit: serviceName(unit) });
     return;
@@ -219,8 +219,8 @@ export async function serviceStop(unit: TotService) {
   }
   await exec("launchctl", ["bootout", target(unit)], options);
 }
-export async function serviceReload() {
-  if (process.platform !== "darwin" && !supervisorDirectory())
+export async function serviceReload(supervisor = supervisorDirectory()) {
+  if (process.platform !== "darwin" && !supervisor)
     await exec("systemctl", ["--user", "daemon-reload"], options);
 }
 const xml = (value: string) =>
