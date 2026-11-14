@@ -25,9 +25,8 @@ export type UserTaskAcceptance = {
 };
 const root = (store: ReadStore, id: string) => store.get(`work-goal:${id}`) ?? id;
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const researchByWork = generationCache<ReturnType<typeof researchTasks>["children"]>();
-const taskResearch = (store: ReadStore) =>
-  researchByWork(store, () => researchTasks(store).children);
+const researchByWork = generationCache<ReturnType<typeof researchTasks>>();
+const taskResearch = (store: ReadStore) => researchByWork(store, () => researchTasks(store));
 const taskGroups = generationCache<Map<string, WorkRow[]>>();
 /** The task's work rows, in the store's order. One grouping per store generation, not one scan of every row per task. */
 export function taskRows(store: ReadStore, taskId: string) {
@@ -42,6 +41,23 @@ export function taskRows(store: ReadStore, taskId: string) {
       }
       return value;
     }).get(taskId) ?? []
+  );
+}
+/** Match the accepted records shown in Tasks, including research and retained follow-ups. */
+export function isCanonicalTask(store: ReadStore, taskId: string) {
+  if (root(store, taskId) !== taskId) return false;
+  const rows = taskRows(store, taskId);
+  if (!rows.some((row) => row.id === taskId)) return false;
+  const research = taskResearch(store);
+  return Boolean(
+    store.get(`task-identity:${taskId}`) ||
+    (store.get(`goal:${taskId}`)?.version ?? 0) > 0 ||
+    rows.some(
+      (row) =>
+        store.get(`workers:${row.id}`, []).length ||
+        research.children.get(row.id)?.length ||
+        research.retained.has(row.id),
+    ),
   );
 }
 export function taskAcceptanceScope(store: ReadStore, taskId: string) {
@@ -65,7 +81,7 @@ export function taskAcceptanceScope(store: ReadStore, taskId: string) {
             ...store
               .get(`workers:${row.id}`, [])
               .map((worker) => [worker.environmentId, worker.threadId, worker.runId]),
-            ...(taskResearch(store).get(row.id) ?? []).map((child) => [
+            ...(taskResearch(store).children.get(row.id) ?? []).map((child) => [
               child.environmentId,
               child.threadId,
             ]),
@@ -83,7 +99,7 @@ export function taskAcceptanceScope(store: ReadStore, taskId: string) {
     .digest("hex");
 }
 export function taskHasLiveWorker(store: ReadStore, taskId: string) {
-  const research = taskResearch(store);
+  const research = taskResearch(store).children;
   return taskRows(store, taskId).some(
     (row) =>
       (research.get(row.id) ?? []).some((child) => active.has(child.status)) ||

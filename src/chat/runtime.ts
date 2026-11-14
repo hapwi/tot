@@ -121,7 +121,8 @@ export class TotChatRuntime {
   async install({
     update = false,
     heldSourceSha256,
-  }: { update?: boolean; heldSourceSha256?: string } = {}) {
+    bundledDistribution = false,
+  }: { update?: boolean; heldSourceSha256?: string; bundledDistribution?: boolean } = {}) {
     if (
       !(
         (process.platform === "linux" && process.arch === "x64") ||
@@ -140,6 +141,8 @@ export class TotChatRuntime {
       artifact.distribution === "runtime/tot-chat" ? sourceIdentity(this.root) : null;
     const packaged =
       identity?.sourceCommit === artifact.sourceCommit && identity?.sourceDirty === false;
+    if (bundledDistribution && !packaged)
+      throw new Error("Only a verified installed host can use its bundled Tot engine directly.");
     if (artifact.distribution === "runtime/tot-chat" && !packaged)
       throw new Error(
         "The packaged Tot Chat source identity changed. Preserve the current runtime.",
@@ -212,9 +215,15 @@ export class TotChatRuntime {
     new HapstackUpdates(this.store, this.directory);
     const policy = providerInstructions(this.store);
     await writeSessionInstructions({ instructionsFile, workspace }, policy);
-    const installedDistribution = join(owned, "runtimes", artifact.distributionSha256);
-    const manifestPath = join(installedDistribution, "runtime-files.json");
-    let installed = false;
+    // The host installer already retained the whole versioned bundle outside the app.
+    // Start its engine directly instead of copying all dependencies into private state again.
+    const installedDistribution = bundledDistribution
+      ? artifact.distribution
+      : join(owned, "runtimes", artifact.distributionSha256);
+    const manifestPath = bundledDistribution
+      ? join(this.root, "out/tot-chat-artifact.json")
+      : join(installedDistribution, "runtime-files.json");
+    let installed = bundledDistribution;
     try {
       await readFile(manifestPath);
       installed = true;
@@ -239,7 +248,8 @@ export class TotChatRuntime {
       await rename(staging, installedDistribution);
     }
     const entry = join(installedDistribution, artifact.entryRelative);
-    await verifyDistribution({ ...artifact, distribution: installedDistribution });
+    if (!bundledDistribution)
+      await verifyDistribution({ ...artifact, distribution: installedDistribution });
     const shellQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
     const browserRuntime = await snapshotChatBridge(
       fileURLToPath(new URL("../", import.meta.url)),

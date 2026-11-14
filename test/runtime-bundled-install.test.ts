@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { createHash } from "node:crypto";
+import { mkdtemp, mkdir, writeFile, readFile, access, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/store.ts";
+import { sourceIdentity } from "../src/source-identity.ts";
+
+test("installed hosts start their verified bundled engine without another dependency copy", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tot-bundled-engine-"));
+  const directory = join(root, "private-state");
+  const store = new Store(directory);
+  const unit = join(root, "supervisor/tot-chat.service");
+  let starts = 0;
+  Reflect.set(globalThis, "__totBundledEngine", {
+    serviceFile: () => unit,
+    supervisorDirectory: () => join(root, "supervisor"),
+    supervisorSpecText: JSON.stringify,
+    serviceStart: async () => {
+      starts++;
+    },
+    serviceStop: async () => {},
+    serviceReload: async () => {},
+    serviceStatus: async () => "inactive",
+    serviceStoppedAfterInterrupt: async () => true,
+    launchAgent: () => "unused",
+  });
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith("/chat/runtime.ts") && specifier.endsWith("/host-service.ts"))
+        return next(
+          "data:text/javascript,export const {serviceFile,supervisorDirectory,supervisorSpecText,serviceStart,serviceStop,serviceReload,serviceStatus,serviceStoppedAfterInterrupt,launchAgent}=globalThis.__totBundledEngine;",
+          context,
+        );
+      return next(specifier, context);
+    },
+  });
+  t.after(async () => {
+    hooks.deregister();
+    Reflect.deleteProperty(globalThis, "__totBundledEngine");
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+  const distribution = join(root, "runtime/tot-chat");
+  for (const path of [distribution, join(root, "src"), join(root, "out")])
+    await mkdir(path, { recursive: true });
+  await writeFile(join(root, "src/server.ts"), "export {};");
+  await writeFile(join(root, "package.json"), '{"version":"0.17.6"}');
+  const sourceCommit = "a".repeat(40);
+  await writeFile(
+    join(root, "tot-host-release.json"),
+    JSON.stringify({
+      product: "Tot",
+      version: "0.17.6",
+      sourceCommit,
+      sourceDigest: sourceIdentity(root).sourceDigest,
+    }),
+  );
+  await writeFile(join(distribution, "entry.mjs"), "export {};");
+  await writeFile(join(distribution, "dependency.mjs"), "accepted dependency");
+  const manifest = {
+    files: { "entry.mjs": hash("export {};"), "dependency.mjs": hash("accepted dependency") },
+    links: {},
+  };
+  await writeFile(
+    join(root, "out/tot-chat-artifact.json"),
+    JSON.stringify({
+      ...manifest,
+      product: "Tot Chat",
+      version: "0.17.6",
+      distribution: "runtime/tot-chat",
+      distributionSha256: hash(JSON.stringify(manifest)),
+      entryRelative: "entry.mjs",
+      entry: "entry.mjs",
+      node: process.execPath,
+      sourceDirectory: root,
+      upstreamCommit: sourceCommit,
+      archiveSha256: "b".repeat(64),
+      patchSha256: "c".repeat(64),
+      entrySha256: hash("export {};"),
+      lockSha256: "d".repeat(64),
+      sourceCommit,
+      sourceDirty: false,
+      platform: process.platform,
+      arch: process.arch,
+    }),
+  );
+  // No process is launched: service calls and the backend descriptor are isolated fixtures.
+  store.set("chat-t3-runtime", { phase: "ready" } as never);
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      environmentId: "same-engine",
+      orchestrationProtocolVersion: 2,
+    }),
+  );
+  const { TotChatRuntime } = await import("../src/chat/runtime.ts");
+  const runtime = new TotChatRuntime(store, directory, root);
+  await runtime.install({ bundledDistribution: true });
+  const installed = store.get("chat-t3-runtime")!;
+  assert.equal(installed.distribution, distribution);
+  assert.equal(installed.manifestPath, join(root, "out/tot-chat-artifact.json"));
+  assert.ok((await readFile(unit, "utf8")).includes(installed.executable));
+  await assert.rejects(access(join(directory, "chat/runtimes")), { code: "ENOENT" });
+  await runtime.start();
+  assert.equal(starts, 2);
+  await writeFile(join(distribution, "dependency.mjs"), "tampered dependency");
+  await assert.rejects(runtime.start(), /pinned Tot Chat runtime file changed/);
+  assert.equal(starts, 2, "verification still precedes every start");
+});

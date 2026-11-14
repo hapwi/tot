@@ -54,3 +54,24 @@ test("without a runtime record, engine files are left alone", async () => {
   });
   assert.deepEqual(await readdir(join(base, "releases")), ["a"]);
 });
+
+test("an engine running from the host bundle never prunes bundled siblings", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "tot-prune-bundle-"));
+  t.after(async () => {
+    const { rm } = await import("node:fs/promises");
+    await rm(root, { recursive: true, force: true });
+  });
+  const base = join(root, "tot-host");
+  const destination = join(base, "releases/current");
+  for (const name of ["tot-chat", "other-resource"])
+    await mkdir(join(destination, "runtime", name), { recursive: true });
+  await pruneHostLeftovers({
+    base,
+    destination,
+    runtime: { distribution: join(destination, "runtime/tot-chat") },
+  });
+  assert.deepEqual((await readdir(join(destination, "runtime"))).sort(), [
+    "other-resource",
+    "tot-chat",
+  ]);
+});

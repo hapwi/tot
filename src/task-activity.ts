@@ -1,5 +1,6 @@
 import { controlMembers } from "./chat/control-scope.ts";
 import {
+  isCanonicalTask,
   taskAcceptanceScope,
   taskHasLiveWorker,
   userTaskAcceptance,
@@ -102,19 +103,14 @@ function target(store: ReadStore, taskId: string) {
       finished: directTaskDone(store, taskId) || Boolean(userTaskAcceptance(store, taskId)),
     };
   }
-  const work = workById(store, taskId);
-  if (
-    !work ||
-    (store.get(`work-goal:${taskId}`) ?? taskId) !== taskId ||
-    (!store.get(`task-identity:${taskId}`) && !store.get(`goal:${taskId}`))
-  )
-    throw new Error("Select the existing canonical task.");
+  if (!isCanonicalTask(store, taskId)) throw new Error("Select the existing canonical task.");
   const rows = taskRows(store, taskId);
   const gates = (store.get("ordered-work")?.items ?? []).filter((item) =>
     rows.some((row) => row.id === item.workId),
   );
   return {
     basis: hash([
+      taskAcceptanceScope(store, taskId),
       rows.map((row) => [row.id, store.get(`workers:${row.id}`), store.get(`stop:${row.id}`)]),
       gates,
     ]),
