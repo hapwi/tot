@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.17.6
+## 0.17.6 - 2026-11-14
+
+Published as [`v0.17.6`](https://github.com/hapwi/tot/releases/tag/v0.17.6) from `04b2569b44a248e6d37347c296484cf23682ad29`. GitHub release `444933721` is Latest stable with twelve verified assets.
 
 - Keep Tasks focused on current unfinished work. Completed tasks leave immediately, the history tab is removed, and opening the popover uses the existing live task list without a loading request. Explicit unfinished follow-ups keep their own next step instead of being called queued or completed; real queued work is no longer labelled Working.
 - Show a polished updating screen with a progress bar, short stage labels and the Tot companion. Hide the address and disabled recovery buttons during normal updating and connecting. Keep useful recovery actions and connection details for actual failures, and respect reduced motion.
