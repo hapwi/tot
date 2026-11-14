@@ -7,7 +7,6 @@ import {
   lstat,
   readlink,
   rm,
-  chmod,
   readdir,
 } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
@@ -15,7 +14,8 @@ import { homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { DatabaseSync, backup } from "node:sqlite";
+import { constants } from "node:fs";
+import { snapshotDatabase } from "../src/sqlite-snapshot.ts";
 import { Store } from "../src/store.ts";
 import { TotChatRuntime } from "../src/chat/runtime.ts";
 import { retainUpdateHold, releaseUpdateHold } from "../src/chat/update-hold.ts";
@@ -332,7 +332,12 @@ export async function installHost(
     }
     const staged = `${destination}.next-${process.pid}`;
     try {
-      await cp(bundle, staged, { recursive: true, dereference: false, verbatimSymlinks: true });
+      await cp(bundle, staged, {
+        recursive: true,
+        dereference: false,
+        verbatimSymlinks: true,
+        mode: constants.COPYFILE_FICLONE,
+      });
       await rename(staged, destination);
     } catch (error) {
       await rm(staged, { recursive: true, force: true });
@@ -407,17 +412,11 @@ export async function installHost(
   const nativeStateBefore = await serviceStatus("tot-chat.service", legacy);
   const snapshots: { path: string; backup: string | null }[] = [];
   const privateFiles: { path: string; text: string | null }[] = [];
-  const snapshot = async (path: string, name: string) => {
+  const snapshot = async (path: string, name: string, stopped = true) => {
     const copy = join(backups, name);
     try {
       await lstat(path);
-      const db = new DatabaseSync(path, { readOnly: true });
-      try {
-        await backup(db, copy);
-        await chmod(copy, 0o600);
-      } finally {
-        db.close();
-      }
+      await snapshotDatabase(path, copy, stopped);
       if (!snapshots.some((item) => item.path === path)) snapshots.push({ path, backup: copy });
     } catch (error) {
       if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT")
@@ -450,7 +449,11 @@ export async function installHost(
     await snapshot(join(dataDir, "tot.sqlite"), "tot.sqlite");
     const savedRuntime = store.get("chat-t3-runtime");
     const backendData = savedRuntime?.baseDir ?? join(dataDir, "chat/backend-data");
-    await snapshot(join(backendData, "userdata/statev2.sqlite"), "native-state.sqlite");
+    await snapshot(
+      join(backendData, "userdata/statev2.sqlite"),
+      "native-state.sqlite",
+      (await serviceStatus("tot-chat.service", legacy)) === "inactive",
+    );
     // server-owner.sqlite is T3's data-less ownership lock, held exclusively by the live native
     // server. It must never be copied, restored or unlinked.
     for (const path of [
@@ -464,7 +467,10 @@ export async function installHost(
     // Existing conversation and provider settings are retained by the guarded native installer.
     runtimeAttempted = true;
     progress("backend");
-    await runtime.install({ update: store.get("coordinator-backend") === "tot-t3" });
+    await runtime.install({
+      update: store.get("coordinator-backend") === "tot-t3",
+      bundledDistribution: true,
+    });
     const installedRuntime = store.get("chat-t3-runtime");
     store.db.close();
     store = null;
@@ -656,7 +662,7 @@ export async function pruneHostLeftovers(input: {
     if (resolve(releases, entry) !== resolve(input.destination))
       await rm(join(releases, entry), { recursive: true, force: true });
   const distribution = input.runtime?.distribution;
-  if (distribution) {
+  if (distribution && resolve(distribution) !== resolve(input.destination, "runtime/tot-chat")) {
     const runtimes = dirname(distribution);
     for (const entry of await readdir(runtimes).catch(() => []))
       if (resolve(runtimes, entry) !== resolve(distribution))

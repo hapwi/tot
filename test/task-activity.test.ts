@@ -1037,3 +1037,106 @@ test("dismissal clears a stopped task from the Tasks bar without completing it, 
     /active worker/,
   );
 });
+
+for (const kind of ["research", "retained", "worker"] as const)
+  test(`Tasks-listed ${kind} IDs can be read and dismissed without a synthetic goal`, async (t) => {
+    const f = fixture(t);
+    const source = f.store.all("work", "id=?", "source")[0];
+    f.store.put("work", {
+      ...source,
+      id: "old-task",
+      request: "Research and create an image",
+      status: "completed",
+      run_id: "old-run",
+    });
+    const retained = {
+      workId: "old-task",
+      sessionId: "session",
+      epoch: "epoch",
+      threadId: "chat",
+      runId: "old-run",
+      retained: true,
+      retention: kind === "retained" ? "explicit" : "delegated",
+      status: "pending",
+      revision: 1,
+      reason: "Create the requested image",
+    } as const;
+    if (kind === "worker")
+      f.store.set("workers:old-task", [
+        { environmentId: "native", threadId: "child", runId: "child-run", status: "completed" },
+      ]);
+    else f.store.set("chat-retained-request:old-task", retained);
+    if (kind === "research")
+      f.store.set("chat-child-receipt:old-research", {
+        taskId: "old-research",
+        childThreadId: "child",
+        sourceWorkId: "old-task",
+        sessionId: "session",
+        environmentId: "native",
+        threadId: "chat",
+        accepted: true,
+        projectionResult: "Research result",
+      });
+    assert.ok(f.rows().some((item) => item.id === "old-task"));
+    const input = { ...f.input, taskId: "old-task" };
+    const read = await updateTaskActivity(f.store, f.t3, f.binding, { ...input, action: "read" });
+    assert.equal(read.revision, 0);
+    await updateTaskActivity(f.store, f.t3, f.binding, { ...input, action: "dismiss" });
+    assert.ok(f.store.get("task-dismissal:old-task"));
+    assert.equal(f.store.get("goal:old-task"), null);
+    assert.equal(f.store.get("task-user-acceptance:old-task"), null);
+    assert.deepEqual(
+      f.store.get("chat-retained-request:old-task"),
+      kind === "worker" ? null : retained,
+    );
+
+    // A newly accepted child brings the same unfinished request back; it cannot be hidden live.
+    f.store.set("chat-child-receipt:new-research", {
+      taskId: "new-research",
+      childThreadId: "new-child",
+      sourceWorkId: "old-task",
+      sessionId: "session",
+      environmentId: "native",
+      threadId: "chat",
+      accepted: true,
+    });
+    const current = await updateTaskActivity(f.store, f.t3, f.binding, {
+      ...input,
+      action: "read",
+    });
+    assert.ok("dismissal" in current);
+    assert.equal(current.dismissal, null);
+    await assert.rejects(
+      updateTaskActivity(f.store, f.t3, f.binding, {
+        ...input,
+        action: "dismiss",
+        revision: current.revision,
+        requestId: "dismiss-live-child",
+      }),
+      /active worker/,
+    );
+  });
+
+test("ordinary chat and foreign research receipts cannot become closeout targets", async (t) => {
+  const f = fixture(t);
+  for (const receipt of [null, { accepted: false }, { accepted: true, environmentId: "foreign" }]) {
+    if (receipt)
+      f.store.set("chat-child-receipt:foreign", {
+        taskId: "foreign",
+        sourceWorkId: "source",
+        sessionId: "session",
+        threadId: "chat",
+        childThreadId: "child",
+        environmentId: "native",
+        ...receipt,
+      });
+    await assert.rejects(
+      updateTaskActivity(f.store, f.t3, f.binding, {
+        ...f.input,
+        taskId: "source",
+        action: "dismiss",
+      }),
+      /canonical task/,
+    );
+  }
+});
