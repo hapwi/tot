@@ -1050,7 +1050,7 @@ async function start() {
             origin,
             hostFetch,
           );
-        if (window && !window.isDestroyed()) await window.loadURL(origin);
+        if (window && !window.isDestroyed()) await page.reload();
         if (intent) await clearUpdateIntent(updateIntentFile, intent);
       };
       const result = await install();

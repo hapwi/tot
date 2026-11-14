@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { BUSY_HOST_RETRY_MS, watchLocalHostUpdate } from "../desktop/host-updates.ts";
 import type { HostInstallResult, HostUpdateStatus } from "../src/shared/host-update.ts";
+import { servicePage } from "../desktop/service-startup.ts";
 
 const initial: HostInstallResult = {
   origin: "http://127.0.0.1:4317",
@@ -159,4 +160,48 @@ test("installer stage progress survives chunk boundaries and ignores arbitrary s
     "Starting the Tot host and verifying its version and conversation identity.",
     "The update did not finish. Restoring the previous host.",
   ]);
+});
+
+test("a successful host update does not fail when startup is already loading the interface", async () => {
+  const navigations: (() => void)[] = [];
+  const statuses: (HostUpdateStatus | undefined)[] = [];
+  let clearedIntent = false;
+  let loading = false;
+  const page = servicePage({
+    connect: async () => {},
+    load: async () => {
+      if (loading)
+        throw Object.assign(new Error("ERR_ABORTED (-3) loading local Tot"), { errno: -3 });
+      loading = true;
+      await new Promise<void>((resolve) => {
+        navigations.push(resolve);
+      });
+      loading = false;
+    },
+    closed: () => false,
+  });
+  const startup = page.ready();
+  await new Promise((resolve) => setImmediate(resolve));
+  const close = watchLocalHostUpdate({
+    initial: { ...initial, version: "0.17.4", deferred: undefined },
+    install: async () => {
+      throw new Error("already installed");
+    },
+    finish: async () => {
+      await page.reload();
+      clearedIntent = true;
+    },
+    emit: (status) => statuses.push(status),
+  });
+  assert.deepEqual(statuses, []);
+  navigations[0]!();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(clearedIntent, false);
+  assert.equal(navigations.length, 2);
+  navigations[1]!();
+  await startup;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(clearedIntent, true);
+  assert.deepEqual(statuses, [undefined], "the successful update clears without a false error");
+  close();
 });
