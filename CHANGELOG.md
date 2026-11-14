@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.17.7
+## 0.17.7 - 2026-11-14
+
+Published as [`v0.17.7`](https://github.com/hapwi/tot/releases/tag/v0.17.7) from `94b1f0c5e1d3e470fa858675952cb16b07880b10`. GitHub release `445048635` is Latest stable with twelve verified assets.
 
 - Accept the research, retained-follow-up and project-worker IDs returned by Tasks when closing out old work. Clearing a task preserves its history and holds, never marks it complete, and still refuses active workers.
 - Reduce host update setup after restart: start the engine from the verified versioned host bundle instead of copying its dependencies again, and clone cleanly stopped databases where supported. Preserve SQLite backup for live or uncheckpointed databases and retain guarded shutdown, ownership checks and rollback.
