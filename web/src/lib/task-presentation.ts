@@ -18,13 +18,13 @@ export function taskListStatus(item: WorkSummaryItem, now = Date.now()) {
     return item.state === "checking"
       ? { state: "checking" as const, label: "Checking" }
       : { state: "working" as const, label: "Working" };
+  if (item.statusOverride) return { state: item.state, label: item.label };
   if (!taskWorking(item) && item.state === "checking")
     return { state: "checking" as const, label: "Result available" };
   if (!taskWorking(item) && item.state === "working")
     return { state: "working" as const, label: "Not running" };
   if (!taskWorking(item) && item.state === "queued" && !recentTask(item, now))
     return { state: "queued" as const, label: "Not started" };
-  if (item.statusOverride) return { state: item.state, label: item.label };
   const labels = {
     failed: "Failed",
     held: "On hold",
