@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { getJson, post, type RoutinesResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -69,33 +69,29 @@ function WebhookSetup({ id }: { id: string }) {
   );
 }
 
-export function ScheduledTasks({ onAdd }: { onAdd: () => void }) {
-  const [data, setData] = useState<RoutinesResponse | null>(null);
+export function ScheduledTasks({
+  onAdd,
+  data,
+  onChange,
+  loadError,
+}: {
+  onAdd: () => void;
+  data: RoutinesResponse | null;
+  onChange: (data: RoutinesResponse) => void;
+  loadError: string | null;
+}) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const refresh = () => getJson<RoutinesResponse>("/api/routines?includeHistory=1").then(setData);
-  useEffect(() => {
-    let disposed = false;
-    getJson<RoutinesResponse>("/api/routines?includeHistory=1")
-      .then((value) => {
-        if (!disposed) setData(value);
-      })
-      .catch((reason: unknown) => {
-        if (!disposed)
-          setError(reason instanceof Error ? reason.message : "Could not load routines.");
-      });
-    return () => {
-      disposed = true;
-    };
-  }, []);
+  const refresh = () => getJson<RoutinesResponse>("/api/routines?includeHistory=1").then(onChange);
+  const message = error ?? loadError;
   return (
     <div className="flex flex-col gap-3">
-      {error && (
+      {message && (
         <p role="alert" className="text-xs text-destructive">
-          {error}
+          {message}
         </p>
       )}
-      {!data && !error && (
+      {!data && !message && (
         <p className="py-10 text-center text-ui text-muted-foreground">Loading routines…</p>
       )}
       {data?.routines.length === 0 && (

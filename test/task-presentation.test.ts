@@ -8,6 +8,7 @@ import {
   taskWorking,
   taskStatus,
   taskListStatus,
+  taskTab,
 } from "../web/src/lib/task-presentation.ts";
 import type { WorkSummaryItem } from "../web/src/lib/api.ts";
 
@@ -111,4 +112,25 @@ test("a task marked for review shows as working while new work runs on it", () =
     state: "ready-to-test",
     label: "In review",
   });
+});
+
+test("idle research and old queue records stay in History without pretending to finish", () => {
+  const result = { ...task, state: "checking" as const, isWorking: false };
+  assert.equal(taskTab(result, now), "History");
+  assert.equal(taskFinished(result), false);
+  assert.equal(taskWorking({ ...result, isWorking: undefined }), false);
+  assert.equal(taskListStatus(result).label, "Result available");
+  assert.equal(taskTab({ ...result, isWorking: true }, now), "Active");
+  assert.equal(taskTab({ ...task, state: "held" }, now), "History");
+  const queued = { ...task, state: "queued" as const, isWorking: false };
+  assert.equal(taskTab(queued, now), "Up next");
+  assert.equal(taskTab(queued, now + 24 * 60 * 60_000), "History");
+  assert.equal(taskListStatus(queued, now + 24 * 60 * 60_000).label, "Not started");
+});
+
+test("history pages never resurrect activity, while actual input and live work stay visible", () => {
+  assert.equal(taskTab({ ...task, isWorking: true }, now, false), "History");
+  assert.equal(taskTab(task, now + 24 * 60 * 60_000), "History");
+  assert.equal(taskTab({ ...task, state: "needs-input" }, now + 24 * 60 * 60_000), "Active");
+  assert.equal(taskTab({ ...task, isWorking: true }, now + 24 * 60 * 60_000), "Active");
 });

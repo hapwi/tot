@@ -127,3 +127,15 @@ test("a retained next step appears in Tasks before any worker is launched", (t) 
   assert.equal(f.items()[0]?.threads.length, 0);
   assert.equal(f.store.get("workers:request"), null);
 });
+
+test("blocked research shows its retained reason instead of inventing a missing worker summary", (t) => {
+  const f = fixture(t);
+  f.store.set("chat-child-receipt:research", f.receipt);
+  f.child("completed");
+  f.store.set("chat-retained-request:request", {
+    ...f.store.get("chat-retained-request:request")!,
+    status: "blocked",
+    reason: "Waiting for access to the requested messages",
+  });
+  assert.equal(f.items()[0]?.reason, "Waiting for access to the requested messages");
+});

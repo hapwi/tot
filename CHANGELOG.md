@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep finished research, paused work and stale unstarted requests in Tasks history instead of showing idle work as Active or Up next. Only current execution spins; every tab shows a consistent count, including scheduled routines and zero counts. Retain earlier unfinished requests and their exact blockers without completing or deleting them.
+
 ## 0.17.3 - 2026-11-13
 
 Published as [`v0.17.3`](https://github.com/hapwi/tot/releases/tag/v0.17.3) from `7e0853df070d52f3fcfe3f268313a78f3eb2513d` using native local builds. GitHub release ID `444782347` is Latest stable with twelve verified assets, including both native build receipts. The Mac app is Developer ID signed, notarized and stapled; both platforms passed asset verification and started their packaged host, native backend and desktop entry with isolated state. Publication did not install or restart either machine.
