@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.17.4
+
 - Keep finished research, paused work and stale unstarted requests in Tasks history instead of showing idle work as Active or Up next. Only current execution spins; every tab shows a consistent count, including scheduled routines and zero counts. Retain earlier unfinished requests and their exact blockers without completing or deleting them.
 
 ## 0.17.3 - 2026-11-13
