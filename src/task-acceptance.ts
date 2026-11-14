@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import type { ReadStore } from "./store.ts";
 import type { WorkRow } from "./shared/records.ts";
+import { researchTasks } from "./chat/research-tasks.ts";
 import { generationCache } from "./generation-cache.ts";
 
 export type UserTaskDismissal = {
   taskId: string;
   scopeBasis: string;
-  sourceWorkId: string;
-  runId: string;
+  sourceWorkId: string | null;
+  runId: string | null;
   evidence: string;
   reason: string;
   recordedAt: string;
@@ -24,6 +25,9 @@ export type UserTaskAcceptance = {
 };
 const root = (store: ReadStore, id: string) => store.get(`work-goal:${id}`) ?? id;
 const active = new Set(["preparing", "queued", "starting", "running", "waiting"]);
+const researchByWork = generationCache<ReturnType<typeof researchTasks>["children"]>();
+const taskResearch = (store: ReadStore) =>
+  researchByWork(store, () => researchTasks(store).children);
 const taskGroups = generationCache<Map<string, WorkRow[]>>();
 /** The task's work rows, in the store's order. One grouping per store generation, not one scan of every row per task. */
 export function taskRows(store: ReadStore, taskId: string) {
@@ -57,9 +61,15 @@ export function taskAcceptanceScope(store: ReadStore, taskId: string) {
         rows.map((row) => [
           row.id,
           row.request,
-          store
-            .get(`workers:${row.id}`, [])
-            .map((worker) => [worker.environmentId, worker.threadId, worker.runId]),
+          [
+            ...store
+              .get(`workers:${row.id}`, [])
+              .map((worker) => [worker.environmentId, worker.threadId, worker.runId]),
+            ...(taskResearch(store).get(row.id) ?? []).map((child) => [
+              child.environmentId,
+              child.threadId,
+            ]),
+          ],
         ]),
         plan.map((item) => [
           item.id,
@@ -73,8 +83,11 @@ export function taskAcceptanceScope(store: ReadStore, taskId: string) {
     .digest("hex");
 }
 export function taskHasLiveWorker(store: ReadStore, taskId: string) {
-  return taskRows(store, taskId).some((row) =>
-    store.get(`workers:${row.id}`, []).some((worker) => active.has(worker.status)),
+  const research = taskResearch(store);
+  return taskRows(store, taskId).some(
+    (row) =>
+      (research.get(row.id) ?? []).some((child) => active.has(child.status)) ||
+      store.get(`workers:${row.id}`, []).some((worker) => active.has(worker.status)),
   );
 }
 /** User acceptance survives housekeeping; a new task scope, run or explicit reopening invalidates it. */

@@ -20,6 +20,7 @@ export function researchTasks(store: ReadStore) {
       threadId: string;
       environmentId: string;
       status: string;
+      result?: string;
       request?: RetainedRequest;
     }[]
   >();
@@ -58,6 +59,7 @@ export function researchTasks(store: ReadStore) {
         child?.status ??
         receipt.result?.structuredContent?.status ??
         (receipt.projectionResult === undefined ? "queued" : "completed"),
+      ...(typeof receipt.projectionResult === "string" ? { result: receipt.projectionResult } : {}),
       ...(request?.sessionId === receipt.sessionId && request.threadId === receipt.threadId
         ? { request }
         : {}),

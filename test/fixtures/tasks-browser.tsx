@@ -127,6 +127,8 @@ const tasks: WorkSummaryItem[] = empty
         review: null,
         reviewEvidence: [],
         finishedAt: "2026-10-01T12:00:00Z",
+        result:
+          "The empty notes screen now shows **No notes yet**, guidance, and a New note button.\n\nThe existing note creation flow is preserved.",
       },
     ];
 if (new URLSearchParams(location.search).has("idle")) {
@@ -182,6 +184,13 @@ window.fetch = async (input, init) => {
         : tasks,
       next: null,
     });
+  if (url.pathname === "/api/tasks/history" && init?.method === "POST") {
+    const { taskId } = JSON.parse(String(init.body));
+    const cleared = tasks.filter((task) => !taskId || task.id === taskId).map((task) => task.id);
+    for (const task of tasks)
+      if (cleared.includes(task.id)) task.dismissedAt = new Date().toISOString();
+    return respond({ cleared });
+  }
   if (url.pathname === "/api/tasks/events") {
     if (init?.method === "POST") policy = JSON.parse(String(init.body)).policy;
     return respond({ taskId: url.searchParams.get("taskId"), policy, observations: [] });

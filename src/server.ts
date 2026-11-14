@@ -1,6 +1,7 @@
 import { keepIdleConnections } from "./http-keepalive.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
+import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
 import { taskReviewEvidence } from "./task-review.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
@@ -1865,6 +1866,23 @@ const server = createServer(async (req, res) => {
         notify();
         return json(res, 200, accepted);
       }
+      if (url.pathname === "/api/tasks/history") {
+        if (!hostControls)
+          return json(res, 403, { error: "Clearing task history requires the Tot host owner." });
+        if (input.taskId !== undefined && typeof input.taskId !== "string")
+          return json(res, 400, { error: "Choose a saved task." });
+        const now = Date.now();
+        const pending = pendingInputs.view();
+        const result = clearTaskHistory(
+          store,
+          workSummary(store, pending, now, true).items,
+          new Set(workSummary(store, pending, now).items.map((item) => item.id)),
+          now,
+          input.taskId,
+        );
+        notify();
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/tasks/activity") {
         if (!hostControls)
           return json(res, 403, { error: "Task reconciliation requires the Tot host owner." });
@@ -2206,7 +2224,8 @@ const server = createServer(async (req, res) => {
       const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
       const taskId = url.searchParams.get("taskId");
       const items = workSummary(store, pendingInputs.view(), Date.now(), true, true).items.filter(
-        (task) => !taskId || task.id === taskId || task.workIds.includes(taskId),
+        (task) =>
+          taskId ? task.id === taskId || task.workIds.includes(taskId) : !task.dismissedAt,
       );
       return json(res, 200, {
         items: items.slice(offset, offset + 50),

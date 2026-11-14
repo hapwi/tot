@@ -8,7 +8,13 @@ import {
 } from "@/components/icons";
 import { relativeTime, type WorkSummaryItem } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
-import { taskReference, taskWorking, taskStatus, taskRemaining } from "@/lib/task-presentation";
+import {
+  taskReference,
+  taskWorking,
+  taskListStatus,
+  taskRemaining,
+  taskTab,
+} from "@/lib/task-presentation";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { StateMark } from "@/components/work-summary";
@@ -26,6 +32,8 @@ import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Button } from "@/components/ui/button";
 import { keyedItems } from "@/lib/list-keys";
 import { TaskReview } from "@/components/task-review";
+import { Markdown } from "@/components/markdown";
+import { TaskHistoryClear } from "@/components/task-history-clear";
 import { TaskEvents } from "@/components/task-events";
 import { requestQuestionFocus } from "@/state/ui-store";
 
@@ -181,15 +189,14 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
   }, [active, threads, task, primary, agents, warm]);
   if (!threads.length) return null;
   return (
-    <Section title="Threads" count={threads.length}>
+    <Section title="Work conversations" count={threads.length}>
       <ul className="-mx-2 flex flex-col">
         {threads.map((thread) => {
           const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [
             task,
           ]);
           const providerName =
-            thread.provider?.name ??
-            (known?.driverKind ? providerLabel(known.driverKind) : "Provider not reported");
+            thread.provider?.name ?? (known?.driverKind ? providerLabel(known.driverKind) : "");
           const title = thread.title || known?.title || "Worker thread";
           return (
             <li key={thread.threadId}>
@@ -211,11 +218,15 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
                 aria-label={`Open ${title}, ${thread.status.replaceAll("_", " ")}`}
                 className={`grid min-h-11 w-full grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent ${focusRing}`}
               >
-                <ProviderIcon
-                  driverKind={thread.provider?.driverKind ?? known?.driverKind ?? null}
-                  label={providerName}
-                  className="size-4"
-                />
+                {providerName ? (
+                  <ProviderIcon
+                    driverKind={thread.provider?.driverKind ?? known?.driverKind ?? null}
+                    label={providerName}
+                    className="size-4"
+                  />
+                ) : (
+                  <CircleDashedIcon aria-hidden className="size-4 text-muted-foreground" />
+                )}
                 <span className="min-w-0">
                   <span className="block truncate text-ui">{title}</span>
                   <span className="block truncate text-xs text-muted-foreground">
@@ -281,6 +292,29 @@ function TaskDelivery({ task }: { task: WorkSummaryItem }) {
   );
 }
 
+function TaskResult({ task }: { task: WorkSummaryItem }) {
+  const summaries = task.resultSummaries?.filter((result) => result.summary.trim()) ?? [];
+  return (
+    <Section title="Result">
+      {summaries.length ? (
+        summaries.map((result) => (
+          <Markdown key={result.messageId} text={result.summary} messageId={result.messageId} />
+        ))
+      ) : task.result ? (
+        <Markdown text={task.result} />
+      ) : (
+        <p className="text-ui leading-relaxed text-muted-foreground">
+          {taskWorking(task)
+            ? "Work is underway. The result will appear here when it is saved."
+            : task.threads.length
+              ? "No result was saved for this task. Open a work conversation below to read what happened."
+              : "No result was saved for this task. Discuss it with Tot to check the outcome."}
+        </p>
+      )}
+    </Section>
+  );
+}
+
 /** The stored report and the identifiers behind this task, exactly as recorded. */
 function TaskDetails({ task }: { task: WorkSummaryItem }) {
   const ids: [string, string][] = [
@@ -297,11 +331,6 @@ function TaskDetails({ task }: { task: WorkSummaryItem }) {
       )}
       <Disclosure title="Evidence and technical details">
         <div className="flex flex-col gap-3">
-          {task.result && (
-            <p className="text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
-              {task.result}
-            </p>
-          )}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
             {ids.map(([label, id]) => (
               <div key={`${label}:${id}`} className="contents">
@@ -318,7 +347,16 @@ function TaskDetails({ task }: { task: WorkSummaryItem }) {
 
 export function TaskDetail({ task }: { task: WorkSummaryItem }) {
   const project = useDiscoveryProjects().find((item) => item.id === task.projectId);
-  const status = taskStatus(task);
+  const status = taskListStatus(task);
+  const clearable = !task.dismissedAt && taskTab(task) === "History";
+  useEffect(() => {
+    const onClear = (event: Event) => {
+      if ((event as CustomEvent<{ cleared: string[] }>).detail.cleared.includes(task.id))
+        window.dispatchEvent(new Event("tot-close-work-area"));
+    };
+    window.addEventListener("tot-task-history-cleared", onClear);
+    return () => window.removeEventListener("tot-task-history-cleared", onClear);
+  }, [task.id]);
   const attach = () => {
     window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: taskReference(task) }));
     window.dispatchEvent(new Event("tot-close-work-area"));
@@ -328,39 +366,50 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
       <SurfaceHeader
         title={task.title}
         actions={
-          <Button variant="ghost" size="sm" onClick={attach}>
-            <PaperclipIcon data-icon="inline-start" />
-            Discuss task
-          </Button>
+          <>
+            {clearable && <TaskHistoryClear taskId={task.id} title={task.title} />}
+            <Button variant="ghost" size="sm" onClick={attach}>
+              <PaperclipIcon data-icon="inline-start" />
+              Discuss task
+            </Button>
+          </>
         }
       />
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
         <div className="mx-auto flex w-full min-w-0 max-w-2xl flex-col gap-5 text-ui">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="flex items-center gap-1.5 font-medium">
-              <StateMark state={status} />
-              {task.label}
-            </span>
-            {taskWorking(task) && !["working", "checking"].includes(status) && (
-              <span className="flex items-center gap-1.5 text-muted-foreground">
-                <StateMark state="working" />
-                Working
+          <div className="flex flex-col gap-3">
+            <h1 className="text-xl leading-snug font-semibold [overflow-wrap:anywhere]">
+              {task.title}
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="flex items-center gap-1.5 font-medium">
+                <StateMark state={status.state} working={taskWorking(task)} />
+                {status.label}
               </span>
-            )}
-            <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground sm:ml-auto">
-              <ProjectFavicon project={project} className="size-3.5" />
-              <span className="truncate">{task.project || "Workspace"}</span>
-              <span aria-hidden>·</span>
-              <span className="shrink-0">Updated {relativeTime(task.updatedAt)}</span>
-            </span>
+              {taskWorking(task) && !["working", "checking"].includes(status.state) && (
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  <StateMark state="working" />
+                  Working
+                </span>
+              )}
+              <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground sm:ml-auto">
+                <ProjectFavicon project={project} className="size-3.5" />
+                <span className="truncate">{task.project || "Workspace"}</span>
+                <span aria-hidden>·</span>
+                <span className="shrink-0">Updated {relativeTime(task.updatedAt)}</span>
+              </span>
+            </div>
           </div>
+          <TaskResult task={task} />
           <TaskOutlook task={task} />
           <TaskDecisions task={task} />
           <TaskReview key={`review:${task.id}`} task={task} />
           <TaskRemaining remaining={task.remaining} />
           <TaskThreads task={task} />
           <TaskDelivery task={task} />
-          <TaskEvents key={`events:${task.id}`} taskId={task.id} />
+          {task.pullRequests.length > 0 && (
+            <TaskEvents key={`events:${task.id}`} taskId={task.id} />
+          )}
           <TaskDetails task={task} />
         </div>
       </div>

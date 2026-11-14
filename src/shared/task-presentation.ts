@@ -20,3 +20,23 @@ export const taskMatches = (
     .join(" ")
     .toLowerCase()
     .includes(query.toLowerCase());
+
+export const recentTask = (item: WorkSummaryItem, now: number) =>
+  now - Date.parse(item.updatedAt) < 24 * 60 * 60_000;
+
+/** A saved unfinished request is history unless there is current execution or an actionable gate. */
+export function taskTab(item: WorkSummaryItem, now = Date.now(), current = true) {
+  const working = item.isWorking ?? item.state === "working";
+  if (
+    !current ||
+    item.dismissedAt ||
+    ((item.state === "done" || item.state === "shipped") && !working && !item.blocked)
+  )
+    return "History";
+  if (working || item.state === "needs-input") return "Active";
+  if (item.review || item.state === "ready-to-test") return "Active";
+  if (!recentTask(item, now)) return "History";
+  if (["blocked", "failed", "budget-wait"].includes(item.state)) return "Active";
+  if (item.state === "queued") return "Up next";
+  return "History";
+}

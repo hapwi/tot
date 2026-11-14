@@ -1,9 +1,11 @@
 import type { TaskReference, WorkSummaryItem } from "./api.ts";
+import { recentTask } from "../../../src/shared/task-presentation.ts";
 
 export {
   DONE_RETENTION_MS,
   taskFinished,
   taskVisible,
+  taskTab,
 } from "../../../src/shared/task-presentation.ts";
 export const taskWorking = (item: WorkSummaryItem) => item.isWorking ?? item.state === "working";
 export const taskBlocked = (item: WorkSummaryItem) =>
@@ -47,24 +49,6 @@ export function taskListStatus(item: WorkSummaryItem, now = Date.now()) {
   return { state: item.state, label: labels[item.state] };
 }
 
-const recentTask = (item: WorkSummaryItem, now: number) =>
-  now - Date.parse(item.updatedAt) < 24 * 60 * 60_000;
-
-/** A saved unfinished request is history unless there is current execution or an actionable gate. */
-export function taskTab(item: WorkSummaryItem, now = Date.now(), current = true) {
-  if (
-    !current ||
-    item.dismissedAt ||
-    ((item.state === "done" || item.state === "shipped") && !taskWorking(item) && !item.blocked)
-  )
-    return "History";
-  if (taskWorking(item) || item.state === "needs-input") return "Active";
-  if (item.review || item.state === "ready-to-test") return "Active";
-  if (!recentTask(item, now)) return "History";
-  if (["blocked", "failed", "budget-wait"].includes(item.state)) return "Active";
-  if (item.state === "queued") return "Up next";
-  return "History";
-}
 export const taskReference = (item: WorkSummaryItem): TaskReference => ({
   taskId: item.id,
   workIds: item.workIds,
