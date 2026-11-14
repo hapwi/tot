@@ -4,7 +4,9 @@
 
 - Make task history readable with saved results, clear status wording and direct access to work conversations. Keep PR automation settings on tasks with PRs. Clear individual old tasks or all history without deleting conversations, completing tasks or stopping work.
 
-Candidate: 0.17.5
+## 0.17.5 - 2026-11-14
+
+Published as [`v0.17.5`](https://github.com/hapwi/tot/releases/tag/v0.17.5) from `c981a3e60e538db190fccaf692d225a2200281d3`. GitHub release `444902182` is Latest stable with twelve verified assets.
 
 - Serialize the desktop's startup, recovery and post-update page loads so a successful local update does not show an aborted-navigation error or require Retry Tot update. Keep update progress until the refreshed interface finishes loading.
 
