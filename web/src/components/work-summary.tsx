@@ -33,6 +33,7 @@ import {
   EmptyMedia,
 } from "@/components/ui/empty";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { TaskHistoryClear } from "@/components/task-history-clear";
 import { ScheduledTasks } from "@/components/tasks-scheduled";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/components/preferences";
@@ -66,7 +67,7 @@ export function useTaskDetail(id: string) {
     error?: string;
   } | null>(null);
   useEffect(() => {
-    if (live) return;
+    if (!id) return;
     let disposed = false;
     getJson<{ items: WorkSummaryItem[] }>(`/api/tasks?taskId=${encodeURIComponent(id)}`)
       .then((data) => {
@@ -83,9 +84,18 @@ export function useTaskDetail(id: string) {
     return () => {
       disposed = true;
     };
-  }, [id, live?.id]);
+  }, [id, live?.updatedAt]);
   return {
-    task: live ?? (saved?.id === id ? saved.task : null),
+    task: live
+      ? {
+          ...live,
+          ...(saved?.id === id && saved.task
+            ? { result: saved.task.result, resultSummaries: saved.task.resultSummaries }
+            : {}),
+        }
+      : saved?.id === id
+        ? saved.task
+        : null,
     loading: !live && saved?.id !== id,
     error: saved?.id === id ? saved.error : undefined,
   };
@@ -170,7 +180,15 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 }
 
 /** One readable title, project and gate badge. Full evidence remains in task details. */
-function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: boolean }) {
+function Row({
+  item,
+  showStatus = true,
+  clearable = false,
+}: {
+  item: WorkSummaryItem;
+  showStatus?: boolean;
+  clearable?: boolean;
+}) {
   const navigation = useContext(LocalNavigationContext);
   const status = taskListStatus(item);
   const title = activityTitle(
@@ -179,7 +197,7 @@ function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: 
   );
   const context = [item.title, item.project, item.reason, item.next].filter(Boolean).join("\n");
   return (
-    <li>
+    <li className="flex items-center gap-1">
       <button
         type="button"
         onClick={() => {
@@ -226,6 +244,7 @@ function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: 
           </span>
         </span>
       </button>
+      {clearable && <TaskHistoryClear taskId={item.id} title={item.title} compact />}
     </li>
   );
 }
@@ -311,6 +330,32 @@ export function TasksMenu() {
   const open = useUiState((state) => state.workSummaryOpen);
   const [tab, setTab] = useState("Active");
   const [history, setHistory] = useState<TaskHistory>({ items: [], next: null });
+  const [cleared, setCleared] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    const onClear = (event: Event) => {
+      const { cleared: ids, all } = (event as CustomEvent<{ cleared: string[]; all: boolean }>)
+        .detail;
+      setCleared((prior) => new Set([...prior, ...ids]));
+      setHistory((prior) => ({
+        items: prior.items.filter((item) => !ids.includes(item.id)),
+        next: all ? null : prior.next,
+      }));
+    };
+    window.addEventListener("tot-task-history-cleared", onClear);
+    return () => window.removeEventListener("tot-task-history-cleared", onClear);
+  }, []);
+  // Drop the optimistic hide once the host acknowledges it. A later run of that task can return.
+  useEffect(() => {
+    setCleared((prior) => {
+      const next = new Set(
+        [...prior].filter((id) => {
+          const live = allItems.find((item) => item.id === id);
+          return live && !live.dismissedAt && !taskWorking(live);
+        }),
+      );
+      return next.size === prior.size ? prior : next;
+    });
+  }, [allItems]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [routines, setRoutines] = useState<RoutinesResponse | null>(null);
@@ -350,12 +395,13 @@ export function TasksMenu() {
   }, [open]);
   const items = [
     ...new Map([...history.items, ...allItems].map((item) => [item.id, item])).values(),
-  ].filter((item) => !item.dismissedAt);
+  ].filter((item) => !item.dismissedAt && !cleared.has(item.id));
   // History pages must never reintroduce an item absent from the current summary into live tabs.
   const liveIds = new Set(allItems.map((item) => item.id));
   const placement = (item: WorkSummaryItem) => taskTab(item, Date.now(), liveIds.has(item.id));
   const active = items.filter((item) => placement(item) !== "History");
   const selected = items.filter((item) => placement(item) === tab);
+  if (tab === "History") selected.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const groups = GROUPS.filter((group) =>
     tab === "Active" ? group.label !== "Up next" : group.label === "Up next",
   )
@@ -452,14 +498,25 @@ export function TasksMenu() {
               className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] min-h-48 flex-none overflow-y-auto overscroll-contain px-2 pb-3"
             >
               {name === "History" ? (
-                <ul>
-                  {selected.map((item) => (
-                    <Row
-                      key={item.id}
-                      item={liveIds.has(item.id) ? item : { ...item, isWorking: false }}
-                    />
-                  ))}
-                </ul>
+                <>
+                  {(selected.length > 0 || history.next !== null) && (
+                    <div className="flex items-center justify-between gap-2 px-2 pb-2">
+                      <p className="text-xs text-muted-foreground">
+                        Earlier work and saved results
+                      </p>
+                      <TaskHistoryClear />
+                    </div>
+                  )}
+                  <ul>
+                    {selected.map((item) => (
+                      <Row
+                        key={item.id}
+                        clearable
+                        item={liveIds.has(item.id) ? item : { ...item, isWorking: false }}
+                      />
+                    ))}
+                  </ul>
+                </>
               ) : (
                 groups.map((group) => (
                   <section key={group.label} aria-label={group.label} className="mb-2">

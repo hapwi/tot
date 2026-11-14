@@ -773,7 +773,13 @@ function buildWorkSummary(
           .map((row) => row.outcome)
           .filter((value): value is NonNullable<typeof value> => value != null)
           .sort((a, b) => String(b.assessedAt ?? "").localeCompare(String(a.assessedAt ?? "")))[0]
-          ?.evidence ?? null,
+          ?.evidence ??
+        (includeResultSummaries
+          ? research
+              .map((child) => child.result)
+              .filter(Boolean)
+              .join("\n\n") || null
+          : null),
       progress:
         FINISHED.has(state) || ["blocked", "failed", "held"].includes(state)
           ? null

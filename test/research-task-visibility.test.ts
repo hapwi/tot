@@ -139,3 +139,16 @@ test("blocked research shows its retained reason instead of inventing a missing 
   });
   assert.equal(f.items()[0]?.reason, "Waiting for access to the requested messages");
 });
+
+test("saved research results load in task details without claiming delivery", (t) => {
+  const f = fixture(t);
+  f.store.set("chat-child-receipt:research", {
+    ...f.receipt,
+    projectionResult: "## Findings\nThree useful examples.",
+  });
+  f.child("completed");
+  const detail = workSummary(f.store, [], Date.parse("2026-11-14T00:00:00Z"), true, true).items[0]!;
+  assert.equal(detail.result, "## Findings\nThree useful examples.");
+  assert.equal(detail.state, "checking");
+  assert.equal(detail.isWorking, false);
+});
