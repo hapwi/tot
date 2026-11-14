@@ -3,6 +3,7 @@ import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
+import { taskInList } from "./shared/task-presentation.ts";
 import { taskReviewEvidence } from "./task-review.ts";
 import { retireUnsentControls } from "./control-retirement.ts";
 import type { ChatMessage } from "./chat/contracts.ts";
@@ -2224,8 +2225,7 @@ const server = createServer(async (req, res) => {
       const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
       const taskId = url.searchParams.get("taskId");
       const items = workSummary(store, pendingInputs.view(), Date.now(), true, true).items.filter(
-        (task) =>
-          taskId ? task.id === taskId || task.workIds.includes(taskId) : !task.dismissedAt,
+        (task) => (taskId ? task.id === taskId || task.workIds.includes(taskId) : taskInList(task)),
       );
       return json(res, 200, {
         items: items.slice(offset, offset + 50),

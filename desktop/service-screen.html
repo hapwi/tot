@@ -19,6 +19,10 @@
           sans-serif;
         color: #f5f5f5;
         background: #141414;
+        --muted: #8e8e8e;
+        --soft: #c8c8c8;
+        --line: #2a2a2a;
+        --accent: #346bf1;
       }
       * {
         box-sizing: border-box;
@@ -28,7 +32,8 @@
         min-height: 100svh;
         display: grid;
         place-items: center;
-        padding: 64px 24px 32px;
+        padding: 64px 24px 40px;
+        background: #141414;
       }
       header {
         position: fixed;
@@ -37,47 +42,121 @@
         -webkit-app-region: drag;
       }
       main {
-        width: min(100%, 360px);
+        width: min(100%, 340px);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
       }
-      img {
+      .companion {
+        position: relative;
+        width: 76px;
+        height: 76px;
+        margin: 0 0 28px;
+      }
+      .companion::after {
+        content: "";
+        position: absolute;
+        left: 14px;
+        right: 14px;
+        bottom: -10px;
+        height: 8px;
+        border-radius: 50%;
+        background: rgba(0, 0, 0, 0.55);
+        filter: blur(4px);
+      }
+      .companion img {
+        position: relative;
+        z-index: 1;
         display: block;
-        width: 64px;
-        height: 64px;
-        margin: 0 0 24px;
+        width: 100%;
+        height: 100%;
+      }
+      main.busy .companion img {
+        animation: bob 2.8s ease-in-out infinite;
       }
       h1 {
-        font-size: 24px;
+        font-size: 22px;
         line-height: 1.25;
         font-weight: 600;
+        letter-spacing: -0.01em;
         margin: 0 0 8px;
       }
-      #host {
-        color: #8e8e8e;
-        margin: 0 0 20px;
-        overflow-wrap: anywhere;
-        font-size: 13px;
-      }
       #hint {
-        color: #d4d4d4;
+        color: var(--soft);
         margin: 0;
+        max-width: 300px;
+      }
+      .progress {
+        width: 100%;
+        max-width: 260px;
+        margin: 28px 0 0;
+      }
+      .track {
+        position: relative;
+        height: 4px;
+        border-radius: 999px;
+        background: #262626;
+        overflow: hidden;
+      }
+      .fill {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 0;
+        border-radius: inherit;
+        background: var(--accent);
+        transition: width 0.4s ease;
+      }
+      .track[data-mode="indeterminate"] .fill {
+        width: 38%;
+        transition: none;
+        background: linear-gradient(
+          90deg,
+          transparent,
+          var(--accent) 35%,
+          #6f97f7 65%,
+          transparent
+        );
+        animation: sweep 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+      }
+      .stage {
+        display: flex;
+        justify-content: center;
+        gap: 6px;
+        min-height: 20px;
+        margin: 12px 0 0;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      #step {
+        color: #6a6a6a;
+        font-variant-numeric: tabular-nums;
+      }
+      .recovery {
+        width: 100%;
+        margin: 28px 0 0;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
       }
       #status {
-        min-height: 22px;
-        margin: 16px 0 24px;
-        color: #8e8e8e;
+        min-height: 20px;
+        margin: 0 0 16px;
+        color: var(--muted);
         font-size: 12px;
       }
       .actions {
         display: flex;
         flex-wrap: wrap;
+        justify-content: center;
         gap: 8px;
       }
       button {
         font: inherit;
         font-size: 13px;
-        padding: 8px 14px;
+        padding: 8px 16px;
         border-radius: 8px;
-        border: 1px solid #2a2a2a;
+        border: 1px solid var(--line);
         color: inherit;
         background: #1b1b1b;
         cursor: pointer;
@@ -86,71 +165,126 @@
         background: #242424;
       }
       button:disabled {
-        opacity: 0.5;
+        opacity: 0.55;
         cursor: default;
       }
       button.primary {
-        background: #346bf1;
+        background: var(--accent);
         color: #ffffff;
         border-color: transparent;
       }
-      button.primary:hover {
+      button.primary:hover:not(:disabled) {
         background: #2c5fe0;
       }
       button:focus-visible,
       summary:focus-visible {
-        outline: 2px solid #346bf1;
+        outline: 2px solid var(--accent);
         outline-offset: 3px;
       }
       #change {
-        display: block;
-        margin: 20px 0 0;
-        padding: 0;
+        margin: 16px 0 0;
+        padding: 2px 4px;
         border: 0;
-        color: #8e8e8e;
+        color: var(--muted);
         background: transparent;
       }
       #change:hover {
         color: #f5f5f5;
+        background: transparent;
       }
       details {
+        width: 100%;
         margin-top: 24px;
         font-size: 12px;
-        color: #8e8e8e;
+        color: var(--muted);
+        text-align: left;
       }
       summary {
         cursor: pointer;
         width: fit-content;
+        margin: 0 auto;
       }
       pre {
         font: inherit;
+        margin: 10px 0 0;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: #181818;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
-        max-height: 120px;
+        max-height: 140px;
         overflow: auto;
+        user-select: text;
       }
       [hidden] {
         display: none !important;
+      }
+      @keyframes sweep {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(265%);
+        }
+      }
+      @keyframes bob {
+        0%,
+        100% {
+          transform: translateY(0);
+        }
+        50% {
+          transform: translateY(-4px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        main.busy .companion img {
+          animation: none;
+        }
+        .fill {
+          transition: none;
+        }
+        .track[data-mode="indeterminate"] .fill {
+          width: 100%;
+          background: var(--accent);
+          animation: none;
+        }
       }
     </style>
   </head>
   <body>
     <header aria-hidden="true"></header>
-    <main aria-labelledby="title">
-      <img src="service-tot.webp" alt="" />
+    <main id="screen" class="busy" aria-labelledby="title" aria-describedby="hint">
+      <div class="companion"><img src="service-tot.webp" alt="" /></div>
       <h1 id="title">Connecting to Tot</h1>
-      <p id="host"></p>
-      <p id="hint">We’ll connect automatically when your host is ready.</p>
-      <p id="status" role="status">Checking connection…</p>
-      <div class="actions">
-        <button id="tailscale" type="button" class="primary" hidden>Open Tailscale</button>
-        <button id="retry" type="button" disabled>Try again</button>
+      <p id="hint">Tot will open as soon as it’s ready.</p>
+      <div id="progress" class="progress">
+        <div
+          id="bar"
+          class="track"
+          role="progressbar"
+          aria-labelledby="stage-label"
+          aria-valuetext="Checking connection"
+          data-mode="indeterminate"
+        >
+          <div id="fill" class="fill"></div>
+        </div>
+        <p class="stage" aria-live="polite">
+          <span id="stage-label">Checking connection</span><span id="step" hidden></span>
+        </p>
       </div>
-      <button id="change" type="button">Change connection</button>
-      <details id="details" hidden>
-        <summary>Connection details</summary>
-        <pre id="error"></pre>
-      </details>
+      <section id="recovery" class="recovery" aria-label="Connection recovery" hidden>
+        <p id="status" role="status"></p>
+        <div class="actions">
+          <button id="tailscale" type="button" class="primary" hidden>Open Tailscale</button>
+          <button id="retry" type="button">Try again</button>
+        </div>
+        <button id="change" type="button">Change connection</button>
+        <details id="details" hidden>
+          <summary>Connection details</summary>
+          <pre id="error"></pre>
+        </details>
+      </section>
     </main>
     <script src="service-screen-ui.js"></script>
   </body>

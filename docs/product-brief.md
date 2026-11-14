@@ -61,7 +61,7 @@ Persist conversation history, project knowledge, decisions, work references, and
 
 - Know each connected project's purpose, architecture, priorities, constraints, and previous decisions.
 - Maintain ownership of delegated goals, active assignments, blockers, and unfinished follow-ups.
-- Maintain the task bar as Tot's own working todo list and the user's visual account of accepted work: clear outcome titles, current progress, blockers and unfinished next steps. Update it as work changes without requiring the user to manage bookkeeping; ordinary conversation still remains conversation.
+- Maintain the task bar as Tot's own working todo list and the user's visual account of accepted work: clear outcome titles, current progress, blockers and unfinished next steps. Update it as work changes without requiring the user to manage bookkeeping; ordinary conversation still remains conversation. Completed tasks leave the popover automatically; do not add a history tab or fetch saved history when the popover opens. Keep result and ownership records internally for conversation context and recovery.
 - Select and coordinate available coding agents through T3's actual capabilities.
 - Respond to worker completion, failures, and relevant development events.
 - Distinguish reported progress from work supported by inspectable evidence.

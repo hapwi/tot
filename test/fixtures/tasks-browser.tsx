@@ -162,7 +162,7 @@ const shell = new TotStore();
 Object.assign(shell.getState(), {
   loaded: true,
   meta: {
-    workSummary: { items: tasks.filter((task) => task.state !== "done") },
+    workSummary: { items: [...tasks] },
     discovery: { projects: [], providers: [] },
   },
 });
@@ -170,6 +170,14 @@ let policy = {
   responses: { checks: "react", review: "react", conflict: "react", state: "react" },
   maxReactionsPerDay: 6,
 };
+const taskReads = { history: 0 };
+Reflect.set(window, "taskFixtureReads", taskReads);
+window.addEventListener("tot-fixture-complete", () => {
+  const index = tasks.findIndex((task) => task.id === "working");
+  if (index !== -1)
+    tasks[index] = { ...tasks[index]!, state: "done", label: "Done", isWorking: false };
+  void shell.refresh();
+});
 const originalFetch = window.fetch;
 window.fetch = async (input, init) => {
   const url = new URL(
@@ -177,6 +185,17 @@ window.fetch = async (input, init) => {
     location.origin,
   );
   const respond = (data: unknown) => Promise.resolve(Response.json(data));
+  if (url.pathname === "/api/state")
+    return respond({
+      workSummary: { items: [...tasks] },
+      discovery: { projects: [], providers: [] },
+      messages: [],
+      work: [],
+    });
+  if (url.pathname === "/api/tasks" && !url.searchParams.has("taskId")) {
+    taskReads.history++;
+    throw new Error("The Tasks popover must use its live snapshot, not request history.");
+  }
   if (url.pathname === "/api/tasks")
     return respond({
       items: url.searchParams.has("taskId")

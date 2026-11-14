@@ -9,6 +9,7 @@ import {
   taskStatus,
   taskListStatus,
   taskTab,
+  taskInList,
 } from "../web/src/lib/task-presentation.ts";
 import type { WorkSummaryItem } from "../web/src/lib/api.ts";
 
@@ -50,9 +51,11 @@ test("blocked work keeps its independent working indicator and exact reference",
   });
 });
 
-test("only actual finished tasks disappear after two minutes", () => {
+test("completed tasks leave immediately while unfinished work keeps its exact records", () => {
   const done = { ...task, state: "done" as const };
-  assert.equal(taskVisible(done, now + 119_999), true);
+  assert.equal(taskVisible(done, now), false);
+  assert.equal(taskInList(done), false);
+  assert.equal(taskInList({ ...done, state: "shipped" }), false);
   assert.equal(taskVisible(done, now + 120_000), false);
   assert.equal(taskVisible({ ...done, isWorking: true }, now + 600_000), true);
   assert.equal(taskVisible({ ...done, blocked: true }, now + 600_000), true);
@@ -124,15 +127,30 @@ test("idle research and old queue records stay in History without pretending to 
   assert.equal(taskTab({ ...task, state: "held" }, now), "History");
   const queued = { ...task, state: "queued" as const, isWorking: false };
   assert.equal(taskTab(queued, now), "Up next");
-  assert.equal(taskTab(queued, now + 24 * 60 * 60_000), "History");
-  assert.equal(taskListStatus(queued, now + 24 * 60 * 60_000).label, "Not started");
+  assert.equal(taskTab(queued, now + 24 * 60 * 60_000), "Up next");
+  assert.equal(taskListStatus(queued, now + 24 * 60 * 60_000).label, "Queued");
 });
 
 test("history pages never resurrect activity, while actual input and live work stay visible", () => {
   assert.equal(taskTab({ ...task, isWorking: true }, now, false), "History");
-  assert.equal(taskTab(task, now + 24 * 60 * 60_000), "History");
+  assert.equal(taskTab(task, now + 24 * 60 * 60_000), "Active");
   assert.equal(taskTab({ ...task, state: "needs-input" }, now + 24 * 60 * 60_000), "Active");
   assert.equal(taskTab({ ...task, isWorking: true }, now + 24 * 60 * 60_000), "Active");
+});
+
+test("queued execution is not labeled Working and retained next steps stay visible without aging out", () => {
+  const queued = { ...task, state: "queued" as const, isWorking: true };
+  assert.equal(taskTab(queued, now), "Up next");
+  assert.equal(taskListStatus(queued, now).label, "Queued");
+  const pending = {
+    ...task,
+    state: "partial" as const,
+    next: "Create the image",
+    isWorking: false,
+  };
+  assert.equal(taskInList(pending), true);
+  assert.equal(taskTab(pending, now + 7 * 24 * 60 * 60_000), "Active");
+  assert.equal(taskInList({ ...task, state: "done", blocked: true }), true);
 });
 
 test("an explicit status label survives while idle work remains in History", () => {

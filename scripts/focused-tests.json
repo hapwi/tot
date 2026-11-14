@@ -56,6 +56,8 @@
   "test/desktop-host-startup.test.ts",
   "test/app-host-session.test.ts",
   "test/desktop-updates.test.ts",
+  "test/service-screen-ui.test.ts",
+  "test/task-history.test.ts",
   "test/desktop-update-checks.test.ts",
   "test/desktop-image-menu.test.ts",
   "test/browser-action-observation.test.ts",

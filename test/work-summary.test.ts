@@ -171,7 +171,7 @@ test("a stale delivery retry cannot keep assessed finished work in the task list
     [finished.state, finished.blocked, finished.reason, finished.finishedAt],
     ["done", false, null, finishedAt],
   );
-  assert.equal(taskVisible(finished, Date.parse(finishedAt) + 119_999), true);
+  assert.equal(taskVisible(finished, Date.parse(finishedAt)), false);
   assert.equal(taskVisible(finished, Date.parse(finishedAt) + 120_001), false);
 });
 
