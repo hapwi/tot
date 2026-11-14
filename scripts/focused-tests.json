@@ -51,6 +51,8 @@
   "test/chat-handoff.test.ts",
   "test/standalone-chat.test.ts",
   "test/desktop-startup.test.ts",
+  "test/desktop-reconnect.test.ts",
+  "test/host-updates.test.ts",
   "test/desktop-host-startup.test.ts",
   "test/app-host-session.test.ts",
   "test/desktop-updates.test.ts",

@@ -17,17 +17,33 @@ export function servicePage({
   load: () => Promise<void>;
   closed: () => boolean;
 }) {
-  let loaded = false;
-  return {
-    async ready() {
+  let revision = 0;
+  let loadedRevision = -1;
+  let pending: Promise<void> | null = null;
+  const ready = () => {
+    if (pending) return pending;
+    pending = (async () => {
       await connect();
-      if (!closed() && !loaded) {
+      while (!closed() && loadedRevision !== revision) {
+        const loadingRevision = revision;
         await load();
-        loaded = true;
+        loadedRevision = loadingRevision;
       }
+    })().finally(() => {
+      pending = null;
+    });
+    return pending;
+  };
+  return {
+    ready,
+    // An updated client needs a fresh document. Wait for any earlier navigation before loading it;
+    // overlapping Electron loadURL calls abort one another and can falsely fail a successful update.
+    reload() {
+      revision++;
+      return ready();
     },
     failed() {
-      loaded = false;
+      revision++;
     },
   };
 }

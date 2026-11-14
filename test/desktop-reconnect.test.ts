@@ -2,6 +2,61 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { servicePage, serviceRecovery } from "../desktop/service-startup.ts";
 
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+test("concurrent startup and recovery share one page load", async () => {
+  let finish!: () => void;
+  let loads = 0;
+  const page = servicePage({
+    connect: async () => {},
+    load: () => {
+      loads++;
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    },
+    closed: () => false,
+  });
+  const startup = page.ready();
+  await tick();
+  assert.equal(page.ready(), startup);
+  assert.equal(loads, 1);
+  finish();
+  await startup;
+  await page.ready();
+  assert.equal(loads, 1);
+});
+
+test("an update refresh waits for an earlier navigation and only completes after its fresh document", async () => {
+  const finish: (() => void)[] = [];
+  let navigating = false;
+  const page = servicePage({
+    connect: async () => {},
+    load: async () => {
+      assert.equal(navigating, false, "a second navigation would abort the first with ERR_ABORTED");
+      navigating = true;
+      await new Promise<void>((resolve) => {
+        finish.push(resolve);
+      });
+      navigating = false;
+    },
+    closed: () => false,
+  });
+  const startup = page.ready();
+  await tick();
+  const update = page.reload();
+  assert.equal(update, startup);
+  assert.equal(finish.length, 1);
+  finish[0]!();
+  await tick();
+  assert.equal(finish.length, 2, "the new client still gets its required refresh");
+  assert.equal(navigating, true);
+  finish[1]!();
+  await update;
+  await page.ready();
+  assert.equal(finish.length, 2, "later readiness does not reload the updated page again");
+});
+
 test("service recovery retains the existing document and reloads only after a document failure", async () => {
   const events: string[] = [];
   let unavailable = false;
