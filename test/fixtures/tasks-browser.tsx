@@ -129,6 +129,32 @@ const tasks: WorkSummaryItem[] = empty
         finishedAt: "2026-10-01T12:00:00Z",
       },
     ];
+if (new URLSearchParams(location.search).has("idle")) {
+  tasks.splice(
+    0,
+    tasks.length,
+    {
+      ...base,
+      id: "result",
+      title: "Research already returned",
+      state: "checking",
+      label: "Preparing result",
+    },
+    {
+      ...base,
+      id: "old-queue",
+      title: "An earlier unstarted request",
+      state: "queued",
+      updatedAt: "2026-10-01T12:00:00Z",
+    },
+    { ...base, id: "held", title: "A paused task", state: "held" },
+  );
+  for (const item of tasks) {
+    item.isWorking = false;
+    item.review = null;
+    item.reviewEvidence = [];
+  }
+}
 for (const task of tasks) task.workIds = [task.id];
 const shell = new TotStore();
 Object.assign(shell.getState(), {
@@ -164,22 +190,23 @@ window.fetch = async (input, init) => {
   if (url.pathname === "/api/routines")
     return respond({
       owner: "tot",
-      routines: empty
-        ? []
-        : [
-            {
-              id: "morning",
-              title: "Morning project briefing",
-              prompt: "Summarize active work",
-              timeZone: "America/Phoenix",
-              schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },
-              enabled: true,
-              nextRunAt: "2026-11-14T16:00:00Z",
-              lastRunAt: null,
-              lastRunStatus: "never",
-              lastError: null,
-            },
-          ],
+      routines:
+        empty || new URLSearchParams(location.search).has("idle")
+          ? []
+          : [
+              {
+                id: "morning",
+                title: "Morning project briefing",
+                prompt: "Summarize active work",
+                timeZone: "America/Phoenix",
+                schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },
+                enabled: true,
+                nextRunAt: "2026-11-14T16:00:00Z",
+                lastRunAt: null,
+                lastRunStatus: "never",
+                lastError: null,
+              },
+            ],
     });
   return originalFetch(input, init);
 };

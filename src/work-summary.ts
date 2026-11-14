@@ -681,6 +681,7 @@ function buildWorkSummary(
               ? review.needs
               : ["blocked", "failed"].includes(state)
                 ? (cleanup?.reason ??
+                  research.find((child) => child.request?.status === "blocked")?.request?.reason ??
                   latestReport?.summary ??
                   (blocker ? brief(humanText(blocker), 240) : null) ??
                   (state === "failed"
