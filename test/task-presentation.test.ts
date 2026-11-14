@@ -134,3 +134,16 @@ test("history pages never resurrect activity, while actual input and live work s
   assert.equal(taskTab({ ...task, state: "needs-input" }, now + 24 * 60 * 60_000), "Active");
   assert.equal(taskTab({ ...task, isWorking: true }, now + 24 * 60 * 60_000), "Active");
 });
+
+test("an explicit status label survives while idle work remains in History", () => {
+  const item = {
+    ...task,
+    state: "working" as const,
+    label: "Working",
+    isWorking: false,
+    statusOverride: { reason: "User selected Working", recordedAt: task.updatedAt },
+  };
+  assert.deepEqual(taskListStatus(item, now), { state: "working", label: "Working" });
+  assert.equal(taskTab(item, now), "History");
+  assert.equal(taskWorking(item), false);
+});
