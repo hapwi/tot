@@ -124,5 +124,8 @@
   "test/task-presentation.test.ts",
   "test/chat-request-retention.test.ts",
   "test/background-visibility.test.ts",
-  "test/task-settlement.test.ts"
+  "test/task-settlement.test.ts",
+  "test/runtime-bundled-install.test.ts",
+  "test/sqlite-snapshot.test.ts",
+  "test/task-activity.test.ts"
 ]
