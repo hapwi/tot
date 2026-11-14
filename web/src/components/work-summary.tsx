@@ -13,7 +13,6 @@ import {
   CirclePauseIcon,
   ListChecksIcon,
   MessageCircleQuestionIcon,
-  ArchiveIcon,
   SparklesIcon,
 } from "@/components/icons";
 
@@ -33,7 +32,6 @@ import {
   EmptyMedia,
 } from "@/components/ui/empty";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { TaskHistoryClear } from "@/components/task-history-clear";
 import { ScheduledTasks } from "@/components/tasks-scheduled";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/components/preferences";
@@ -45,6 +43,7 @@ import {
   taskReference,
   taskListStatus,
   taskTab,
+  taskInList,
 } from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { Button } from "@/components/ui/button";
@@ -151,7 +150,11 @@ function headline(items: WorkSummaryItem[]) {
     items.filter((item) => taskListStatus(item).state === state).length;
   const parts = [
     [count("needs-input"), "needs you", "need you"],
-    [items.filter(taskWorking).length, "working", "working"],
+    [
+      items.filter((item) => taskWorking(item) && item.state !== "queued").length,
+      "working",
+      "working",
+    ],
     [count("ready-to-test"), "to test", "to test"],
     [
       count("blocked") + count("budget-wait") + count("failed"),
@@ -180,15 +183,7 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 }
 
 /** One readable title, project and gate badge. Full evidence remains in task details. */
-function Row({
-  item,
-  showStatus = true,
-  clearable = false,
-}: {
-  item: WorkSummaryItem;
-  showStatus?: boolean;
-  clearable?: boolean;
-}) {
+function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: boolean }) {
   const navigation = useContext(LocalNavigationContext);
   const status = taskListStatus(item);
   const title = activityTitle(
@@ -244,126 +239,62 @@ function Row({
           </span>
         </span>
       </button>
-      {clearable && <TaskHistoryClear taskId={item.id} title={item.title} compact />}
     </li>
   );
 }
 
-// The heading already names the state where a group holds one kind; its rows omit the repeat.
+// A section names only actual work or a concrete unfinished gate.
 const GROUPS: { label: string; states: WorkSummaryState[]; status: boolean }[] = [
-  { label: "Needs you", states: ["needs-input", "blocked", "budget-wait", "failed"], status: true },
+  { label: "Needs you", states: ["needs-input"], status: true },
+  { label: "Needs attention", states: ["blocked", "budget-wait", "failed"], status: true },
   { label: "Working", states: ["working", "checking"], status: false },
   { label: "To review", states: ["ready-to-test"], status: false },
-  { label: "Up next", states: ["queued", "partial", "held"], status: true },
+  { label: "To finish", states: ["partial"], status: true },
+  { label: "Up next", states: ["queued"], status: true },
 ];
-
-/** Tot's to-do list in the header: what it is working on, what needs you and what is next. */
-const TASK_TABS = ["Active", "Up next", "Scheduled", "History"] as const;
-type TaskHistory = { items: WorkSummaryItem[]; next: number | null };
+const TASK_TABS = ["Active", "Up next", "Scheduled"] as const;
 const TAB_EMPTY = {
   Active: {
-    icon: SparklesIcon,
     title: "All clear",
     description:
-      "Nothing needs you and nothing is running. Ask Tot to take something on and it appears here.",
+      "Nothing is running or waiting for you. Completed work leaves Tasks automatically.",
   },
   "Up next": {
-    icon: ListChecksIcon,
-    title: "Nothing waiting",
-    description: "New tasks queued to start appear here. Paused and earlier work stays in History.",
+    title: "Nothing queued",
+    description: "Accepted work waiting to start appears here.",
   },
-  History: {
-    icon: ArchiveIcon,
-    title: "No task history yet",
-    description:
-      "Finished, paused and earlier tasks stay here with their saved status and results.",
-  },
-} as const;
-/** One quiet, centered state per tab: what belongs here, and the one useful next step. */
-function TaskTabEmpty({
-  tab,
-  loading,
-  onAdd,
-  onOlder,
-}: {
-  tab: keyof typeof TAB_EMPTY;
-  loading: boolean;
-  onAdd: () => void;
-  onOlder?: () => void;
-}) {
+};
+function TaskTabEmpty({ tab, onAdd }: { tab: keyof typeof TAB_EMPTY; onAdd: () => void }) {
   const copy = TAB_EMPTY[tab];
-  const Icon = copy.icon;
   return (
     <Empty className="h-full min-h-56 gap-4 border-0 p-6">
       <EmptyHeader className="gap-1.5">
         <EmptyMedia variant="icon" className="mb-1 size-10 rounded-xl text-muted-foreground">
-          {loading ? (
-            <Loader2Icon aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
-          ) : (
-            <Icon aria-hidden className="size-4" />
-          )}
+          <SparklesIcon aria-hidden className="size-4" />
         </EmptyMedia>
-        <EmptyTitle className="text-sm">{loading ? "Loading tasks…" : copy.title}</EmptyTitle>
-        {!loading && (
-          <EmptyDescription className="max-w-72 text-ui">{copy.description}</EmptyDescription>
-        )}
+        <EmptyTitle className="text-sm">{copy.title}</EmptyTitle>
+        <EmptyDescription className="max-w-72 text-ui">{copy.description}</EmptyDescription>
       </EmptyHeader>
-      {!loading && (tab !== "History" || onOlder) && (
-        <EmptyContent>
-          {tab === "History" ? (
-            <Button variant="ghost" size="sm" onClick={onOlder}>
-              Show older tasks
-            </Button>
-          ) : (
-            <Button variant="secondary" size="sm" onClick={onAdd}>
-              <PlusIcon aria-hidden />
-              Add a task
-            </Button>
-          )}
-        </EmptyContent>
-      )}
+      <EmptyContent>
+        <Button variant="secondary" size="sm" onClick={onAdd}>
+          <PlusIcon aria-hidden />
+          Add a task
+        </Button>
+      </EmptyContent>
     </Empty>
   );
 }
 export function TasksMenu() {
-  const allItems = useWorkSummary();
+  const live = useWorkSummary();
   const open = useUiState((state) => state.workSummaryOpen);
   const [tab, setTab] = useState("Active");
-  const [history, setHistory] = useState<TaskHistory>({ items: [], next: null });
-  const [cleared, setCleared] = useState<Set<string>>(() => new Set());
-  useEffect(() => {
-    const onClear = (event: Event) => {
-      const { cleared: ids, all } = (event as CustomEvent<{ cleared: string[]; all: boolean }>)
-        .detail;
-      setCleared((prior) => new Set([...prior, ...ids]));
-      setHistory((prior) => ({
-        items: prior.items.filter((item) => !ids.includes(item.id)),
-        next: all ? null : prior.next,
-      }));
-    };
-    window.addEventListener("tot-task-history-cleared", onClear);
-    return () => window.removeEventListener("tot-task-history-cleared", onClear);
-  }, []);
-  // Drop the optimistic hide once the host acknowledges it. A later run of that task can return.
-  useEffect(() => {
-    setCleared((prior) => {
-      const next = new Set(
-        [...prior].filter((id) => {
-          const live = allItems.find((item) => item.id === id);
-          return live && !live.dismissedAt && !taskWorking(live);
-        }),
-      );
-      return next.size === prior.size ? prior : next;
-    });
-  }, [allItems]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [routines, setRoutines] = useState<RoutinesResponse | null>(null);
   const [routineError, setRoutineError] = useState<string | null>(null);
+  // Tasks already arrive in the live app snapshot. Opening this menu never loads historical rows.
+  const items = live.filter(taskInList);
   useEffect(() => {
     if (!open) return;
     let disposed = false;
-    setLoading(true);
     getJson<RoutinesResponse>("/api/routines?includeHistory=1")
       .then((data) => {
         if (!disposed) {
@@ -375,33 +306,11 @@ export function TasksMenu() {
         if (!disposed)
           setRoutineError(reason instanceof Error ? reason.message : "Could not load routines.");
       });
-    getJson<TaskHistory>("/api/tasks")
-      .then((data) => {
-        if (!disposed) {
-          setHistory(data);
-          setError(null);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!disposed)
-          setError(reason instanceof Error ? reason.message : "Task history unavailable.");
-      })
-      .finally(() => {
-        if (!disposed) setLoading(false);
-      });
     return () => {
       disposed = true;
     };
   }, [open]);
-  const items = [
-    ...new Map([...history.items, ...allItems].map((item) => [item.id, item])).values(),
-  ].filter((item) => !item.dismissedAt && !cleared.has(item.id));
-  // History pages must never reintroduce an item absent from the current summary into live tabs.
-  const liveIds = new Set(allItems.map((item) => item.id));
-  const placement = (item: WorkSummaryItem) => taskTab(item, Date.now(), liveIds.has(item.id));
-  const active = items.filter((item) => placement(item) !== "History");
-  const selected = items.filter((item) => placement(item) === tab);
-  if (tab === "History") selected.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const selected = items.filter((item) => taskTab(item) === tab);
   const groups = GROUPS.filter((group) =>
     tab === "Active" ? group.label !== "Up next" : group.label === "Up next",
   )
@@ -410,19 +319,7 @@ export function TasksMenu() {
       items: selected.filter((item) => group.states.includes(taskListStatus(item).state)),
     }))
     .filter((group) => group.items.length);
-  const loadOlder = () => {
-    if (history.next === null) return;
-    setLoading(true);
-    getJson<TaskHistory>(`/api/tasks?offset=${history.next}`)
-      .then((data) =>
-        setHistory((prior) => ({ items: [...prior.items, ...data.items], next: data.next })),
-      )
-      .catch((reason: unknown) =>
-        setError(reason instanceof Error ? reason.message : "Could not load more tasks."),
-      )
-      .finally(() => setLoading(false));
-  };
-  const needsYou = active.some((item) => taskListStatus(item).state === "needs-input");
+  const needsYou = items.some((item) => item.state === "needs-input");
   const addTask = () => {
     closeWorkSummary();
     window.dispatchEvent(
@@ -437,12 +334,12 @@ export function TasksMenu() {
         <Button
           variant="floating"
           className="pointer-events-auto relative h-7 gap-1.5 rounded-[min(var(--radius-md),12px)] px-2 text-ui-xs font-medium"
-          aria-label={`Tasks: ${active.length ? headline(active) : "Nothing active or queued"}`}
+          aria-label={`Tasks: ${items.length ? headline(items) : "Nothing active or queued"}`}
           title="Tasks"
           onPointerDown={preserveEditorFocus}
         >
           <ListChecksIcon aria-hidden className="size-4" />
-          {active.length > 0 && <span className="tabular-nums">{active.length}</span>}
+          {items.length > 0 && <span className="tabular-nums">{items.length}</span>}
           {needsYou && (
             <span
               aria-hidden
@@ -455,7 +352,7 @@ export function TasksMenu() {
         align="end"
         collisionPadding={12}
         aria-label="Tasks"
-        className="w-[min(34rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
+        className="w-[min(32rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
       >
         <div className="flex h-14 items-center gap-2 px-4">
           <span className="flex-1 text-base font-medium">Tasks</span>
@@ -473,82 +370,43 @@ export function TasksMenu() {
         </div>
         <Tabs value={tab} onValueChange={setTab} className="gap-0">
           <TabsList
-            className="mx-3 mb-3 grid h-9 w-auto grid-cols-4 gap-1 bg-transparent p-0"
+            className="mx-3 mb-3 grid h-9 w-auto grid-cols-3 gap-1 bg-transparent p-0"
             aria-label="Task status"
           >
             {TASK_TABS.map((name) => (
               <TabsTrigger
                 key={name}
                 value={name}
-                className="min-w-0 gap-1 px-1 text-xs sm:gap-1.5 sm:px-2.5 sm:text-ui data-[state=active]:bg-muted data-[state=active]:text-foreground data-active:shadow-none"
+                className="min-w-0 gap-1.5 px-2 text-ui data-[state=active]:bg-muted data-[state=active]:text-foreground data-active:shadow-none"
               >
                 {name}
                 <span className="min-w-4 text-center text-ui-xs text-muted-foreground tabular-nums">
                   {name === "Scheduled"
                     ? (routines?.routines.length ?? "…")
-                    : items.filter((item) => placement(item) === name).length}
+                    : items.filter((item) => taskTab(item) === name).length}
                 </span>
               </TabsTrigger>
             ))}
           </TabsList>
-          {TASK_TABS.filter((name) => name !== "Scheduled").map((name) => (
+          {(["Active", "Up next"] as const).map((name) => (
             <TabsContent
               key={name}
               value={name}
               className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] min-h-48 flex-none overflow-y-auto overscroll-contain px-2 pb-3"
             >
-              {name === "History" ? (
-                <>
-                  {(selected.length > 0 || history.next !== null) && (
-                    <div className="flex items-center justify-between gap-2 px-2 pb-2">
-                      <p className="text-xs text-muted-foreground">
-                        Earlier work and saved results
-                      </p>
-                      <TaskHistoryClear />
-                    </div>
-                  )}
+              {groups.map((group) => (
+                <section key={group.label} aria-label={group.label} className="mb-2">
+                  <h3 className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                    {group.label}
+                  </h3>
                   <ul>
-                    {selected.map((item) => (
-                      <Row
-                        key={item.id}
-                        clearable
-                        item={liveIds.has(item.id) ? item : { ...item, isWorking: false }}
-                      />
+                    {group.items.map((item) => (
+                      <Row key={item.id} item={item} showStatus={group.status} />
                     ))}
                   </ul>
-                </>
-              ) : (
-                groups.map((group) => (
-                  <section key={group.label} aria-label={group.label} className="mb-2">
-                    <h3 className="px-2 pt-2 pb-1 text-xs font-medium text-muted-foreground">
-                      {group.label}
-                    </h3>
-                    <ul>
-                      {group.items.map((item) => (
-                        <Row key={item.id} item={item} showStatus={group.status} />
-                      ))}
-                    </ul>
-                  </section>
-                ))
-              )}
-              {!selected.length && (
-                <TaskTabEmpty
-                  tab={name}
-                  loading={loading}
-                  onOlder={name === "History" && history.next !== null ? loadOlder : undefined}
-                  onAdd={addTask}
-                />
-              )}
-              {error && (
-                <p role="alert" className="px-2 py-2 text-xs text-destructive">
-                  {error}
-                </p>
-              )}
-              {name === "History" && selected.length > 0 && history.next !== null && (
-                <Button variant="ghost" size="sm" disabled={loading} onClick={loadOlder}>
-                  {loading ? "Loading…" : "Show older tasks"}
-                </Button>
-              )}
+                </section>
+              ))}
+              {!selected.length && <TaskTabEmpty tab={name} onAdd={addTask} />}
             </TabsContent>
           ))}
           <TabsContent

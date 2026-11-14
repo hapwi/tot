@@ -1,11 +1,10 @@
 import type { TaskReference, WorkSummaryItem } from "./api.ts";
-import { recentTask } from "../../../src/shared/task-presentation.ts";
 
 export {
-  DONE_RETENTION_MS,
   taskFinished,
   taskVisible,
   taskTab,
+  taskInList,
 } from "../../../src/shared/task-presentation.ts";
 export const taskWorking = (item: WorkSummaryItem) => item.isWorking ?? item.state === "working";
 export const taskBlocked = (item: WorkSummaryItem) =>
@@ -13,9 +12,13 @@ export const taskBlocked = (item: WorkSummaryItem) =>
 export const taskStatus = (item: WorkSummaryItem) =>
   item.state === "failed" ? "failed" : taskBlocked(item) ? "blocked" : item.state;
 /** Compact wording comes from the recorded gate, never from guessing at a blocker description. */
-export function taskListStatus(item: WorkSummaryItem, now = Date.now()) {
+export function taskListStatus(item: WorkSummaryItem, _now = Date.now()) {
   // Live work outranks a remembered status such as "In review", so the icon, the section and the
   // counts agree that someone is working on it. The remembered status returns when the work stops.
+  if (item.state === "queued")
+    return { state: "queued" as const, label: item.statusOverride ? item.label : "Queued" };
+  if (item.blocked && ["done", "shipped"].includes(item.state))
+    return { state: "blocked" as const, label: "Blocked" };
   if (taskWorking(item) && !taskBlocked(item) && item.state !== "failed")
     return item.state === "checking"
       ? { state: "checking" as const, label: "Checking" }
@@ -25,8 +28,6 @@ export function taskListStatus(item: WorkSummaryItem, now = Date.now()) {
     return { state: "checking" as const, label: "Result available" };
   if (!taskWorking(item) && item.state === "working")
     return { state: "working" as const, label: "Not running" };
-  if (!taskWorking(item) && item.state === "queued" && !recentTask(item, now))
-    return { state: "queued" as const, label: "Not started" };
   const labels = {
     failed: "Failed",
     held: "On hold",
@@ -34,7 +35,7 @@ export function taskListStatus(item: WorkSummaryItem, now = Date.now()) {
     working: "Working",
     checking: "Checking",
     queued: "Queued",
-    partial: "In progress",
+    partial: "Needs follow-up",
     blocked: "Blocked",
     "needs-input": "Waiting for you",
     "ready-to-test": "Waiting for review",

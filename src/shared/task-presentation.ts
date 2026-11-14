@@ -1,13 +1,9 @@
 import type { WorkSummaryItem } from "../../web/src/lib/api.ts";
 
-export const DONE_RETENTION_MS = 2 * 60_000;
 export const taskFinished = (item: WorkSummaryItem) =>
   !item.isWorking && !item.blocked && (item.state === "done" || item.state === "shipped");
-export const taskVisible = (item: WorkSummaryItem, now: number) =>
-  !item.dismissedAt &&
-  (!taskFinished(item) ||
-    (!item.userAcceptedAt &&
-      now - Date.parse(item.finishedAt ?? item.updatedAt) < DONE_RETENTION_MS));
+export const taskVisible = (item: WorkSummaryItem, _now: number) =>
+  !item.dismissedAt && !taskFinished(item);
 export const taskMatches = (
   item: Pick<
     WorkSummaryItem,
@@ -21,11 +17,8 @@ export const taskMatches = (
     .toLowerCase()
     .includes(query.toLowerCase());
 
-export const recentTask = (item: WorkSummaryItem, now: number) =>
-  now - Date.parse(item.updatedAt) < 24 * 60 * 60_000;
-
 /** A saved unfinished request is history unless there is current execution or an actionable gate. */
-export function taskTab(item: WorkSummaryItem, now = Date.now(), current = true) {
+export function taskTab(item: WorkSummaryItem, _now = Date.now(), current = true) {
   const working = item.isWorking ?? item.state === "working";
   if (
     !current ||
@@ -33,10 +26,15 @@ export function taskTab(item: WorkSummaryItem, now = Date.now(), current = true)
     ((item.state === "done" || item.state === "shipped") && !working && !item.blocked)
   )
     return "History";
+  if (item.state === "queued") return "Up next";
+  if (item.blocked) return "Active";
   if (working || item.state === "needs-input") return "Active";
   if (item.review || item.state === "ready-to-test") return "Active";
-  if (!recentTask(item, now)) return "History";
   if (["blocked", "failed", "budget-wait"].includes(item.state)) return "Active";
-  if (item.state === "queued") return "Up next";
+  if (item.state === "partial" && item.next) return "Active";
   return "History";
 }
+
+/** Finished tasks leave the live list; their receipts remain available by exact task identity. */
+export const taskInList = (item: WorkSummaryItem) =>
+  !taskFinished(item) && taskTab(item) !== "History";

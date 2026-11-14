@@ -8,13 +8,7 @@ import {
 } from "@/components/icons";
 import { relativeTime, type WorkSummaryItem } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
-import {
-  taskReference,
-  taskWorking,
-  taskListStatus,
-  taskRemaining,
-  taskTab,
-} from "@/lib/task-presentation";
+import { taskReference, taskWorking, taskListStatus, taskRemaining } from "@/lib/task-presentation";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { SurfaceHeader } from "@/components/workbench/surface-header";
 import { StateMark } from "@/components/work-summary";
@@ -33,7 +27,6 @@ import { Button } from "@/components/ui/button";
 import { keyedItems } from "@/lib/list-keys";
 import { TaskReview } from "@/components/task-review";
 import { Markdown } from "@/components/markdown";
-import { TaskHistoryClear } from "@/components/task-history-clear";
 import { TaskEvents } from "@/components/task-events";
 import { requestQuestionFocus } from "@/state/ui-store";
 
@@ -348,15 +341,6 @@ function TaskDetails({ task }: { task: WorkSummaryItem }) {
 export function TaskDetail({ task }: { task: WorkSummaryItem }) {
   const project = useDiscoveryProjects().find((item) => item.id === task.projectId);
   const status = taskListStatus(task);
-  const clearable = !task.dismissedAt && taskTab(task) === "History";
-  useEffect(() => {
-    const onClear = (event: Event) => {
-      if ((event as CustomEvent<{ cleared: string[] }>).detail.cleared.includes(task.id))
-        window.dispatchEvent(new Event("tot-close-work-area"));
-    };
-    window.addEventListener("tot-task-history-cleared", onClear);
-    return () => window.removeEventListener("tot-task-history-cleared", onClear);
-  }, [task.id]);
   const attach = () => {
     window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: taskReference(task) }));
     window.dispatchEvent(new Event("tot-close-work-area"));
@@ -367,7 +351,6 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
         title={task.title}
         actions={
           <>
-            {clearable && <TaskHistoryClear taskId={task.id} title={task.title} />}
             <Button variant="ghost" size="sm" onClick={attach}>
               <PaperclipIcon data-icon="inline-start" />
               Discuss task

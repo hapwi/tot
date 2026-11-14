@@ -89,7 +89,13 @@ export function createServiceScreen(
       return shown;
     },
     front,
-    show(next: { checking: boolean; error?: string; updating?: boolean; detail?: string }) {
+    show(next: {
+      checking: boolean;
+      error?: string;
+      updating?: boolean;
+      detail?: string;
+      progress?: number;
+    }) {
       state = {
         ...state,
         updating: false,

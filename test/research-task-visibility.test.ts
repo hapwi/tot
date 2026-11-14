@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
 import { workSummary } from "../src/work-summary.ts";
+import { taskInList } from "../src/shared/task-presentation.ts";
 
 function fixture(t: test.TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "tot-research-tasks-"));
@@ -92,6 +93,11 @@ test("a finished research child stays open until Tot delivers the original reque
   });
   const all = workSummary(f.store, [], Date.parse("2026-11-14T00:00:00Z"), true).items;
   assert.equal(all[0]?.state, "done");
+  assert.equal(
+    all.filter(taskInList).length,
+    0,
+    "finished work is retained as evidence, not in Tasks",
+  );
 });
 
 test("research tasks retain real stops and reject mismatched saved child identities", (t) => {
@@ -123,9 +129,28 @@ test("a retained next step appears in Tasks before any worker is launched", (t) 
     retention: "explicit",
     reason: "After research, create the requested image",
   });
-  assert.equal(f.items()[0]?.state, "queued");
+  assert.equal(f.items()[0]?.state, "partial");
+  assert.equal(f.items()[0]?.next, "After research, create the requested image");
+  assert.equal(f.items().filter(taskInList).length, 1);
   assert.equal(f.items()[0]?.threads.length, 0);
   assert.equal(f.store.get("workers:request"), null);
+});
+
+test("a completed research child does not hide an explicitly unfinished image step", (t) => {
+  const f = fixture(t);
+  f.store.set("chat-child-receipt:research", f.receipt);
+  f.child("completed");
+  f.store.set("chat-retained-request:request", {
+    ...f.store.get("chat-retained-request:request")!,
+    retention: "explicit",
+    reason: "Create the requested image from the findings",
+  });
+  const task = f.items()[0]!;
+  assert.equal(task.state, "partial");
+  assert.equal(task.isWorking, false);
+  assert.equal(task.next, "Create the requested image from the findings");
+  assert.equal(taskInList(task), true);
+  assert.equal(f.store.get("chat-retained-request:request")?.status, "pending");
 });
 
 test("blocked research shows its retained reason instead of inventing a missing worker summary", (t) => {

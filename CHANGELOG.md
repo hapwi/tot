@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- Make task history readable with saved results, clear status wording and direct access to work conversations. Keep PR automation settings on tasks with PRs. Clear individual old tasks or all history without deleting conversations, completing tasks or stopping work.
+Candidate: 0.17.6
+
+- Keep Tasks focused on current unfinished work. Completed tasks leave immediately, the history tab is removed, and opening the popover uses the existing live task list without a loading request. Explicit unfinished follow-ups keep their own next step instead of being called queued or completed; real queued work is no longer labelled Working.
+- Show a polished updating screen with a progress bar, short stage labels and the Tot companion. Hide the address and disabled recovery buttons during normal updating and connecting. Keep useful recovery actions and connection details for actual failures, and respect reduced motion.
 
 ## 0.17.5 - 2026-11-14
 

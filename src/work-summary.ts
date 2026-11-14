@@ -596,8 +596,10 @@ function buildWorkSummary(
             ? "held"
             : retained.some((row) => row.status === "blocked")
               ? "blocked"
-              : "queued";
-      label = { done: "Done", held: "Stopped", blocked: "Blocked", queued: "Queued" }[state];
+              : "partial";
+      label = { done: "Done", held: "Stopped", blocked: "Blocked", partial: "Needs follow-up" }[
+        state
+      ];
     }
     if (!workers.length && research.length && !["held", "needs-input"].includes(state)) {
       if (research.some((child) => ACTIVE_WORKER.has(child.status))) {
@@ -618,6 +620,13 @@ function buildWorkSummary(
       ) {
         state = "blocked";
         label = "Research needs attention";
+      } else if (
+        research.some(
+          (child) => child.request?.retention === "explicit" && child.request.status === "pending",
+        )
+      ) {
+        state = "partial";
+        label = "Needs follow-up";
       } else {
         state = "checking";
         label = "Preparing result";
@@ -708,9 +717,22 @@ function buildWorkSummary(
                     ? brief(humanText(blockedPart.next), 140)
                     : goal?.next?.[0] && !FINISHED.has(state)
                       ? brief(humanText(goal.next[0]), 140)
-                      : research.length && state === "checking"
-                        ? "Report the research result in chat"
-                        : null;
+                      : state === "partial" && (retained.length || research.length)
+                        ? brief(
+                            humanText(
+                              retained.find((request) => request.status === "pending")?.reason ??
+                                research.find(
+                                  (child) =>
+                                    child.request?.retention === "explicit" &&
+                                    child.request.status === "pending",
+                                )?.request?.reason ??
+                                "Continue the retained request",
+                            ),
+                            180,
+                          )
+                        : research.length && state === "checking"
+                          ? "Report the research result in chat"
+                          : null;
     const finishedAt = FINISHED.has(state)
       ? (lifecycle?.recordedAt ??
         shipped[0]?.shippedAt ??
