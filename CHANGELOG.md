@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show each task's result summary in "While you were away", so a row says what was done instead of only repeating your request and "Done".
+- Remove a task's worktree automatically once its pull request is merged with the exact checkout head, as T3 Code does. Worktrees with uncommitted changes are still kept. Other cleanup rules stay off unless you turn them on.
+
 ## 0.17.7 - 2026-11-14
 
 Published as [`v0.17.7`](https://github.com/hapwi/tot/releases/tag/v0.17.7) from `94b1f0c5e1d3e470fa858675952cb16b07880b10`. GitHub release `445048635` is Latest stable with twelve verified assets.
