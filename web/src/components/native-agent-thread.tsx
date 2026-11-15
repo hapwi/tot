@@ -4,13 +4,17 @@ import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { watchForeground } from "@/lib/chat/foreground";
 import { DirectTimeline } from "@/components/chat/timeline";
 import { ThreadConversationProvider } from "@/components/chat/chat-context";
-import { SurfaceHeader } from "@/components/workbench/surface-header";
+import { AgentElapsed } from "@/components/agent-task";
+import { LockIcon } from "@/components/icons";
+import { cn } from "@/lib/utils";
 import { useSurfaceActive } from "@/components/workbench/surface-active";
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/provider-icon";
 import { activeChatRun } from "@/lib/chat/session";
 import { useWorkSummary } from "@/components/work-summary";
+import { useStoreSelector } from "@/state/selectors";
+import { usePreferences } from "@/components/preferences";
 
 export function NativeAgentThread({
   agent,
@@ -40,6 +44,23 @@ export function NativeAgentThread({
     ),
   );
   const run = activeChatRun(state.projection);
+  const { prefs } = usePreferences();
+  const totName = prefs.nickname.trim() || "Tot";
+  // The catalog's label ("Claude Opus 5.5") reads better than the model id it was launched with.
+  const modelLabel = useStoreSelector(
+    (store) =>
+      (store.meta?.coordinator?.composerCatalog ?? store.meta?.discovery)?.providers
+        .find((provider) => provider.providerInstanceId === agent.providerInstanceId)
+        ?.models.find((model) => model.id === agent.model)?.label ?? null,
+  );
+  const status =
+    state.status !== "live"
+      ? "Syncing…"
+      : run?.status === "waiting"
+        ? "Waiting for input"
+        : run
+          ? "Working"
+          : "Finished";
   const title = task?.current ?? task?.title ?? state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
@@ -59,28 +80,61 @@ export function NativeAgentThread({
         data-work-area-ready={Boolean(state.projection)}
         className="relative flex min-h-0 flex-1 flex-col"
       >
-        <SurfaceHeader
-          title={title}
-          subtitle={
-            <span role="status">
-              {state.status !== "live"
-                ? "Syncing messages…"
-                : run?.status === "waiting"
-                  ? "Waiting for input"
-                  : run
-                    ? "Working"
-                    : "Read-only"}
-            </span>
-          }
-          actions={
-            !embedded &&
-            onBack && (
-              <Button variant="ghost" size="xs" onClick={onBack}>
-                Back to Tot
-              </Button>
-            )
-          }
-        />
+        {/* Everything about this worker in one compact bar: what it is, how it's going, and
+            that it is read-only. Replies go through Tot, so there is no composer or footer. */}
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border/60 px-4">
+          <span
+            aria-hidden
+            className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-border/60"
+          >
+            <ProviderIcon driverKind={agent.driverKind} className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="truncate text-ui leading-5 font-medium text-foreground" title={title}>
+              {title}
+            </h2>
+            <p className="flex min-w-0 items-center gap-1.5 text-ui-xs leading-4 text-muted-foreground">
+              <span role="status" className="flex shrink-0 items-center gap-1.5">
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    run ? "bg-(--tot-settled) motion-safe:animate-pulse" : "bg-muted-foreground/50",
+                  )}
+                />
+                <span className={run ? "text-foreground/80" : undefined}>{status}</span>
+              </span>
+              {run && (
+                <span className="shrink-0 tabular-nums">
+                  <AgentElapsed
+                    status={run.status}
+                    startedAt={run.startedAt ?? agent.startedAt ?? run.requestedAt}
+                  />
+                </span>
+              )}
+              {[agent.projectTitle, modelLabel ?? agent.model].filter(Boolean).map((part) => (
+                <span key={part} className="flex min-w-0 items-center gap-1.5">
+                  <span aria-hidden className="text-muted-foreground/50">
+                    ·
+                  </span>
+                  <span className="truncate">{part}</span>
+                </span>
+              ))}
+            </p>
+          </div>
+          <span
+            title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this task.`}
+            className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
+          >
+            <LockIcon aria-hidden />
+            <span className="max-sm:sr-only">Read-only</span>
+          </span>
+          {!embedded && onBack && (
+            <Button variant="ghost" size="xs" onClick={onBack}>
+              Back to {totName}
+            </Button>
+          )}
+        </header>
         {(error || state.error) && (
           <Alert variant="destructive" className="mx-auto my-2 w-[calc(100%-2rem)] max-w-3xl">
             <AlertDescription>{error ?? state.error}</AlertDescription>
@@ -104,18 +158,6 @@ export function NativeAgentThread({
           scrollToEndRef={jump}
           onError={setError}
         />
-        <footer className="shrink-0 border-t border-border/50 bg-background/80 text-xs text-muted-foreground">
-          <div className="tot-thread-content-lane flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
-            <span className="flex min-w-0 items-center gap-1.5">
-              <ProviderIcon driverKind={agent.driverKind} className="size-3.5 shrink-0" />
-              <span className="truncate">{agent.model || agent.providerInstanceId}</span>
-            </span>
-            <span className="min-w-0 truncate">{agent.projectTitle}</span>
-            <p className="w-full text-ui-xs">
-              Read-only worker thread. Send follow-ups to Tot to keep them with this task.
-            </p>
-          </div>
-        </footer>
       </section>
     </ThreadConversationProvider>
   );
