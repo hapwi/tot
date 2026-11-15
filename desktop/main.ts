@@ -3,6 +3,7 @@ import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import { AUTOMATION_VIEWPORT, browserViewport } from "./browser-viewport.ts";
 import { repairAppImageLauncher } from "./appimage-launcher.ts";
+import { prepareAppImageUpdate } from "./appimage-prepare.ts";
 import { homedir } from "node:os";
 import type {
   DesktopSnapshot,
@@ -889,6 +890,10 @@ async function start() {
   };
   const updates = new DesktopUpdates({
     beforeInstall: authorizeHostUpdate,
+    // A Linux AppImage update is unpacked while Tot still runs, so the restart skips that step.
+    ...(app.isPackaged && process.platform === "linux" && process.env.APPIMAGE_EXTRACT_AND_RUN
+      ? { prepareInstall: (file: string) => prepareAppImageUpdate(file) }
+      : {}),
     afterInstallFailure: async (version) => {
       if (!hostingHere) return;
       const [intent, owned] = await Promise.all([
@@ -1393,6 +1398,10 @@ async function start() {
     )
       return "waiting";
     const state = await updates.check({ background: true });
+    // Like T3 Code, an update this app can install downloads quietly as soon as it is found, so
+    // choosing Update restarts right away instead of downloading (and unpacking) first.
+    if (state.phase === "available" && state.mode === "automatic" && !updates.installable)
+      void updates.download().catch(() => {});
     return state.phase === "error" && state.errorContext === "check" ? "retry" : "done";
   });
   let monitor: NodeJS.Timeout | undefined;

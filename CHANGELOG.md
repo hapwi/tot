@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Faster updates and starts on Linux: Tot unpacks each AppImage version once and reuses it, instead of unpacking about 300 MB on every launch. A found update downloads and unpacks in the background, so choosing Update restarts right away.
+- The Tot host answers as soon as its own state is loaded instead of waiting for its chat backend's authorization, projects and provider discovery, which shortens the "Starting Tot" step after an update.
+
 - The work area's resize handle is a small grip centered between the two panels. Double-click it (or press Enter on it) to split the conversation and work area evenly.
 
 - Worker threads Tot launched show their provider icon, model and project instead of "?".

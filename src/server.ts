@@ -2560,22 +2560,39 @@ server.on("upgrade", (req, socket, head) => {
   }
   nativeWeb.upgrade(req, socket, head);
 });
+let runtimeStarted = false;
 try {
   await workerTransport.start();
   await chatRuntime.start();
-  if (store.get("chat-t3-runtime")?.phase === "ready")
-    await chatProvider.rpc.provisionAuthorization();
-  if (store.get("chat-t3-runtime")?.phase === "ready")
-    try {
-      await projects.initialize();
-      store.set("tot-project-error", null);
-    } catch (error) {
-      store.set("tot-project-error", projectError(error));
-    }
-  if (chatProvider.active()) await chatProvider.discover();
+  runtimeStarted = true;
 } catch (error) {
   store.set("chat-connection-error", errorMessage(error));
 }
+/**
+ * Tot answers as soon as its own state is loaded. Authorizing with its chat backend, registering
+ * projects and discovering providers wait on that backend, which an update has just restarted;
+ * holding the listener on them kept updates on "Starting Tot" for seconds. They follow here, and
+ * the work that needs them starts once they finish. `discover()` is shared, so callers that need
+ * discovery sooner await the same pass.
+ */
+const backendReady = (async () => {
+  if (!runtimeStarted) return;
+  try {
+    if (store.get("chat-t3-runtime")?.phase === "ready")
+      await chatProvider.rpc.provisionAuthorization();
+    if (store.get("chat-t3-runtime")?.phase === "ready")
+      try {
+        await projects.initialize();
+        store.set("tot-project-error", null);
+      } catch (error) {
+        store.set("tot-project-error", projectError(error));
+      }
+    if (chatProvider.active()) await chatProvider.discover();
+  } catch (error) {
+    store.set("chat-connection-error", errorMessage(error));
+  }
+  notify();
+})();
 privateSettlement.start();
 keepIdleConnections(server);
 server.listen(port, "127.0.0.1", () => {
@@ -2587,16 +2604,18 @@ server.listen(port, "127.0.0.1", () => {
       console.error(errorMessage(error));
     }
   }
-  engine.recover();
-  if (chatProvider.active() && chatProvider.session()?.state === "idle")
-    void chatProvider
-      .refreshInstructions()
-      .catch((error: unknown) => store.set("chat-instruction-error", errorMessage(error)));
-  void pendingInputs.refresh();
-  void hapstackUpdates.check();
-  void engine.restoreReferences().catch((error) => {
-    store.set("tracking-recovery-error", errorMessage(error));
-    notify();
+  void backendReady.then(() => {
+    engine.recover();
+    if (chatProvider.active() && chatProvider.session()?.state === "idle")
+      void chatProvider
+        .refreshInstructions()
+        .catch((error: unknown) => store.set("chat-instruction-error", errorMessage(error)));
+    void pendingInputs.refresh();
+    void hapstackUpdates.check();
+    void engine.restoreReferences().catch((error) => {
+      store.set("tracking-recovery-error", errorMessage(error));
+      notify();
+    });
   });
 });
 /**
@@ -2688,7 +2707,13 @@ const reconcile = async () => {
     reconciling = false;
   }
 };
+// Recovery used to start after the backend setup it depends on; it still waits for that pass.
+let backendSettled = false;
+void backendReady.finally(() => {
+  backendSettled = true;
+});
 const recovery = setInterval(() => {
+  if (!backendSettled) return;
   void reconcile();
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   void routines.tick().catch((error) => store.set("routine-scheduler-error", errorMessage(error)));

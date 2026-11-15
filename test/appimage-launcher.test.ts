@@ -6,26 +6,34 @@ import { join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import {
+  appImageExtractDirectory,
   appImageLauncher,
   legacyAppImageLauncher,
+  perRunAppImageLauncher,
   repairAppImageLauncher,
 } from "../desktop/appimage-launcher.ts";
 const exec = promisify(execFile);
 
-test("AppImage launches isolate extraction and preserve an inherited updater child", async (t) => {
+// A stand-in AppImage: `--appimage-extract` unpacks (and counts it); a normal run prints its env.
+const fakeImage = (marker: string, count: string) => `#!/bin/sh
+# ${marker}
+if [ "$1" = "--appimage-extract" ]; then
+  echo x >> ${JSON.stringify(count)}
+  mkdir -p squashfs-root && printf '#!/bin/sh\n' > squashfs-root/AppRun
+  exit 0
+fi
+printf '%s\n' "$TMPDIR" "\${NO_CLEANUP-unset}" "\${APPDIR-unset}" "\${APPIMAGE-unset}" "\${ELECTRON_RUN_AS_NODE-unset}" "\${APPIMAGE_EXIT_AFTER_INSTALL-unset}" "$APPIMAGE_EXTRACT_AND_RUN"
+`;
+
+test("each AppImage version unpacks once, atomically, and later launches reuse it", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "tot-launcher-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const image = join(root, "Tot ' image"),
     cache = join(root, "cache ' dir"),
-    launcher = join(root, "launcher");
-  await writeFile(
-    image,
-    `#!/bin/sh
-printf '%s\\n' "$TMPDIR" "\${APPDIR-unset}" "\${APPIMAGE-unset}" "\${ELECTRON_RUN_AS_NODE-unset}" "\${APPIMAGE_EXIT_AFTER_INSTALL-unset}" "$APPIMAGE_EXTRACT_AND_RUN"
-mkdir "$TMPDIR/updater-child"
-`,
-    { mode: 0o755 },
-  );
+    launcher = join(root, "launcher"),
+    count = join(root, "extractions");
+  const extracted = appImageExtractDirectory(cache);
+  await writeFile(image, fakeImage("v1", count), { mode: 0o755 });
   await writeFile(launcher, appImageLauncher(image, cache), { mode: 0o755 });
   const env = {
     ...process.env,
@@ -34,17 +42,30 @@ mkdir "$TMPDIR/updater-child"
     ELECTRON_RUN_AS_NODE: "1",
     APPIMAGE_EXIT_AFTER_INSTALL: "1",
   };
-  const results = await Promise.all([exec(launcher, [], { env }), exec(launcher, [], { env })]);
-  const directories = results.map(({ stdout }) => {
-    const [directory, ...flags] = stdout.trim().split("\n");
-    assert.deepEqual(flags, ["unset", "unset", "unset", "unset", "1"]);
-    return directory;
-  });
-  assert.notEqual(directories[0], directories[1]);
-  for (const directory of directories) await access(join(directory, "updater-child"));
-  await writeFile(image, '#!/bin/sh\nprintf "%s\\n" "$TMPDIR"\n', { mode: 0o755 });
-  const { stdout } = await exec(launcher);
-  await assert.rejects(access(stdout.trim()), { code: "ENOENT" });
+  const launch = async () => {
+    const { stdout } = await exec(launcher, [], { env });
+    return stdout.trim().split("\n");
+  };
+  // The runtime gets one stable folder and keeps what it finds there.
+  assert.deepEqual(await launch(), [extracted, "1", "unset", "unset", "unset", "unset", "1"]);
+  await launch();
+  assert.equal((await readFile(count, "utf8")).trim().split("\n").length, 1, "unpacked once");
+  const digest = (await exec("md5sum", [image])).stdout.split(" ")[0];
+  await access(join(extracted, `appimage_extracted_${digest}`, "AppRun"));
+  assert.ok(!(await readdir(extracted)).some((name) => name.startsWith("prepare.")));
+  // New versions unpack once each; only the two newest stay.
+  for (const version of ["v2", "v3"]) {
+    await writeFile(image, fakeImage(version, count), { mode: 0o755 });
+    await launch();
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+  }
+  await launch();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal((await readFile(count, "utf8")).trim().split("\n").length, 3);
+  assert.equal(
+    (await readdir(extracted)).filter((name) => name.startsWith("appimage_extracted_")).length,
+    2,
+  );
 });
 
 test("launcher migration repairs only the exact managed legacy image and leaves no copies", async (t) => {
@@ -61,6 +82,9 @@ test("launcher migration repairs only the exact managed legacy image and leaves 
   assert.equal(await readFile(launcher, "utf8"), appImageLauncher(image, cache));
   assert.deepEqual(await readdir(root), ["launcher"]);
   assert.equal(repairAppImageLauncher(launcher, image, cache), false);
+  await writeFile(launcher, perRunAppImageLauncher(image, cache));
+  assert.equal(repairAppImageLauncher(launcher, image, cache), true);
+  assert.equal(await readFile(launcher, "utf8"), appImageLauncher(image, cache));
   await writeFile(launcher, "#!/bin/sh\n# custom launcher\n");
   assert.equal(repairAppImageLauncher(launcher, image, cache), false);
 });
