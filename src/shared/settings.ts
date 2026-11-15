@@ -602,6 +602,13 @@ export interface Settings {
     previous?: unknown;
     receipt: TaskActivityReceipt;
   };
+  /** A model-written name for a task whose title only repeated the request; see task-names.ts. */
+  [key: `task-name:${string}`]: {
+    title: string | null;
+    request: string;
+    attempts: number;
+    triedAt: string;
+  };
   [key: `task-cleanup-owner:${string}`]: {
     workId: string;
     releaseIds: string[];
