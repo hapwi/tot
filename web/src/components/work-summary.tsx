@@ -353,6 +353,12 @@ export function TasksMenu() {
         collisionPadding={12}
         aria-label="Tasks"
         className="w-[min(32rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
+        // Focus the panel, not its first tab, so opening never outlines a control. Keyboard users
+        // still start inside it and Tab reaches the tabs.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          (event.target as HTMLElement | null)?.focus({ preventScroll: true });
+        }}
       >
         <div className="flex h-14 items-center gap-2 px-4">
           <span className="flex-1 text-base font-medium">Tasks</span>

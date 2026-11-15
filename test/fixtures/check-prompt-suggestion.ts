@@ -11,7 +11,7 @@ const { chromium } = createRequire(
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
-  cacheDir: resolve("/tmp/tot-prompt-suggestion-vite"),
+  cacheDir: resolve(".tot/prompt-suggestion-vite"),
   optimizeDeps: { entries: ["test/fixtures/prompt-suggestion-browser.tsx"] },
   plugins: [
     react(),

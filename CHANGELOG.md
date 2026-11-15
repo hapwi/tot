@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Rename tasks whose title was cut off mid-sentence ("…with a") with a generated name built from Tot's label and your request.
+- Opening Tasks no longer outlines the first tab or any other control.
+
 ## 0.18.0 - 2026-11-15
 
 Published as [`v0.18.0`](https://github.com/hapwi/tot/releases/tag/v0.18.0) from `48a5526872502e5a218750f284229c23b103b7ad`. GitHub release `446420317` is Latest stable with twelve verified assets.

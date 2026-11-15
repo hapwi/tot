@@ -1,7 +1,7 @@
 import type { Store } from "./store.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
 import { workById } from "./coordinator-source.ts";
-import { requestTitle, workSummary } from "./work-summary.ts";
+import { nameableTitle, requestTitle, workSummary } from "./work-summary.ts";
 import { errorMessage } from "./shared/json.ts";
 
 const RETRY_MS = 10 * 60_000;
@@ -9,9 +9,9 @@ const MAX_ATTEMPTS = 3;
 const PER_PASS = 4;
 
 /**
- * Names tasks whose title only repeats the user's request, using the backend's thread-title model.
- * A generated name never replaces a rename or a title Tot chose; work-summary.ts applies it only
- * while the shown title is still the request-derived one.
+ * Names tasks whose title only repeats the user's request or was clipped mid-sentence, using the
+ * backend's thread-title model. A generated name never replaces a rename or a complete title Tot
+ * chose; work-summary.ts applies it only while the shown title is still one of those.
  */
 export class TaskNamer {
   private store: Store;
@@ -45,13 +45,16 @@ export class TaskNamer {
     return workSummary(this.store, [], now).items.flatMap((item) => {
       if (this.store.get(`task-title:${item.id}`)) return [];
       const request = workById(this.store, item.id)?.request?.trim();
-      if (!request || item.title !== requestTitle(request, item.project)) return [];
+      if (!request || !nameableTitle(item.title, request, item.project)) return [];
       const named = this.store.get(`task-name:${item.id}`);
       if (named?.request === request) {
         if (named.title || named.attempts >= MAX_ATTEMPTS) return [];
         if (now - Date.parse(named.triedAt) < RETRY_MS) return [];
       }
-      return [{ id: item.id, projectId: item.projectId, request }];
+      // A clipped label still says what Tot set out to do; a vague request ("work on that more")
+      // alone cannot name the task.
+      const label = item.title === requestTitle(request, item.project) ? null : item.title;
+      return [{ id: item.id, projectId: item.projectId, request, label }];
     });
   }
 
@@ -73,7 +76,10 @@ export class TaskNamer {
         const result = await this.rpc.request(
           "server.generateTitle",
           {
-            message: task.request.slice(0, 8000),
+            message: (task.label
+              ? `Task: ${task.label}\n\nUser request: ${task.request}`
+              : task.request
+            ).slice(0, 8000),
             cwd: this.cwd(task.projectId),
             ...(task.projectId ? { projectId: task.projectId } : {}),
           },

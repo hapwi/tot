@@ -106,3 +106,49 @@ test("generated names are one clean line", () => {
   assert.equal(cleanTitle(""), null);
   assert.equal(cleanTitle("x".repeat(100))?.length, 80);
 });
+
+test("a label clipped mid-sentence is renamed from the label and the request together", async (t) => {
+  const store = fixture(t);
+  store.set("task-identity:img", {
+    id: "img",
+    title: "Continue improving the signed-out landing page with a",
+    request,
+    createdAt: "2026-10-20T04:50:00Z",
+  } as never);
+  assert.equal(title(store, now), "Continue improving the signed-out landing page with a");
+  const messages: unknown[] = [];
+  const namer = new TaskNamer(
+    store,
+    {
+      request: (async (_method: string, payload: { message: string }) => {
+        messages.push(payload.message);
+        return { title: "Modern signed-out landing page" };
+      }) as never,
+    },
+    "/data",
+  );
+  await namer.run(now);
+  assert.deepEqual(messages, [
+    `Task: Continue improving the signed-out landing page with a\n\nUser request: ${request}`,
+  ]);
+  assert.equal(title(store, now + 1), "Modern signed-out landing page");
+});
+
+test("a complete title Tot chose is left alone", async (t) => {
+  const store = fixture(t);
+  store.set("task-identity:img", {
+    id: "img",
+    title: "Refresh the hero image",
+    request,
+    createdAt: "2026-10-20T04:50:00Z",
+  } as never);
+  let calls = 0;
+  const namer = new TaskNamer(
+    store,
+    { request: (async () => (calls++, { title: "Other" })) as never },
+    "/data",
+  );
+  await namer.run(now);
+  assert.equal(calls, 0);
+  assert.equal(title(store, now + 1), "Refresh the hero image");
+});
