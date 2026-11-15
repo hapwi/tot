@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.18.0
+## 0.18.0 - 2026-11-15
+
+Published as [`v0.18.0`](https://github.com/hapwi/tot/releases/tag/v0.18.0) from `48a5526872502e5a218750f284229c23b103b7ad`. GitHub release `446420317` is Latest stable with twelve verified assets.
 
 - Add **Suggest my next message** in Settings → General. After Tot replies, an empty composer shows a likely next message from Codex or Claude; press Tab (or tap **Use suggestion** on a phone) to use it, or Escape to dismiss it. It is off by default, and Tot's project workers never generate suggestions.
 - Stop rereading git state every minute for threads whose pull request was merged or closed. Fresh git state is read only when an answer would settle the thread.
