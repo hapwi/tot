@@ -3,15 +3,15 @@ import {
   ChevronRightIcon,
   CircleDashedIcon,
   GitPullRequestIcon,
+  MessageCircleIcon,
   PackageCheckIcon,
-  PaperclipIcon,
 } from "@/components/icons";
 import { relativeTime, type WorkSummaryItem } from "@/lib/api";
 import { providerLabel } from "@/lib/provider-label";
 import { taskReference, taskWorking, taskListStatus, taskRemaining } from "@/lib/task-presentation";
 import { LocalNavigationContext } from "@/lib/local-navigation";
-import { SurfaceHeader } from "@/components/workbench/surface-header";
-import { StateMark } from "@/components/work-summary";
+import { StateMark, stateTone } from "@/components/work-summary";
+import { cn } from "@/lib/utils";
 import { ProviderIcon } from "@/components/provider-icon";
 import { ProjectFavicon } from "@/components/agent-task";
 import {
@@ -35,15 +35,26 @@ const focusRing = "outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
 function Section({
   title,
   count,
+  tone,
   children,
 }: {
   title: string;
   count?: number;
+  /** "attention" marks what needs the user; "card" sets a section apart. */
+  tone?: "attention" | "card";
   children: ReactNode;
 }) {
   return (
-    <section aria-label={title} className="flex flex-col gap-1.5">
-      <h3 className="flex items-baseline gap-1.5 text-xs font-medium text-muted-foreground">
+    <section
+      aria-label={title}
+      className={cn(
+        "flex min-w-0 flex-col gap-2",
+        tone && "rounded-xl border p-4",
+        tone === "card" && "border-border/70 bg-card/40",
+        tone === "attention" && "border-(--tot-waiting)/40 bg-(--tot-waiting)/5",
+      )}
+    >
+      <h3 className="flex items-baseline gap-1.5 text-ui-xs font-medium tracking-wide text-muted-foreground uppercase">
         {title}
         {count !== undefined && <span className="font-normal tabular-nums">{count}</span>}
       </h3>
@@ -82,22 +93,24 @@ function TaskOutlook({ task }: { task: WorkSummaryItem }) {
     : null;
   if (!task.reason && !now && !task.next && !nextCheck) return null;
   return (
-    <div className="flex flex-col gap-1.5 [overflow-wrap:anywhere]">
-      {task.reason && <p className="text-base leading-snug font-medium">{task.reason}</p>}
-      {now && now !== task.reason && <p className="text-ui text-muted-foreground">{now}</p>}
-      {task.next && (
-        <p className="text-ui">
-          <span className="mr-1.5 text-xs text-muted-foreground">Next</span>
-          {task.next}
-        </p>
-      )}
-      {task.nextWake && (
-        <p className="text-ui text-muted-foreground" title={task.nextWake.timeZone}>
-          Next check {nextCheck}
-          {task.nextWake.reason ? ` · ${task.nextWake.reason}` : ""}
-        </p>
-      )}
-    </div>
+    <Section title="Now" tone="card">
+      <div className="flex flex-col gap-1.5 [overflow-wrap:anywhere]">
+        {task.reason && <p className="text-base leading-snug font-medium">{task.reason}</p>}
+        {now && now !== task.reason && <p className="text-ui text-muted-foreground">{now}</p>}
+        {task.next && (
+          <p className="text-ui">
+            <span className="mr-1.5 text-xs text-muted-foreground">Next</span>
+            {task.next}
+          </p>
+        )}
+        {task.nextWake && (
+          <p className="text-ui text-muted-foreground" title={task.nextWake.timeZone}>
+            Next check {nextCheck}
+            {task.nextWake.reason ? ` · ${task.nextWake.reason}` : ""}
+          </p>
+        )}
+      </div>
+    </Section>
   );
 }
 
@@ -113,7 +126,7 @@ function TaskDecisions({ task }: { task: WorkSummaryItem }) {
   );
   if (!pending.length && !task.review) return null;
   return (
-    <Section title="Needs you">
+    <Section title="Needs you" tone="attention">
       {task.review && (
         <div className="flex flex-col gap-1.5">
           <p className="text-ui">{task.review.needs}</p>
@@ -183,14 +196,16 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
   if (!threads.length) return null;
   return (
     <Section title="Work conversations" count={threads.length}>
-      <ul className="-mx-2 flex flex-col">
+      <ul className="flex flex-col gap-1.5">
         {threads.map((thread) => {
           const known = knownThreadAgent(thread.threadId, thread.environmentId, primary, agents, [
             task,
           ]);
           const providerName =
             thread.provider?.name ?? (known?.driverKind ? providerLabel(known.driverKind) : "");
-          const title = thread.title || known?.title || "Worker thread";
+          // A worker launched without its own title carries a clipped label; the task names it.
+          const own = thread.title || known?.title || "";
+          const title = !own || (/…\s*$/.test(own) && threads.length === 1) ? task.title : own;
           return (
             <li key={thread.threadId}>
               <button
@@ -209,28 +224,36 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
                   )
                 }
                 aria-label={`Open ${title}, ${thread.status.replaceAll("_", " ")}`}
-                className={`grid min-h-11 w-full grid-cols-[1rem_minmax(0,1fr)] items-center gap-x-2.5 rounded-lg px-2 py-1.5 text-left hover:bg-accent ${focusRing}`}
+                className={`grid min-h-12 w-full grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl border border-border/70 bg-card/40 px-3 py-2 text-left transition-colors hover:bg-accent ${focusRing}`}
               >
-                {providerName ? (
-                  <ProviderIcon
-                    driverKind={thread.provider?.driverKind ?? known?.driverKind ?? null}
-                    label={providerName}
-                    className="size-4"
-                  />
-                ) : (
-                  <CircleDashedIcon aria-hidden className="size-4 text-muted-foreground" />
-                )}
+                <span className="flex size-8 items-center justify-center rounded-lg bg-muted ring-1 ring-border/60">
+                  {providerName ? (
+                    <ProviderIcon
+                      driverKind={thread.provider?.driverKind ?? known?.driverKind ?? null}
+                      label={providerName}
+                      className="size-4"
+                    />
+                  ) : (
+                    <CircleDashedIcon aria-hidden className="size-4 text-muted-foreground" />
+                  )}
+                </span>
                 <span className="min-w-0">
-                  <span className="block truncate text-ui">{title}</span>
-                  <span className="block truncate text-xs text-muted-foreground">
-                    {[
-                      providerName,
-                      thread.model ?? known?.model,
-                      thread.status.replaceAll("_", " "),
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
+                  <span className="block truncate text-ui font-medium" title={title}>
+                    {title}
                   </span>
+                  <span className="block truncate text-ui-xs text-muted-foreground">
+                    {[providerName, thread.model ?? known?.model].filter(Boolean).join(" · ")}
+                  </span>
+                </span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-ui-2xs font-medium capitalize",
+                    ["running", "starting", "preparing"].includes(thread.status)
+                      ? "bg-(--tot-settled)/15 text-(--tot-settled)"
+                      : "bg-muted text-muted-foreground",
+                  )}
+                >
+                  {thread.status.replaceAll("_", " ")}
                 </span>
               </button>
             </li>
@@ -316,13 +339,15 @@ function TaskDetails({ task }: { task: WorkSummaryItem }) {
     ...task.threads.map((thread): [string, string] => ["Thread", thread.threadId]),
   ];
   return (
-    <div className="flex flex-col gap-2.5 border-t border-border/70 pt-3">
+    <div className="flex flex-col gap-4">
       {task.asked && (
-        <Disclosure title="Your request">
-          <p className="text-ui whitespace-pre-wrap [overflow-wrap:anywhere]">{task.asked}</p>
-        </Disclosure>
+        <Section title="You asked">
+          <blockquote className="border-l-2 border-border pl-3 text-ui whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+            {task.asked}
+          </blockquote>
+        </Section>
       )}
-      <Disclosure title="Evidence and technical details">
+      <Disclosure title="Technical details">
         <div className="flex flex-col gap-3">
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
             {ids.map(([label, id]) => (
@@ -347,45 +372,45 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
   };
   return (
     <article className="flex h-full min-h-0 flex-col" aria-label={task.title}>
-      <SurfaceHeader
-        title={task.title}
-        actions={
-          <>
-            <Button variant="ghost" size="sm" onClick={attach}>
-              <PaperclipIcon data-icon="inline-start" />
-              Discuss task
-            </Button>
-          </>
-        }
-      />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-5 sm:px-6">
         <div className="mx-auto flex w-full min-w-0 max-w-2xl flex-col gap-5 text-ui">
-          <div className="flex flex-col gap-3">
-            <h1 className="text-xl leading-snug font-semibold [overflow-wrap:anywhere]">
-              {task.title}
-            </h1>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="flex items-center gap-1.5 font-medium">
-                <StateMark state={status.state} working={taskWorking(task)} />
-                {status.label}
-              </span>
-              {taskWorking(task) && !["working", "checking"].includes(status.state) && (
-                <span className="flex items-center gap-1.5 text-muted-foreground">
-                  <StateMark state="working" />
-                  Working
+          {/* The full name and where the task stands, once, at the top. */}
+          <header className="flex min-w-0 items-start gap-3">
+            <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-xl bg-muted ring-1 ring-border/60">
+              <StateMark state={status.state} working={taskWorking(task)} className="size-4" />
+            </span>
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <h1 className="text-lg leading-snug font-semibold text-balance [overflow-wrap:anywhere]">
+                {task.title}
+              </h1>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "rounded-full bg-muted px-2 py-0.5 font-medium",
+                    stateTone[status.state],
+                  )}
+                >
+                  {status.label}
                 </span>
-              )}
-              <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground sm:ml-auto">
-                <ProjectFavicon project={project} className="size-3.5" />
-                <span className="truncate">{task.project || "Workspace"}</span>
+                {taskWorking(task) && !["working", "checking"].includes(status.state) && (
+                  <span className="rounded-full bg-muted px-2 py-0.5 font-medium">Working</span>
+                )}
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <ProjectFavicon project={project} className="size-3.5" />
+                  <span className="truncate">{task.project || "Workspace"}</span>
+                </span>
                 <span aria-hidden>·</span>
                 <span className="shrink-0">Updated {relativeTime(task.updatedAt)}</span>
-              </span>
+              </div>
             </div>
-          </div>
-          <TaskResult task={task} />
-          <TaskOutlook task={task} />
+            <Button variant="outline" size="sm" className="shrink-0" onClick={attach}>
+              <MessageCircleIcon data-icon="inline-start" />
+              Discuss
+            </Button>
+          </header>
           <TaskDecisions task={task} />
+          <TaskOutlook task={task} />
+          <TaskResult task={task} />
           <TaskReview key={`review:${task.id}`} task={task} />
           <TaskRemaining remaining={task.remaining} />
           <TaskThreads task={task} />
