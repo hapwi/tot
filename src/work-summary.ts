@@ -110,6 +110,12 @@ const presentedTitle = (title: string, project: string) =>
 /** The title Tot shows when nothing better than the request itself names the task. */
 export const requestTitle = (request: string, project: string) =>
   presentedTitle(taskTitle(null, [], request), project);
+/**
+ * A title a generated name may replace: one that only repeats the request, or a label clipped
+ * mid-sentence ("…with a…"), as when a worker launched without a title of its own.
+ */
+export const nameableTitle = (title: string, request: string, project: string) =>
+  title === requestTitle(request, project) || /…\s*$/.test(title) || incompleteTaskTitle(title);
 
 /** Each thread's model selection exactly as T3 accepted its launch. A later send to the same thread keeps it. */
 export function acceptedSelections(store: Pick<ReadStore, "db">) {
@@ -774,7 +780,8 @@ function buildWorkSummary(
       store.get(`task-identity:${group.id}`)?.title ?? taskTitle(goal, [], owner.request),
       project,
     );
-    // A title that only repeats the request gives way to a generated name; a rename wins over both.
+    // A title that only repeats the request or was clipped gives way to a generated name; a rename
+    // wins over both.
     const named = store.get(`task-name:${group.id}`);
     items.push({
       id: group.id,
@@ -782,7 +789,7 @@ function buildWorkSummary(
         store.get(`task-title:${group.id}`)?.title ??
         (named?.title &&
         named.request === owner.request &&
-        title === requestTitle(owner.request, project)
+        nameableTitle(title, owner.request, project)
           ? named.title
           : title || brief(owner.request, 80)),
       project,
