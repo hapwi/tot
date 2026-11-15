@@ -102,6 +102,14 @@ const ALWAYS = new Set(["needs-input", "working", "queued", "held", "budget-wait
 const ATTENTION = new Set(["blocked", "failed", "partial"]);
 const LIVE_OR_SHIPPED = new Set([...ALWAYS, "shipped"]);
 const VERSION_PREFIX = /^\s*v?\d+\.\d+\.\d+(?:-[\w.]+)?\s*[:·-]\s*/i;
+const presentedTitle = (title: string, project: string) =>
+  withoutProject(plain(title).replace(/\s*\[tot:[^\]]*\]/g, ""), project).replace(
+    VERSION_PREFIX,
+    "",
+  );
+/** The title Tot shows when nothing better than the request itself names the task. */
+export const requestTitle = (request: string, project: string) =>
+  presentedTitle(taskTitle(null, [], request), project);
 
 /** Each thread's model selection exactly as T3 accepted its launch. A later send to the same thread keeps it. */
 export function acceptedSelections(store: Pick<ReadStore, "db">) {
@@ -762,15 +770,21 @@ function buildWorkSummary(
       !(age < (ATTENTION.has(state) ? ATTENTION_MS : RECENT_MS))
     )
       continue;
-    const title = withoutProject(
-      plain(
-        store.get(`task-identity:${group.id}`)?.title ?? taskTitle(goal, [], owner.request),
-      ).replace(/\s*\[tot:[^\]]*\]/g, ""),
+    const title = presentedTitle(
+      store.get(`task-identity:${group.id}`)?.title ?? taskTitle(goal, [], owner.request),
       project,
-    ).replace(VERSION_PREFIX, "");
+    );
+    // A title that only repeats the request gives way to a generated name; a rename wins over both.
+    const named = store.get(`task-name:${group.id}`);
     items.push({
       id: group.id,
-      title: store.get(`task-title:${group.id}`)?.title ?? (title || brief(owner.request, 80)),
+      title:
+        store.get(`task-title:${group.id}`)?.title ??
+        (named?.title &&
+        named.request === owner.request &&
+        title === requestTitle(owner.request, project)
+          ? named.title
+          : title || brief(owner.request, 80)),
       project,
       projectId: projectId && projectId !== "__workspace__" ? projectId : null,
       state,

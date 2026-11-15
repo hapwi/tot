@@ -18,6 +18,7 @@ const schema = (await import(
 )) as { toJsonSchemaDocument: (schema: unknown) => Document };
 const methods = [
   "server.getConfig",
+  "server.generateTitle",
   "server.refreshProviders",
   "server.updateSettings",
   "projects.mutate",

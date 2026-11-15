@@ -1,6 +1,8 @@
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as TextGeneration from "./textGeneration/TextGeneration.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -1262,6 +1264,7 @@ const layerWsRpc = (
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const textGeneration = yield* TextGeneration.TextGeneration;
       const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
       const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
       const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
@@ -2073,6 +2076,22 @@ const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) => Effect.succeed({}),
         [WS_METHODS.serverGetConfig]: (_input) => loadServerConfig({ usageLimitsCommand: false }),
+        // Tot names its tasks with the same model and prompt that name threads.
+        [WS_METHODS.serverGenerateTitle]: (input) =>
+          serverSettings.getSettings.pipe(
+            Effect.flatMap((settings) =>
+              textGeneration.generateThreadTitle({
+                cwd: input.cwd,
+                message: input.message,
+                attachments: [],
+                modelSelection: (input.projectId === undefined
+                  ? settings
+                  : resolveProjectSettings(settings, input.projectId).settings
+                ).textGenerationModelSelection,
+              }),
+            ),
+            Effect.map((result) => ({ title: result.title.trim() })),
+          ),
         [WS_METHODS.serverSearchAcpRegistry]: (input) =>
           acpRegistryCatalog
             .search(input)

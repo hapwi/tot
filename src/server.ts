@@ -1,4 +1,5 @@
 import { keepIdleConnections } from "./http-keepalive.ts";
+import { TaskNamer } from "./task-names.ts";
 import { uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
@@ -244,6 +245,7 @@ const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc,
   notify(["work", "agents"]),
 );
 const projects = new TotProjects(store, t3, chatProvider.rpc);
+const taskNamer = new TaskNamer(store, chatProvider.rpc, dataDir, () => notify(["workSummary"]));
 const privateSettlement = new PrivateThreadSettlement(chatProvider);
 const providerMaintenance = new ProviderMaintenance({
   store,
@@ -2724,6 +2726,7 @@ const pullRequestRefresh = setInterval(async () => {
     store.set("pull-request-refresh-error", errorMessage(error));
   } finally {
     await mergedWorktreeCleanup.reconcile();
+    if (chatProvider.active()) void taskNamer.run();
     refreshingPullRequests = false;
   }
 }, 60000);
