@@ -122,7 +122,7 @@ type Updater = {
   disableDifferentialDownload: boolean;
   channel: string | null;
   on(event: "download-progress", listener: (info: { percent: number }) => void): unknown;
-  on(event: "update-downloaded", listener: () => void): unknown;
+  on(event: "update-downloaded", listener: (info?: { downloadedFile?: string }) => void): unknown;
   on(event: "error", listener: (error: Error) => void): unknown;
   checkForUpdates(): Promise<{ updateInfo: { version: string } } | null>;
   downloadUpdate(): Promise<unknown>;
@@ -152,10 +152,13 @@ export class DesktopUpdates {
     fetch?: typeof fetch;
     now?: () => number;
     beforeInstall?: (version: string) => Promise<void>;
+    /** Runs on a finished download, before the restart; the restart waits for it. */
+    prepareInstall?: (file: string) => Promise<unknown>;
     /** Restore an owned backend if preparation or app replacement fails. */
     afterInstallFailure?: (version: string) => Promise<void>;
   };
   private downloaded = false;
+  private prepared: Promise<unknown> | null = null;
   constructor(options: DesktopUpdates["options"]) {
     this.options = options;
     this.state = {
@@ -265,9 +268,11 @@ export class DesktopUpdates {
               downloadStage: info.percent >= 100 ? "verifying" : "downloading",
             });
         });
-        updater.on("update-downloaded", () => {
+        updater.on("update-downloaded", (info) => {
           if (this.updater !== updater) return;
           this.downloaded = true;
+          if (info?.downloadedFile && this.options.prepareInstall)
+            this.prepared = this.options.prepareInstall(info.downloadedFile).catch(() => {});
           this.set({ phase: "ready", progress: 100, error: undefined, errorContext: undefined });
         });
         updater.on("error", (error) => {
@@ -409,11 +414,15 @@ export class DesktopUpdates {
         () => this.state,
         (error) => this.fail(error, "install"),
       );
-    try {
-      this.updater!.quitAndInstall(false, true);
-    } catch (error) {
-      return this.fail(error, "install");
-    }
-    return this.state;
+    const restart = () => {
+      try {
+        this.updater!.quitAndInstall(false, true);
+      } catch (error) {
+        return this.fail(error, "install");
+      }
+      return this.state;
+    };
+    // An update being unpacked ahead of the restart finishes first, so the restart is instant.
+    return this.prepared ? this.prepared.then(restart) : restart();
   }
 }
