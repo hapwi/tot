@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Worker threads Tot launched show their provider icon, model and project instead of "?".
+- Worker threads have one compact header with the provider, status, live timer, project, model and a Read-only badge. The footer is gone.
+
 - Browser tabs Tot opened show a small mark on their icon instead of an "Opened by Tot · Manual browser" line under the toolbar.
 
 - Rename tasks whose title was cut off mid-sentence ("…with a") with a generated name built from Tot's label and your request.

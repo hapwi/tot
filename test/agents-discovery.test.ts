@@ -311,3 +311,43 @@ test("worker timing retains the run start while completion and stop remove activ
   store.set("stop:owner", { requestedAt: "2026-11-02" });
   assert.deepEqual(cards(), []);
 });
+
+test("a natively launched worker names its provider, model and project from discovery", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-native-worker-card-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("discovery", {
+    providers: [{ providerInstanceId: "claudeAgent", driverKind: "claudeAgent" }],
+    projects: [{ id: "pickem", title: "nfl-pickem" }],
+  } as never);
+  store.put("work", {
+    id: "landing",
+    project_id: "pickem",
+    coordinator_id: "chat",
+    request: "Keep improving the landing page",
+    prompt: "",
+    status: "running",
+    created_at: "2026-11-15T23:04:08Z",
+    updated_at: "2026-11-15T23:04:08Z",
+  });
+  // The shape Tot's native launch records: a model selection, no flat provider fields.
+  store.set("workers:landing", [
+    {
+      threadId: "tot-worker:landing",
+      runId: "run-1",
+      environmentId: "env",
+      projectId: "pickem",
+      status: "running",
+      title: "Continue improving the signed-out landing page",
+      modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" },
+    },
+  ] as never);
+  const [agent] = currentAgents(store, []);
+  assert.equal(agent!.providerInstanceId, "claudeAgent");
+  assert.equal(agent!.driverKind, "claudeAgent");
+  assert.equal(agent!.model, "claude-opus-5-5");
+  assert.equal(agent!.projectTitle, "nfl-pickem");
+});

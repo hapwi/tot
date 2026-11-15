@@ -454,6 +454,18 @@ export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
       .filter((agent) => !store.get(`closed-worker:${agent.environmentId}:${agent.threadId}`))
       .map((agent) => [JSON.stringify([agent.environmentId, agent.threadId]), agent]),
   );
+  // Workers Tot launched natively record only their model selection; name their provider, model
+  // and project from discovery so cards and thread footers never fall back to "?".
+  const discovery = store.get("discovery");
+  const driverOf = (instanceId: string | null | undefined) =>
+    instanceId
+      ? (discovery?.providers?.find((provider) => provider.providerInstanceId === instanceId)
+          ?.driverKind ?? null)
+      : null;
+  const projectTitleOf = (projectId: string | null | undefined) =>
+    projectId
+      ? (discovery?.projects?.find((project) => project.id === projectId)?.title ?? null)
+      : null;
   for (const work of store.all("work")) {
     for (const worker of store.get(`workers:${work.id}`, [])) {
       if (!worker.environmentId) continue;
@@ -477,10 +489,19 @@ export function currentAgents(store: Store, cached: readonly Agent[]): Agent[] {
         runId: worker.runId ?? null,
         title: worker.title ?? prior?.title ?? "Project work",
         projectId: worker.projectId ?? prior?.projectId ?? null,
-        projectTitle: worker.projectTitle ?? prior?.projectTitle ?? null,
-        providerInstanceId: worker.providerInstanceId ?? prior?.providerInstanceId ?? null,
-        driverKind: worker.driverKind ?? prior?.driverKind ?? null,
-        model: worker.model ?? prior?.model ?? null,
+        projectTitle:
+          worker.projectTitle ?? prior?.projectTitle ?? projectTitleOf(worker.projectId) ?? null,
+        providerInstanceId:
+          worker.providerInstanceId ??
+          prior?.providerInstanceId ??
+          worker.modelSelection?.instanceId ??
+          null,
+        driverKind:
+          worker.driverKind ??
+          prior?.driverKind ??
+          driverOf(worker.providerInstanceId ?? worker.modelSelection?.instanceId) ??
+          null,
+        model: worker.model ?? prior?.model ?? worker.modelSelection?.model ?? null,
         status: worker.status,
         startedAt:
           worker.startedAt ?? (prior?.runId === worker.runId ? prior?.startedAt : null) ?? null,
