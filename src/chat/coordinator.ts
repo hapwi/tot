@@ -83,6 +83,7 @@ import { hostTools, callHostTool } from "./host-tools.ts";
 import type { TotHostLinks } from "../host-links.ts";
 import type { TotHostFleet } from "../host-fleet.ts";
 import { NativeMcp, isNativeUiTool } from "./native-mcp.ts";
+import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import { projectTool } from "./tool-routing.ts";
 import type { AppConnections } from "../app-connections.ts";
 import { appProviderAvailable } from "./app-connection-gateway.ts";
@@ -102,6 +103,7 @@ import type { Store } from "../store.ts";
 const now = () => new Date().toISOString();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
+
 const notificationModeError = "Notifications must be server- or provider-created queued messages.";
 const failureMessage = (value: unknown) =>
   String(
@@ -3211,7 +3213,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             !taskControl &&
             !retainedAssessment)
         )
-          throw new Error("This retained outcome has no current Tot Chat ownership transfer.");
+          throw new Error(NO_OWNERSHIP_TRANSFER);
       }
     };
     assertCurrent();

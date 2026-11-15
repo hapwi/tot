@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot can open and use the browser when it answers a finished worker, such as opening the finished preview, instead of failing with "no current Tot Chat ownership transfer".
+
 - Faster updates and starts on Linux: Tot unpacks each AppImage version once and reuses it, instead of unpacking about 300 MB on every launch. A found update downloads and unpacks in the background, so choosing Update restarts right away.
 - The Tot host answers as soon as its own state is loaded instead of waiting for its chat backend's authorization, projects and provider discovery, which shortens the "Starting Tot" step after an update.
 
