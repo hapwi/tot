@@ -641,7 +641,9 @@ export function CatchUpPanel({
                     </span>
                     <span className="mt-0.5 flex min-w-0 items-center gap-1.5 leading-4">
                       {project?.title && (
-                        <span className="truncate text-muted-foreground">{project.title}</span>
+                        <span className="max-w-32 shrink-0 truncate text-muted-foreground">
+                          {project.title}
+                        </span>
                       )}
                       {project?.title && (
                         <span aria-hidden className="text-muted-foreground">
@@ -656,6 +658,17 @@ export function CatchUpPanel({
                       >
                         {catchUpStatus(outcome)}
                       </span>
+                      {/* The worker's own result summary says what was done, not what was asked. */}
+                      {detail && (
+                        <>
+                          <span aria-hidden className="text-muted-foreground">
+                            ·
+                          </span>
+                          <span className="min-w-0 truncate text-muted-foreground" title={detail}>
+                            {detail}
+                          </span>
+                        </>
+                      )}
                     </span>
                   </span>
                   <ChevronRightIcon
