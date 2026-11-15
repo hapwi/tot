@@ -63,7 +63,7 @@ import {
   taskMessage,
 } from "@/lib/task-context";
 import { PromptStash, type StashedPrompt } from "./prompt-stash";
-import { ListChecksIcon, MaskTheaterIcon, ReplyIcon, XIcon } from "@/components/icons";
+import { ListChecksIcon, MaskTheaterIcon, PaletteIcon, ReplyIcon, XIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
 import { Button } from "@/components/ui/button";
@@ -307,6 +307,7 @@ function useDirectComposerController({
             name: "Create a persona",
             persona: null as (typeof personas)[number] | null,
           },
+          { id: "customize", name: "Customize Tot's look", persona: null },
           ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona })),
         ].filter(
           (option) =>
@@ -361,6 +362,20 @@ function useDirectComposerController({
     if (!slashToken) return;
     const start = slashToken.index + slashToken[1]!.length;
     const after = draft.slice(caret ?? draft.length);
+    // /customize stays in the message: it is Tot's own request, and its words are the evidence
+    // Tot needs to restyle the interface.
+    if (id === "customize") {
+      const head = `${draft.slice(0, start)}/customize `;
+      update(head + after.replace(/^\s+/, ""));
+      setSlashIndex(0);
+      setCaret(head.length);
+      setDismissedSlash(`${slashToken.index}:customize`);
+      requestAnimationFrame(() => {
+        editorRef.current?.focus();
+        editorRef.current?.setSelectionRange(head.length, head.length);
+      });
+      return;
+    }
     const next = (draft.slice(0, start) + after.replace(/^\s+/, "")).replace(
       /\s+$/,
       after.trim() ? "" : " ",
@@ -1212,7 +1227,7 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
               else if (slashToken) setDismissedSlash(`${slashToken.index}:${slashToken[2]}`);
             }}
           >
-            <ul role="listbox" aria-label="Personas" className="flex flex-col gap-0.5">
+            <ul role="listbox" aria-label="Commands" className="flex flex-col gap-0.5">
               {slashOptions.map((option) => (
                 <li key={option.id} role="presentation">
                   <button
@@ -1231,13 +1246,15 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
                       <PersonaIcon persona={option.persona} className="size-7 rounded-lg" />
                     ) : (
                       <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-                        <MaskTheaterIcon className="size-4" />
+                        {option.id === "customize" ? (
+                          <PaletteIcon className="size-4" />
+                        ) : (
+                          <MaskTheaterIcon className="size-4" />
+                        )}
                       </span>
                     )}
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-sm font-medium">
-                        {option.persona ? option.name : "Create a persona"}
-                      </span>
+                      <span className="truncate text-sm font-medium">{option.name}</span>
                       <span className="truncate text-xs text-muted-foreground">/{option.id}</span>
                     </span>
                   </button>

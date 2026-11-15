@@ -37,7 +37,7 @@ export interface Persona {
   updatedAt: string;
 }
 
-const RESERVED = new Set(["actas", "act-as", "tot", "help", "new", "clear", "stop"]);
+const RESERVED = new Set(["actas", "act-as", "customize", "tot", "help", "new", "clear", "stop"]);
 const IMAGE_TYPES: Record<string, string> = {
   "image/png": "png",
   "image/jpeg": "jpg",

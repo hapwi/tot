@@ -1,5 +1,6 @@
 import type { T3 } from "./t3.ts";
 import type { ReadStore } from "./store.ts";
+import { uiThemeCss } from "./ui-theme.ts";
 import type { MessageRow, WorkRow } from "./shared/records.ts";
 import type { ChatProviderSession } from "./shared/settings.ts";
 import { currentAgents } from "./agents.ts";
@@ -262,6 +263,7 @@ export class StateProjector {
       appearance: normalizeAppearance(store.get("preferences")?.appearance),
       color: normalizeColor(store.get("preferences")?.color),
       nickname: botName(store),
+      themeCss: uiThemeCss(store),
     };
   }
   message(row: MessageRow & { streaming?: boolean }, store: ReadStore) {
@@ -637,6 +639,7 @@ function feedTopics(table: string, key: string) {
     return ["connection", "agents"];
   if (key === "discovery") return ["discovery", "connection", "agents"];
   if (key === "preferences") return ["preferences", "connection"];
+  if (key === "ui-theme") return ["preferences"];
   if (key.startsWith("pending-input")) return ["pendingInputs", "agents"];
   if (/^release-|^shipment-cleanup:|^shipment-settlement:/.test(key)) return ["releases"];
   if (key === "pull-request-cards") return ["pullRequests"];

@@ -1,4 +1,5 @@
 import { controlMember } from "../chat/control-scope.ts";
+import { uiThemeCommand } from "../ui-theme.ts";
 import { usageSummary } from "../run-usage.ts";
 import { specialistCommand } from "../specialists.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
@@ -311,6 +312,21 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         authority.assertCurrent();
       }
       return specialistCommand(this.store, rawArgs);
+    }
+    if (rawName === "tot_ui_theme") {
+      if (rawArgs.action !== "read") {
+        if (
+          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
+          typeof rawArgs.evidence !== "string" ||
+          !rawArgs.evidence.trim() ||
+          !work.request.includes(rawArgs.evidence)
+        )
+          throw new Error("Interface style changes need the exact current user's instruction.");
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+      }
+      return uiThemeCommand(this.store, rawArgs);
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");
