@@ -14,7 +14,9 @@ import { isAbsolute } from "node:path";
 import { realpath } from "node:fs/promises";
 import type { McpTool } from "../shared/worker-mcp.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
+import { NO_OWNERSHIP_TRANSFER } from "./ownership.ts";
 import {
+  TOT_BROWSER_PREFIX,
   browserOperation,
   isBrowserManagementOperation,
   totBrowserResult,
@@ -838,6 +840,22 @@ export class NativeMcp {
       });
     return { ...result, structuredContent: { ...value, sourceWorkId: receipt.sourceWorkId } };
   }
+  /** The calling coordinator run is this chat session's and still running. */
+  private async assertLiveTurn(binding: CoordinatorBinding, verified?: ChatProjection) {
+    const session = this.chat.requireSession();
+    const projection =
+      verified ??
+      (await this.chat.rpc.request("orchestration.getThreadProjection", {
+        threadId: session.threadId,
+      }));
+    const run = projection.runs.find((item) => item.id === binding.coordinatorRunId);
+    if (
+      projection.thread.id !== session.threadId ||
+      !run ||
+      ["completed", "failed", "interrupted", "cancelled"].includes(run.status)
+    )
+      throw new Error("The Tot Chat source run is no longer live.");
+  }
   async call(
     binding: CoordinatorBinding,
     claims: unknown,
@@ -871,12 +889,26 @@ export class NativeMcp {
       throw new Error("Mismatched native invocation.");
     const guard =
       invocation?.assertCurrent ?? (name === BROWSER_ACT ? this.invocationGuard(claims) : () => {});
+    // Browser tools act on this computer's tabs, not on a task. A live turn of the current chat may
+    // use them after the task it answers for has finished, as when it opens a finished worker's
+    // preview. Only that one refusal is waived, and only while the turn is still running.
+    const browserTool = name === BROWSER_ACT || name.startsWith(TOT_BROWSER_PREFIX);
+    let taskless = false;
     const assertCurrent = () => {
       guard();
-      authority.assertCurrent();
+      try {
+        authority.assertCurrent();
+      } catch (error) {
+        if (!browserTool || !(error instanceof Error) || error.message !== NO_OWNERSHIP_TRANSFER)
+          throw error;
+        taskless = true;
+      }
     };
     assertCurrent();
-    await browserTiming("verification", () => authority.verify(invocation?.projection));
+    await browserTiming("verification", async () => {
+      if (taskless) await this.assertLiveTurn(binding, invocation?.projection);
+      else await authority.verify(invocation?.projection);
+    });
     const operation = await this.operation(claims, name);
     if (!operation)
       throw new Error(
