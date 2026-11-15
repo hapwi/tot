@@ -87,6 +87,8 @@ export type Preferences = {
   detailedReplies: boolean;
   progressUpdates: boolean;
   favoriteModels: { providerId: string; modelId: string }[];
+  /** Custom CSS for Tot's interface, set by Tot through /customize. Read-only here. */
+  themeCss?: string;
 };
 export type VisualArtifact = {
   id: string;

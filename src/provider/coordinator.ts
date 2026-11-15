@@ -22,6 +22,7 @@ import type { ThreadStartParams } from "./generated/v2/ThreadStartParams.ts";
 import { version } from "../version.ts";
 import { routineTools } from "../routines.ts";
 import { actAsTools } from "../act-as.ts";
+import { uiThemeTools } from "../ui-theme.ts";
 import { processTools } from "../processes.ts";
 
 import { rememberStoppedAgent } from "../job-control.ts";
@@ -75,6 +76,7 @@ const focusSchema = schema(
 const tools = [
   ...routineTools,
   ...actAsTools,
+  ...uiThemeTools,
   ...processTools,
   {
     name: "tot_agent_control",

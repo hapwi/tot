@@ -1027,7 +1027,47 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
           ))}
         </ToggleGroup>
       </SettingsSection>
+
+      {saved.themeCss ? (
+        <SettingsSection title="Custom style">
+          <SettingsRow
+            title="Tot restyled this interface"
+            description="Ask Tot with /customize to change it. Undo or remove it here if something looks wrong."
+            control={<CustomStyleControls />}
+          />
+        </SettingsSection>
+      ) : null}
     </>
+  );
+}
+
+/** The user's escape hatch: custom CSS can hide controls, so these never depend on Tot. */
+function CustomStyleControls() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: "undo" | "reset") => {
+    setBusy(true);
+    setError(null);
+    post("/api/ui-theme", { action })
+      .catch((reason: unknown) =>
+        setError(reason instanceof Error ? reason.message : "The style was not changed."),
+      )
+      .finally(() => setBusy(false));
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => run("undo")}>
+        Undo last change
+      </Button>
+      <Button variant="outline" size="sm" disabled={busy} onClick={() => run("reset")}>
+        Remove custom style
+      </Button>
+      {error && (
+        <p role="alert" className="basis-full text-xs text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }
 

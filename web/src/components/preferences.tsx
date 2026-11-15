@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 
 import { defaultPreferences, type Preferences } from "@/lib/api";
 import { devLook } from "@/lib/companion";
+import { applyThemeCss } from "@/lib/theme-css";
 import { normalizeAppearance, normalizeColor } from "../../../src/shared/companion.ts";
 import { useMediaQuery, useReducedMotion } from "@/hooks/use-media-query";
 
@@ -87,6 +88,8 @@ export function PreferencesProvider({
   useEffect(() => {
     document.documentElement.dataset.totColor = devLook?.accent ?? prefs.color;
   }, [prefs.color]);
+
+  useEffect(() => applyThemeCss(saved.themeCss), [saved.themeCss]);
 
   // Companion animation clocks freeze while the page is hidden (see index.css).
   useEffect(() => {

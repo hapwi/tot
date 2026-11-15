@@ -1,4 +1,5 @@
 import { keepIdleConnections } from "./http-keepalive.ts";
+import { uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
@@ -1401,6 +1402,13 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/hapstack/check") {
         void hapstackUpdates.check();
         return json(res, 202, hapstackUpdates.view());
+      }
+      if (url.pathname === "/api/ui-theme") {
+        // The user's own escape hatch from Settings: custom CSS can hide the controls Tot needs.
+        const action = (input as { action?: unknown }).action;
+        if (action !== "reset" && action !== "undo") throw new Error("Choose reset or undo.");
+        uiThemeCommand(store, { action });
+        return json(res, 200, { ok: true });
       }
       if (url.pathname === "/api/preferences") {
         const stored = store.get("preferences");

@@ -767,6 +767,8 @@ export interface Settings {
   [key: `connection:env-${string}`]: ConnectionRecord;
   [key: `discovery:env-${string}`]: DiscoveryRecord;
   preferences: Partial<Preferences>;
+  /** Custom CSS for Tot's own interface; see src/ui-theme.ts. */
+  "ui-theme": { css: string; updatedAt: string; previous: string | null };
   /** Earlier custom instruction texts, newest first. */
   "instruction-history": { text: string; replacedAt: string }[];
   selection: Selection & { projectId?: string; projectTitle?: string };
