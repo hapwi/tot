@@ -181,7 +181,24 @@ export function WorkbenchPanel({
   function onPointerUp(event: PointerEvent<HTMLDivElement>) {
     if (event.pointerId === drag.current?.pointerId) finishResize();
   }
+  // Double-click (or Enter) splits the row evenly: the conversation takes whatever the work area
+  // leaves, so the even width is the average of both cards as they are now.
+  function splitEvenly() {
+    const conversation = panel.current
+      ?.closest(".tot-viewport")
+      ?.querySelector<HTMLElement>(".tot-conversation-pane");
+    if (!panel.current || !conversation) return;
+    const even =
+      (panel.current.getBoundingClientRect().width + conversation.getBoundingClientRect().width) /
+      2;
+    dispatch({ type: "width", value: Math.round(Math.min(maxWidth, even)) });
+  }
   function onSeparatorKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      splitEvenly();
+      return;
+    }
     const step = event.shiftKey ? 96 : 24;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
@@ -227,11 +244,15 @@ export function WorkbenchPanel({
           onPointerCancel={onPointerUp}
           onLostPointerCapture={onPointerUp}
           onKeyDown={onSeparatorKey}
-          className="group absolute inset-y-0 -left-1 z-30 w-2 cursor-col-resize touch-none outline-none select-none"
+          onDoubleClick={splitEvenly}
+          title="Drag to resize · Double-click to split evenly"
+          // Centered in the 8px gutter between the two cards (1px border + 4px), not on the edge.
+          className="group absolute inset-y-0 -left-[11px] z-30 flex w-3 cursor-col-resize touch-none items-center justify-center outline-none select-none"
         >
+          {/* A small grip, like shadcn's Resizable handle: quiet until hovered, clear while dragging. */}
           <span
             aria-hidden
-            className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 transition-colors group-hover:bg-border group-focus-visible:bg-ring group-active:bg-primary/60 motion-reduce:transition-none"
+            className="pointer-events-none h-8 w-1 rounded-full bg-border transition-[background-color,height] group-hover:h-12 group-hover:bg-muted-foreground/50 group-focus-visible:h-12 group-focus-visible:bg-ring group-active:h-12 group-active:bg-primary/70 motion-reduce:transition-none"
           />
         </div>
       )}

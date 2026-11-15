@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The work area's resize handle is a small grip centered between the two panels. Double-click it (or press Enter on it) to split the conversation and work area evenly.
+
 - Worker threads Tot launched show their provider icon, model and project instead of "?".
 - Worker threads have one compact header with the provider, status, live timer, project, model and a Read-only badge. The footer is gone.
 

@@ -13,7 +13,7 @@ const { chromium } = createRequire(
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
-  cacheDir: resolve("/tmp/tot-workbench-pane-vite"),
+  cacheDir: resolve(".tot/workbench-pane-vite"),
   optimizeDeps: { entries: ["test/fixtures/workbench-pane-browser.tsx"] },
   plugins: [
     react(),
@@ -266,6 +266,34 @@ try {
         await page.mouse.up();
         const dragged = await page.locator(".tot-workbench").boundingBox();
         assert.ok(dragged!.width > after!.width, "pointer resize");
+        // The handle sits in the middle of the gutter between the two cards, not on one edge.
+        const cards = async () => ({
+          conversation: (await page.locator(".tot-conversation-pane").boundingBox())!,
+          work: (await page.locator(".tot-workbench").boundingBox())!,
+        });
+        const { conversation, work } = await cards();
+        const handle = (await separator.boundingBox())!;
+        const gutterCenter = (conversation.x + conversation.width + work.x) / 2;
+        assert.ok(
+          Math.abs(handle.x + handle.width / 2 - gutterCenter) <= 1,
+          `handle centered in the gutter (${handle.x + handle.width / 2} vs ${gutterCenter})`,
+        );
+        // Double-click splits the row evenly.
+        await separator.dblclick();
+        const even = await cards();
+        assert.ok(
+          Math.abs(even.conversation.width - even.work.width) <= 2,
+          `double-click splits evenly (${even.conversation.width} vs ${even.work.width})`,
+        );
+        // Enter does the same from the keyboard.
+        await separator.focus();
+        await page.keyboard.press("ArrowLeft");
+        await page.keyboard.press("Enter");
+        const keyed = await cards();
+        assert.ok(
+          Math.abs(keyed.conversation.width - keyed.work.width) <= 2,
+          "Enter splits evenly",
+        );
         await page
           .getByRole("button", { name: "Expand over the conversation", exact: true })
           .click();
