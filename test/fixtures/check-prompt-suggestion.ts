@@ -78,6 +78,24 @@ try {
     await page.waitForTimeout(300);
     assert.match((await editor.getAttribute("placeholder")) ?? "", /^Ask .+ anything$/, query);
   }
+  // A desktop pointer uses Tab, so there is no extra button.
+  await page.goto("http://127.0.0.1:5199/__prompt-suggestion");
+  await editor.waitFor();
+  assert.equal(await page.getByRole("button", { name: "Use suggestion" }).count(), 0);
+
+  // Phones have no Tab key: a tap target fills the suggestion in.
+  const phone = await browser.newPage({
+    viewport: { width: 390, height: 700 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  phone.on("pageerror", (error) => errors.push(error.message));
+  await phone.goto("http://127.0.0.1:5199/__prompt-suggestion");
+  const use = phone.getByRole("button", { name: "Use suggestion" });
+  await use.waitFor();
+  await use.tap();
+  assert.equal(await phone.locator("#composer").inputValue(), "Go ahead and implement it.");
+  assert.equal(await use.count(), 0);
   assert.deepEqual(errors, []);
   console.log("prompt suggestion composer check passed");
 } finally {

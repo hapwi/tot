@@ -1838,6 +1838,17 @@ function ComposerEditor({
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
       />
+      {/* Phones have no Tab key, so the suggestion gets a tap target there. */}
+      {suggestion && mobile && (
+        <button
+          type="button"
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={acceptSuggestion}
+          className="mx-4 mb-1 w-fit max-w-[calc(100%-2rem)] truncate rounded-full border border-border px-2.5 py-1 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          Use suggestion
+        </button>
+      )}
     </>
   );
 }

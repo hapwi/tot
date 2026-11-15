@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add **Suggest my next message** in Settings → General. After Tot replies, an empty composer shows a likely next message from Codex or Claude; press Tab to use it or Escape to dismiss it. It is off by default, and Tot's project workers never generate suggestions.
+- Add **Suggest my next message** in Settings → General. After Tot replies, an empty composer shows a likely next message from Codex or Claude; press Tab (or tap **Use suggestion** on a phone) to use it, or Escape to dismiss it. It is off by default, and Tot's project workers never generate suggestions.
 - Stop rereading git state every minute for threads whose pull request was merged or closed. Fresh git state is read only when an answer would settle the thread.
 - Give tasks a short generated name when their title would only repeat your request, using the same model that names T3 threads. Your renames and the titles Tot chooses still take precedence.
 - Keep the computer from sleeping while Tot or its workers are running, then let it sleep a minute after work stops. Closing a laptop lid still sleeps it.
