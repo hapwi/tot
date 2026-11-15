@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tasks has a **Done** tab again: recently finished tasks stay there until you clear one or choose Clear all. Clearing only hides history.
+- Redesigned task view in the work area: the full title once at the top with a status pill, project and update time, then Needs you, Now, Result, work conversations, plan, delivery and your request. Worker conversations with a clipped name show the task's name instead.
+
 - Tot can open and use the browser when it answers a finished worker, such as opening the finished preview, instead of failing with "no current Tot Chat ownership transfer".
 
 - Faster updates and starts on Linux: Tot unpacks each AppImage version once and reuses it, instead of unpacking about 300 MB on every launch. A found update downloads and unpacks in the background, so choosing Update restarts right away.

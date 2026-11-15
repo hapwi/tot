@@ -18,6 +18,7 @@ import {
 
 import {
   getJson,
+  post,
   type RoutinesResponse,
   type WorkSummaryItem,
   type WorkSummaryState,
@@ -100,7 +101,7 @@ export function useTaskDetail(id: string) {
   };
 }
 
-const stateTone: Record<WorkSummaryState, string> = {
+export const stateTone: Record<WorkSummaryState, string> = {
   "needs-input": "text-(--tot-waiting)",
   blocked: "text-(--tot-waiting)",
   "budget-wait": "text-(--tot-waiting)",
@@ -183,7 +184,16 @@ function RowProject({ item }: { item: WorkSummaryItem }) {
 }
 
 /** One readable title, project and gate badge. Full evidence remains in task details. */
-function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: boolean }) {
+function Row({
+  item,
+  showStatus = true,
+  onClear,
+}: {
+  item: WorkSummaryItem;
+  showStatus?: boolean;
+  /** Finished rows: hide this task from the list. */
+  onClear?: () => void;
+}) {
   const navigation = useContext(LocalNavigationContext);
   const status = taskListStatus(item);
   const title = activityTitle(
@@ -239,6 +249,19 @@ function Row({ item, showStatus = true }: { item: WorkSummaryItem; showStatus?: 
           </span>
         </span>
       </button>
+      {onClear && (
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={`Clear ${item.title} from Done`}
+          title="Clear from Done"
+          onPointerDown={preserveEditorFocus}
+          onClick={onClear}
+          className="shrink-0 text-muted-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100 [@media(hover:hover)]:opacity-0 [li:hover>&]:opacity-100"
+        >
+          <XIcon />
+        </Button>
+      )}
     </li>
   );
 }
@@ -252,7 +275,7 @@ const GROUPS: { label: string; states: WorkSummaryState[]; status: boolean }[] =
   { label: "To finish", states: ["partial"], status: true },
   { label: "Up next", states: ["queued"], status: true },
 ];
-const TASK_TABS = ["Active", "Up next", "Scheduled"] as const;
+const TASK_TABS = ["Active", "Up next", "Done", "Scheduled"] as const;
 const TAB_EMPTY = {
   Active: {
     title: "All clear",
@@ -262,6 +285,10 @@ const TAB_EMPTY = {
   "Up next": {
     title: "Nothing queued",
     description: "Accepted work waiting to start appears here.",
+  },
+  Done: {
+    title: "Nothing finished recently",
+    description: "Finished tasks stay here until you clear them.",
   },
 };
 function TaskTabEmpty({ tab, onAdd }: { tab: keyof typeof TAB_EMPTY; onAdd: () => void }) {
@@ -310,6 +337,28 @@ export function TasksMenu() {
       disposed = true;
     };
   }, [open]);
+  // Recently finished work, until cleared. Clearing hides history only; it changes no work.
+  const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
+  const [clearError, setClearError] = useState<string | null>(null);
+  const done = live
+    .filter(
+      (item) =>
+        taskFinished(item) &&
+        !item.dismissedAt &&
+        !cleared.has(item.id) &&
+        taskTab(item) === "History",
+    )
+    .sort((a, b) =>
+      (b.finishedAt || b.updatedAt || "").localeCompare(a.finishedAt || a.updatedAt || ""),
+    );
+  const clear = (ids: string[], taskId?: string) => {
+    setClearError(null);
+    setCleared((current) => new Set([...current, ...ids]));
+    post("/api/tasks/history", taskId ? { taskId } : {}).catch((reason: unknown) => {
+      setCleared((current) => new Set([...current].filter((id) => !ids.includes(id))));
+      setClearError(reason instanceof Error ? reason.message : "Could not clear finished tasks.");
+    });
+  };
   const selected = items.filter((item) => taskTab(item) === tab);
   const groups = GROUPS.filter((group) =>
     tab === "Active" ? group.label !== "Up next" : group.label === "Up next",
@@ -376,7 +425,7 @@ export function TasksMenu() {
         </div>
         <Tabs value={tab} onValueChange={setTab} className="gap-0">
           <TabsList
-            className="mx-3 mb-3 grid h-9 w-auto grid-cols-3 gap-1 bg-transparent p-0"
+            className="mx-3 mb-3 grid h-9 w-auto grid-cols-4 gap-1 bg-transparent p-0"
             aria-label="Task status"
           >
             {TASK_TABS.map((name) => (
@@ -389,7 +438,9 @@ export function TasksMenu() {
                 <span className="min-w-4 text-center text-ui-xs text-muted-foreground tabular-nums">
                   {name === "Scheduled"
                     ? (routines?.routines.length ?? "…")
-                    : items.filter((item) => taskTab(item) === name).length}
+                    : name === "Done"
+                      ? done.length
+                      : items.filter((item) => taskTab(item) === name).length}
                 </span>
               </TabsTrigger>
             ))}
@@ -415,6 +466,36 @@ export function TasksMenu() {
               {!selected.length && <TaskTabEmpty tab={name} onAdd={addTask} />}
             </TabsContent>
           ))}
+          <TabsContent
+            value="Done"
+            className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] min-h-48 flex-none overflow-y-auto overscroll-contain px-2 pb-3"
+          >
+            {done.length > 0 && (
+              <div className="flex items-center justify-between px-2 pt-1 pb-1">
+                <h3 className="text-xs font-medium text-muted-foreground">Recently finished</h3>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-muted-foreground"
+                  onPointerDown={preserveEditorFocus}
+                  onClick={() => clear(done.map((item) => item.id))}
+                >
+                  Clear all
+                </Button>
+              </div>
+            )}
+            {clearError && (
+              <p role="alert" className="px-2 pb-1 text-ui-xs text-destructive">
+                {clearError}
+              </p>
+            )}
+            <ul>
+              {done.map((item) => (
+                <Row key={item.id} item={item} onClear={() => clear([item.id], item.id)} />
+              ))}
+            </ul>
+            {!done.length && <TaskTabEmpty tab="Done" onAdd={addTask} />}
+          </TabsContent>
           <TabsContent
             value="Scheduled"
             className="m-0 h-[min(30rem,calc(var(--tot-viewport-height,100svh)-12rem))] flex-none overflow-y-auto overscroll-contain px-4 pb-4"
