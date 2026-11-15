@@ -131,6 +131,14 @@ export const ProviderAdapterV2Event = Schema.Union([
     itemId: TurnItemId,
     chunk: Schema.String,
   }),
+  /** Unpersisted predicted next prompt; arrives after the run's root terminal. */
+  Schema.Struct({
+    type: Schema.Literal("prompt_suggestion.updated"),
+    driver: ProviderDriverKind,
+    threadId: ThreadId,
+    runId: RunId,
+    text: Schema.String,
+  }),
   Schema.Struct({
     type: Schema.Literal("runtime_request.updated"),
     driver: ProviderDriverKind,
@@ -387,11 +395,25 @@ export const ProviderAdapterV2Error = Schema.Union([
 ]);
 export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
+/**
+ * Whether a turn has someone typing after it: a person's message on a top-level thread. Tot's
+ * project workers are started by the server, so they never ask for prompt suggestions.
+ */
+export const wantsPromptSuggestion = (input: {
+  readonly appThread: { readonly lineage: { readonly relationshipToParent?: string | null } };
+  readonly message: { readonly createdBy: string; readonly creationSource: string };
+}): boolean =>
+  input.appThread.lineage.relationshipToParent !== "subagent" &&
+  input.message.createdBy === "user" &&
+  (input.message.creationSource === "web" || input.message.creationSource === "mobile");
+
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  /** Setting, read live: emit `prompt_suggestion.updated` after completed turns, where the provider can. */
+  readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
   readonly initialNativeThreadId?: string;
   readonly initialProviderItemIdentityVersion?: 2;

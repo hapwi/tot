@@ -153,6 +153,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   private publicFactsRead: { key: string; promise: Promise<void> } | null = null;
   synchronized = false;
   subscription = false;
+  /** The chat thread whose predicted next prompt is being followed. */
+  suggestionThread: string | null = null;
+  suggestionRetryAt = 0;
   catalogSubscription = false;
   rpc;
   live;
@@ -752,6 +755,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         !this.store.get(`stop:${work.id}`)?.completed
       )
         void this.finishStop(work.id).catch(() => {});
+    if (this.suggestionThread !== session.threadId && Date.now() >= this.suggestionRetryAt)
+      this.followPromptSuggestion(session.threadId);
     if (!this.subscription) {
       this.subscription = true;
       void this.rpc
@@ -2952,6 +2957,42 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.notify();
     return this.store.get(`stop:${id}`)?.completed ? "interrupted" : "waiting";
   }
+  /**
+   * The backend's predicted next prompt for this chat thread. It is never persisted there, so it
+   * lives here only until replaced; the composer offers it while the setting is on.
+   */
+  followPromptSuggestion(threadId: string) {
+    this.suggestionThread = threadId;
+    this.store.set("chat-prompt-suggestion", null);
+    // The preference is Tot's; keep a reset or replaced backend generating when it is on.
+    if (this.store.get("preferences")?.promptSuggestions)
+      void this.rpc
+        .request("server.updateSettings", { patch: { promptSuggestionsEnabled: true } })
+        .catch(() => {});
+    void this.rpc
+      .request(
+        "orchestration.subscribePromptSuggestion",
+        { threadId },
+        {
+          onItem: (item) => {
+            if (this.suggestionThread !== threadId) return;
+            this.store.set(
+              "chat-prompt-suggestion",
+              item?.text.trim() ? { threadId, runId: item.runId, text: item.text.trim() } : null,
+            );
+            this.notify(["connection"]);
+          },
+        },
+      )
+      .catch(() => {})
+      .finally(() => {
+        if (this.suggestionThread !== threadId) return;
+        // An ended or refused stream (an older backend) is asked again later, not on every tick.
+        this.suggestionThread = null;
+        this.suggestionRetryAt = Date.now() + 30_000;
+      });
+  }
+
   async finishStop(id: string) {
     const original = this.work(id),
       control = this.controlFor(id),

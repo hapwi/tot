@@ -1437,8 +1437,18 @@ const server = createServer(async (req, res) => {
           throw new Error("Custom instructions must be at most 6,000 characters.");
         const detailedReplies = p.detailedReplies ?? false;
         const progressUpdates = p.progressUpdates ?? true;
-        if (typeof detailedReplies !== "boolean" || typeof progressUpdates !== "boolean")
+        const promptSuggestions = p.promptSuggestions ?? false;
+        if (
+          typeof detailedReplies !== "boolean" ||
+          typeof progressUpdates !== "boolean" ||
+          typeof promptSuggestions !== "boolean"
+        )
           throw new Error("Choose whether to enable detailed replies and progress updates.");
+        // The backend generates suggestions only while its setting is on; save it there first.
+        if (promptSuggestions !== (stored?.promptSuggestions ?? false))
+          await chatProvider.rpc.request("server.updateSettings", {
+            patch: { promptSuggestionsEnabled: promptSuggestions },
+          });
         const favoriteModels = p.favoriteModels ?? store.get("preferences")?.favoriteModels ?? [];
         if (
           !Array.isArray(favoriteModels) ||
@@ -1481,6 +1491,7 @@ const server = createServer(async (req, res) => {
           customInstructions,
           detailedReplies,
           progressUpdates,
+          promptSuggestions,
           favoriteModels: uniqueFavorites,
         });
         if (chatProvider.active() && chatProvider.session()?.state === "idle")

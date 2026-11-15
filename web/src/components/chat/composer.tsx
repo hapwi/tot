@@ -456,6 +456,34 @@ function useDirectComposerController({
   useLayoutEffect(() => {
     locked.current = busy;
   }, [busy]);
+  // The backend's predicted next message, offered only in an empty composer after Tot's latest run.
+  const promptSuggestion = useStoreSelector(
+    (store) => store.meta?.coordinator?.promptSuggestion ?? null,
+  );
+  const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
+  const suggestion =
+    prefs.promptSuggestions &&
+    promptSuggestion &&
+    promptSuggestion.runId === state.projection?.runs.at(-1)?.id &&
+    dismissedSuggestion !== promptSuggestion.runId &&
+    !working &&
+    !busy &&
+    !draft &&
+    !photos.length &&
+    !tasks.length &&
+    !records.length
+      ? promptSuggestion.text
+      : null;
+  const acceptSuggestion = () => {
+    if (!suggestion) return;
+    update(suggestion);
+    setCaret(suggestion.length);
+    requestAnimationFrame(() =>
+      editorRef.current?.setSelectionRange(suggestion.length, suggestion.length),
+    );
+  };
+  const dismissSuggestion = () =>
+    promptSuggestion && setDismissedSuggestion(promptSuggestion.runId);
   const latest = useRef({ draft, tasks, records, photos });
   useLayoutEffect(() => {
     latest.current = { draft, tasks, records, photos };
@@ -1006,6 +1034,9 @@ function useDirectComposerController({
   }
 
   return {
+    acceptSuggestion,
+    dismissSuggestion,
+    suggestion,
     active,
     appOpen,
     appOptions,
@@ -1655,6 +1686,9 @@ function ComposerEditor({
   viewState: ReturnType<typeof useDirectComposerController>;
 }) {
   const {
+    acceptSuggestion,
+    dismissSuggestion,
+    suggestion,
     appOpen,
     appOptions,
     appPick,
@@ -1739,6 +1773,16 @@ function ComposerEditor({
       chooseSlash(slashPick.id);
       return;
     }
+    if (suggestion && event.key === "Tab" && !event.shiftKey) {
+      event.preventDefault();
+      acceptSuggestion();
+      return;
+    }
+    if (suggestion && event.key === "Escape") {
+      event.preventDefault();
+      dismissSuggestion();
+      return;
+    }
     if (composerEnterSubmits(event.nativeEvent, mobile)) {
       event.preventDefault();
       void send();
@@ -1784,11 +1828,27 @@ function ComposerEditor({
         rows={1}
         enterKeyHint={mobile ? "enter" : "send"}
         maxLength={30000}
-        placeholder={`Ask ${prefs.nickname || "Tot"} anything`}
+        placeholder={suggestion ?? `Ask ${prefs.nickname || "Tot"} anything`}
+        aria-description={
+          suggestion
+            ? "Suggested next message. Press Tab to use it or Escape to dismiss it."
+            : undefined
+        }
         className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
         onKeyDown={handleKeyDown}
         onPaste={handlePaste}
       />
+      {/* Phones have no Tab key, so the suggestion gets a tap target there. */}
+      {suggestion && mobile && (
+        <button
+          type="button"
+          onPointerDown={(event) => event.preventDefault()}
+          onClick={acceptSuggestion}
+          className="mx-4 mb-1 w-fit max-w-[calc(100%-2rem)] truncate rounded-full border border-border px-2.5 py-1 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          Use suggestion
+        </button>
+      )}
     </>
   );
 }

@@ -86,6 +86,8 @@ export type Preferences = {
   customInstructions: string;
   detailedReplies: boolean;
   progressUpdates: boolean;
+  /** Offer the predicted next message in an empty composer after Tot replies. */
+  promptSuggestions: boolean;
   favoriteModels: { providerId: string; modelId: string }[];
   /** Custom CSS for Tot's interface, set by Tot through /customize. Read-only here. */
   themeCss?: string;
@@ -497,6 +499,8 @@ export type TaskReference = {
 };
 export type CoordinatorStatus = {
   nativeClient?: boolean;
+  /** The backend's predicted next message for the chat thread, after its latest completed run. */
+  promptSuggestion?: { threadId: string; runId: string; text: string } | null;
   resultCardDisplays?: { workId: string; pullRequests: string[]; releases: string[] }[];
   resultPreviews?: { id: string; displayWorkId: string; workId?: string; title: string }[];
   backend: "legacy-t3" | "tot-provider" | "tot-t3" | "paused";
@@ -627,6 +631,7 @@ export const defaultPreferences: Preferences = {
   customInstructions: "",
   detailedReplies: false,
   progressUpdates: true,
+  promptSuggestions: false,
   favoriteModels: [],
 };
 

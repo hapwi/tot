@@ -540,6 +540,17 @@ function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
             />
           }
         />
+        <SettingsRow
+          title={<label htmlFor="prompt-suggestions">Suggest my next message</label>}
+          description="After Tot replies, an empty composer shows a likely next message. Press Tab to use it. Each suggestion uses a little of your plan."
+          control={
+            <Switch
+              id="prompt-suggestions"
+              checked={prefs.promptSuggestions}
+              onCheckedChange={(promptSuggestions) => void save({ promptSuggestions })}
+            />
+          }
+        />
         <PushSettings />
       </SettingsSection>
       <InstructionsSection open={open} saved={saved.customInstructions} save={save} />

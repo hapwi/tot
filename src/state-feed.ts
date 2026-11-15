@@ -247,6 +247,10 @@ export class StateProjector {
           activeRunId: session.activeRunId,
         },
         error: this.store.get("chat-connection-error"),
+        promptSuggestion:
+          this.store.get("chat-prompt-suggestion")?.threadId === session.threadId
+            ? this.store.get("chat-prompt-suggestion")
+            : null,
       },
     };
   }
@@ -256,6 +260,7 @@ export class StateProjector {
       customInstructions: "",
       detailedReplies: false,
       progressUpdates: true,
+      promptSuggestions: false,
       favoriteModels: [],
       hapstack: true,
       motion: true,
