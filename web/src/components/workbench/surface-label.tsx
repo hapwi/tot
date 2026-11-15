@@ -7,6 +7,7 @@ import {
   PlusIcon,
   ListChecksIcon,
   MessageCircleIcon,
+  SparklesIcon,
 } from "@/components/icons";
 
 import { hasLiveExecution, isAgentExecuting } from "../../../../src/work-execution";
@@ -63,7 +64,19 @@ function browserLabel(
   const project = projects.find((item) => item.id === (tab?.projectId ?? surface.projectId));
   return {
     label: tab ? tab.title.trim() || hostOf(tab.url) || "New tab" : "New tab",
-    icon: <TabFavicon src={tab?.favicon} />,
+    // A tab Tot opened carries a small mark on its icon instead of a line under the toolbar.
+    icon:
+      tab?.origin === "tot" ? (
+        <span className="relative flex size-full items-center justify-center">
+          <TabFavicon src={tab.favicon} />
+          {/* Top corner: the bottom one shows a loading tab's live dot. */}
+          <span className="absolute -top-1 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-primary text-primary-foreground ring-[1.5px] ring-background">
+            <SparklesIcon aria-hidden className="size-1.5!" />
+          </span>
+        </span>
+      ) : (
+        <TabFavicon src={tab?.favicon} />
+      ),
     live: Boolean(tab?.loading),
     badge: project ? (isScratch(project) ? "Workspace" : project.title) : undefined,
     title:

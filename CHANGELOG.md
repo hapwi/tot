@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser tabs Tot opened show a small mark on their icon instead of an "Opened by Tot · Manual browser" line under the toolbar.
+
 - Rename tasks whose title was cut off mid-sentence ("…with a") with a generated name built from Tot's label and your request.
 - Opening Tasks no longer outlines the first tab or any other control.
 

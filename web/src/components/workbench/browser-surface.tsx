@@ -35,7 +35,6 @@ import {
   type PreviewTab,
 } from "@/lib/workbench-bridge";
 import { useDesktop, useDesktopTab, type DesktopRun } from "@/state/desktop-store";
-import { usePreferences } from "@/components/preferences";
 import { usePreviewBounds } from "@/hooks/use-desktop-preview";
 import { Button } from "@/components/ui/button";
 import {
@@ -1083,7 +1082,6 @@ function OpenBrowser({
     height: Math.max(1, available.height - 36),
   };
   const layout = viewport ? fitViewport(viewport, viewportSpace.width, viewportSpace.height) : null;
-  const { prefs } = usePreferences();
   // An empty tab shows Tot's new-tab page instead of the native guest's blank document.
   const blank = deriveOpenBrowserBlank(tab);
   const frozen = usePreviewBounds(host, tab.id, active && !blank);
@@ -1130,11 +1128,6 @@ function OpenBrowser({
           locked={aspectLocked}
           onLockChange={setAspectLocked}
         />
-      )}
-      {tab.origin === "tot" && (
-        <p className="shrink-0 px-3 py-1 text-ui-xs text-muted-foreground">
-          Opened by {prefs.nickname.trim() || "Tot"} · Manual browser
-        </p>
       )}
       {error && <SurfaceState kind="error" message={error} />}
       {tab.error && (
