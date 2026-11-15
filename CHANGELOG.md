@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the computer from sleeping while Tot or its workers are running, then let it sleep a minute after work stops. Closing a laptop lid still sleeps it.
 - Show each task's result summary in "While you were away", so a row says what was done instead of only repeating your request and "Done".
 - Remove a task's worktree automatically once its pull request is merged with the exact checkout head, as T3 Code does. Worktrees with uncommitted changes are still kept. Other cleanup rules stay off unless you turn them on.
 - Type `/customize` in the composer to have Tot restyle its own interface with custom CSS, applied live on web and desktop. The CSS cannot load remote files. Settings → Appearance can undo the last change or remove the custom style.
