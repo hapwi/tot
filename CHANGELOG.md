@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.19.0
+
 - Tasks has a **Done** tab again: recently finished tasks stay there until you clear one or choose Clear all. Clearing only hides history.
 - Redesigned task view in the work area: the full title once at the top with a status pill, project and update time, then Needs you, Now, Result, work conversations, plan, delivery and your request. Worker conversations with a clipped name show the task's name instead.
 
