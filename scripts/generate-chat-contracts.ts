@@ -25,6 +25,7 @@ const methods = [
   "orchestration.getThreadProjection",
   "orchestration.dispatchCommand",
   "orchestration.subscribeThread",
+  "orchestration.subscribePromptSuggestion",
   "orchestration.subscribeShell",
   "subscribeServerConfig",
   "attachments.createUploadUrl",

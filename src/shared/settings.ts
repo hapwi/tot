@@ -774,6 +774,8 @@ export interface Settings {
   [key: `connection:env-${string}`]: ConnectionRecord;
   [key: `discovery:env-${string}`]: DiscoveryRecord;
   preferences: Partial<Preferences>;
+  /** The chat thread's predicted next message; unpersisted by the backend, replaced on each turn. */
+  "chat-prompt-suggestion": { threadId: string; runId: string; text: string } | null;
   /** Custom CSS for Tot's own interface; see src/ui-theme.ts. */
   "ui-theme": { css: string; updatedAt: string; previous: string | null };
   /** Earlier custom instruction texts, newest first. */

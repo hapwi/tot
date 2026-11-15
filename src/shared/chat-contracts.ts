@@ -1,5 +1,5 @@
 // Generated from owned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.
-// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 a83c5e6f8232807bf499284451dac3e89b815305009a745dcc230032c32666ad.
+// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 5652f212ff91d6d57cd921e620043ae9649c1a58a5db36280573f38380ea1aef.
 import type { JsonValue } from "./json.ts";
 type ChatRecord0 = {
   [key: string]: unknown;
@@ -583,6 +583,7 @@ type ChatRecord42 = {
   sidebarAutoSettleAfterDays?: ((number | "Infinity" | "-Infinity" | "NaN") | null) | null;
   snoozeLimitedThreads?: boolean | null;
   autoResumeLimitedThreads?: boolean | null;
+  promptSuggestionsEnabled?: boolean | null;
   sidebarAutoSettleKeepPullRequests?: boolean | null;
   sidebarAutoSettleOnMerge?: boolean | null;
   backgroundActivity?: ChatRecord36 | null;
@@ -820,6 +821,7 @@ type ChatRecord56 = {
   sidebarAutoSettleOnMerge?: boolean;
   autoResumeLimitedThreads?: boolean;
   snoozeLimitedThreads?: boolean;
+  promptSuggestionsEnabled?: boolean;
   backgroundActivity?: ChatRecord52;
   automaticGitFetchInterval?: number | "Infinity" | "-Infinity" | "NaN";
   providerHealthRefreshInterval?: number | "Infinity" | "-Infinity" | "NaN";
@@ -4752,7 +4754,7 @@ type ChatRecord282 = {
     | "thread.jump.9"
     | string;
   shortcut: ChatRecord4;
-  whenAst?: ChatEvent9_Union_ | null;
+  whenAst?: ChatEvent10_Union_ | null;
 };
 type ChatRecord283 = {
   [key: string]: unknown;
@@ -4917,7 +4919,7 @@ type ChatRecord296 = {
   bounds: { [key: string]: unknown; x: number; y: number; width: number; height: number } | null;
   state?: ChatRecord66;
   actions?: Array<string>;
-  children: Array<ChatOutput12_Objects_>;
+  children: Array<ChatOutput13_Objects_>;
 };
 type ChatRecord297 = {
   [key: string]: unknown;
@@ -4925,7 +4927,7 @@ type ChatRecord297 = {
   coordinateSpace: "captured-image";
   imageSize: { [key: string]: unknown; width: number; height: number };
   truncated: boolean;
-  root: ChatOutput12_Objects_;
+  root: ChatOutput13_Objects_;
 };
 type ChatRecord298 = {
   [key: string]: unknown;
@@ -5347,7 +5349,7 @@ type ChatRecord318 = {
   bounds: { [key: string]: unknown; x: number; y: number; width: number; height: number } | null;
   state?: ChatRecord66;
   actions?: Array<string>;
-  children: Array<ChatInput23_Objects_>;
+  children: Array<ChatInput24_Objects_>;
 };
 type ChatRecord319 = {
   [key: string]: unknown;
@@ -5355,7 +5357,7 @@ type ChatRecord319 = {
   coordinateSpace: "captured-image";
   imageSize: { [key: string]: unknown; width: number; height: number };
   truncated: boolean;
-  root: ChatInput23_Objects_;
+  root: ChatInput24_Objects_;
 };
 type ChatRecord320 = {
   [key: string]: unknown;
@@ -5416,7 +5418,7 @@ type ChatRecord324 = {
   bounds: { [key: string]: unknown; x: number; y: number; width: number; height: number } | null;
   state?: ChatRecord66;
   actions?: Array<string>;
-  children: Array<ChatOutput23_Objects_>;
+  children: Array<ChatOutput24_Objects_>;
 };
 type ChatRecord325 = {
   [key: string]: unknown;
@@ -5424,7 +5426,7 @@ type ChatRecord325 = {
   coordinateSpace: "captured-image";
   imageSize: { [key: string]: unknown; width: number; height: number };
   truncated: boolean;
-  root: ChatOutput23_Objects_;
+  root: ChatOutput24_Objects_;
 };
 type ChatRecord326 = {
   [key: string]: unknown;
@@ -5818,90 +5820,92 @@ export type ChatEvent7 =
   | ChatRecord245
   | ChatRecord271
   | ChatRecord272;
-export type ChatInput8 = {
+export type ChatInput8 = { [key: string]: unknown; threadId: string };
+export type ChatEvent8 = { [key: string]: unknown; runId: string; text: string } | null;
+export type ChatInput9 = {
   [key: string]: unknown;
   afterSequence?: number;
   requestCompletionMarker?: boolean;
 };
-export type ChatEvent8 =
+export type ChatEvent9 =
   | { [key: string]: unknown; kind: "synchronized" }
   | ChatRecord278
   | { [key: string]: unknown; kind: "project.updated"; sequence: number; project: ChatRecord276 }
   | { [key: string]: unknown; kind: "project.removed"; sequence: number; projectId: string }
   | ChatRecord279
   | ChatRecord280;
-export type ChatInput9 = ChatRecord281;
-type ChatEvent9_Union_ =
+export type ChatInput10 = ChatRecord281;
+type ChatEvent10_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
-  | { [key: string]: unknown; type: "not"; node: ChatEvent9_Union_ }
-  | { [key: string]: unknown; type: "and"; left: ChatEvent9_Union_; right: ChatEvent9_Union_ }
-  | { [key: string]: unknown; type: "or"; left: ChatEvent9_Union_; right: ChatEvent9_Union_ };
-export type ChatEvent9 =
+  | { [key: string]: unknown; type: "not"; node: ChatEvent10_Union_ }
+  | { [key: string]: unknown; type: "and"; left: ChatEvent10_Union_; right: ChatEvent10_Union_ }
+  | { [key: string]: unknown; type: "or"; left: ChatEvent10_Union_; right: ChatEvent10_Union_ };
+export type ChatEvent10 =
   | { [key: string]: unknown; version: 1; type: "snapshot"; config: ChatRecord283 }
   | { [key: string]: unknown; version: 1; type: "keybindingsUpdated"; payload: ChatRecord284 }
   | ChatRecord285
   | ChatRecord286
   | ChatRecord287
   | ChatRecord288;
-export type ChatInput10 =
+export type ChatInput11 =
   | ChatRecord289
   | { [key: string]: unknown; type: "file"; name: string; mimeType: string; sizeBytes: number };
-export type ChatOutput10 = ChatRecord290;
-export type ChatInput11 = ChatRecord294;
-export type ChatOutput11 = ChatRecord295;
-export type ChatInput12 = {
+export type ChatOutput11 = ChatRecord290;
+export type ChatInput12 = ChatRecord294;
+export type ChatOutput12 = ChatRecord295;
+export type ChatInput13 = {
   [key: string]: unknown;
   threadId: string;
   itemId: string;
   revision?: string | null;
 };
-type ChatOutput12_Objects_ = ChatRecord296;
-export type ChatOutput12 = ChatRecord304;
-export type ChatInput13 = { [key: string]: unknown; threadId: string; itemId: string };
-export type ChatEvent13 = ChatRecord305;
-export type ChatInput14 = {
+type ChatOutput13_Objects_ = ChatRecord296;
+export type ChatOutput13 = ChatRecord304;
+export type ChatInput14 = { [key: string]: unknown; threadId: string; itemId: string };
+export type ChatEvent14 = ChatRecord305;
+export type ChatInput15 = {
   [key: string]: unknown;
   provider: string;
   targetVersion?: string;
   instanceId?: string;
 };
-export type ChatOutput14 = { [key: string]: unknown; providers: Array<ChatRecord25 | null> };
-export type ChatInput15 = ChatRecord307;
-export type ChatOutput15 = ChatRecord309;
-export type ChatInput16 = ChatRecord310;
+export type ChatOutput15 = { [key: string]: unknown; providers: Array<ChatRecord25 | null> };
+export type ChatInput16 = ChatRecord307;
 export type ChatOutput16 = ChatRecord309;
-export type ChatInput17 = ChatRecord311;
+export type ChatInput17 = ChatRecord310;
 export type ChatOutput17 = ChatRecord309;
-export type ChatInput18 = { [key: string]: unknown; threadId: string; tabId: string };
-export type ChatOutput18 = null;
-export type ChatInput19 = { [key: string]: unknown; threadId: string; tabId?: string | null };
+export type ChatInput18 = ChatRecord311;
+export type ChatOutput18 = ChatRecord309;
+export type ChatInput19 = { [key: string]: unknown; threadId: string; tabId: string };
 export type ChatOutput19 = null;
-export type ChatInput20 = { [key: string]: unknown; threadId: string };
-export type ChatOutput20 = ChatRecord312;
-export type ChatInput21 = Exclude<JsonValue, null>;
-export type ChatEvent21 =
+export type ChatInput20 = { [key: string]: unknown; threadId: string; tabId?: string | null };
+export type ChatOutput20 = null;
+export type ChatInput21 = { [key: string]: unknown; threadId: string };
+export type ChatOutput21 = ChatRecord312;
+export type ChatInput22 = Exclude<JsonValue, null>;
+export type ChatEvent22 =
   | ChatRecord313
   | ChatRecord314
   | ChatRecord315
   | ChatRecord316
   | ChatRecord317;
-export type ChatInput22 = { [key: string]: unknown; threadId: string; instanceId: string };
-export type ChatOutput22 = {
+export type ChatInput23 = { [key: string]: unknown; threadId: string; instanceId: string };
+export type ChatOutput23 = {
   [key: string]: unknown;
   status: "queued" | "unsupported" | "unavailable";
   message: string;
 };
-type ChatInput23_Objects_ = ChatRecord318;
-export type ChatInput23 = ChatRecord323;
-type ChatOutput23_Objects_ = ChatRecord324;
-export type ChatOutput23 = {
+type ChatInput24_Objects_ = ChatRecord318;
+export type ChatInput24 = ChatRecord323;
+type ChatOutput24_Objects_ = ChatRecord324;
+export type ChatOutput24 = {
   [key: string]: unknown;
   threadId: string;
   projection: ChatRecord334;
   resumed: boolean;
 };
-export type ChatInput24 = ChatRecord335;
-export type ChatOutput24 = ChatRecord336;
+export type ChatInput25 = ChatRecord335;
+export type ChatOutput25 = ChatRecord336;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -5911,21 +5915,22 @@ export type ChatMethods = {
   "orchestration.getThreadProjection": { input: ChatInput5; output: ChatOutput5; event: never };
   "orchestration.dispatchCommand": { input: ChatInput6; output: ChatOutput6; event: never };
   "orchestration.subscribeThread": { input: ChatInput7; output: void; event: ChatEvent7 };
-  "orchestration.subscribeShell": { input: ChatInput8; output: void; event: ChatEvent8 };
-  subscribeServerConfig: { input: ChatInput9; output: void; event: ChatEvent9 };
-  "attachments.createUploadUrl": { input: ChatInput10; output: ChatOutput10; event: never };
-  "assets.createUrl": { input: ChatInput11; output: ChatOutput11; event: never };
-  "orchestration.getTurnItem": { input: ChatInput12; output: ChatOutput12; event: never };
-  "orchestration.subscribeCommandOutput": { input: ChatInput13; output: void; event: ChatEvent13 };
-  "server.updateProvider": { input: ChatInput14; output: ChatOutput14; event: never };
-  "preview.open": { input: ChatInput15; output: ChatOutput15; event: never };
-  "preview.navigate": { input: ChatInput16; output: ChatOutput16; event: never };
-  "preview.adjust": { input: ChatInput17; output: ChatOutput17; event: never };
-  "preview.refresh": { input: ChatInput18; output: ChatOutput18; event: never };
-  "preview.close": { input: ChatInput19; output: ChatOutput19; event: never };
-  "preview.list": { input: ChatInput20; output: ChatOutput20; event: never };
-  subscribePreviewEvents: { input: ChatInput21; output: void; event: ChatEvent21 };
-  "provider.refreshPlugins": { input: ChatInput22; output: ChatOutput22; event: never };
-  "orchestration.launchThread": { input: ChatInput23; output: ChatOutput23; event: never };
-  "orchestration.sendToThread": { input: ChatInput24; output: ChatOutput24; event: never };
+  "orchestration.subscribePromptSuggestion": { input: ChatInput8; output: void; event: ChatEvent8 };
+  "orchestration.subscribeShell": { input: ChatInput9; output: void; event: ChatEvent9 };
+  subscribeServerConfig: { input: ChatInput10; output: void; event: ChatEvent10 };
+  "attachments.createUploadUrl": { input: ChatInput11; output: ChatOutput11; event: never };
+  "assets.createUrl": { input: ChatInput12; output: ChatOutput12; event: never };
+  "orchestration.getTurnItem": { input: ChatInput13; output: ChatOutput13; event: never };
+  "orchestration.subscribeCommandOutput": { input: ChatInput14; output: void; event: ChatEvent14 };
+  "server.updateProvider": { input: ChatInput15; output: ChatOutput15; event: never };
+  "preview.open": { input: ChatInput16; output: ChatOutput16; event: never };
+  "preview.navigate": { input: ChatInput17; output: ChatOutput17; event: never };
+  "preview.adjust": { input: ChatInput18; output: ChatOutput18; event: never };
+  "preview.refresh": { input: ChatInput19; output: ChatOutput19; event: never };
+  "preview.close": { input: ChatInput20; output: ChatOutput20; event: never };
+  "preview.list": { input: ChatInput21; output: ChatOutput21; event: never };
+  subscribePreviewEvents: { input: ChatInput22; output: void; event: ChatEvent22 };
+  "provider.refreshPlugins": { input: ChatInput23; output: ChatOutput23; event: never };
+  "orchestration.launchThread": { input: ChatInput24; output: ChatOutput24; event: never };
+  "orchestration.sendToThread": { input: ChatInput25; output: ChatOutput25; event: never };
 };
