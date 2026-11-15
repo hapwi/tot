@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Stop rereading git state every minute for threads whose pull request was merged or closed. Fresh git state is read only when an answer would settle the thread.
 - Give tasks a short generated name when their title would only repeat your request, using the same model that names T3 threads. Your renames and the titles Tot chooses still take precedence.
 - Keep the computer from sleeping while Tot or its workers are running, then let it sleep a minute after work stops. Closing a laptop lid still sleeps it.
 - Show each task's result summary in "While you were away", so a row says what was done instead of only repeating your request and "Done".
