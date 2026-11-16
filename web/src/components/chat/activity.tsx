@@ -15,7 +15,7 @@ import type { Project } from "@/lib/api";
 type Row = Projection["visibleTurnItems"][number];
 const RUNNING = ["running", "pending", "waiting"];
 
-function label(item: TurnItem): string {
+export function activityLabel(item: TurnItem): string {
   if (item.type === "error") {
     if (item.retry && item.status === "running")
       return `${providerRecovery(item.failure, true)?.title ?? "Reconnecting"}${item.retry.maxAttempts ? ` ${item.retry.attempt}/${item.retry.maxAttempts}` : ""}…`;
@@ -179,7 +179,7 @@ function Entry({ row }: { row: Row }) {
     <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-0.5 transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
-        <span className="min-w-0 [overflow-wrap:anywhere]">{label(item)}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{activityLabel(item)}</span>
         {command && (
           <span className="min-w-0 truncate font-mono text-muted-foreground/70">{command}</span>
         )}

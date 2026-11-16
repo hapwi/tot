@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+const { timelineTurns, turnWork, turnWorkSummary } = await import("../web/src/lib/chat/turns.ts");
+
+const user = (id: string) =>
+  ({ key: `user:${id}`, kind: "message", row: { item: { type: "user_message", id, messageId: id, text: "hi" } } }) as never;
+const reply = (id: string, runId: string, text: string) =>
+  ({
+    key: id,
+    kind: "message",
+    row: { item: { type: "assistant_message", id, messageId: id, runId, text, streaming: false } },
+  }) as never;
+const run = (id: string, requestedAt: string, completedAt: string | null, status = "completed") => ({
+  id,
+  requestedAt,
+  startedAt: requestedAt,
+  completedAt,
+  status,
+});
+
+test("Tot's rows after your message form one turn whose short first message is a lead", () => {
+  const rows = [
+    user("u1"),
+    reply("a1", "r1", "I'll look into it."),
+    reply("a2", "r1", "Here is what I found.\n\nTwo paragraphs."),
+    user("u2"),
+    reply("a3", "r2", "Done."),
+  ];
+  const { marks } = timelineTurns(rows, [] as never);
+  assert.deepEqual(
+    ["a1", "a2", "a3"].map((key) => [marks.get(key)!.head, marks.get(key)!.lead]),
+    [
+      [true, true],
+      [false, false],
+      [true, false],
+    ],
+  );
+  assert.equal(marks.get("user:u1"), undefined);
+});
+
+test("a project reporting back much later starts its own turn", () => {
+  const rows = [user("u1"), reply("a1", "r1", "Started it."), reply("a2", "r2", "It's finished.")];
+  const runs = [
+    run("r1", "2026-11-16T10:00:00Z", "2026-11-16T10:00:20Z"),
+    run("r2", "2026-11-16T11:00:00Z", "2026-11-16T11:00:30Z"),
+  ];
+  const { marks } = timelineTurns(rows, runs as never);
+  assert.equal(marks.get("a2")!.head, true);
+});
+
+test("turn work adds each run's own time and counts only visible work", () => {
+  const runs = [
+    run("r1", "2026-11-16T10:00:00Z", "2026-11-16T10:00:20Z"),
+    run("r2", "2026-11-16T11:00:00Z", "2026-11-16T11:00:40Z"),
+  ];
+  const item = (type: string, extra: object = {}) => ({
+    item: { id: type, type, runId: "r1", status: "completed", title: null, ...extra },
+  });
+  const items = [
+    item("command_execution", { input: "ls", exitCode: 0 }),
+    item("command_execution", { input: "vp test", exitCode: 1 }),
+    item("file_change", { fileName: "a.ts", changes: [{}, {}] }),
+    item("dynamic_tool", { toolName: "t3_tot_remember" }),
+  ];
+  const work = turnWork(new Set(["r1", "r2"]), items as never, runs as never)!;
+  assert.equal(work.elapsedMs, 60_000);
+  assert.equal(work.running, false);
+  assert.equal(work.counts.failed, 1);
+  assert.equal(turnWorkSummary(work), "ran 2 commands, changed 2 files");
+  assert.deepEqual(work.steps, ["done", "failed", "done"]);
+});
