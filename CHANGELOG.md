@@ -4,6 +4,7 @@
 
 - Tot introduces itself by name and role without the repetitive "your Tot Bot" label, and speaks in the first person in replies and task summaries.
 - A task's label in the conversation shows once for a run of messages about it instead of above each one, as a small chip. Finished tasks no longer put a check mark beside past messages.
+- Calmer conversation layout: Copy and Reply appear once under a reply instead of after its acknowledgement too; work activity steps sit closer together, show failures in red and open with a smooth arrow; back-to-back project results join into one card and only say their status when they need you; headings in long replies get clearer space above them.
 
 ## 0.19.1 - 2026-11-16
 

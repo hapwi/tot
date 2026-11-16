@@ -108,9 +108,9 @@ const components: Components = {
     );
   },
   p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-  h1: ({ children }) => <h3 className="mt-2 text-base font-semibold">{children}</h3>,
-  h2: ({ children }) => <h3 className="mt-2 text-base font-semibold">{children}</h3>,
-  h3: ({ children }) => <h4 className="mt-1 text-body font-semibold">{children}</h4>,
+  h1: ({ children }) => <h3 className="mt-3 text-base font-semibold">{children}</h3>,
+  h2: ({ children }) => <h3 className="mt-3 text-base font-semibold">{children}</h3>,
+  h3: ({ children }) => <h4 className="mt-2 text-body font-semibold">{children}</h4>,
   h4: ({ children }) => <h4 className="mt-1 text-sm font-semibold">{children}</h4>,
   ul: ({ children }) => (
     <ul className="flex list-disc flex-col gap-1.5 pl-5 marker:text-muted-foreground">

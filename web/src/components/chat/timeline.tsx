@@ -911,7 +911,9 @@ function MessageItemDetails2({
             {foldedReport && index === 0 ? body : undefined}
           </MessageOutcome>
         ))}
-      {visibleText && (
+      {/* Copy and Reply sit once under a reply; an earlier message in the same run (its
+          acknowledgement) would otherwise reserve an empty row between the two. */}
+      {visibleText && (item.type !== "assistant_message" || showResults) && (
         <MessageItemDetails sectionState={{ streaming, visibleText, item, pending, session }} />
       )}
     </div>

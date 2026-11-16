@@ -77,12 +77,13 @@ export function WorkerUpdateCard({
       data-slot="worker-update"
       className={cn(
         "tot-card group/result min-w-0 overflow-hidden",
-        stack?.above ? "mt-0" : "mt-3",
-        stack?.below ? "mb-1.5" : "mb-3",
+        // Back-to-back results join into one card with hairline dividers.
+        stack?.above ? "-mt-px rounded-t-none" : "mt-3",
+        stack?.below ? "mb-0 rounded-b-none shadow-none" : "mb-3",
       )}
     >
       {/* One column: the mark says how the run ended, and everything else lines up under the title. */}
-      <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-4 pt-4 pb-2">
+      <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-4 pt-3.5 pb-1.5">
         <Icon aria-hidden className={cn("mt-0.5 size-4", tone)} />
         <div className="flex min-w-0 items-center gap-3">
           <h3 className="min-w-0 flex-1 truncate text-ui font-medium" title={task}>
@@ -93,10 +94,11 @@ export function WorkerUpdateCard({
               <>
                 <ProjectFavicon project={projectRecord} className="size-3.5 self-center" />
                 <span className="max-w-40 truncate">{project}</span>
-                <span aria-hidden>·</span>
+                {update.failed && <span aria-hidden>·</span>}
               </>
             )}
-            <span className={cn(update.failed && "text-destructive")}>{status}</span>
+            {/* The mark already says a run finished; only a run that needs you says so in words. */}
+            <span className={cn(update.failed ? "text-destructive" : "sr-only")}>{status}</span>
           </span>
         </div>
         {summary && (
