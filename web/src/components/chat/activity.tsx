@@ -177,8 +177,8 @@ function Entry({ row }: { row: Row }) {
   const command = item.type === "command_execution" ? item.input.split("\n")[0] : "";
   return (
     <details className="group" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 py-1 [&::-webkit-details-marker]:hidden">
-        <ChevronRightIcon className="size-3 shrink-0 group-open:rotate-90" />
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md py-0.5 transition-colors hover:text-foreground [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon className="size-3 shrink-0 transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none" />
         <span className="min-w-0 [overflow-wrap:anywhere]">{label(item)}</span>
         {command && (
           <span className="min-w-0 truncate font-mono text-muted-foreground/70">{command}</span>
@@ -186,7 +186,16 @@ function Entry({ row }: { row: Row }) {
         {RUNNING.includes(item.status) ? (
           <Spinner />
         ) : (
-          status && <span className="shrink-0 text-muted-foreground/70">{status}</span>
+          status && (
+            <span
+              className={cn(
+                "shrink-0",
+                status === "failed" ? "text-destructive/80" : "text-muted-foreground/70",
+              )}
+            >
+              {status}
+            </span>
+          )
         )}
       </summary>
       {open && <Detail row={row} />}
@@ -195,7 +204,7 @@ function Entry({ row }: { row: Row }) {
 }
 export function ConversationNotices({ rows }: { rows: Row[] }) {
   return (
-    <div className="space-y-2 py-2 text-xs text-muted-foreground">
+    <div className="space-y-0.5 py-2 text-xs text-muted-foreground">
       {rows.map((row) => (
         <Entry key={`${row.sourceThreadId}:${row.sourceItemId}`} row={row} />
       ))}
@@ -267,10 +276,15 @@ function ActivityGroup({ rows, project }: { rows: Row[]; project?: Project }) {
         <span className="min-w-0 truncate" title={summary(rows)}>
           {projectActivityLabel(rows, project)}
         </span>
-        <ChevronRightIcon className={cn("size-3.5 shrink-0", open && "rotate-90")} />
+        <ChevronRightIcon
+          className={cn(
+            "size-3.5 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+            open && "rotate-90",
+          )}
+        />
       </button>
       {open && (
-        <div className="mt-1 space-y-2 border-l pl-3">
+        <div className="mt-1 ml-[0.4375rem] space-y-0.5 border-l pl-3">
           {rows.map((row) => (
             <Entry key={`${row.sourceThreadId}:${row.sourceItemId}`} row={row} />
           ))}
