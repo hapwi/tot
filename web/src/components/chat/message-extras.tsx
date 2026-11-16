@@ -10,10 +10,19 @@ import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
 import { useOutcomePreviewIds } from "@/components/task-outcome";
 import { StateMark } from "@/components/work-summary";
+import { cn } from "@/lib/utils";
 
 const SETTLED = new Set(["done", "ready-to-test", "shipped"]);
 
-export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
+export function MessageTask({
+  item,
+  text,
+  className,
+}: {
+  item?: TurnItem;
+  text: string;
+  className?: string;
+}) {
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
   const task = liveTotTask(
     text,
@@ -34,7 +43,10 @@ export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
       type="button"
       title={label}
       aria-label={label}
-      className="focus-ring mb-2 inline-flex h-6 w-fit max-w-full items-center gap-1.5 rounded-full border border-border/70 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+      className={cn(
+        "focus-ring mb-2 inline-flex h-6 w-fit max-w-full items-center gap-1.5 rounded-full border border-border/70 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground",
+        className,
+      )}
       onClick={() => navigation?.work(task.reference.taskId)}
     >
       {live ? (

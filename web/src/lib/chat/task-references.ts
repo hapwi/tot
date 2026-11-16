@@ -88,7 +88,7 @@ export function groupTotTasks(
 ) {
   continuedMessages.clear();
   groupRuns.clear();
-  let head: { id: string; taskId: string } | null = null;
+  let head = null as { id: string; taskId: string } | null;
   for (const { id, runId, text } of messages) {
     if (!taskMessage(text).text.trim()) continue;
     const reference = messageTotTask(text, runId, id);
