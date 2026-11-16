@@ -9,7 +9,7 @@ Install locked root dependencies with `npm ci --ignore-scripts --no-audit --no-f
 Prepare once on the publishing machine, substituting the release version and full merged source commit:
 
 ```sh
-npm run release:local -- prepare 0.19.0 FULL_SOURCE_SHA
+npm run release:local -- prepare 0.19.1 FULL_SOURCE_SHA
 ```
 
 Save the printed numeric draft ID. Preparation can reset an unpublished draft for a corrected-source rebuild; do not repeat it between platform uploads. Published releases and existing tags are immutable.
@@ -17,7 +17,7 @@ Save the printed numeric draft ID. Preparation can reset an unpublished draft fo
 On each native machine:
 
 ```sh
-npm run release:local -- build 0.19.0 FULL_SOURCE_SHA
+npm run release:local -- build 0.19.1 FULL_SOURCE_SHA
 ```
 
 Mac release builds are signed with the Developer ID and notarized, so installed Macs update through Electron's updater (Squirrel.Mac) the way T3 Code does. Set these on the Mac for the build command; the build refuses a Mac release without them:
@@ -36,9 +36,9 @@ Linux runs the shared milestone/focused harness. Both platforms build the fronte
 Copy the complete `out/install/darwin-arm64` directory from the Mac to the publishing checkout if publishing from Linux. Upload both verified platforms, then publish:
 
 ```sh
-npm run release:local -- upload 0.19.0 FULL_SOURCE_SHA DRAFT_ID linux-x64
-npm run release:local -- upload 0.19.0 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
-npm run release:local -- publish 0.19.0 FULL_SOURCE_SHA DRAFT_ID
+npm run release:local -- upload 0.19.1 FULL_SOURCE_SHA DRAFT_ID linux-x64
+npm run release:local -- upload 0.19.1 FULL_SOURCE_SHA DRAFT_ID darwin-arm64
+npm run release:local -- publish 0.19.1 FULL_SOURCE_SHA DRAFT_ID
 ```
 
 Publication requires both platform receipts and matching uploaded digests, then performs the existing manifest/source/tag verification before creating the final immutable tag and marking the release Latest. A failed or incomplete build cannot receive a receipt. Keep partial drafts unpublished, retain build logs, and retry at the same source. A source correction requires rebuilding both platforms.
