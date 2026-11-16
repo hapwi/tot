@@ -1343,7 +1343,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         id: work.coordinator_id,
         project_id: "__workspace__",
         selection: JSON.stringify(session.selection),
-        title: `${providerInstructions(this.store).name}, your Tot Bot`,
+        title: providerInstructions(this.store).name,
         thread_id: null,
         launch_state: "provider-owned",
       });
