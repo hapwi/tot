@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.20.0
+
 - Clearing finished tasks (Clear or Clear all) works from other machines paired with full control instead of failing with "This device has not been approved for this action." Read-only machines still can't clear.
 - Tot introduces itself by name and role without the repetitive "your Tot Bot" label, and speaks in the first person in replies and task summaries.
 - Questions and approvals waiting on you are easier to spot: each one sits in a single tinted band above the composer, says who is asking (Tot, a persona or a project task) and whether it needs an answer or an approval, and no longer appears as a card inside a card. The main conversation’s requests come first, minimized questions keep their source, and a visible count and Next request control help you reach other waiting requests on mobile. A failed approval shows its error beside its buttons.
