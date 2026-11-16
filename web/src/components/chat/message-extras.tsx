@@ -10,8 +10,19 @@ import { ReleaseCard } from "@/components/release-card";
 import { ResultPreviewEntry } from "@/components/result-preview-entry";
 import { useOutcomePreviewIds } from "@/components/task-outcome";
 import { StateMark } from "@/components/work-summary";
+import { cn } from "@/lib/utils";
 
-export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
+const SETTLED = new Set(["done", "ready-to-test", "shipped"]);
+
+export function MessageTask({
+  item,
+  text,
+  className,
+}: {
+  item?: TurnItem;
+  text: string;
+  className?: string;
+}) {
   useSyncExternalStore(subscribeTotTask, totTaskVersion);
   const task = liveTotTask(
     text,
@@ -20,18 +31,26 @@ export function MessageTask({ item, text }: { item?: TurnItem; text: string }) {
   );
   const navigation = useContext(LocalNavigationContext);
   if (!task) return null;
-  const live = item?.type === "assistant_message" ? task.live : null;
+  // A finished task's check mark beside an old message reads as a status for that message; only
+  // unsettled work keeps its live mark.
+  const live =
+    item?.type === "assistant_message" && task.live && !SETTLED.has(task.live.status)
+      ? task.live
+      : null;
   const label = live ? `${task.reference.title} · ${live.label}` : task.reference.title;
   return (
     <button
       type="button"
       title={label}
       aria-label={label}
-      className="focus-ring mb-2 inline-flex w-fit max-w-full items-center gap-1.5 rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground"
+      className={cn(
+        "focus-ring mb-2 inline-flex h-6 w-fit max-w-full items-center gap-1.5 rounded-full border border-border/70 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground",
+        className,
+      )}
       onClick={() => navigation?.work(task.reference.taskId)}
     >
       {live ? (
-        <StateMark state={live.status} className="size-3" />
+        <StateMark state={live.status} className="size-3" working={live.working} />
       ) : (
         <ListChecksIcon aria-hidden className="size-3 shrink-0" />
       )}
