@@ -58,7 +58,7 @@ test("Tot Chat instructions retain identity and authority while native context o
     options: { reasoningEffort: "high" },
   });
   const before = providerInstructions(store);
-  assert.match(before.text, /your Tot Bot/);
+  assert.match(before.text, /your head developer and project lead/);
   assert.match(before.text, /Native runtime context names your provider, model and effort/);
   assert.match(
     before.text,

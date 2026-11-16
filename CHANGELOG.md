@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot introduces itself by name and role without the repetitive "your Tot Bot" label, and speaks in the first person in replies and task summaries.
+
 ## 0.19.1 - 2026-11-16
 
 Published as [`v0.19.1`](https://github.com/hapwi/tot/releases/tag/v0.19.1) from `db9fa3532fb7a4d13d172e0022b1becbddba72b5`. GitHub release `446695864` is Latest stable with twelve verified assets.
