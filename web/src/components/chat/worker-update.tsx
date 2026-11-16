@@ -82,8 +82,14 @@ export function WorkerUpdateCard({
         stack?.below ? "mb-0 rounded-b-none shadow-none" : "mb-3",
       )}
     >
+      {stack?.size && (
+        <div className="flex items-center justify-between border-b px-4 py-2 text-xs text-muted-foreground">
+          <span className="font-medium">Delivered</span>
+          <span>{stack.size} results</span>
+        </div>
+      )}
       {/* One column: the mark says how the run ended, and everything else lines up under the title. */}
-      <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-4 pt-3.5 pb-1.5">
+      <div className="grid min-w-0 grid-cols-[1rem_minmax(0,1fr)] gap-x-3 gap-y-1 px-4 pt-3.5 pb-3">
         <Icon aria-hidden className={cn("mt-0.5 size-4", tone)} />
         <div className="flex min-w-0 items-center gap-3">
           <h3 className="min-w-0 flex-1 truncate text-ui font-medium" title={task}>
@@ -106,7 +112,7 @@ export function WorkerUpdateCard({
             {summary}
           </p>
         )}
-        <div className="col-start-2 -ml-2 flex min-w-0 items-center gap-1">
+        <div className="col-start-2 mt-1 flex min-w-0 flex-wrap items-center gap-1.5 [&_[data-slot=button]]:h-6 [&_[data-slot=button]]:rounded-md [&_[data-slot=button]]:bg-foreground/[0.06] [&_[data-slot=button]]:px-2 [&_[data-slot=button]:hover]:bg-foreground/10 [&_[data-result-details]]:h-6 [&_[data-result-details]]:rounded-md [&_[data-result-details]]:bg-foreground/[0.06] [&_[data-result-details]]:px-2 [&_[data-result-details]:hover]:bg-foreground/10">
           <Button
             variant="ghost"
             size="xs"

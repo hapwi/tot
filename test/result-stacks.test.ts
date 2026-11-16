@@ -20,7 +20,7 @@ test("back-to-back worker results join into one stack; a reply between them sepa
   assert.deepEqual(
     [...resultStacks(rows)],
     [
-      ["a", { above: false, below: true }],
+      ["a", { above: false, below: true, size: 3 }],
       ["b", { above: true, below: true }],
       ["c", { above: true, below: false }],
     ],

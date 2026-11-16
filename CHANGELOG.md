@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Project results that arrive together sit in one **Delivered** card with a count, and their Reply and Details actions are easier-to-hit chips. Approvals and questions waiting on you share one amber **Needs you** panel above the composer.
 - Tot's replies read as turns: each starts with Tot's avatar, name, time and the task it is about, followed by one line saying what it did ("Worked for 1m 12s · searched 2×, ran 2 commands, changed 1 file") and a small step bar. While Tot works, that line shows the current step and a timer, even before Tot has written anything. A short "I'll look into it" before the answer appears as a quiet first line instead of a separate message.
 - Tot introduces itself by name and role without the repetitive "your Tot Bot" label, and speaks in the first person in replies and task summaries.
 - A task's label in the conversation shows once for a run of messages about it instead of above each one, as a small chip. Finished tasks no longer put a check mark beside past messages.

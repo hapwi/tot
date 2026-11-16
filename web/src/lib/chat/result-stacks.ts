@@ -1,4 +1,5 @@
-export type Stack = { above: boolean; below: boolean };
+/** `size` is set on the first result of a stack: how many results it holds. */
+export type Stack = { above: boolean; below: boolean; size?: number };
 
 type StackRow = {
   key: string;
@@ -19,7 +20,10 @@ export function resultStacks(rows: readonly StackRow[]) {
     if (!result[index]) return;
     const above = Boolean(result[index - 1]),
       below = Boolean(result[index + 1]);
-    if (above || below) stacks.set(row.key, { above, below });
+    if (!(above || below)) return;
+    let size = 0;
+    if (!above) while (result[index + size]) size++;
+    stacks.set(row.key, above ? { above, below } : { above, below, size });
   });
   return stacks;
 }
