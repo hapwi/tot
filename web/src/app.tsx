@@ -10,8 +10,7 @@ import {
 } from "@/components/workbench/shared-browser-context";
 import { DirectTimeline } from "@/components/chat/timeline";
 import { DirectComposer } from "@/components/chat/composer";
-import { ChatApprovals } from "@/components/chat/requests";
-import { BackgroundRequests, NativeQuestions } from "@/components/chat/background-requests";
+import { ConversationRequests } from "@/components/chat/requests-band";
 import { TasksMenu, WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
@@ -74,7 +73,6 @@ import { prefetchSettings } from "@/lib/settings-data";
 import { Composer, type ReplyTarget } from "@/components/composer";
 import { Conversation } from "@/components/conversation";
 import { excerpt } from "@/lib/excerpt";
-import { PendingInputPanel } from "@/components/pending-input";
 import { CatchUp } from "@/components/task-outcome";
 import { useCompanionMood } from "@/hooks/use-companion-mood";
 import { Routines } from "@/components/routines";
@@ -1300,14 +1298,13 @@ function ShellComposerDock({
             dockTrayHidden(stage, directChat, pendingInputs.length, notice) && "hidden",
           )}
         >
-          <PendingInputPanel
-            key={environmentId}
-            requests={pendingInputs}
+          <ConversationRequests
+            directChat={directChat}
+            name={name}
+            environmentId={environmentId}
+            pendingInputs={pendingInputs}
             onChanged={store.refresh}
           />
-          {directChat && <ChatApprovals onError={showNotice} />}
-          {directChat && <NativeQuestions title={name} />}
-          {directChat && <BackgroundRequests onError={showNotice} />}
           {notice && (
             <Alert
               variant="destructive"
