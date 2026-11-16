@@ -356,7 +356,7 @@ export function DirectTimeline({
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const personas = usePersonas();
-  const baseRows = useMemo(
+  const rows = useMemo(
     () =>
       directTimelineRows(
         items,
@@ -368,24 +368,6 @@ export function DirectTimeline({
       ),
     [items, resultOnly, state.optimistic, state.projection?.messages, surface, personas],
   );
-  const activeRunId = surface === "chat" ? activeChatRun(state.projection)?.id : undefined;
-  // A run with nothing visible yet still gets its turn, so its header can show the work live.
-  const rows = useMemo(() => {
-    if (!activeRunId) return baseRows;
-    const shown = baseRows.some(
-      (row) =>
-        (row.kind === "message" &&
-          row.row.item.type !== "user_message" &&
-          row.row.item.runId === activeRunId) ||
-        (row.kind === "activity" && row.rows.some(({ item }) => item.runId === activeRunId)),
-    );
-    return shown
-      ? baseRows
-      : [
-          ...baseRows,
-          { key: `turn-live:${activeRunId}`, kind: "turn-live", runId: String(activeRunId) } as Row,
-        ];
-  }, [baseRows, activeRunId]);
   const refreshedSaves = useRef(new Set<string>());
   const savedSetups = useMemo(
     () =>
@@ -837,9 +819,6 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
       break;
     case "image-generation":
       content = <ImageGeneration state={row.state} personaName={row.personaName} />;
-      break;
-    case "turn-live":
-      content = null;
       break;
     case "activity":
       content = fullActivity ? (

@@ -28,9 +28,7 @@ export type Row =
       setup?: PersonaSetup;
       setupPersona?: Persona;
     }
-  | { key: string; kind: "activity"; rows: ProjectedItem[] }
-  /** Tot is working on a run that has nothing to show yet; its turn header carries the progress. */
-  | { key: string; kind: "turn-live"; runId: string };
+  | { key: string; kind: "activity"; rows: ProjectedItem[] };
 
 export function messageContent(item: TurnItem, source?: Projection["messages"][number]) {
   const text =
