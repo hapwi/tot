@@ -11,6 +11,7 @@ import { Markdown } from "@/components/markdown";
 import { CopyButton } from "@/components/copy-button";
 import { splitWorkerTitle, type WorkerUpdate } from "@/lib/chat/worker-update";
 import { cn } from "@/lib/utils";
+import type { Stack } from "@/lib/chat/result-stacks";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
@@ -59,7 +60,7 @@ export function WorkerUpdateCard({
   onReply: () => void;
   actions?: ReactNode;
   /** Neighbouring results: the gap between back-to-back cards closes so they read as one group. */
-  stack?: { above: boolean; below: boolean };
+  stack?: Stack;
 }) {
   const { project, task } = splitWorkerTitle(update.title);
   const projects = useKnownProjects();
