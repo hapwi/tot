@@ -110,6 +110,8 @@ const writes: Record<string, string> = {
   "/api/routines": "settings:write",
   "/api/routines/webhook": "settings:write",
   "/api/tasks/events": "settings:write",
+  // Clearing finished tasks only hides history; the server still requires full control.
+  "/api/tasks/history": "work:manage",
   "/api/act-as": "settings:write",
   "/api/act-as/message": "chat:write",
   "/api/act-as/picture": "settings:write",

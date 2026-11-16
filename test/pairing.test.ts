@@ -370,6 +370,15 @@ test("real Tot APIs isolate paired state and authenticate reads, mutations, medi
       "This device has not been approved for this action.",
     );
     assert.notEqual(previews.status, 401);
+    // A machine paired with full control can clear finished tasks; it only hides history.
+    assert.equal(
+      (await call(a, "/api/tasks/history", { record: deviceA, method: "POST", body: {} })).status,
+      200,
+    );
+    assert.equal(
+      (await call(b, "/api/tasks/history", { record: deviceB, method: "POST", body: {} })).status,
+      403,
+    );
     assert.equal(
       (
         await call(b, "/api/workbench/servers?projectId=fixture", {
