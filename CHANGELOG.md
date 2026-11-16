@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Linux and Mac release builds remove temporary staging and verified intermediate packages. Release closeout removes published installer duplicates after confirming an independent matching installation, while preserving receipts, logs, installed apps and data.
+
 ## 0.19.0 - 2026-11-16
 
 Published as [`v0.19.0`](https://github.com/hapwi/tot/releases/tag/v0.19.0) from `1d7db67676f8fdd9dfb0c0d50abcad804018529e`. GitHub release `446457723` is Latest stable with twelve verified assets.

@@ -63,6 +63,7 @@
   "test/browser-action-observation.test.ts",
   "test/coordinated-updates.test.ts",
   "test/release-cleanup.test.ts",
+  "test/build-cleanup.test.ts",
   "test/release-retry.test.ts",
   "test/local-release.test.ts",
   "test/setting-queue.test.ts",
