@@ -59,8 +59,10 @@ export function setTotTaskContext(tasks: TotTaskLive[]) {
   }
   taskChanged();
 }
-/** What a message is about. Live status marks only the task's latest run that has a visible message. */
+/** What a message is about. Live status marks only the task's latest run that has a visible message.
+ * A message that continues the task of the visible message before it has no label of its own. */
 export function liveTotTask(text: string, runId?: string | null, messageId?: string | null) {
+  if (messageId && continuedMessages.has(messageId)) return null;
   const reference = messageTotTask(text, runId, messageId);
   const live = liveTasks.get(reference?.taskId ?? "");
   const task = reference ?? live?.reference ?? null;
@@ -70,9 +72,36 @@ export function liveTotTask(text: string, runId?: string | null, messageId?: str
       (best, run) => (!best || runOrdinal(run) > runOrdinal(best) ? run : best),
       null,
     );
+  const runs = (messageId && groupRuns.get(messageId)) || (runId ? [runId] : []);
   return task
-    ? { reference: live?.reference ?? task, live: live && latest === runId ? live : null }
+    ? {
+        reference: live?.reference ?? task,
+        live: live && latest && runs.includes(latest) ? live : null,
+      }
     : null;
+}
+const continuedMessages = new Set<string>();
+const groupRuns = new Map<string, string[]>();
+/** Groups consecutive visible messages about one task so only the first carries its label. */
+export function groupTotTasks(
+  messages: readonly { id: string; runId?: string | null; text: string }[],
+) {
+  continuedMessages.clear();
+  groupRuns.clear();
+  let head: { id: string; taskId: string } | null = null;
+  for (const { id, runId, text } of messages) {
+    if (!taskMessage(text).text.trim()) continue;
+    const reference = messageTotTask(text, runId, id);
+    const taskId = reference?.taskId ?? null;
+    if (taskId && head?.taskId === taskId) {
+      continuedMessages.add(id);
+      if (runId) groupRuns.get(head.id)!.push(runId);
+      continue;
+    }
+    head = taskId ? { id, taskId } : null;
+    if (head) groupRuns.set(id, runId ? [runId] : []);
+  }
+  taskChanged();
 }
 const processed = new Map<string, string>();
 const assistantTasks = new Map<string, { reference: TaskReference | null; inherit: boolean }>();

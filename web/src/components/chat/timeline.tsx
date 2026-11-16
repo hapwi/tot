@@ -25,7 +25,7 @@ import { useDirectChat, useDirectChatSelector, useDirectChatState } from "./chat
 import { activeChatRun } from "@/lib/chat/session";
 import { usePreferences } from "@/components/preferences";
 import { taskMessage } from "@/lib/task-context";
-import { rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
+import { groupTotTasks, rememberTotTask, setTotTaskContext } from "@/lib/chat/task-references";
 import {
   REPLY_EVENT,
   REPLY_JUMP_EVENT,
@@ -835,6 +835,13 @@ function syncTimelineTaskContext(
         role: item.type === "user_message" ? "user" : "assistant",
         text: item.text,
       });
+  groupTotTasks(
+    items.flatMap(({ item }) =>
+      item.type === "user_message" || item.type === "assistant_message"
+        ? [{ id: item.messageId, runId: item.runId, text: item.text }]
+        : [],
+    ),
+  );
 }
 
 function timelineFollowOptions(following: boolean, optimisticCount: number, smooth: boolean) {
