@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.19.0
+## 0.19.0 - 2026-11-16
+
+Published as [`v0.19.0`](https://github.com/hapwi/tot/releases/tag/v0.19.0) from `1d7db67676f8fdd9dfb0c0d50abcad804018529e`. GitHub release `446457723` is Latest stable with twelve verified assets.
 
 - Tasks has a **Done** tab again: recently finished tasks stay there until you clear one or choose Clear all. Clearing only hides history.
 - Redesigned task view in the work area: the full title once at the top with a status pill, project and update time, then Needs you, Now, Result, work conversations, plan, delivery and your request. Worker conversations with a clipped name show the task's name instead.
