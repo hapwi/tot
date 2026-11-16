@@ -1016,3 +1016,20 @@ test("concurrent duplicate independent persona delivery creates and dispatches o
   assert.equal(commands.filter((command) => command.type === "thread.create").length, 1);
   assert.equal(commands.filter((command) => command.type === "message.dispatch").length, 1);
 });
+
+test("persona review retains its exact native question request", () => {
+  const setup = personaSetupMessages([
+    { ...create, runId: "setup-run" },
+    reply("setup-progress", "setup-run"),
+    { id: "older", type: "user_input_request", runId: "other-run", requestId: "unrelated" },
+    {
+      id: "setup-input",
+      type: "user_input_request",
+      runId: "setup-run",
+      requestId: "setup-request",
+    },
+    { ...reply("review", "setup-run"), text: "Review this persona draft before saving." },
+  ]).get("review")!;
+  assert.equal(setup.phase, "review");
+  assert.equal(setup.requestId, "setup-request");
+});

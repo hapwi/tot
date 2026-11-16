@@ -18,6 +18,7 @@ import {
   type QuestionDrafts,
 } from "@/lib/pending-input";
 import { useUiState } from "@/state/ui-store";
+import { RequestHeading } from "@/components/request-heading";
 
 const draftKey = (request: PendingInput) =>
   `tot:question:${request.key}:${request.schemaHash ?? "unverified"}`;
@@ -116,7 +117,7 @@ export function PendingInputPanel({
     <section
       ref={section}
       aria-label="Questions from your work"
-      className="pointer-events-auto flex min-h-0 min-w-0 flex-col overflow-hidden tot-card rounded-2xl bg-background shadow-(--tot-shadow-popover)"
+      className="pointer-events-auto flex min-h-0 min-w-0 flex-col"
     >
       {notice && (
         <div
@@ -139,6 +140,7 @@ export function PendingInputPanel({
         <QuestionCard
           key={`${current.key}:${current.schemaHash}`}
           request={current}
+          pendingCount={open.length}
           nav={
             open.length > 1 ? (
               <span className="flex shrink-0 items-center text-xs text-muted-foreground tabular-nums">
@@ -201,8 +203,10 @@ export function QuestionCard({
   onChanged,
   onAnswered,
   sendAnswer,
+  pendingCount = 1,
 }: {
   request: PendingInput;
+  pendingCount?: number;
   nav: ReactNode;
   onChanged: () => Promise<void>;
   onAnswered: (status: string) => void;
@@ -280,11 +284,15 @@ export function QuestionCard({
   return (
     <div
       data-question-card
+      data-request-count={pendingCount}
+      data-question-request={request.requestId}
+      data-question-thread={request.threadId}
+      data-question-environment={request.environmentId}
       role="group"
       aria-busy={submitting}
       tabIndex={-1}
       aria-label={`Question: ${request.title}`}
-      className="flex max-h-[min(32rem,calc(var(--tot-viewport-height,100dvh)*0.65))] min-h-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset md:max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))]"
+      className="tot-request flex max-h-[min(32rem,calc(var(--tot-viewport-height,100dvh)*0.65))] min-h-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset md:max-h-[min(28rem,calc(var(--tot-viewport-height,100dvh)*0.5))]"
     >
       <QuestionHeader
         request={request}
@@ -332,17 +340,11 @@ function QuestionHeader({
   onToggle: () => void;
 }) {
   return (
-    <div className="flex min-w-0 shrink-0 items-center gap-1.5 py-1 pr-1 pl-3">
-      <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--tot-waiting)" />
-      <p className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-        {request.projectTitle && (
-          <span className="font-medium text-foreground">{request.projectTitle}</span>
-        )}
-        {request.projectTitle && " · "}
-        <span title={collapsed ? request.questions[index]?.question : request.title}>
-          {collapsed ? (request.questions[index]?.question ?? request.title) : request.title}
-        </span>
-      </p>
+    <RequestHeading
+      kind="question"
+      source={[request.projectTitle, request.title].filter(Boolean).join(" · ")}
+      label={collapsed ? (request.questions[index]?.question ?? request.title) : undefined}
+    >
       {request.questions.length > 1 && (
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
           Q{index + 1}/{request.questions.length}
@@ -359,7 +361,7 @@ function QuestionHeader({
       >
         {collapsed ? <ChevronDownIcon /> : <ChevronUpIcon />}
       </Button>
-    </div>
+    </RequestHeading>
   );
 }
 
@@ -719,7 +721,7 @@ function QuestionOptions({
             />
             <span
               aria-hidden
-              className={`mt-px flex size-4 shrink-0 items-center justify-center border border-border/80 group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground ${question.multiSelect ? "rounded-sm" : "rounded-full"}`}
+              className={`mt-px flex size-4 shrink-0 items-center justify-center border border-muted-foreground/60 group-has-checked:border-primary group-has-checked:bg-primary group-has-checked:text-primary-foreground ${question.multiSelect ? "rounded-sm" : "rounded-full"}`}
             >
               {checked && <CheckIcon className="size-3" />}
             </span>

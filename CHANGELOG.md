@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Tot introduces itself by name and role without the repetitive "your Tot Bot" label, and speaks in the first person in replies and task summaries.
+- Questions and approvals waiting on you are easier to spot: each one sits in a single tinted band above the composer, says who is asking (Tot, a persona or a project task) and whether it needs an answer or an approval, and no longer appears as a card inside a card. The main conversation’s requests come first, minimized questions keep their source, and a visible count and Next request control help you reach other waiting requests on mobile, and a failed approval shows its error beside its buttons.
+- Persona setup says when it is waiting on you. **Answer** and **Reply** focus the exact setup question when one is pending, or the composer for a conversational reply.
+- Finished worker results read in the thread like a reply, with deployment and other result cards shown in place instead of behind **Details**. A task report appears below its status card instead of folded inside it, with no empty disclosure when there are no extra details.
 
 ## 0.19.1 - 2026-11-16
 

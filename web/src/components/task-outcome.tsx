@@ -163,11 +163,35 @@ export function OutcomeCard({
   onOpen?: () => void;
   onOpenOutput?: (output: OutcomeOutput) => Promise<void> | null;
   onReply?: () => void;
-  /** A generated task report, kept behind the same disclosure instead of repeated above it. */
+  /** A generated task report. It is the result itself, so it reads below the card, never folded. */
   children?: ReactNode;
 }) {
   const output = onOpenOutput ? outcome.output : null;
-  return (
+  const hasDetails = Boolean(
+    onOpen ||
+    outcome.links.length ||
+    (!children && (outcome.changed || outcome.waiting.length || outcome.remaining.length)),
+  );
+  const title = (
+    <>
+      {project ? (
+        <ProjectFavicon project={project} className="size-4" />
+      ) : (
+        <StateMark state={outcome.state} className="size-3.5" />
+      )}
+      <span className="min-w-0 text-ui font-medium text-foreground [overflow-wrap:anywhere]">
+        {project && <span className="font-normal text-muted-foreground">{project.title} · </span>}
+        {outcome.title}
+      </span>
+      {hasDetails && (
+        <ChevronRightIcon
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none"
+        />
+      )}
+    </>
+  );
+  const card = (
     <Collapsible
       role="region"
       aria-label={`${outcome.title}: ${outcome.status}`}
@@ -175,30 +199,20 @@ export function OutcomeCard({
       className="tot-card group/outcome mt-2 min-w-0 px-3 py-2 text-xs"
     >
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <CollapsibleTrigger asChild>
-          <button
-            type="button"
-            aria-label={`Result details for ${outcome.title}`}
-            title={outcome.title}
-            className="flex min-h-7 min-w-40 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
-          >
-            {project ? (
-              <ProjectFavicon project={project} className="size-4" />
-            ) : (
-              <StateMark state={outcome.state} className="size-3.5" />
-            )}
-            <span className="min-w-0 text-ui font-medium text-foreground [overflow-wrap:anywhere]">
-              {project && (
-                <span className="font-normal text-muted-foreground">{project.title} · </span>
-              )}
-              {outcome.title}
-            </span>
-            <ChevronRightIcon
-              aria-hidden
-              className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/outcome:rotate-90 motion-reduce:transition-none"
-            />
-          </button>
-        </CollapsibleTrigger>
+        {hasDetails ? (
+          <CollapsibleTrigger asChild>
+            <button
+              type="button"
+              aria-label={`Result details for ${outcome.title}`}
+              title={outcome.title}
+              className="flex min-h-7 min-w-40 flex-1 items-center gap-2 rounded-md py-1 text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+            >
+              {title}
+            </button>
+          </CollapsibleTrigger>
+        ) : (
+          <div className="flex min-h-7 min-w-40 flex-1 items-center gap-2 py-1">{title}</div>
+        )}
         <span className="flex max-w-full min-w-0 flex-wrap items-center gap-2 text-xs">
           <span
             className={cn(
@@ -244,59 +258,79 @@ export function OutcomeCard({
           </Button>
         )}
       </div>
-      <CollapsibleContent forceMount className="tot-outcome-details data-[state=closed]:hidden">
-        <div className="mt-1.5 flex min-w-0 flex-col gap-2 border-t px-1 pt-2.5 pb-1 text-muted-foreground">
-          {children ?? (
-            <>
-              {outcome.changed && <p className="[overflow-wrap:anywhere]">{outcome.changed}</p>}
-              {outcome.waiting.length > 0 && (
-                <ul aria-label="Waiting on you" className="flex flex-col gap-1">
-                  {outcome.waiting.map((text) => (
-                    <li key={text} className="flex min-w-0 items-start gap-1.5">
-                      <MessageCircleQuestionIcon aria-hidden className="mt-px size-3.5 shrink-0" />
-                      <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {outcome.remaining.length > 0 && (
-                <p className="[overflow-wrap:anywhere]">
-                  Still open: {outcome.remaining.join(" · ")}
-                </p>
-              )}
-            </>
-          )}
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {onOpen && (
-              <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onOpen}>
-                <ListTreeIcon aria-hidden />
-                Task details
-              </Button>
-            )}
-            {outcome.links.map((link) => (
-              <LocalBrowserLink key={link.url} href={link.url} className={linkClass}>
-                {link.kind === "pull-request" ? (
-                  <>
-                    <GitPullRequestIcon aria-hidden className="size-3 shrink-0" />
-                    <span className="sr-only">Pull request {link.title}, </span>
-                    <span>{link.label}</span>
-                    {link.detail && (
-                      <span className="truncate text-muted-foreground">{link.detail}</span>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <PackageCheckIcon aria-hidden className="size-3 shrink-0" />
-                    <span className="sr-only">Shipped commit, </span>
-                    <span>{link.label}</span>
-                  </>
+      {hasDetails && (
+        <CollapsibleContent forceMount className="tot-outcome-details data-[state=closed]:hidden">
+          <div className="mt-1.5 flex min-w-0 flex-col gap-2 border-t px-1 pt-2.5 pb-1 text-muted-foreground">
+            {!children && (
+              <>
+                {outcome.changed && <p className="[overflow-wrap:anywhere]">{outcome.changed}</p>}
+                {outcome.waiting.length > 0 && (
+                  <ul aria-label="Waiting on you" className="flex flex-col gap-1">
+                    {outcome.waiting.map((text) => (
+                      <li key={text} className="flex min-w-0 items-start gap-1.5">
+                        <MessageCircleQuestionIcon
+                          aria-hidden
+                          className="mt-px size-3.5 shrink-0"
+                        />
+                        <span className="min-w-0 [overflow-wrap:anywhere]">{text}</span>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-              </LocalBrowserLink>
-            ))}
+                {outcome.remaining.length > 0 && (
+                  <p className="[overflow-wrap:anywhere]">
+                    Still open: {outcome.remaining.join(" · ")}
+                  </p>
+                )}
+              </>
+            )}
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {onOpen && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  className="text-muted-foreground"
+                  onClick={onOpen}
+                >
+                  <ListTreeIcon aria-hidden />
+                  Task details
+                </Button>
+              )}
+              {outcome.links.map((link) => (
+                <LocalBrowserLink key={link.url} href={link.url} className={linkClass}>
+                  {link.kind === "pull-request" ? (
+                    <>
+                      <GitPullRequestIcon aria-hidden className="size-3 shrink-0" />
+                      <span className="sr-only">Pull request {link.title}, </span>
+                      <span>{link.label}</span>
+                      {link.detail && (
+                        <span className="truncate text-muted-foreground">{link.detail}</span>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <PackageCheckIcon aria-hidden className="size-3 shrink-0" />
+                      <span className="sr-only">Shipped commit, </span>
+                      <span>{link.label}</span>
+                    </>
+                  )}
+                </LocalBrowserLink>
+              ))}
+            </div>
           </div>
-        </div>
-      </CollapsibleContent>
+        </CollapsibleContent>
+      )}
     </Collapsible>
+  );
+  return children ? (
+    <>
+      {card}
+      <div data-slot="task-outcome-report" className="mt-2 min-w-0 pr-3 pl-9">
+        {children}
+      </div>
+    </>
+  ) : (
+    card
   );
 }
 

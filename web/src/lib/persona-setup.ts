@@ -19,6 +19,7 @@ export type PersonaSetup = {
   flowId: string;
   anchorId: string;
   contentId: string;
+  requestId?: string;
   phase: "creating" | "input" | "review" | "draft" | "saved" | "failed";
   id?: string;
   name?: string;
@@ -39,6 +40,7 @@ type SetupItem = {
   output?: unknown;
   createdBy?: string;
   questionAnswer?: unknown;
+  requestId?: string;
 };
 const object = (value: unknown): Record<string, unknown> | null => {
   if (typeof value === "string") {
@@ -181,8 +183,10 @@ export function personaSetupMessages(
       item.type === "user_input_request" &&
       item.questionAnswer === undefined &&
       (!flow.runId || item.runId === flow.runId)
-    )
+    ) {
       flow.phase = "input";
+      flow.requestId = item.requestId;
+    }
     if (item.type !== "assistant_message" || /^\s*\[\[act-as:/.test(item.text ?? "")) continue;
     if (flow.runId && item.runId !== flow.runId) continue;
     flow.anchorId ??= item.id;

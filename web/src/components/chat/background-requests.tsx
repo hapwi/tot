@@ -8,7 +8,7 @@ import { QuestionCard } from "@/components/pending-input";
 import type { PendingInput } from "@/lib/api";
 
 /** Responses use the source thread's native transport, never Tot's main conversation. */
-export function BackgroundRequests({ onError }: { onError: (message: string) => void }) {
+export function BackgroundRequests() {
   const main = useDirectChat();
   const personas = usePersonas();
   const agents = useAgentList();
@@ -19,31 +19,25 @@ export function BackgroundRequests({ onError }: { onError: (message: string) => 
     personas,
     agents,
   );
-  return (
-    <div className="max-h-[min(28rem,45dvh)] min-h-0 overflow-y-auto">
-      {[...sources].map(([threadId, title]) => (
-        <SourceRequests
-          key={JSON.stringify([main.environmentId, threadId])}
-          environmentId={main.environmentId}
-          threadId={threadId}
-          title={title}
-          onError={onError}
-        />
-      ))}
-    </div>
-  );
+  // Each request names its source in its own heading, so sources need no wrapper of their own.
+  return [...sources].map(([threadId, title]) => (
+    <SourceRequests
+      key={JSON.stringify([main.environmentId, threadId])}
+      environmentId={main.environmentId}
+      threadId={threadId}
+      title={title}
+    />
+  ));
 }
 
 function SourceRequests({
   environmentId,
   threadId,
   title,
-  onError,
 }: {
   environmentId: string;
   threadId: string;
   title: string;
-  onError: (message: string) => void;
 }) {
   const session = useMemo(
     () => nativeThreadSessions.get(environmentId, threadId),
@@ -58,9 +52,8 @@ function SourceRequests({
     return null;
   return (
     <ThreadConversationProvider session={session}>
-      <section aria-label={`${title} needs your response`} className="border-b px-3 pt-2">
-        <p className="pb-2 text-xs font-medium text-muted-foreground">{title}</p>
-        <ChatApprovals owner={title} embedded onError={onError} />
+      <section aria-label={`${title} needs your response`} className="contents">
+        <ChatApprovals owner={title} />
         <NativeQuestions title={title} />
       </section>
     </ThreadConversationProvider>

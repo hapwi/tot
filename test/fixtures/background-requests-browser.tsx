@@ -128,11 +128,7 @@ createRoot(document.getElementById("root")!).render(
   <TotStoreContext.Provider value={new TotStore()}>
     <ThreadConversationProvider session={main}>
       <main className="mx-auto max-w-3xl p-6">
-        <BackgroundRequests
-          onError={(message) => {
-            throw Error(message);
-          }}
-        />
+        <BackgroundRequests />
         <textarea aria-label="Main conversation draft" defaultValue="Keep this unsent draft" />
       </main>
     </ThreadConversationProvider>

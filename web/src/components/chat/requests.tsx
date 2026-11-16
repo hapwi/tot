@@ -3,17 +3,10 @@ import { useDirectChat, useDirectChatState } from "./chat-context";
 import { ChatAcceptanceUnknown } from "@/lib/chat/rpc";
 import { Button } from "@/components/ui/button";
 import { approvalOptions, approvalTitle, type ApprovalDecision } from "@/lib/chat/approval-options";
-import { cn } from "@/lib/utils";
+import { RequestHeading } from "@/components/request-heading";
 
-export function ChatApprovals({
-  onError,
-  owner = "Tot",
-  embedded = false,
-}: {
-  onError: (message: string) => void;
-  owner?: string;
-  embedded?: boolean;
-}) {
+/** Each approval keeps its own failure beside its buttons, so recovery happens where it failed. */
+export function ChatApprovals({ owner = "Tot" }: { owner?: string }) {
   const session = useDirectChat()!;
   const state = useDirectChatState();
   const [responding, setResponding] = useState<Set<string>>(() => new Set());
@@ -55,53 +48,56 @@ export function ChatApprovals({
           error instanceof Error
             ? error.message
             : "The response was not confirmed. Check Tot before answering again.";
-        if (embedded) setErrors((previous) => ({ ...previous, [request.id]: message }));
-        else onError(message);
+        setErrors((previous) => ({ ...previous, [request.id]: message }));
       }
     };
     return (
       <section
         key={request.id}
-        aria-label="Approval request"
-        className={cn(
-          "pointer-events-auto mb-2 space-y-2 text-sm",
-          embedded ? "pb-2" : "tot-card p-3 shadow-(--tot-shadow-popover)",
-        )}
+        tabIndex={-1}
+        aria-label={`Approval request from ${owner}`}
+        className="tot-request flex min-w-0 flex-col pb-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-inset"
       >
-        <p>{approvalTitle(approval, request.kind, owner)}</p>
-        {errors[request.id] && (
-          <p role="alert" className="text-xs text-destructive">
-            {errors[request.id]}
+        <RequestHeading kind="approval" source={owner} />
+        <div className="flex min-w-0 flex-col gap-2 px-3">
+          <p className="text-body leading-snug font-medium wrap-anywhere md:text-sm">
+            {approvalTitle(approval, request.kind, owner)}
           </p>
-        )}
-        {item?.type === "approval_request" && item.prompt && (
-          <pre className="max-h-40 overflow-auto rounded-lg bg-muted p-2 text-xs whitespace-pre-wrap break-words">
-            {item.prompt}
-          </pre>
-        )}
-        {!resumable ? (
-          <p className="text-xs text-muted-foreground">
-            This request is no longer active. Your draft is retained.
-          </p>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {approvalOptions(approval).map((option) => (
-              <div key={option.decision} className="space-y-1">
-                <Button
-                  size="sm"
-                  variant={option.decision === "accept" ? "default" : "outline"}
-                  disabled={responding.has(request.id) || state.status !== "live"}
-                  onClick={() => void respond(option.decision)}
-                >
-                  {option.label}
-                </Button>
-                {option.warning && (
-                  <p className="max-w-64 text-xs text-muted-foreground">{option.warning}</p>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+          {item?.type === "approval_request" && item.prompt && (
+            <pre className="max-h-40 overflow-auto rounded-lg bg-muted p-2 text-xs whitespace-pre-wrap break-words">
+              {item.prompt}
+            </pre>
+          )}
+          {errors[request.id] && (
+            <p role="alert" className="text-xs text-destructive">
+              {errors[request.id]}
+            </p>
+          )}
+          {!resumable ? (
+            <p className="text-xs text-muted-foreground">
+              This request is no longer active. Your draft is retained.
+            </p>
+          ) : (
+            <div className="flex flex-wrap items-start gap-2">
+              {approvalOptions(approval).map((option) => (
+                <div key={option.decision} className="flex flex-col gap-1">
+                  <Button
+                    size="sm"
+                    className="min-h-11 rounded-full px-4 md:min-h-8"
+                    variant={option.decision === "accept" ? "default" : "outline"}
+                    disabled={responding.has(request.id) || state.status !== "live"}
+                    onClick={() => void respond(option.decision)}
+                  >
+                    {option.label}
+                  </Button>
+                  {option.warning && (
+                    <p className="max-w-64 text-xs text-muted-foreground">{option.warning}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
     );
   });

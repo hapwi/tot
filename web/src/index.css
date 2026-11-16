@@ -173,6 +173,20 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 .tot-composer-tray > section:first-child {
   border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
 }
+/* Requests waiting on the user: a faint waiting tint marks them apart from the conversation
+   without boxing a card inside the composer. The band clips its tint to the tray's top corners. */
+.tot-composer-tray > .tot-requests {
+  max-height: calc(var(--tot-viewport-height, 100dvh) * 0.7);
+  border-radius: calc(var(--radius-2xl) - 1px) calc(var(--radius-2xl) - 1px) 0 0;
+}
+.tot-composer-tray > .tot-requests[hidden] {
+  display: none;
+}
+.tot-request {
+  pointer-events: auto;
+  background: color-mix(in oklab, var(--tot-waiting) 5%, transparent);
+  border-bottom: 1px solid var(--border);
+}
 .tot-composer-form {
   position: relative;
 }
