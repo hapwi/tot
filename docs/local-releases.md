@@ -2,7 +2,7 @@
 
 Local builds publish the same GitHub Release archives, manifests, checksums, Linux update feed and Mac blockmap used by the in-app updater. GitHub Actions is optional. Workflows are currently manual-only to preserve account usage.
 
-Use a clean checkout of the exact merged release commit on each build machine. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, npm, pinned pnpm 11.10.0, Go 1.27.3, and Git. Only the publishing machine needs authenticated `gh`.
+Reuse a dedicated clean build checkout on each machine, checked out at the exact merged release commit, rather than creating a permanent directory for every version. Linux x64 builds on Linux x64; Apple Silicon builds on an Apple Silicon Mac. Keep checkouts and outputs separate from installed runtime paths. Required tooling is Node 24 or newer, npm, pinned pnpm 11.10.0, Go 1.27.3, and Git. Only the publishing machine needs authenticated `gh`.
 
 Install locked root dependencies with `npm ci --ignore-scripts --no-audit --no-fund`. Add the pinned Go and pnpm binaries to the build's PATH (or set `PNPM_BIN` to pnpm's JS entry). These commands do not install, activate or restart Tot.
 
@@ -46,3 +46,36 @@ Publication requires both platform receipts and matching uploaded digests, then 
 For ordinary development, `npm run check:local` runs the same milestone and focused test list as the manual harness workflow. `npm run check:local -- --list` lists the focused files. Update `scripts/focused-tests.json` when adding a required regression check.
 
 After publication, users install through the normal in-app updater. Publishing is not installation or runtime verification on their devices.
+
+## Build output cleanup
+
+Linux and Mac use the same cleanup rules. Temporary desktop staging is removed after packaging,
+including ordinary failures. A verified `release:local build` removes its exact unpacked desktop
+and backend package copies after asset and startup checks pass. Final installers, build receipts,
+checksums and logs remain for upload and retry. A failed backend packaging attempt removes its
+partial runtime package. Cleanup never scans or deletes source checkouts, dependencies, `dist/`,
+installed apps, host state, or another build's directories.
+
+Publication writes `out/install/publication-vVERSION.json`, containing the verified GitHub release
+identity and asset digests. Final installer copies are removed only when their bytes and native
+build receipt match that publication and an independent installed Tot host or Mac app matches the
+release's source and version (or a later stable version whose source contains that release). Small release receipts, manifests, checksums and logs remain.
+Publication attempts cleanup on the publishing machine; the next local build retries retained
+publication receipts after installation.
+
+After updating the app, finish on **each build machine**, including the Mac when Linux published:
+
+```sh
+npm run release:local -- cleanup VERSION FULL_SOURCE_SHA /path/to/publication-vVERSION.json
+```
+
+Copy that publication receipt back from the publishing machine along with the normal release
+closeout. It contains no credentials, so the Mac needs no GitHub login. Save it under `out/install/`
+for automatic retry on the next build if installation is still pending. Run cleanup from the
+matching clean release checkout before switching it to the next version. Repeated cleanup is safe.
+This command never installs, activates or restarts Tot. Until a qualifying installation exists, installers stay.
+
+Build locks prevent overlapping local releases and cleanup during packaging. Normal completion and
+errors release locks. If the machine or build process is killed, preserve its logs, confirm that
+no build is still running, and remove the stale `out/.build-*.lock` before retrying; do not delete
+another running build's lock. An interrupted staging directory can then be removed explicitly.

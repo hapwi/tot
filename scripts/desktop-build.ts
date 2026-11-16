@@ -1,3 +1,4 @@
+import { withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { stageDesktopSource } from "./source-build.ts";
 import { stageDesktopClient } from "./desktop-client.ts";
 import { sourceIdentity } from "../src/source-identity.ts";
@@ -5,7 +6,7 @@ import { assertReleaseSource } from "./release-source.ts";
 import { stageHostBundle, restoreSymlinks } from "./host-bundle.ts";
 import { packager } from "@electron/packager";
 import { UPDATE_CONFIG } from "../desktop/release-download.ts";
-import { mkdir, mkdtemp, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
+import { mkdir, cp, readFile, writeFile, rm, type FileHandle } from "node:fs/promises";
 import { resolve, join, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -88,223 +89,232 @@ if (process.env.TOT_BUILD_CHANNEL === "validation") {
     sourceCommit: git("rev-parse", "HEAD"),
   };
 }
-const out = resolve(process.env.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
-const artifacts = resolve(process.env.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target));
-await mkdir(artifacts, { recursive: true });
-let icon = join(root, "desktop/icon.png");
-if (platform === "darwin") {
-  const png = await readFile(icon);
-  if (png.readUInt32BE(16) !== 512 || png.readUInt32BE(20) !== 512)
-    throw new Error("The Mac icon requires the existing 512px PNG.");
-  const header = Buffer.alloc(16);
-  header.write("icns");
-  header.writeUInt32BE(png.length + 16, 4);
-  header.write("ic09", 8);
-  header.writeUInt32BE(png.length + 8, 12);
-  icon = join(artifacts, "Tot.icns");
-  await writeFile(icon, Buffer.concat([header, png]));
-}
-const bundleId = platform === "darwin" ? "com.hapwi.tot" : undefined;
-// Releases are signed with the Developer ID and notarized, so Squirrel.Mac can update them as
-// T3 Code's app is updated. Local and development builds keep an ad-hoc signature.
-const macIdentity = platform === "darwin" ? process.env.TOT_MAC_SIGN_IDENTITY : undefined;
-const notary =
-  macIdentity &&
-  process.env.TOT_NOTARY_KEY &&
-  process.env.TOT_NOTARY_KEY_ID &&
-  process.env.TOT_NOTARY_ISSUER
-    ? {
-        appleApiKey: process.env.TOT_NOTARY_KEY,
-        appleApiKeyId: process.env.TOT_NOTARY_KEY_ID,
-        appleApiIssuer: process.env.TOT_NOTARY_ISSUER,
-      }
-    : undefined;
-if (platform === "darwin" && release && !(macIdentity && notary))
-  throw new Error(
-    "Mac releases need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
-  );
-if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
-  throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
-const stageRoot = join(root, "out/desktop-source");
-await mkdir(stageRoot, { recursive: true });
-const desktopSource = await mkdtemp(join(stageRoot, `${target}-`));
-await stageDesktopSource(join(root, "desktop"), desktopSource);
-await stageDesktopClient(root, desktopSource);
-await stageHostBundle(root, join(desktopSource, "host"));
-const [directory] = await packager({
-  dir: desktopSource,
-  out,
-  name: "Tot",
-  executableName: "tot",
-  platform,
-  arch,
-  electronVersion,
-  appVersion: version,
-  appBundleId: bundleId,
-  appCategoryType: "public.app-category.developer-tools",
-  // macOS refuses camera access without a usage string; Tot uses it only to scan pairing QR codes.
-  ...(platform === "darwin" && {
-    extendInfo: {
-      NSCameraUsageDescription: "Tot uses the camera to scan a pairing QR code from your Tot host.",
-    },
-  }),
-  overwrite: true,
-  asar: false,
-  derefSymlinks: false,
-  // The packager's fs.cp rewrites relative links to absolute staging paths.
-  afterCopy: [({ buildPath }) => restoreSymlinks(desktopSource, buildPath)],
-  prune: true,
-  icon,
-  ignore: [/^\/verify(?:-workbench|-background-browser)?\.js$/],
-});
-const bundle = platform === "darwin" ? join(directory, "Tot.app") : directory;
-if (development)
-  execFileSync("/usr/bin/plutil", [
-    "-replace",
-    "CFBundleDisplayName",
-    "-string",
-    `Tot Development ${buildIdentity!.sourceCommit!.slice(0, 12)}`,
-    join(bundle, "Contents/Info.plist"),
-  ]);
-const resources = platform === "darwin" ? join(bundle, "Contents/Resources") : directory;
-if (development)
-  await writeFile(
-    join(resources, "tot-development.json"),
-    JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
-  );
-if (release || process.env.TOT_BUILD_CHANNEL === "validation")
-  await writeFile(
-    join(resources, "tot-release.json"),
-    JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
-  );
-if (platform === "linux") {
-  const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
-  await writeFile(
-    join(resources, "tot-source.json"),
-    JSON.stringify(
-      {
-        product: "Tot",
-        version,
+await withBuildLock(root, target, async () => {
+  const out = resolve(process.env.TOT_DESKTOP_OUTPUT ?? join(root, "out/desktop", target));
+  const artifacts = resolve(process.env.TOT_DESKTOP_ARTIFACTS ?? join(root, "out/install", target));
+  await mkdir(artifacts, { recursive: true });
+  let icon = join(root, "desktop/icon.png");
+  if (platform === "darwin") {
+    const png = await readFile(icon);
+    if (png.readUInt32BE(16) !== 512 || png.readUInt32BE(20) !== 512)
+      throw new Error("The Mac icon requires the existing 512px PNG.");
+    const header = Buffer.alloc(16);
+    header.write("icns");
+    header.writeUInt32BE(png.length + 16, 4);
+    header.write("ic09", 8);
+    header.writeUInt32BE(png.length + 8, 12);
+    icon = join(artifacts, "Tot.icns");
+    await writeFile(icon, Buffer.concat([header, png]));
+  }
+  const bundleId = platform === "darwin" ? "com.hapwi.tot" : undefined;
+  // Releases are signed with the Developer ID and notarized, so Squirrel.Mac can update them as
+  // T3 Code's app is updated. Local and development builds keep an ad-hoc signature.
+  const macIdentity = platform === "darwin" ? process.env.TOT_MAC_SIGN_IDENTITY : undefined;
+  const notary =
+    macIdentity &&
+    process.env.TOT_NOTARY_KEY &&
+    process.env.TOT_NOTARY_KEY_ID &&
+    process.env.TOT_NOTARY_ISSUER
+      ? {
+          appleApiKey: process.env.TOT_NOTARY_KEY,
+          appleApiKeyId: process.env.TOT_NOTARY_KEY_ID,
+          appleApiIssuer: process.env.TOT_NOTARY_ISSUER,
+        }
+      : undefined;
+  if (platform === "darwin" && release && !(macIdentity && notary))
+    throw new Error(
+      "Mac releases need TOT_MAC_SIGN_IDENTITY (a Developer ID Application identity) and TOT_NOTARY_KEY, TOT_NOTARY_KEY_ID and TOT_NOTARY_ISSUER (an App Store Connect API key).",
+    );
+  if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
+    throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
+  const directory = await withBuildDirectory(
+    join(root, "out/desktop-source"),
+    `${target}-`,
+    async (desktopSource) => {
+      await stageDesktopSource(join(root, "desktop"), desktopSource);
+      await stageDesktopClient(root, desktopSource);
+      await stageHostBundle(root, join(desktopSource, "host"));
+      const [directory] = await packager({
+        dir: desktopSource,
+        out,
+        name: "Tot",
+        executableName: "tot",
         platform,
         arch,
-        sourceCommit: git("rev-parse", "HEAD"),
-        sourceBranch: git("branch", "--show-current"),
-        sourceDirty: Boolean(git("status", "--porcelain", "--untracked-files=normal")),
-      },
-      null,
-      2,
-    ) + "\n",
+        electronVersion,
+        appVersion: version,
+        appBundleId: bundleId,
+        appCategoryType: "public.app-category.developer-tools",
+        // macOS refuses camera access without a usage string; Tot uses it only to scan pairing QR codes.
+        ...(platform === "darwin" && {
+          extendInfo: {
+            NSCameraUsageDescription:
+              "Tot uses the camera to scan a pairing QR code from your Tot host.",
+          },
+        }),
+        overwrite: true,
+        asar: false,
+        derefSymlinks: false,
+        // The packager's fs.cp rewrites relative links to absolute staging paths.
+        afterCopy: [({ buildPath }) => restoreSymlinks(desktopSource, buildPath)],
+        prune: true,
+        icon,
+        ignore: [/^\/verify(?:-workbench|-background-browser)?\.js$/],
+      });
+      return directory;
+    },
   );
-}
-await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
-if (platform === "darwin") {
-  await cp(join(directory, "LICENSE"), join(resources, "Electron-LICENSE.txt"));
-  await cp(join(directory, "LICENSES.chromium.html"), join(resources, "LICENSES.chromium.html"));
-}
-if (platform === "darwin" && !macIdentity)
-  execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
-    stdio: "inherit",
-  });
-// Electron's updater reads its cache folder from app-update.yml in Resources. electron-builder writes
-// it for the Linux AppImage; the Mac app is packaged without electron-builder, so write the same file.
-if (platform === "darwin") await writeFile(join(resources, "app-update.yml"), UPDATE_CONFIG);
-if (macIdentity) {
-  // Sign last: every file written into the bundle above is part of the sealed signature.
-  const { sign } = await import("@electron/osx-sign");
-  await sign({
-    app: bundle,
-    identity: macIdentity,
-    optionsForFile: () => ({
-      hardenedRuntime: true,
-      entitlements: join(root, "desktop/entitlements.mac.plist"),
-    }),
-  });
-  if (notary) {
-    const { notarize } = await import("@electron/notarize");
-    // Submits through notarytool, waits for Apple's answer and staples the ticket to the app.
-    await notarize({ appPath: bundle, ...notary });
+  const bundle = platform === "darwin" ? join(directory, "Tot.app") : directory;
+  if (development)
+    execFileSync("/usr/bin/plutil", [
+      "-replace",
+      "CFBundleDisplayName",
+      "-string",
+      `Tot Development ${buildIdentity!.sourceCommit!.slice(0, 12)}`,
+      join(bundle, "Contents/Info.plist"),
+    ]);
+  const resources = platform === "darwin" ? join(bundle, "Contents/Resources") : directory;
+  if (development)
+    await writeFile(
+      join(resources, "tot-development.json"),
+      JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
+    );
+  if (release || process.env.TOT_BUILD_CHANNEL === "validation")
+    await writeFile(
+      join(resources, "tot-release.json"),
+      JSON.stringify({ product: "Tot", version, platform, arch, ...buildIdentity }, null, 2) + "\n",
+    );
+  if (platform === "linux") {
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    await writeFile(
+      join(resources, "tot-source.json"),
+      JSON.stringify(
+        {
+          product: "Tot",
+          version,
+          platform,
+          arch,
+          sourceCommit: git("rev-parse", "HEAD"),
+          sourceBranch: git("branch", "--show-current"),
+          sourceDirty: Boolean(git("status", "--porcelain", "--untracked-files=normal")),
+        },
+        null,
+        2,
+      ) + "\n",
+    );
   }
-  execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
-    stdio: "inherit",
-  });
-  if (notary) execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
-}
-const archiveName = `Tot-${version}-${target}.zip`;
-const archive = join(artifacts, archiveName);
-await rm(archive, { force: true });
-execFileSync(
-  "zip",
-  ["-q", "-r", "-y", archive, platform === "darwin" ? "Tot.app" : basename(directory)],
-  { cwd: platform === "darwin" ? directory : resolve(directory, ".."), stdio: "inherit" },
-);
-const hash = async (path: PathLike | FileHandle) =>
-  createHash("sha256")
-    .update(await readFile(path))
-    .digest("hex");
-const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
-const differential = blockmap ? await buildBlockMap(archive, "gzip", blockmap) : undefined;
-const manifest = {
-  schemaVersion: 1,
-  product: "Tot",
-  version,
-  platform,
-  arch,
-  electron: electronVersion,
-  ...buildIdentity,
-  bundleId: bundleId ?? null,
-  archive: archiveName,
-  sha256: await hash(archive),
-  ...(blockmap && differential
-    ? {
-        blockmap: basename(blockmap),
-        blockmapSha256: await hash(blockmap),
-        archiveSha512: differential.sha512,
-        archiveSize: differential.size,
-      }
-    : {}),
-  signing: macIdentity ?? "No application signing performed",
-  notarization: notary ? "Notarized and stapled" : "Not performed",
-  execution: "Not validated on target platform by packaging",
-  hostSourceDigest: sourceIdentity().sourceDigest,
-  serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
-  ...(platform === "darwin"
-    ? {
-        minimumMacOS:
-          (await readFile(join(bundle, "Contents/Info.plist"), "utf8")).match(
-            /<key>LSMinimumSystemVersion<\/key>\s*<string>([^<]+)<\/string>/,
-          )?.[1] ?? null,
-      }
-    : {}),
-};
-const manifestPath = join(artifacts, `Tot-${version}-${target}.manifest.json`);
-await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-const checksumPath = join(artifacts, `Tot-${version}-${target}.sha256`);
-await writeFile(
-  checksumPath,
-  `${manifest.sha256}  ${archiveName}\n${await hash(manifestPath)}  ${basename(manifestPath)}\n`,
-);
-const metadata = {
-  path: directory,
-  bundle,
-  platform,
-  arch,
-  service: platform === "linux" ? "http://127.0.0.1:4317" : null,
-  electron: electronVersion,
-  version,
-  archive,
-  manifestPath,
-  checksumPath,
-  sha256: manifest.sha256,
-};
-await mkdir(join(root, "out"), { recursive: true });
-await writeFile(
-  join(root, `out/desktop-artifact-${target}.json`),
-  JSON.stringify(metadata, null, 2) + "\n",
-);
-if (target === "linux-x64")
+  await cp(join(root, "desktop/T3-LICENSE.txt"), join(resources, "T3-LICENSE.txt"));
+  if (platform === "darwin") {
+    await cp(join(directory, "LICENSE"), join(resources, "Electron-LICENSE.txt"));
+    await cp(join(directory, "LICENSES.chromium.html"), join(resources, "LICENSES.chromium.html"));
+  }
+  if (platform === "darwin" && !macIdentity)
+    execFileSync("/usr/bin/codesign", ["--force", "--deep", "--sign", "-", bundle], {
+      stdio: "inherit",
+    });
+  // Electron's updater reads its cache folder from app-update.yml in Resources. electron-builder writes
+  // it for the Linux AppImage; the Mac app is packaged without electron-builder, so write the same file.
+  if (platform === "darwin") await writeFile(join(resources, "app-update.yml"), UPDATE_CONFIG);
+  if (macIdentity) {
+    // Sign last: every file written into the bundle above is part of the sealed signature.
+    const { sign } = await import("@electron/osx-sign");
+    await sign({
+      app: bundle,
+      identity: macIdentity,
+      optionsForFile: () => ({
+        hardenedRuntime: true,
+        entitlements: join(root, "desktop/entitlements.mac.plist"),
+      }),
+    });
+    if (notary) {
+      const { notarize } = await import("@electron/notarize");
+      // Submits through notarytool, waits for Apple's answer and staples the ticket to the app.
+      await notarize({ appPath: bundle, ...notary });
+    }
+    execFileSync("/usr/bin/codesign", ["--verify", "--deep", "--strict", bundle], {
+      stdio: "inherit",
+    });
+    if (notary)
+      execFileSync("/usr/bin/xcrun", ["stapler", "validate", bundle], { stdio: "inherit" });
+  }
+  const archiveName = `Tot-${version}-${target}.zip`;
+  const archive = join(artifacts, archiveName);
+  await rm(archive, { force: true });
+  execFileSync(
+    "zip",
+    ["-q", "-r", "-y", archive, platform === "darwin" ? "Tot.app" : basename(directory)],
+    { cwd: platform === "darwin" ? directory : resolve(directory, ".."), stdio: "inherit" },
+  );
+  const hash = async (path: PathLike | FileHandle) =>
+    createHash("sha256")
+      .update(await readFile(path))
+      .digest("hex");
+  const blockmap = platform === "darwin" ? `${archive}.blockmap` : undefined;
+  const differential = blockmap ? await buildBlockMap(archive, "gzip", blockmap) : undefined;
+  const manifest = {
+    schemaVersion: 1,
+    product: "Tot",
+    version,
+    platform,
+    arch,
+    electron: electronVersion,
+    ...buildIdentity,
+    bundleId: bundleId ?? null,
+    archive: archiveName,
+    sha256: await hash(archive),
+    ...(blockmap && differential
+      ? {
+          blockmap: basename(blockmap),
+          blockmapSha256: await hash(blockmap),
+          archiveSha512: differential.sha512,
+          archiveSize: differential.size,
+        }
+      : {}),
+    signing: macIdentity ?? "No application signing performed",
+    notarization: notary ? "Notarized and stapled" : "Not performed",
+    execution: "Not validated on target platform by packaging",
+    hostSourceDigest: sourceIdentity().sourceDigest,
+    serviceMode: platform === "darwin" ? "remote-client" : "existing-local-linux-service",
+    ...(platform === "darwin"
+      ? {
+          minimumMacOS:
+            (await readFile(join(bundle, "Contents/Info.plist"), "utf8")).match(
+              /<key>LSMinimumSystemVersion<\/key>\s*<string>([^<]+)<\/string>/,
+            )?.[1] ?? null,
+        }
+      : {}),
+  };
+  const manifestPath = join(artifacts, `Tot-${version}-${target}.manifest.json`);
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  const checksumPath = join(artifacts, `Tot-${version}-${target}.sha256`);
   await writeFile(
-    join(root, "out/desktop-artifact.json"),
+    checksumPath,
+    `${manifest.sha256}  ${archiveName}\n${await hash(manifestPath)}  ${basename(manifestPath)}\n`,
+  );
+  const metadata = {
+    sourceCommit: sourceIdentity().sourceCommit,
+    path: directory,
+    bundle,
+    platform,
+    arch,
+    service: platform === "linux" ? "http://127.0.0.1:4317" : null,
+    electron: electronVersion,
+    version,
+    archive,
+    manifestPath,
+    checksumPath,
+    sha256: manifest.sha256,
+  };
+  await mkdir(join(root, "out"), { recursive: true });
+  await writeFile(
+    join(root, `out/desktop-artifact-${target}.json`),
     JSON.stringify(metadata, null, 2) + "\n",
   );
-console.log(JSON.stringify(metadata, null, 2));
+  if (target === "linux-x64")
+    await writeFile(
+      join(root, "out/desktop-artifact.json"),
+      JSON.stringify(metadata, null, 2) + "\n",
+    );
+  console.log(JSON.stringify(metadata, null, 2));
+});

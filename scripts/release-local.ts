@@ -1,6 +1,13 @@
+import {
+  cleanupBuildCopies,
+  cleanupPublishedInstallers,
+  installedRelease,
+  withBuildLock,
+  type Publication,
+} from "./build-cleanup.ts";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -61,7 +68,7 @@ export function validateLocalProof(
     );
 }
 const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-export function localRelease(
+export async function localRelease(
   action: string,
   version: string,
   sha: string,
@@ -87,8 +94,37 @@ export function localRelease(
     throw new Error(
       "Use the clean exact release commit from hapwi/tot with its matching package version.",
     );
-  if (!["prepare", "build", "upload", "publish"].includes(action))
-    throw new Error("Choose prepare, build, upload or publish.");
+  if (!["prepare", "build", "upload", "publish", "cleanup"].includes(action))
+    throw new Error("Choose prepare, build, upload, publish or cleanup.");
+  const cleanup = async (publication: Publication) => {
+    const installed = installedRelease(root, publication.version, publication.sourceCommit);
+    for (const target of platforms) {
+      const removed = await withBuildLock(root, target, () =>
+        cleanupPublishedInstallers(root, publication, target, installed),
+      );
+      console.log(
+        `Cleanup ${target}: ${removed.length} published installer files removed${installed ? "" : "; awaiting matching independent installation"}.`,
+      );
+    }
+  };
+  const tryCleanup = async (publication: Publication) => {
+    try {
+      await cleanup(publication);
+    } catch (error) {
+      console.warn(
+        `Local build outputs retained: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  };
+  if (action === "cleanup") {
+    if (!releaseId)
+      throw new Error("Supply the publication receipt exported by the publishing machine.");
+    const publication: Publication = JSON.parse(readFileSync(resolve(releaseId), "utf8"));
+    if (publication.version !== version || publication.sourceCommit !== sha)
+      throw new Error("The publication receipt belongs to another release.");
+    await withBuildLock(root, "release", () => cleanup(publication));
+    return;
+  }
   const bundle = action === "build" ? process.env.TOT_LOCAL_SOURCE_BUNDLE : undefined;
   if (bundle) {
     git("bundle", "verify", resolve(bundle));
@@ -132,48 +168,62 @@ export function localRelease(
   } else if (action === "build") {
     if (!platforms.includes(target) || target !== `${process.platform}-${process.arch}`)
       throw new Error("Build on native Linux x64 or Apple Silicon Mac.");
-    const proof = join("out/install", target, localProofName(version, target));
-    if (existsSync(proof))
-      throw new Error(
-        "This build already has a receipt. Preserve it; use upload or a separate clean build checkout.",
+    await withBuildLock(root, "release", async () => {
+      // A publication can precede installation. Revisit its retained outputs at the next build.
+      const installs = join(root, "out/install");
+      if (existsSync(installs))
+        for (const name of readdirSync(installs)) {
+          if (/^publication-v\d+\.\d+\.\d+\.json$/.test(name))
+            await tryCleanup(JSON.parse(readFileSync(join(installs, name), "utf8")));
+        }
+      const proof = join("out/install", target, localProofName(version, target));
+      if (existsSync(proof))
+        throw new Error(
+          "This build already has a receipt. Preserve it; use upload or a separate clean build checkout.",
+        );
+      if (target === "linux-x64") node("scripts/check-local.ts");
+      execFileSync("npm", ["run", "build"], { env: environment, stdio: "inherit" });
+      const native = existsSync("out/tot-chat-artifact.json")
+        ? JSON.parse(readFileSync("out/tot-chat-artifact.json", "utf8"))
+        : null;
+      if (
+        !native ||
+        native.sourceCommit !== sha ||
+        native.version !== version ||
+        native.platform !== process.platform ||
+        native.arch !== process.arch ||
+        !existsSync(native.entry)
+      )
+        node("scripts/tot-chat-build.ts");
+      node("scripts/desktop-build.ts", target);
+      if (target === "linux-x64") node("scripts/release-build.ts");
+      node("scripts/release-verify.ts", target);
+      node("node_modules/electron/install.js");
+      node("scripts/release-smoke.ts", target, "--local");
+      const directory = join("out/install", target);
+      const receipt: Proof = {
+        format: 1,
+        version,
+        sourceCommit: sha,
+        target,
+        checkedAt: new Date().toISOString(),
+        checks: [
+          "assets",
+          "isolated-startup",
+          ...(target === "linux-x64" ? ["focused-harness"] : []),
+        ],
+        assets: releaseAssetNames(version, target).map((name) => ({
+          name,
+          sha256: hash(join(directory, name)),
+        })),
+      };
+      writeFileSync(proof, JSON.stringify(receipt, null, 2) + "\n");
+      console.log(`Verified ${target}: ${proof}`);
+      await withBuildLock(root, "backend", () =>
+        withBuildLock(root, target, () => cleanupBuildCopies(root, version, sha, target)),
       );
-    if (target === "linux-x64") node("scripts/check-local.ts");
-    execFileSync("npm", ["run", "build"], { env: environment, stdio: "inherit" });
-    const native = existsSync("out/tot-chat-artifact.json")
-      ? JSON.parse(readFileSync("out/tot-chat-artifact.json", "utf8"))
-      : null;
-    if (
-      !native ||
-      native.sourceCommit !== sha ||
-      native.version !== version ||
-      native.platform !== process.platform ||
-      native.arch !== process.arch
-    )
-      node("scripts/tot-chat-build.ts");
-    node("scripts/desktop-build.ts", target);
-    if (target === "linux-x64") node("scripts/release-build.ts");
-    node("scripts/release-verify.ts", target);
-    node("node_modules/electron/install.js");
-    node("scripts/release-smoke.ts", target, "--local");
-    const directory = join("out/install", target);
-    const receipt: Proof = {
-      format: 1,
-      version,
-      sourceCommit: sha,
-      target,
-      checkedAt: new Date().toISOString(),
-      checks: [
-        "assets",
-        "isolated-startup",
-        ...(target === "linux-x64" ? ["focused-harness"] : []),
-      ],
-      assets: releaseAssetNames(version, target).map((name) => ({
-        name,
-        sha256: hash(join(directory, name)),
-      })),
-    };
-    writeFileSync(proof, JSON.stringify(receipt, null, 2) + "\n");
-    console.log(`Verified ${target}: ${proof}`);
+      console.log("Removed verified build intermediates; installers, receipts and logs remain.");
+    });
   } else if (action === "upload") {
     if (!platforms.includes(target)) throw new Error("Choose a supported build target.");
     const release = draft();
@@ -213,7 +263,35 @@ export function localRelease(
     }
     process.env.TOT_RELEASE_ID = String(release.id);
     releaseDraft("publish", tag, sha);
+    const published = JSON.parse(gh("api", `repos/hapwi/tot/releases/${release.id}`));
+    if (
+      published.draft ||
+      published.tag_name !== tag ||
+      !published.published_at ||
+      !published.body?.split(/\r?\n/).includes(`Source: ${sha}`)
+    )
+      throw new Error("Publication was not confirmed; local packages were retained.");
+    const publication: Publication = {
+      repository: "hapwi/tot",
+      version,
+      sourceCommit: sha,
+      publishedAt: published.published_at,
+      assets: published.assets.map((asset: { name: string; digest?: string }) => ({
+        name: asset.name,
+        sha256: asset.digest?.replace(/^sha256:/, "") ?? "",
+      })),
+    };
+    const receipt = join(root, "out/install", `publication-${tag}.json`);
+    writeFileSync(receipt, JSON.stringify(publication, null, 2) + "\n");
+    console.log(`Published-release cleanup receipt: ${receipt}`);
+    await withBuildLock(root, "release", () => tryCleanup(publication));
   }
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  localRelease(process.argv[2], process.argv[3], process.argv[4], process.argv[5], process.argv[6]);
+  await localRelease(
+    process.argv[2],
+    process.argv[3],
+    process.argv[4],
+    process.argv[5],
+    process.argv[6],
+  );
