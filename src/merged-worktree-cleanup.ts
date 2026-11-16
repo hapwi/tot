@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Store } from "./store.ts";
@@ -20,6 +21,9 @@ type Receipt = {
 /** A checkout kept again for the same reason waits longer each time, up to an hour. */
 export const recheckAfterMs = (receipt: Pick<Receipt, "repeats">) =>
   Math.min(300_000 * 2 ** (receipt.repeats ?? 0), 3_600_000);
+/** Kept only because the work had not reached main yet: a newer main may settle it. */
+const awaitingDelivery = (reason: string | undefined) =>
+  /merged delivery|not on the default branch|delivered commit/i.test(reason ?? "");
 const sha = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 const execute = promisify(execFile);
@@ -38,7 +42,8 @@ const gitRead = async (cwd: string, args: string[]) =>
       maxBuffer: 65536,
     })
   ).stdout.trim();
-export const inspectCheckout = async (root: string, path: string) => {
+/** Fetches the project's default branch and returns its tip. */
+export const defaultBranchTip = async (root: string) => {
   const remotes = (await gitRead(root, ["remote"])).split("\n");
   const remote = remotes.includes("origin") ? "origin" : remotes[0];
   if (!remote) throw new Error("The checkout has no delivery remote.");
@@ -52,9 +57,12 @@ export const inspectCheckout = async (root: string, path: string) => {
   );
   const branch = defaultRef.slice(`refs/remotes/${remote}/`.length);
   await gitRead(root, ["fetch", "--no-tags", remote, `refs/heads/${branch}:${defaultRef}`]);
+  return gitRead(root, ["rev-parse", "--verify", defaultRef]);
+};
+export const inspectCheckout = async (root: string, path: string) => {
   const [expectedHead, deliveredCommit] = await Promise.all([
     gitRead(path, ["rev-parse", "--verify", "HEAD"]),
-    gitRead(root, ["rev-parse", "--verify", defaultRef]),
+    defaultBranchTip(root),
   ]);
   return { expectedHead, deliveredCommit };
 };
@@ -68,6 +76,7 @@ export class MergedWorktreeCleanup {
   private notify: () => void;
   private inspect: typeof inspectCheckout;
   private removeRemote: (target: Target) => Promise<unknown>;
+  private tip: typeof defaultBranchTip;
 
   constructor(
     store: Store,
@@ -76,12 +85,14 @@ export class MergedWorktreeCleanup {
     inspect = inspectCheckout,
     removeRemote: (target: Target) => Promise<unknown> = (target) =>
       cleanupManagedRemoteBranch(store, rpc, target),
+    tip = defaultBranchTip,
   ) {
     this.store = store;
     this.rpc = rpc;
     this.notify = notify;
     this.inspect = inspect;
     this.removeRemote = removeRemote;
+    this.tip = tip;
   }
 
   reconcile() {
@@ -121,20 +132,46 @@ export class MergedWorktreeCleanup {
     const snapshot = await this.rpc.shellSnapshot();
     const threads = [...snapshot.threads, ...snapshot.archivedThreads];
     const visited = new Set<string>();
-    const attempt = async (requested: Target) => {
-      const target =
-        store
-          .get<Pending[]>("managed-closeout-pending", [])
-          .find(
-            (item) =>
-              item.environmentId === environmentId &&
-              item.target.path === requested.path &&
-              item.target.branch === requested.branch &&
-              item.target.expectedHead === requested.expectedHead &&
-              item.target.projectId === requested.projectId &&
-              JSON.stringify([...item.target.threadIds].sort()) ===
-                JSON.stringify([...requested.threadIds].sort()),
-          )?.target ?? requested;
+    // A checkout kept because its work was not on main yet is checked again as soon as main moves,
+    // instead of waiting out a backoff of up to an hour. One fetch per project per pass, and only
+    // for projects with a checkout in backoff.
+    const tips = new Map<string, Promise<string | null>>();
+    const mainMoved = async (root: string, checkedAgainst: string | undefined) => {
+      if (!sha(checkedAgainst)) return false;
+      let tip = tips.get(root);
+      if (!tip) {
+        tip = this.tip(root).catch(() => null);
+        tips.set(root, tip);
+      }
+      const current = await tip;
+      return sha(current) && current !== checkedAgainst;
+    };
+    /**
+     * `fresh`: the checkout still exists and was just inspected. Its pending closeout for the same
+     * worktree is replaced rather than joined by another entry that could never match again.
+     */
+    const attempt = async (requested: Target, fresh = false) => {
+      const saved = store
+        .get<Pending[]>("managed-closeout-pending", [])
+        .find(
+          (item) =>
+            item.environmentId === environmentId &&
+            item.target.path === requested.path &&
+            item.target.branch === requested.branch &&
+            item.target.expectedHead === requested.expectedHead &&
+            item.target.projectId === requested.projectId &&
+            JSON.stringify([...item.target.threadIds].sort()) ===
+              JSON.stringify([...requested.threadIds].sort()),
+        )?.target;
+      // An explicitly authorized discard resumes with exactly the target it was authorized for.
+      // Any other saved closeout of a still-present checkout takes the freshly inspected
+      // delivered commit, so a newer main is verified instead of being swapped back for the
+      // one checked before.
+      const target = saved
+        ? fresh && !saved.discardLocalChanges
+          ? { ...saved, deliveredCommit: requested.deliveredCommit }
+          : saved
+        : requested;
       const key = `merged-worktree-cleanup:${createHash("sha256")
         .update(
           JSON.stringify([
@@ -144,21 +181,32 @@ export class MergedWorktreeCleanup {
           ]),
         )
         .digest("hex")}`;
-      const previous = store.get<Receipt>(key);
+      const previous = store.get<Receipt & { target?: Target }>(key);
       if (
         previous?.outcome === "removed" ||
-        (previous && Date.now() - previous.checkedAt < recheckAfterMs(previous))
+        (previous &&
+          Date.now() - previous.checkedAt < recheckAfterMs(previous) &&
+          // A newer main is a new delivery to verify, not a repeat of the same refusal. Other
+          // refusals (local files, an active owner) do not depend on main and keep their backoff.
+          (previous.target?.deliveredCommit === target.deliveredCommit ||
+            !awaitingDelivery(previous.reason)))
       )
         return;
-      const saved = store.get<Pending[]>("managed-closeout-pending", []);
+      const pending = store.get<Pending[]>("managed-closeout-pending", []);
       if (
-        !saved.some(
+        !pending.some(
           (item) =>
             item.environmentId === environmentId &&
             JSON.stringify(item.target) === JSON.stringify(target),
         )
       )
-        store.set("managed-closeout-pending", [...saved, { environmentId, target }]);
+        store.set("managed-closeout-pending", [
+          ...pending.filter(
+            (item) =>
+              !fresh || item.environmentId !== environmentId || item.target.path !== target.path,
+          ),
+          { environmentId, target },
+        ]);
       let receipt: Receipt;
       try {
         const entry = previous?.localRemoved
@@ -208,7 +256,13 @@ export class MergedWorktreeCleanup {
         store.set(`managed-closeout-worker-status:${environmentId}:${id}`, { ...receipt, target });
       store.set(key, { ...receipt, target });
       store.set(`managed-closeout-status:${environmentId}:${target.path}`, { ...receipt, target });
-      if (receipt.outcome === "removed") {
+      // A pending closeout whose checkout is gone and that no thread is bound to has nothing left
+      // to clean; retrying it forever only repeats the same refusal.
+      const settled =
+        receipt.outcome === "removed" ||
+        (receipt.reason === "No exact managed checkout binding matches this closeout." &&
+          !existsSync(target.path));
+      if (settled) {
         store.set(
           "managed-closeout-pending",
           store
@@ -273,11 +327,19 @@ export class MergedWorktreeCleanup {
       visited.add(path);
       // A checkout checked recently waits out its backoff before Git is asked again: inspection
       // fetches the delivery remote, and every inactive checkout was otherwise fetched each minute.
-      const status = store.get<Receipt>(`managed-closeout-status:${environmentId}:${path}`);
+      const status = store.get<Receipt & { target?: Target }>(
+        `managed-closeout-status:${environmentId}:${path}`,
+      );
       if (
         status &&
         status.reason !== "Owner is active or has pending work." &&
-        (status.outcome === "removed" || Date.now() - status.checkedAt < recheckAfterMs(status))
+        (status.outcome === "removed" ||
+          (Date.now() - status.checkedAt < recheckAfterMs(status) &&
+            !(
+              awaitingDelivery(status.reason) &&
+              // react-doctor-disable-next-line react-doctor/async-await-in-loop
+              (await mainMoved(project.workspaceRoot, status.target?.deliveredCommit))
+            )))
       )
         continue;
       // Inspect and retire one worktree at a time while shared checkout safety gates can change.
@@ -303,7 +365,7 @@ export class MergedWorktreeCleanup {
         ...commits,
         threadIds: owners.map((thread) => thread.id),
       };
-      await attempt(target);
+      await attempt(target, true);
     }
   }
 }

@@ -771,3 +771,80 @@ test("discard cannot borrow evidence from an unrelated or stopped request", asyn
   );
   assert.equal(f.calls.length, 0);
 });
+
+test("a checkout kept until its work reached main is rechecked as soon as main moves", async (t) => {
+  const f = fixture(t);
+  f.result.entries[0] = {
+    path: f.target.path,
+    outcome: "kept",
+    reason: "No verified merged delivery contains this checkout tip",
+  } as never;
+  const thread = {
+    id: "thread",
+    projectId: "project",
+    branch: "feature",
+    worktreePath: f.target.path,
+    status: "completed",
+    activeRunId: null,
+    pendingRuntimeRequest: null,
+    pendingBackgroundTasks: [],
+  };
+  let main = f.target.deliveredCommit;
+  const tipReads: string[] = [];
+  const service = new MergedWorktreeCleanup(
+    f.store,
+    {
+      shellSnapshot: async () => ({
+        threads: [thread],
+        archivedThreads: [],
+        projects: [{ id: "project", workspaceRoot: "/repo" }],
+      }),
+    } as never,
+    () => {},
+    async () => ({ expectedHead: f.target.expectedHead, deliveredCommit: main }),
+    async () => {},
+    async (root) => (tipReads.push(root), main),
+  );
+  await service.reconcile();
+  assert.equal(f.calls.length, 1);
+  // Same main: the backoff holds, with one cheap tip read.
+  await service.reconcile();
+  assert.equal(f.calls.length, 1);
+  // Main moved (the work was merged): checked again right away.
+  main = "c".repeat(40);
+  await service.reconcile();
+  assert.equal(f.calls.length, 2);
+  assert.ok(tipReads.every((root) => root === "/repo"));
+  // The newer delivery replaced the old pending closeout instead of piling up beside it.
+  const pending = f.store.get("managed-closeout-pending" as never) as unknown as {
+    target: { deliveredCommit: string };
+  }[];
+  assert.deepEqual(
+    pending.map((item) => item.target.deliveredCommit),
+    ["c".repeat(40)],
+  );
+});
+
+test("a pending closeout with no checkout and no binding left is dropped, not retried forever", async (t) => {
+  const f = fixture(t);
+  // The checkout path (/managed/feature) does not exist and no thread is bound to it.
+  f.store.set("managed-closeout-pending", [{ environmentId: "owned", target: f.target }]);
+  f.result.entries[0] = {
+    path: f.target.path,
+    outcome: "kept",
+    reason: "No exact managed checkout binding matches this closeout.",
+  } as never;
+  await new MergedWorktreeCleanup(
+    f.store,
+    {
+      shellSnapshot: async () => ({
+        threads: [],
+        archivedThreads: [],
+        projects: [{ id: "project", workspaceRoot: "/repo" }],
+      }),
+    } as never,
+    () => {},
+  ).reconcile();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.store.get("managed-closeout-pending"), []);
+});
