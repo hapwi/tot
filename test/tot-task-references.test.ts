@@ -80,3 +80,19 @@ test("the draft reference is sent once and a removed draft sends nothing", () =>
   assert.equal(references.totOutgoingTask("thread", "second"), "second");
   assert.equal(references.readTotTask("thread"), null);
 });
+
+test("consecutive messages about one task carry its label once", () => {
+  const sent = message("g-u1", "run:g1", "user", referenced);
+  const ack = message("g-a1", "run:g1", "assistant", "I'll look into it.");
+  const work = message("g-a2", "run:g1", "assistant", "Here is what I found.");
+  const plain = message("g-u2", "run:g2", "user", "something else");
+  const entries = [sent, ack, work, plain];
+  for (const entry of entries) references.rememberTotTask(entry);
+  references.groupTotTasks(entries);
+  const label = (m: ReturnType<typeof message>) =>
+    references.liveTotTask(m.text, m.runId, m.id)?.reference.taskId ?? null;
+  assert.equal(label(sent), "task-1");
+  assert.equal(label(ack), null);
+  assert.equal(label(work), null);
+  assert.equal(label(plain), null);
+});
