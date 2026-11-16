@@ -1889,8 +1889,8 @@ const server = createServer(async (req, res) => {
         return json(res, 200, accepted);
       }
       if (url.pathname === "/api/tasks/history") {
-        if (!hostControls)
-          return json(res, 403, { error: "Clearing task history requires the Tot host owner." });
+        if (!deviceControls)
+          return json(res, 403, { error: "Clearing finished tasks requires full control access." });
         if (input.taskId !== undefined && typeof input.taskId !== "string")
           return json(res, 400, { error: "Choose a saved task." });
         const now = Date.now();
