@@ -68,5 +68,4 @@ test("turn work adds each run's own time and counts only visible work", () => {
   assert.equal(work.running, false);
   assert.equal(work.counts.failed, 1);
   assert.equal(turnWorkSummary(work), "ran 2 commands, changed 2 files");
-  assert.deepEqual(work.steps, ["done", "failed", "done"]);
 });

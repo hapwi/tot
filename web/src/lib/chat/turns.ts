@@ -5,21 +5,14 @@ import { internalBackgroundItem } from "./background-visibility.ts";
 import { taskMessage } from "../task-context.ts";
 import { stripReplyLink } from "./reply-context.ts";
 
-export type TurnStep = "done" | "failed" | "running";
-
 /** What Tot did across the runs of one turn, read from the projection rather than its replies. */
 export type TurnWork = {
   /** Time spent across the turn's finished runs, not the wall-clock span between them. */
   elapsedMs: number;
   /** When the turn's first run was asked for. */
   at: string;
-  /** Start of the run in progress, if any. */
-  runningSince: string | null;
   running: boolean;
-  /** The step in progress, shown live while the turn runs. */
-  current: TurnItem | null;
   counts: { commands: number; files: number; searches: number; tools: number; failed: number };
-  steps: TurnStep[];
 };
 
 /** Where a timeline row sits in the turn it belongs to. */
@@ -35,13 +28,11 @@ export type TurnMark = {
 const UNFINISHED = new Set(["pending", "running", "waiting", "queued", "preparing", "starting"]);
 /** A run that starts this long after the last one ended begins a new turn under its own header. */
 const TURN_GAP_MS = 5 * 60_000;
-const STEPS_SHOWN = 14;
 const LEAD_LENGTH = 280;
 
 function rowRunId(row: Row): string | null {
   if (row.kind === "message" || row.kind === "visual") return row.row.item.runId ?? null;
   if (row.kind === "activity") return row.rows[0]?.item.runId ?? null;
-  if (row.kind === "turn-live") return row.runId;
   return null;
 }
 
@@ -97,16 +88,13 @@ const leadText = (text: string) => {
   return trimmed.length > 0 && trimmed.length <= LEAD_LENGTH && !/\n\s*\n|^\s*[-*#>|`]/m.test(trimmed);
 };
 
-function step(item: TurnItem): TurnStep {
-  if (UNFINISHED.has(item.status)) return "running";
-  if (
+function failed(item: TurnItem) {
+  return (
     item.status === "failed" ||
     (item.type === "error" && !item.retry) ||
     (item.type === "command_execution" &&
       (item.outputIndicatesFailure === true || (item.exitCode ?? 0) !== 0))
-  )
-    return "failed";
-  return "done";
+  );
 }
 
 /** Summarizes the visible work of a turn's runs. Internal bookkeeping never counts as work. */
@@ -132,28 +120,21 @@ export function turnWork(
     else if (item.type === "file_change") counts.files += Math.max(item.changes?.length ?? 0, 1);
     else if (item.type === "file_search" || item.type === "web_search") counts.searches++;
     else if (item.type === "dynamic_tool") counts.tools++;
-    if (step(item) === "failed") counts.failed++;
+    if (failed(item)) counts.failed++;
   }
   const start = (run: (typeof own)[number]) =>
     String(run.workStartedAt ?? run.startedAt ?? run.requestedAt);
-  const active = own.find((run) => UNFINISHED.has(String(run.status)) && run.startedAt);
   const running = own.some((run) => UNFINISHED.has(String(run.status)));
   let elapsedMs = 0;
   for (const run of own) {
     const ms = Date.parse(String(run.completedAt ?? "")) - Date.parse(start(run));
     if (Number.isFinite(ms) && ms > 0) elapsedMs += ms;
   }
-  const current = running
-    ? ([...work].reverse().find((item) => step(item) === "running") ?? null)
-    : null;
   return {
     at: own.map((run) => String(run.requestedAt)).sort()[0]!,
     elapsedMs,
-    runningSince: active ? start(active) : null,
     running,
-    current,
     counts,
-    steps: work.slice(-STEPS_SHOWN).map(step),
   };
 }
 
