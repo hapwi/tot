@@ -438,6 +438,8 @@ const cleanupFixture = (
             ...settings.storageCleanup,
             worktreeAfterDays: null,
             worktreeOnDelete: false,
+            // On by default in Tot; "every rule off" includes it.
+            worktreeOnMerge: false,
           },
         };
       },
@@ -2012,6 +2014,7 @@ it.effect.each([
   "main-ignored-collision",
   "main-active",
   "main-ahead",
+  "main-other-branch",
   "fast-forward",
   "different-repository",
   "protected-default",
@@ -2054,6 +2057,8 @@ it.effect.each([
         yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "local edit");
       if (scenario === "main-ahead")
         yield* f.command(f.repo, ["commit", "--allow-empty", "-m", "unmerged local"]);
+      if (scenario === "main-other-branch")
+        yield* f.command(f.repo, ["checkout", "-b", "chore/own-work"]);
       if (scenario === "main-ignored" || scenario === "main-ignored-collision")
         yield* f.fs.writeFileString(`${f.repo}/.env`, "keep private configuration");
       let published = head;
@@ -2093,10 +2098,31 @@ it.effect.each([
       f.setThreads([{ ...owner, branch: "main" }]);
       target.branch = "main";
     }
+    const mainHeadBefore = (yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim();
     const first = yield* f.service.runWorktree(target);
+      // A main checkout the user is using (local edits, unmerged commits, active work) is left
+      // exactly as it is; the delivered worktree's closeout still completes.
+      const mainInUse =
+        scenario === "main-dirty" ||
+        scenario === "main-active" ||
+        scenario === "main-ahead" ||
+        scenario === "main-other-branch";
       expect(first.entries[0]?.outcome).toBe(
-        scenario === "fast-forward" || scenario === "main-ignored" ? "removed" : scenario === "branch-failure" || scenario === "main-ignored-collision" ? "failed" : "kept",
+        scenario === "fast-forward" || scenario === "main-ignored" || mainInUse ? "removed" : scenario === "branch-failure" || scenario === "main-ignored-collision" ? "failed" : "kept",
       );
+      if (mainInUse) {
+        expect(first.entries[0]?.reason).toMatch(/main checkout left as is/i);
+        expect(yield* f.fs.exists(f.worktree)).toBe(false);
+        expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe("");
+        expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainHeadBefore);
+        if (scenario === "main-dirty")
+          expect(yield* f.fs.readFileString(`${f.repo}/tracked.txt`)).toBe("local edit");
+        if (scenario === "main-other-branch")
+          expect((yield* f.command(f.repo, ["branch", "--show-current"])).stdout.trim()).toBe(
+            "chore/own-work",
+          );
+        return;
+      }
       if (scenario === "main-ignored" || scenario === "main-ignored-collision")
         expect(yield* f.fs.readFileString(`${f.repo}/.env`)).toBe("keep private configuration");
       if (scenario === "main-ignored-collision") {
@@ -2108,17 +2134,10 @@ it.effect.each([
         return;
       }
       expect(yield* f.fs.exists(f.worktree)).toBe(false);
-      if (scenario === "main-dirty") {
-        expect(yield* f.fs.readFileString(`${f.repo}/tracked.txt`)).toBe("local edit");
-        yield* f.fs.writeFileString(`${f.repo}/tracked.txt`, "original\n");
-      }
-      if (scenario === "main-active")
-        f.setThreads([{ ...owner, worktreePath: null, branch: null }]);
       const second = yield* f.service.runWorktree(target);
-      expect(second.entries[0]?.outcome).toBe(scenario === "main-ahead" ? "kept" : "removed");
+      expect(second.entries[0]?.outcome).toBe("removed");
       expect((yield* f.command(f.repo, ["branch", "--list", "feature"])).stdout.trim()).toBe("");
-      if (scenario !== "main-ahead")
-        expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
+      expect((yield* f.command(f.repo, ["rev-parse", "HEAD"])).stdout.trim()).toBe(published);
     }),
   ),
 );

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Worktree cleanup finishes on its own after work is merged. A project checkout you are using (on another branch, with local changes or running work) no longer holds every cleanup in that project: Tot leaves it exactly as it is and still removes the delivered worktree and its branches. A worktree waiting for its work to reach main is checked again as soon as main moves instead of up to an hour later.
+- Projects without a git remote no longer report their worktrees as failed cleanups.
+
 ## 0.19.0 - 2026-11-16
 
 Published as [`v0.19.0`](https://github.com/hapwi/tot/releases/tag/v0.19.0) from `1d7db67676f8fdd9dfb0c0d50abcad804018529e`. GitHub release `446457723` is Latest stable with twelve verified assets.

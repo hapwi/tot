@@ -601,6 +601,15 @@ const make = Effect.gen(function* () {
       yield* fs.writeFileString(temporary, JSON.stringify(value));
       yield* fs.rename(temporary, journalPath!);
     });
+    /**
+     * Why the project's own checkout was not fast-forwarded, when it was not. That checkout is the
+     * user's: on another branch, with local changes or with work running, it is left exactly as it
+     * is, and the delivered worktree's closeout still completes. (Tot: before, this held every
+     * closeout in the project as "kept" and its branches were never removed.)
+     */
+    let mainLeft: string | null = null;
+    const mainOutcome = () =>
+      mainLeft ? `main checkout left as is (${mainLeft})` : "main synchronized";
     const finalize = Effect.fnUntraced(function* (workspaceRoot: string, commonDir: string) {
       if (!target) return "missing exact closeout target";
       const repository = yield* git.execute({
@@ -678,7 +687,7 @@ const make = Effect.gen(function* () {
           branch: null,
         });
       }
-      return yield* withWorkspaceLease(
+      mainLeft = yield* withWorkspaceLease(
         workspaceRoot,
         Effect.gen(function* () {
           const mainObstruction = Effect.fnUntraced(function* () {
@@ -747,6 +756,7 @@ const make = Effect.gen(function* () {
           return null;
         }),
       );
+      return null;
     });
     if (
       target &&
@@ -784,7 +794,7 @@ const make = Effect.gen(function* () {
           entries.push({
             ...entry,
             outcome: reason ? "kept" : "removed",
-            reason: reason ?? "Delivered checkout closed out; main synchronized.",
+            reason: reason ?? `Delivered checkout closed out; ${mainOutcome()}.`,
           });
         }),
       ).pipe(
@@ -991,7 +1001,17 @@ const make = Effect.gen(function* () {
           : old
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`
             : `settled for ${settledDays} days`;
-        if (!eligible && (settings.worktreeUnchanged || settings.worktreeOnMerge)) {
+        // A project without a remote has nothing to merge into: those rules simply do not apply
+        // (as in T3 Code), rather than failing the sweep for every worktree in it.
+        const hasRemote =
+          !eligible &&
+          (settings.worktreeUnchanged || settings.worktreeOnMerge) &&
+          (yield* git.execute({
+            operation: "StorageCleanup.listRemotes",
+            cwd: path.resolve(project.workspaceRoot),
+            args: ["remote"],
+          })).stdout.trim() !== "";
+        if (!eligible && (settings.worktreeUnchanged || settings.worktreeOnMerge) && hasRemote) {
           const repositoryCwd = path.resolve(project.workspaceRoot);
           const remote = yield* git.resolvePrimaryRemoteName(repositoryCwd);
           const branch = yield* git.resolveDefaultBranchName(repositoryCwd, remote);
@@ -1163,7 +1183,7 @@ const make = Effect.gen(function* () {
           const reason = yield* finalize(project.workspaceRoot, saved.commonDir);
           if (reason)
             return keep(`worktree removed; ${reason}`);
-          removalReason = target.discardLocalChanges ? "delivered checkout and authorized local files removed; main synchronized" : "delivered checkout closed out; main synchronized";
+          removalReason = target.discardLocalChanges ? `delivered checkout and authorized local files removed; ${mainOutcome()}` : `delivered checkout closed out; ${mainOutcome()}`;
         }
         entries.push({ ...entry, outcome: "removed", reason: sentence(removalReason), bytes });
         yield* gitManager.invalidateStatus(project.workspaceRoot);
