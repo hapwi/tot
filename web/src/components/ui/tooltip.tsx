@@ -54,8 +54,37 @@ function Tooltip({
   );
 }
 
-function TooltipTrigger({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
-  return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
+// Focus shows a tooltip only when the user moved there with the keyboard. Focus a dialog or menu
+// hands back to its trigger after closing (by click or Escape) is not navigation.
+let navigatingByKeyboard = false;
+if (typeof document !== "undefined") {
+  document.addEventListener(
+    "keydown",
+    (event) => {
+      navigatingByKeyboard = ["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(
+        event.key,
+      );
+    },
+    true,
+  );
+  document.addEventListener("pointerdown", () => (navigatingByKeyboard = false), true);
+}
+
+/** A tooltip opens on hover or keyboard navigation, never on focus that merely returns to it. */
+function TooltipTrigger({
+  onFocus,
+  ...props
+}: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
+  return (
+    <TooltipPrimitive.Trigger
+      data-slot="tooltip-trigger"
+      {...props}
+      onFocus={(event) => {
+        onFocus?.(event);
+        if (!navigatingByKeyboard) event.preventDefault();
+      }}
+    />
+  );
 }
 
 function TooltipContent({
