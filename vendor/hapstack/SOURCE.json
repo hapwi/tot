@@ -1,8 +1,8 @@
 {
   "name": "hapstack",
-  "version": "0.4.4",
+  "version": "0.6.0",
   "repository": "https://github.com/hapwi/hapstack",
-  "commit": "ce01cf03969010568112de944fb31d00da20246d",
+  "commit": "78efe0542358a668405902d6a8023ef43f520f4b",
   "license": "MIT",
   "contents": "Unmodified tracked skills and their resources, provider manifests, README, LICENSE, CREDITS and UPSTREAM. No installers or dormant automations run."
 }

@@ -2,7 +2,7 @@ import type { HapstackBundle, WorkflowPin } from "./shared/settings.ts";
 import type { Store } from "./store.ts";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const root = fileURLToPath(new URL("../vendor/hapstack/", import.meta.url));
 export const workerHandoffInstructions =
@@ -26,7 +26,7 @@ export function workflowGuidance(workflow: WorkflowPin) {
   if (!workflow.enabled)
     return "Hapstack is OFF. Do not invoke or inject optional Hapstack workflows. Preserve normal tools and user/repository rules.";
   const bundle = workflow.bundle;
-  return `Hapstack is ON for engineering work. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically, then the applicable playbook. Ordinary chat/status needs no workflow. Prefer this app-managed pin over local skills; retain active task pins. User/repository rules, permissions and stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
+  return `Hapstack is ON for engineering work. Use Tot's ${bundle.source} bundle, version ${bundle.version}, exact commit ${bundle.commit}. Entry: ${bundle.entryPath}. Read that entry and its references/runtime.md automatically, then the applicable playbook. Ordinary chat/status needs no workflow. Use only this pin, never local copies; retain active task pins. User/repository rules, permissions and stop/approval gates win; workflows grant no extra agents, publishing or deployment authority.`;
 }
 export function requestWorkflow(
   store: Store,
@@ -50,6 +50,15 @@ export function withWorkflowContext(message: string, workflow: WorkflowPin) {
   return `${message}\n\n<tot-workflow-context>\n${workflowGuidance(workflow)}\n</tot-workflow-context>`;
 }
 
+/**
+ * Workers run under a provider that may also load an installed Hapstack plugin of another version.
+ * Tot's pin is the only source: skills are files in the bundle, never same-named installed skills.
+ */
+export function pinnedBundleRule(bundle: HapstackBundle) {
+  const skills = dirname(dirname(bundle.entryPath));
+  return `Use only Tot's pinned Hapstack ${bundle.version}: every skill, playbook or principle it names is a file under ${skills} (skills/<name>/SKILL.md); read those files directly. Never invoke an installed Hapstack plugin or skill (such as hapstack:* entries in your skill list) or any other local copy, even when the name matches; it can be a different version. If the pinned files cannot be read here, say so and continue without Hapstack rather than using another copy.`;
+}
+
 /** Accepted receipts establish initialization. The native worker retains its
  * full context through follow-ups; retain a compact engineering reminder while its pin stays the same.
  */
@@ -70,14 +79,14 @@ export function workerWorkflowContext(
         initialized.bundle.entryPath === workflow.bundle.entryPath));
   if (same) {
     if (!workflow.enabled) return message;
-    const reminder = `For engineering work, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Apply the relevant hap-mode playbook under the existing project/user rules; ordinary chat/status needs no workflow. State the workflow actually applied in progress or the result, never unperformed steps.`;
+    const reminder = `For engineering work, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Apply the relevant hap-mode playbook under the existing project/user rules; ordinary chat/status needs no workflow. ${pinnedBundleRule(workflow.bundle)} State the workflow actually applied in progress or the result, never unperformed steps.`;
     return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
   }
   return (
     withWorkflowContext(message, workflow) +
     handoff +
     (workflow.enabled
-      ? "\nFor engineering work apply hap-mode. Read project .agent-workflow/hapstack.md before global configuration; missing files keep documented defaults. Prefer the current provider’s available native tools, apps and plugins before recreating them or falling back to a browser. Name the workflow you actually applied in your progress or result; never claim unperformed steps."
+      ? `\nFor engineering work apply hap-mode. ${pinnedBundleRule(workflow.bundle)} Read project .agent-workflow/hapstack.md before global configuration; missing files keep documented defaults. Prefer the current provider’s available native tools, apps and plugins before recreating them or falling back to a browser. Name the workflow you actually applied in your progress or result; never claim unperformed steps.`
       : "")
   );
 }

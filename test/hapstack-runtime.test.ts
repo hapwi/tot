@@ -40,7 +40,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   const workspace = join(dir, "coordinator");
   mkdirSync(workspace);
   let commit = "a".repeat(40),
-    version = "0.5.0",
+    version = "0.7.0",
     offline = false;
   const manager = new HapstackUpdates(store, dir, () => {}, {
     resolve: async () => {
@@ -146,7 +146,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   const originalPin = store.get("work-hapstack:input");
   assert.ok(originalPin);
   commit = "b".repeat(40);
-  version = "0.5.1";
+  version = "0.7.1";
   await manager.check();
   assert.equal(readFileSync(join(dir, "instructions.txt"), "utf8"), first);
   assert.equal(store.get("work-hapstack:input")?.commit, originalPin.commit);
@@ -171,7 +171,7 @@ test("managed workflow is injected automatically, carried by native worker calls
   };
   await bridge.call(binding, "t3_thread_launch", launch);
   assert.equal(manager.view().usage.workerCount, 1);
-  assert.equal(manager.view().usage.lastVersion, "0.5.0");
+  assert.equal(manager.view().usage.lastVersion, "0.7.0");
   assert.ok(sent[0].arguments.message.includes(originalPin.commit));
   assert.ok(sent[0].arguments.message.includes(originalPin.entryPath));
   assert.ok(!sent[0].arguments.message.includes(commit));
@@ -264,14 +264,14 @@ test("managed workflow is injected automatically, carried by native worker calls
   await new Promise<void>((resolve) => setImmediate(resolve));
   await chat.instructionRefresh;
   assert.ok(readFileSync(join(dir, "instructions.txt"), "utf8").includes(commit));
-  assert.equal(workflow().version, "0.5.1");
+  assert.equal(workflow().version, "0.7.1");
   commit = "c".repeat(40);
-  version = "0.5.2";
+  version = "0.7.2";
   await manager.check();
   await new Promise<void>((resolve) => setImmediate(resolve));
   await chat.instructionRefresh;
   assert.ok(readFileSync(join(dir, "instructions.txt"), "utf8").includes(commit));
-  assert.equal(workflow().version, "0.5.2");
+  assert.equal(workflow().version, "0.7.2");
   assert.equal(store.get("work-hapstack:input")?.commit, originalPin.commit);
   const success = manager.view().update.lastSuccessfulAt;
   offline = true;
@@ -302,6 +302,13 @@ test("fresh worker configuration and changed pins require full initialization", 
     assert.match(message, /^Keep only this task scope\.\n\n<tot-workflow-context>/);
     assert.ok(message.includes(bundle.commit));
     assert.match(message, /workflows grant no extra agents, publishing or deployment authority/);
+    // Only Tot's pin: skills are the bundle's own files, never an installed plugin of another version.
+    assert.ok(message.includes("under /managed/pin/skills (skills/<name>/SKILL.md)"));
+    assert.match(
+      message,
+      /Never invoke an installed Hapstack plugin or skill \(such as hapstack:\*/,
+    );
+    assert.match(message, /continue without Hapstack rather than using another copy/);
   }
 });
 
@@ -322,6 +329,8 @@ test("retained worker pins remain visible without repeating full setup or adding
   assert.match(initial, /An implementation request grants no release/);
   const follow = workerWorkflowContext("Continue with this correction.", pin, pin, true);
   assert.match(follow, /Hapstack remains ON at pinned commit/);
+  // Follow-ups keep the pinned-only rule, so a later turn never drifts to an installed copy.
+  assert.match(follow, /Never invoke an installed Hapstack plugin or skill/);
   assert.match(follow, /ordinary chat\/status needs no workflow/);
   assert.match(follow, /never unperformed steps/);
   assert.ok(!follow.includes("tot-workflow-context"));
