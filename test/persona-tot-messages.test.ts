@@ -21,7 +21,10 @@ function fixture(t: test.TestContext) {
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const dispatched: { work: { id: string }; events: { kind: string; text: string; summary: string }[] }[] = [];
+  const dispatched: {
+    work: { id: string };
+    events: { kind: string; text: string; summary: string }[];
+  }[] = [];
   const chat = {
     store,
     session: () => session,
@@ -29,7 +32,10 @@ function fixture(t: test.TestContext) {
     notify: () => {},
     actAs: { threadIdsOf: (id: string) => (id === "nfl-odds" ? ["persona-thread"] : []) },
     personaCollaboration: {
-      owner: () => ({ persona: { id: "nfl-odds", name: "NFL Odds Analyst" }, run: { id: "run-1" } }),
+      owner: () => ({
+        persona: { id: "nfl-odds", name: "NFL Odds Analyst" },
+        run: { id: "run-1" },
+      }),
     },
     dispatch: async (work: { id: string }, events: never[]) => {
       dispatched.push({ work, events });
@@ -67,6 +73,27 @@ test("replies that stop at a plan, promise, offer or unbuilt work are recognized
   assert.equal(looksUnfinished(""), false);
 });
 
+test("unfinished persona actions trigger follow-through even when accompanied by a result card", () => {
+  assert.ok(
+    looksUnfinished(
+      'I\'m keeping the Black claim pending. We also need a tight end, and I still need to fix the roster-space conflict between that claim and the Strange-for-Marks claim so we have a workable path to getting both.\n\n```tot-result\n{"type":"facts","title":"Week 11 running back need"}\n```',
+    ),
+  );
+  assert.ok(looksUnfinished("The roster is checked. I also need to verify the waiver conflict."));
+  assert.equal(
+    looksUnfinished(
+      "The claim is pending with Sleeper. It processes on Wednesday; no action is available until then.",
+    ),
+    false,
+  );
+  assert.equal(
+    looksUnfinished(
+      "Resolved the roster-space conflict and submitted both claims. Sleeper confirms both are pending.",
+    ),
+    false,
+  );
+});
+
 test("a persona message to Tot is durable, idempotent, capped per run and delivered as a notification", async (t) => {
   const f = fixture(t);
   await assert.rejects(f.call({ kind: "gossip", message: "hi" }), /Choose kind/);
@@ -86,7 +113,10 @@ test("a persona message to Tot is durable, idempotent, capped per run and delive
   assert.equal(delivery.events[0].kind, "tot-persona-message");
   assert.equal(delivery.events[0].summary, "NFL Odds Analyst to Tot");
   assert.match(delivery.events[0].text, /Kind: handoff/);
-  assert.match(delivery.events[0].text, /tot_act_as send with id "nfl-odds" and threadId "persona-thread"/);
+  assert.match(
+    delivery.events[0].text,
+    /tot_act_as send with id "nfl-odds" and threadId "persona-thread"/,
+  );
   assert.match(delivery.events[0].text, /grants no new authority/);
   assert.match(delivery.events[0].text, /Start a project for the simulator\./);
   // Delivered messages are not sent twice; the next pending one goes next.
@@ -103,23 +133,46 @@ test("follow-through checks fire for unfinished replies, at most twice per user 
     threadId: "persona-thread",
   };
   assert.equal(
-    f.messages.followThrough({ ...base, runId: "r0", reply: "Picks saved. Record 0–0.", userRequest: true }),
+    f.messages.followThrough({
+      ...base,
+      runId: "r0",
+      reply: "Picks saved. Record 0–0.",
+      userRequest: true,
+    }),
     false,
   );
   const unfinished = "Not yet. I'll put a simulation workflow in place.";
-  assert.equal(f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }), true);
-  assert.equal(f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }), false);
+  assert.equal(
+    f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }),
+    true,
+  );
+  assert.equal(
+    f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }),
+    false,
+  );
   // Tot's nudges continue the chain; a third unfinished reply is left with the user.
-  assert.equal(f.messages.followThrough({ ...base, runId: "r2", reply: unfinished, userRequest: false }), true);
-  assert.equal(f.messages.followThrough({ ...base, runId: "r3", reply: unfinished, userRequest: false }), false);
+  assert.equal(
+    f.messages.followThrough({ ...base, runId: "r2", reply: unfinished, userRequest: false }),
+    true,
+  );
+  assert.equal(
+    f.messages.followThrough({ ...base, runId: "r3", reply: unfinished, userRequest: false }),
+    false,
+  );
   // A new user request starts a new chain.
-  assert.equal(f.messages.followThrough({ ...base, runId: "r4", reply: unfinished, userRequest: true }), true);
+  assert.equal(
+    f.messages.followThrough({ ...base, runId: "r4", reply: unfinished, userRequest: true }),
+    true,
+  );
 
   assert.equal(f.messages.deliverNext(), true);
   const event = f.dispatched[0].events[0];
   assert.equal(event.summary, "NFL Odds Analyst follow-through");
   assert.match(event.text, /Persona follow-through check/);
-  assert.match(event.text, /If the reply is complete, or it genuinely needs the user's decision or approval, do nothing/);
+  assert.match(
+    event.text,
+    /If the reply is complete, or it genuinely needs the user's decision or approval, do nothing/,
+  );
 });
 
 test("messages from a removed persona thread are not delivered", async (t) => {
@@ -156,7 +209,13 @@ test("a persona reply that stops at a plan leaves Tot a follow-through check; ro
         { id: `reply-${id}`, role: "assistant", runId: `run-${id}`, text: reply, streaming: false },
       ],
       turnItems: [
-        { id: `reply-${id}`, messageId: `reply-${id}`, type: "assistant_message", runId: `run-${id}`, text: reply },
+        {
+          id: `reply-${id}`,
+          messageId: `reply-${id}`,
+          type: "assistant_message",
+          runId: `run-${id}`,
+          text: reply,
+        },
       ],
     };
   };

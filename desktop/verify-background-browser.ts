@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeviceBrowser } from "./device-browser.ts";
-import { AUTOMATION_VIEWPORT } from "./browser-viewport.ts";
+import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "./browser-viewport.ts";
 
 export async function verifyBackgroundBrowser() {
   if (!["wayland", "x11"].includes(app.commandLine.getSwitchValue("ozone-platform")))
@@ -43,11 +43,6 @@ export async function verifyBackgroundBrowser() {
       pages.get(id)?.webContents.close();
     },
     changed() {},
-    painting: (id, enabled) => {
-      const view = pages.get(id)!;
-      if (enabled) window.contentView.addChildView(view, 0);
-      view.setVisible(enabled);
-    },
   });
   bridge.connection = new AbortController();
   let sequence = 0;
@@ -91,6 +86,7 @@ export async function verifyBackgroundBrowser() {
       await send<{ result: { value: unknown } }>(id, "Runtime.evaluate", {
         expression,
         returnByValue: true,
+        awaitPromise: true,
       })
     ).result.value;
   try {
@@ -105,23 +101,17 @@ export async function verifyBackgroundBrowser() {
           contextIsolation: true,
           nodeIntegration: false,
           backgroundThrottling: false,
+          preload: join(import.meta.dirname, "browser-input-preload.cjs"),
         },
       });
       pages.set(id, view);
       window.contentView.addChildView(view);
       view.setVisible(false);
-      view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
+      view.setBounds({ x: 0, y: 0, width: 640, height: 400 });
       await view.webContents.loadURL(
         `data:text/html,<body style='margin:32px;background:white;color:black'><h1>${id}</h1><input style='width:200px;height:40px'><button onclick='this.textContent="Clicked"'>Fixture button</button></body>`,
       );
-      view.webContents.enableDeviceEmulation({
-        screenPosition: "desktop",
-        screenSize: AUTOMATION_VIEWPORT,
-        viewPosition: { x: 0, y: 0 },
-        deviceScaleFactor: 0,
-        viewSize: AUTOMATION_VIEWPORT,
-        scale: 1,
-      });
+      applyBrowserViewport(view.webContents, AUTOMATION_VIEWPORT, view.getBounds());
       bridge.attach({ id, wc: view.webContents }, { threadId: `persona-${id}`, tabId: id });
       assert.deepEqual(
         await evaluate(id, "({width:innerWidth,height:innerHeight})"),
@@ -138,6 +128,55 @@ export async function verifyBackgroundBrowser() {
       "Local background input",
     );
     assert.equal(await evaluate("two", "document.querySelector('input').value"), "");
+    // Exercise real CDP input in a scaled page, without showing or focusing the window.
+    const button = (await evaluate(
+      "one",
+      "(() => {const b=document.querySelector('button').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2}})()",
+    )) as { x: number; y: number };
+    await send("one", "Input.dispatchMouseEvent", { type: "mouseMoved", ...button });
+    await send("one", "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...button,
+    });
+    await send("one", "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      ...button,
+    });
+    assert.equal(await evaluate("one", "document.querySelector('button').textContent"), "Clicked");
+    await evaluate(
+      "one",
+      "window.wheelDelta=null;document.addEventListener('wheel',e=>{wheelDelta={x:e.deltaX,y:e.deltaY};e.preventDefault()},{once:true,passive:false})",
+    );
+    await send("one", "Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      ...button,
+      deltaX: 40,
+      deltaY: 120,
+    });
+    await evaluate("one", "new Promise(resolve=>setTimeout(resolve,50))");
+    assert.deepEqual(await evaluate("one", "wheelDelta"), { x: 40, y: 120 });
+    const before = await evaluate(
+      "one",
+      "({width:document.documentElement.scrollWidth,x:scrollX,y:scrollY})",
+    );
+    pages
+      .get("one")!
+      .webContents.send("tot:browser-agent-pointer", { phase: "move", x: 1279, y: 799 });
+    await evaluate("one", "new Promise(resolve=>setTimeout(resolve,50))");
+    assert.equal(
+      await evaluate("one", "!!document.querySelector('[data-tot-agent-browser-cursor]')"),
+      true,
+    );
+    assert.deepEqual(
+      await evaluate("one", "({width:document.documentElement.scrollWidth,x:scrollX,y:scrollY})"),
+      before,
+    );
+    for (const view of pages.values())
+      assert.equal(view.getVisible(), false, "automation keeps hidden tabs hidden");
     for (const id of capture ? ["one", "two"] : []) {
       const result = await send<{ data: string }>(id, "Page.captureScreenshot", {
         format: "png",
@@ -146,7 +185,7 @@ export async function verifyBackgroundBrowser() {
       const png = Buffer.from(result.data, "base64");
       assert.deepEqual(
         { width: png.readUInt32BE(16), height: png.readUInt32BE(20) },
-        AUTOMATION_VIEWPORT,
+        { width: pages.get(id)!.getBounds().width, height: pages.get(id)!.getBounds().height },
       );
       assert.equal(
         pages.get(id)?.getVisible(),
@@ -167,6 +206,8 @@ export async function verifyBackgroundBrowser() {
         independentInput: true,
         viewport: AUTOMATION_VIEWPORT,
         nativePngs: capture ? 2 : 0,
+        scaledClick: true,
+        cursorWithoutScrolling: true,
         captureVerified: capture,
         foregroundFocus: false,
         mappedWindow: capture,

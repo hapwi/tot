@@ -4,6 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
 import { automationPageUrl } from "./browser-address.ts";
 import { captureBrowserSnapshot } from "./capture.ts";
+import { browserInputParams } from "./browser-viewport.ts";
 import { BrowserAutomationFocus } from "./browser-automation-focus.ts";
 import {
   readBrowserLines,
@@ -330,6 +331,22 @@ export class DeviceBrowser {
               );
             if (method.startsWith("Input.")) tab.agentAt = Date.now();
           }
+          // Show the agent's cursor where its own mouse events land, so a watcher can follow it.
+          // Frame sessions use frame coordinates, so only top-level events move the cursor.
+          if (
+            method === "Input.dispatchMouseEvent" &&
+            !sessionId &&
+            typeof params.x === "number" &&
+            typeof params.y === "number" &&
+            Number.isFinite(params.x) &&
+            Number.isFinite(params.y) &&
+            (params.type === "mouseMoved" || params.type === "mousePressed")
+          )
+            tab.wc.send("tot:browser-agent-pointer", {
+              phase: params.type === "mousePressed" ? "click" : "move",
+              x: Math.max(0, params.x),
+              y: Math.max(0, params.y),
+            });
           if (
             method === "DOM.setFileInputFiles" &&
             Array.isArray(params.files) &&
@@ -375,7 +392,11 @@ export class DeviceBrowser {
               }
               let value;
               try {
-                value = await tab.wc.debugger.sendCommand(method, params, sessionId);
+                value = await tab.wc.debugger.sendCommand(
+                  method,
+                  sessionId ? params : browserInputParams(tab.wc, method, params),
+                  sessionId,
+                );
               } catch (error) {
                 if (method === "Page.startScreencast") tab.focus.stream(stream, false);
                 throw error;
