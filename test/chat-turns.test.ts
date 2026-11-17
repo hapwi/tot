@@ -69,3 +69,26 @@ test("turn work adds each run's own time and counts only visible work", () => {
   assert.equal(work.counts.failed, 1);
   assert.equal(turnWorkSummary(work), "ran 2 commands, changed 2 files");
 });
+
+test("a persona's replies get their own header, shared across its consecutive messages", () => {
+  const rows = [
+    user("u1"),
+    reply("a1", "r1", "Asking the analyst."),
+    reply("p1", "r2", "[[act-as:nfl]] I'll check tonight's odds."),
+    reply("p2", "r2", "[[act-as:nfl]] Chargers at Ravens.\n\nDetails."),
+    reply("a2", "r3", "Anything else?"),
+  ];
+  const { marks } = timelineTurns(rows, [] as never);
+  assert.deepEqual(
+    ["a1", "p1", "p2", "a2"].map((key) => {
+      const mark = marks.get(key)!;
+      return [mark.head, mark.lead, mark.persona];
+    }),
+    [
+      [true, false, null],
+      [true, true, "nfl"],
+      [false, false, "nfl"],
+      [true, false, null],
+    ],
+  );
+});

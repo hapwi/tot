@@ -69,7 +69,7 @@ import { timelineTurns, turnWork, type TurnMark, type TurnWork } from "@/lib/cha
 import { ImageGeneration } from "./image-generation";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
-/** A subtle header over a reply Tot relayed from one of its Act As personas. */
+/** A subtle header over a persona reply shown outside a chat turn, such as in the work area. */
 function PersonaByline({ id }: { id: string }) {
   const persona = usePersonas().find((item) => item.id === id);
   const shown = persona ?? { id, name: id, icon: null, updatedAt: "" };
@@ -153,9 +153,12 @@ const MessageItem = memo(function MessageItem({
   setupPersona,
   stack = UNSTACKED,
   taskInHeader = false,
+  inTurn = false,
 }: {
   /** The turn header already shows this message's task. */
   taskInHeader?: boolean;
+  /** The message sits under a turn header that already names its speaker. */
+  inTurn?: boolean;
   item: Exclude<TurnItem, { type: "user_message" }>;
   source?: Projection["messages"][number];
   showResults: boolean;
@@ -259,6 +262,7 @@ const MessageItem = memo(function MessageItem({
         pending,
         session,
         taskInHeader,
+        inTurn,
       }}
     />
   );
@@ -296,7 +300,8 @@ const TimelineRow = memo(
     if (
       previous.work !== next.work ||
       previous.mark?.head !== next.mark?.head ||
-      previous.mark?.lead !== next.mark?.lead
+      previous.mark?.lead !== next.mark?.lead ||
+      previous.mark?.persona !== next.mark?.persona
     )
       return false;
     if (previous.outcomes.join("\n") !== next.outcomes.join("\n")) return false;
@@ -811,6 +816,7 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
             setupPersona={row.setupPersona}
             stack={stack}
             taskInHeader={Boolean(headTask)}
+            inTurn={Boolean(mark)}
           />
         );
       break;
@@ -932,10 +938,12 @@ function MessageItemDetails2({
     pending: boolean;
     session: NonNullable<ReturnType<typeof useDirectChat>>;
     taskInHeader: boolean;
+    inTurn: boolean;
   };
 }) {
   const {
     taskInHeader,
+    inTurn,
     personaId,
     item,
     outcomes,
@@ -954,11 +962,11 @@ function MessageItemDetails2({
   } = sectionState;
   return (
     <div
-      className={cn("group/message pt-3", personaId && "border-l border-border pl-4")}
+      className={cn("group/message pt-3", personaId && !inTurn && "border-l border-border pl-4")}
       data-chat-message={item.id}
     >
       {!taskInHeader && !outcomes.length && !report && <MessageTask item={item} text={text} />}
-      {personaId && <PersonaByline id={personaId} />}
+      {personaId && !inTurn && <PersonaByline id={personaId} />}
       {
         <MessageItemPersonaSetupReply
           sectionState={{ foldedReport, setup, personaId, setupPersona, body }}
