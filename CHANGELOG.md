@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop apps ship a much smaller built-in host: it now includes only the packages the host actually runs, not the web interface's libraries, which already ship prebuilt. Its node_modules drops from about 39,000 files to under 900, so Mac builds notarize faster (Apple's notary service slows with the number of files it scans) and both apps download and install less.
+
 Candidate: 0.21.1
 
 - Tot briefs its project workers, personas and helper agents the way good agent prompts are written: as direct instructions with the goal, why it matters, the context they lack, constraints and what done looks like. A change you make mid-task reaches the worker as the updated instruction instead of "The user says…" or "The user interrupted to add…", and your request to a persona arrives as the request itself.
