@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.22.0 - pending
+## 0.22.0 - 2026-11-17
+
+Published as [`v0.22.0`](https://github.com/hapwi/tot/releases/tag/v0.22.0) from `edd347e08373856ee8b9df8c4d71a05f6952337f`. GitHub release `448338583` is Latest stable with twelve verified assets.
 
 Usage and provider limits join Tot, with steadier background browsing and better persona follow-through.
 
