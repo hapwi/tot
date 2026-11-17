@@ -402,6 +402,7 @@ chatProvider.onActAsInvoke = (id, text, messageId, attachments) =>
     .send(id, text, messageId, messageId, attachments)
     .catch((error) => console.error("Act As delivery failed:", error));
 const workerGateway = new WorkerGateway(store, t3, dataDir, () => chatProvider.proofPost());
+workerGateway.routines = routines;
 // Workers report to this private loopback transport, never to the browser-facing listener below.
 const workerTransport = new WorkerTransport(store, workerGateway, dataDir);
 const nativeWeb = new NativeWebClient(store, chatProvider, pairing, allowedOrigins);

@@ -306,7 +306,7 @@ test("a handoff is bounded plain text, and proof it cites must be proof already 
   );
 });
 
-test("the worker endpoint is local, offers only its two tools and records that a worker host reached it", async (t) => {
+test("the worker endpoint is local, offers only its three tools and records that a worker host reached it", async (t) => {
   const f = fixture(t);
   let status = 0;
   const res = { writeHead: (code: number) => (status = code), end() {} };
@@ -334,12 +334,12 @@ test("the worker endpoint is local, offers only its two tools and records that a
   );
   assert.deepEqual(
     JSON.parse(payload).result.tools.map((tool: { name: string }) => tool.name),
-    ["tot_report", "tot_proof"],
+    ["tot_report", "tot_proof", "tot_routine"],
   );
   assert.ok(f.store.get("worker-gateway-seen")?.at);
   assert.match(
     (await f.call("tot_other", { capability: f.capability.A, threadId: "thread-A" })).error!,
-    /only tot_report and tot_proof/,
+    /only tot_report, tot_proof and tot_routine/,
   );
 });
 
@@ -584,4 +584,122 @@ test("reporting follows verified update and explicit Play receipts while unrelat
     /stopped/,
   );
   assert.equal(owner.runId, "run-A");
+});
+
+test("a worker manages its own project's routines only with the user's words from its assignment", async (t) => {
+  const f = fixture(t);
+  const { RoutineScheduler } = await import("../src/routines.ts");
+  const scheduler = new RoutineScheduler(f.store, {
+    ready: () => false,
+    start: async () => {},
+    inspect: () => ({ status: "pending", error: null }),
+  });
+  const target = (projectId: string) => ({
+    projectId,
+    title: projectId,
+    environmentId: "regular",
+    workspaceRoot: join(f.directory, projectId),
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+  });
+  scheduler.liveProjectTarget = async (id) => target(id);
+  scheduler.projectTarget = (id) => target(id);
+  f.gateway.routines = scheduler;
+  f.store.put("work", {
+    ...f.store.all("work", "id=?", "A")[0],
+    request: "Run the nightly tests every day at 2am, and pause it over the holidays.",
+  });
+  const other = scheduler.command(
+    {
+      action: "create",
+      clientRequestId: "other",
+      title: "Other project job",
+      prompt: "Lint",
+      timeZone: "America/Phoenix",
+      schedule: { type: "fixed_time", timeOfDay: "03:00" },
+      projectId: "other",
+    },
+    "elsewhere",
+  );
+  const base = { capability: f.capability.A, threadId: "thread-A" };
+  const created = await f.call("tot_routine", {
+    ...base,
+    action: "create",
+    clientRequestId: "nightly",
+    evidence: "Run the nightly tests every day at 2am",
+    title: "Nightly tests",
+    prompt: "Run the test suite and report failures.",
+    timeZone: "America/Phoenix",
+    schedule: { type: "fixed_time", timeOfDay: "02:00" },
+  });
+  assert.equal(created.error, undefined);
+  const id = (created.ok as { id: string; projectId: string }).id;
+  assert.equal((created.ok as { projectId: string }).projectId, "project");
+
+  const listed = await f.call("tot_routine", { ...base, action: "list" });
+  assert.deepEqual(
+    (listed.ok as { routines: { id: string }[] }).routines.map((routine) => routine.id),
+    [id],
+  );
+  const updated = await f.call("tot_routine", {
+    ...base,
+    action: "update",
+    id,
+    evidence: "every day at 2am",
+    schedule: { type: "fixed_time", timeOfDay: "02:30" },
+  });
+  assert.equal(updated.error, undefined);
+  assert.deepEqual((updated.ok as { schedule: unknown }).schedule, {
+    type: "fixed_time",
+    timeOfDay: "02:30",
+  });
+  const paused = await f.call("tot_routine", {
+    ...base,
+    action: "pause",
+    id,
+    evidence: "pause it over the holidays",
+  });
+  assert.equal((paused.ok as { enabled: boolean }).enabled, false);
+
+  // No user words, invented words, another project's routine, or moving the routine all refuse.
+  assert.match(
+    (await f.call("tot_routine", { ...base, action: "resume", id })).error!,
+    /need evidence/,
+  );
+  assert.match(
+    (await f.call("tot_routine", { ...base, action: "resume", id, evidence: "resume it now" }))
+      .error!,
+    /need evidence/,
+  );
+  assert.match(
+    (await f.call("tot_routine", { ...base, action: "delete", id: other.id, evidence: "pause it" }))
+      .error!,
+    /belongs to Tot, a persona or another project/,
+  );
+  assert.match(
+    (
+      await f.call("tot_routine", {
+        ...base,
+        action: "update",
+        id,
+        evidence: "pause it",
+        actAs: "fantasy",
+      })
+    ).error!,
+    /Unsupported routine fields: actAs/,
+  );
+  // Another assignment's capability cannot reach this routine through its own project scope rules.
+  f.store.put("work", {
+    ...f.store.all("work", "id=?", "B")[0],
+    request: "Delete the nightly tests.",
+  });
+  const fromB = await f.call("tot_routine", {
+    capability: f.capability.B,
+    threadId: "thread-B",
+    action: "delete",
+    id,
+    evidence: "Delete the nightly tests.",
+  });
+  // B works in the same project, so the project's routine is in scope with B's own user words.
+  assert.equal((fromB.ok as { deleted: boolean }).deleted, true);
 });

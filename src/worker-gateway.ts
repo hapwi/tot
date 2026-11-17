@@ -9,6 +9,7 @@ import type { TaskCheckVerifier } from "./task-checks.ts";
 import { isRecord, errorMessage } from "./shared/json.ts";
 import type { Store } from "./store.ts";
 import type { T3 } from "./t3.ts";
+import type { RoutineScheduler } from "./routines.ts";
 
 const capability = {
   type: "string",
@@ -107,6 +108,36 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "tot_routine",
+    description:
+      "Manage Tot routines (scheduled or event-driven jobs) for this assignment's project, when the user's request asks for it. list/history read this project's routines and any your task created. create makes a routine for this project (Tot fills projectId). update changes an existing routine's title, prompt, schedule, timeZone or apps; pause, resume and delete act on one. Every change needs evidence: the user's exact words from this assignment that ask for it. Keep clientRequestId stable on retry. Routines owned by Tot or a persona are outside your scope; report them in your handoff for Tot. Scheduling grants no extra authority.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        capability,
+        threadId: {
+          type: "string",
+          description:
+            "Optional own thread ID, if supplied in your brief. Omit it to resolve the accepted worker from your capability.",
+        },
+        action: { enum: ["list", "history", "create", "update", "pause", "resume", "delete"] },
+        id: { type: "string" },
+        clientRequestId: { type: "string" },
+        evidence: {
+          type: "string",
+          description: "The user's exact words from this assignment that ask for this change.",
+        },
+        title: { type: "string" },
+        prompt: { type: "string" },
+        timeZone: { type: "string" },
+        schedule: { type: "object" },
+        apps: { type: "array" },
+      },
+      required: ["capability", "action"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /**
@@ -119,6 +150,8 @@ const TOOLS = [
  */
 export class WorkerGateway {
   checkVerifier?: TaskCheckVerifier;
+  /** Tot's routine scheduler, so workers can manage their project's routines on request. */
+  routines?: RoutineScheduler;
   store: Store;
   t3: T3;
   directory: string;
@@ -204,7 +237,71 @@ export class WorkerGateway {
         join(this.directory, "proof"),
       );
     }
-    throw new Error("Tot offers only tot_report and tot_proof here.");
+    if (name === "tot_routine") return this.routine(workId, worker.projectId, args);
+    throw new Error("Tot offers only tot_report, tot_proof and tot_routine here.");
+  }
+  /** Routine access scoped to the assignment's project and authorized by the user's own words. */
+  private async routine(
+    workId: string,
+    projectId: string | null | undefined,
+    args: Record<string, unknown>,
+  ) {
+    const scheduler = this.routines;
+    if (!scheduler) throw new Error("Tot routines are unavailable on this host.");
+    if (!projectId) throw new Error("This assignment has no project for routines.");
+    const inScope = (routine: { projectId?: string; sourceWorkId: string }) =>
+      routine.projectId === projectId || routine.sourceWorkId === workId;
+    const owned = scheduler.list().filter(inScope);
+    const action = String(args.action);
+    if (action === "list") return { projectId, total: owned.length, routines: owned.slice(0, 20) };
+    if (args.id !== undefined && !owned.some((routine) => routine.id === args.id))
+      throw new Error(
+        "That routine belongs to Tot, a persona or another project. Report it in your handoff for Tot.",
+      );
+    if (action === "history")
+      return {
+        history: (args.id ? owned.filter((routine) => routine.id === args.id) : owned)
+          .flatMap((routine) => scheduler.history(routine.id))
+          .toSorted((a, b) => b.scheduledFor.localeCompare(a.scheduledFor))
+          .slice(0, 20),
+      };
+    if (!["create", "update", "pause", "resume", "delete"].includes(action))
+      throw new Error("Choose a supported routine action.");
+    if (action !== "create" && !args.id) throw new Error("Choose one of this project's routines.");
+    // The user's own words authorize a change; a worker's brief or tool output never does.
+    const requests = [
+      workId,
+      ...(this.store.get<{ feedbackIds?: string[] }>(`developer-brief:${workId}`)?.feedbackIds ??
+        []),
+    ]
+      .map((id) => this.store.all("work", "id=?", id)[0]?.request)
+      .filter((text): text is string => typeof text === "string" && text.length > 0);
+    const evidence = typeof args.evidence === "string" ? args.evidence.trim() : "";
+    if (!evidence || !requests.some((text) => text.includes(evidence)))
+      throw new Error(
+        "Routine changes need evidence: the user's exact words from this assignment that ask for the change.",
+      );
+    // Only routine content changes pass through: a worker never moves a routine to Tot, a persona
+    // or another project.
+    const allowed = [
+      "action",
+      "id",
+      "clientRequestId",
+      "evidence",
+      "title",
+      "prompt",
+      "timeZone",
+      "schedule",
+      "apps",
+    ];
+    const extra = Object.keys(args).filter(
+      (key) => !["capability", "threadId", ...allowed].includes(key),
+    );
+    if (extra.length) throw new Error(`Unsupported routine fields: ${extra.join(", ")}.`);
+    const input = Object.fromEntries(Object.entries(args).filter(([key]) => allowed.includes(key)));
+    const command = { ...input, ...(action === "create" ? { projectId } : {}) };
+    await scheduler.validateTarget(command);
+    return scheduler.command(command, workId);
   }
   /** The same reporting operation over local HTTP, for a worker whose T3 has no Tot MCP server. */
   async report(req: IncomingMessage, res: ServerResponse<IncomingMessage>, body: unknown) {

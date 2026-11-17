@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project workers can manage their project's routines when your request asks for it. A worker can list them, create one for its project, change an existing routine's title, prompt, schedule or time zone, and pause, resume or delete it. Each change has to quote your words from the task. Routines owned by Tot or a persona stay with Tot and that persona, which could already edit theirs.
+
 Candidate: 0.21.2
 
 - Tot's workers use only the Hapstack version built into Tot. Every Hapstack skill a worker applies is read from Tot's pinned copy, never from a separately installed Hapstack plugin that may be older. If the pinned copy can't be read, the worker says so and works without it instead of quietly switching to another copy. The Hapstack copy that ships inside Tot moves from 0.4.4 to 0.6.0, matching the version Tot's updater already keeps current.
