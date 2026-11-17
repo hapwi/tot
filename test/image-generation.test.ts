@@ -265,9 +265,18 @@ test("personas relay owned public image refs even without text and never duplica
       projection.runs[0]!.status = "completed";
       await check();
       assert.equal(
-        facts.at(-1)?.attachments,
-        undefined,
-        "the final reply does not repeat the progress attachment",
+        facts.length,
+        before + 1,
+        "completion does not repost an already delivered image or an empty reply",
+      );
+      const result = store.get<{ messageId: string; delivered: boolean }>(
+        `act-as-result:${sent.messageId}`,
+      );
+      assert.equal(result?.delivered, true);
+      assert.equal(
+        result?.messageId,
+        facts[before]?.messageId,
+        "completion retains the original image delivery receipt",
       );
     }
     assert.equal(threads.activity("designer").working, false);
