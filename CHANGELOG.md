@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- iPhone web app dialogs stay above the keyboard toolbar and clear the notch in landscape. Notification taps open their work once Tot reconnects.
 - The iPhone web app keeps the chat composer controls above the keyboard’s floating toolbar.
 - Usage opens with cached subscription limits and refreshes in the background, like T3 Code. Provider filters cover external usage links, failed account checks stay visible, and Claude pool totals and upcoming refills use the right limits. Reset credit confirmation uses the same account report as the displayed balance.
 - Open a persona or worker thread in the work area to see its provider and model. The display follows the active run when the thread is working.

@@ -8,9 +8,8 @@ export function usePushNavigation(
   onError: (message: string) => void,
   connectedEnvironments?: readonly string[],
 ) {
-  const initial = useRef<string | null>(location.href);
+  const pending = useRef<string | null>(location.href);
   useEffect(() => {
-    if (!ready) return;
     function navigate(value: string) {
       const url = new URL(value, location.origin);
       if (url.origin !== location.origin || url.pathname !== "/") return;
@@ -28,13 +27,16 @@ export function usePushNavigation(
       }
       openThread(threadId, url.searchParams.get("pushEnvironment") ?? undefined);
     }
-    if (initial.current) {
-      navigate(initial.current);
-      initial.current = null;
+    if (ready && pending.current) {
+      const url = pending.current;
+      pending.current = null;
+      navigate(url);
     }
     function message(event: MessageEvent) {
-      if (event.data?.type === "tot-push-open" && typeof event.data.url === "string")
-        navigate(event.data.url);
+      if (event.data?.type !== "tot-push-open" || typeof event.data.url !== "string") return;
+      // A warm app can receive a notification click while its host connection is still resuming.
+      if (ready) navigate(event.data.url);
+      else pending.current = event.data.url;
     }
     navigator.serviceWorker?.addEventListener("message", message);
     return () => navigator.serviceWorker?.removeEventListener("message", message);

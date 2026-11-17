@@ -90,6 +90,28 @@ try {
       throw Error(`Unexpected API request: ${url.pathname}`);
     });
     await page.goto("http://127.0.0.1:5188/__mobile-dialogs");
+    if (width === 390) {
+      const notify = (thread: string) =>
+        page.evaluate((id) => {
+          navigator.serviceWorker.dispatchEvent(
+            new MessageEvent("message", {
+              data: {
+                type: "tot-push-open",
+                url: `/?pushThread=${id}&pushEnvironment=fixture-environment&pushInstance=fixture-instance`,
+              },
+            }),
+          );
+        }, thread);
+      await page.getByRole("button", { name: "Connect host" }).waitFor();
+      await notify("while-reconnecting");
+      const openedThreads = page.getByTestId("opened-threads");
+      assert.equal(await openedThreads.textContent(), "");
+      await page.getByRole("button", { name: "Connect host" }).click();
+      await openedThreads.getByText("while-reconnecting", { exact: true }).waitFor();
+      await notify("while-connected");
+      await openedThreads.getByText("while-reconnecting, while-connected", { exact: true }).waitFor();
+      console.log("PASS notification navigation during and after host reconnect");
+    }
     await page.getByRole("button", { name: "Open projects", exact: true }).click();
     const dialog = page.getByRole("dialog");
     const path = page.getByRole("textbox", { name: "Folder path" });
@@ -131,14 +153,20 @@ try {
         visualViewport!.dispatchEvent(new Event("resize"));
       });
       await contained(20, 260);
+      // Model iOS's floating keyboard controls independently of the browser running this fixture.
+      await page.evaluate(() => {
+        document.documentElement.setAttribute("data-keyboard-accessory", "");
+      });
+      await contained(20, 212);
       await page.getByRole("button", { name: "Add “demo”", exact: true }).scrollIntoViewIfNeeded();
       const add = await page.getByRole("button", { name: "Add “demo”", exact: true }).boundingBox();
       assert.ok(
-        add && add.y >= 20 && add.y + add.height <= 261,
-        "Add remains reachable above keyboard",
+        add && add.y >= 20 && add.y + add.height <= 213,
+        "Add remains reachable above the keyboard toolbar",
       );
       assert.equal(await name.inputValue(), "Retained project name");
       await page.evaluate(() => {
+        document.documentElement.removeAttribute("data-keyboard-accessory");
         Object.defineProperties(visualViewport!, {
           height: { configurable: true, value: innerHeight },
           offsetTop: { configurable: true, value: 0 },
@@ -156,6 +184,20 @@ try {
         document.documentElement.style.removeProperty("--tot-safe-top");
         document.documentElement.style.removeProperty("--tot-safe-bottom");
       });
+      if (width > height) {
+        for (const [left, right] of [[59, 0], [0, 59]]) {
+          await page.evaluate(([left, right]) => {
+            document.documentElement.style.setProperty("--tot-safe-left", `${left}px`);
+            document.documentElement.style.setProperty("--tot-safe-right", `${right}px`);
+          }, [left, right]);
+          const box = await dialog.boundingBox();
+          assert.ok(box && box.x >= left + 7 && box.x + box.width <= width - right - 7);
+          assert.ok(
+            Math.abs(box.x + box.width / 2 - (left + width - right) / 2) < 1,
+            "dialog is centered between the landscape safe areas",
+          );
+        }
+      }
     }
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Open plugin", exact: true }).click();
