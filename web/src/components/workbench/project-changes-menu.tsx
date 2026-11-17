@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ChevronRightIcon, PlusMinusIcon, RefreshCwIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";
 import {
@@ -59,11 +60,16 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button variant="floating" size="floating" aria-label="Project changes">
-          <PlusMinusIcon />
-        </Button>
-      </PopoverTrigger>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button variant="floating" size="floating" aria-label="Project changes">
+              <PlusMinusIcon />
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>Project changes</TooltipContent>
+      </Tooltip>
       <PopoverContent
         align="end"
         aria-busy={fetching}

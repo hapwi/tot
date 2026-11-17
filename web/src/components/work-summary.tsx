@@ -48,6 +48,7 @@ import {
 } from "@/lib/task-presentation";
 import { preserveEditorFocus } from "@/lib/confirmed-stop";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
 import { closeWorkSummary, toggleWorkSummary, useUiState } from "@/state/ui-store";
@@ -379,24 +380,31 @@ export function TasksMenu() {
   };
   return (
     <Popover open={open} onOpenChange={(next) => next !== open && toggleWorkSummary()}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="floating"
-          className="pointer-events-auto relative h-7 gap-1.5 rounded-[min(var(--radius-md),12px)] px-2 text-ui-xs font-medium"
-          aria-label={`Tasks: ${items.length ? headline(items) : "Nothing active or queued"}`}
-          title="Tasks"
-          onPointerDown={preserveEditorFocus}
-        >
-          <ListChecksIcon aria-hidden className="size-4" />
-          {items.length > 0 && <span className="tabular-nums">{items.length}</span>}
-          {needsYou && (
-            <span
-              aria-hidden
-              className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-(--tot-waiting) ring-2 ring-background"
-            />
-          )}
-        </Button>
-      </PopoverTrigger>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              variant="floating"
+              className="pointer-events-auto relative h-7 gap-1.5 rounded-[min(var(--radius-md),12px)] px-2 text-ui-xs font-medium"
+              aria-label={`Tasks: ${items.length ? headline(items) : "Nothing active or queued"}`}
+              onPointerDown={preserveEditorFocus}
+            >
+              <ListChecksIcon aria-hidden className="size-4" />
+              {items.length > 0 && <span className="tabular-nums">{items.length}</span>}
+              {needsYou && (
+                <span
+                  aria-hidden
+                  className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-(--tot-waiting) ring-2 ring-background"
+                />
+              )}
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          Tasks
+          {items.length > 0 && <span className="text-muted-foreground"> · {headline(items)}</span>}
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent
         align="end"
         collisionPadding={12}

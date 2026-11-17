@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Every header button now shows the same hover tip as Settings. Tasks (with what's active), Project changes and Running agents (with how many need you) gained tips in place of the browser's plain title or nothing. Tips stay hidden while their menu is open.
+
 - The desktop apps ship a much smaller built-in host: it now includes only the packages the host actually runs, not the web interface's libraries, which already ship prebuilt. Its node_modules drops from about 39,000 files to under 900, so Mac builds notarize faster (Apple's notary service slows with the number of files it scans) and both apps download and install less.
 
 Candidate: 0.21.1
