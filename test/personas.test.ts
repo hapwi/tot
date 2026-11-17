@@ -35,6 +35,8 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   );
   assert.match(brief, /Tot's native tot_browser_\*/);
   assert.match(brief, /connected apps, plugins and native web\/search tools first/);
+  assert.match(brief, /default to native web\/search\/fetch/);
+  assert.match(brief, /do not open a managed tab for routine research/);
   assert.match(brief, /A provider app connection and a website login are separate/);
   assert.doesNotMatch(brief, /browser tools whenever/);
   assert.doesNotMatch(brief, /native t3-code/);

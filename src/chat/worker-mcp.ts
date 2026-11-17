@@ -1,3 +1,4 @@
+import { retainWorkerDelivery, acceptWorkerDelivery } from "./requests.ts";
 import { controlAgent } from "../job-control.ts";
 import { canIsolateProject, isLocalEnvironment } from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
@@ -440,6 +441,14 @@ export class WorkerMcp {
     const threadId = typeof args.threadId === "string" ? args.threadId : undefined;
     const projectId = typeof args.projectId === "string" ? args.projectId : undefined;
     if (send && !threadId) throw new Error("Choose an exact worker thread.");
+    if (send && threadId)
+      retainWorkerDelivery(
+        store,
+        chat.requireSession(),
+        sourceWorkId,
+        binding.coordinatorRunId,
+        threadId,
+      );
     if (launch && !projectId) throw new Error("Choose an authorized project.");
     if (args.briefId !== undefined && args.message !== undefined)
       throw new Error("Pass briefId or message, not both.");
@@ -561,8 +570,10 @@ export class WorkerMcp {
       (launch || send) &&
       accepted?.phase === "accepted" &&
       accepted.environmentId === environmentId
-    )
+    ) {
+      if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId);
       return accepted.result;
+    }
 
     const change = taskChangeCurrent(store, requestWorkId);
     if (
@@ -1283,6 +1294,7 @@ export class WorkerMcp {
           )
             ensureGoal(store, requestWorkId, acceptedProjectId, workId);
           bindOrderedContinuation(store, sourceWorkId, workId);
+          if (send && threadId) acceptWorkerDelivery(store, sourceWorkId, threadId);
         });
       }
       return result;

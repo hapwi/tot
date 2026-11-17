@@ -1083,6 +1083,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
       throw new Error("This request was already addressed; a new request does not reopen it.");
+    if (args.action === "addressed" && row.pendingWorkerDelivery)
+      throw new Error("The worker has not accepted this follow-up. Keep it pending and reconcile its exact dispatch receipt before claiming delivery.");
     if (args.action === "addressed" && pendingReconciliation(this.store, row.workId))
       throw new Error("Background verification is unfinished. Keep its original request pending.");
     if (args.action === "focus") {
@@ -3070,7 +3072,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         session.threadId !== binding.threadId ||
         session.activeRunId !== coordinatorRunId ||
         binding.runId !== coordinatorRunId ||
-        session.state !== "running" ||
+        (session.state !== "running" &&
+          (session.state !== "waiting" || this.blockingPending().length > 0)) ||
         session.nativeChildGate ||
         !this.synchronized ||
         this.store.get(`stop:${workId}`) ||
