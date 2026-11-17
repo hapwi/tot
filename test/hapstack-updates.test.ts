@@ -37,7 +37,7 @@ test("atomic Hapstack advance pins new requests, keeps in-flight pins, survives 
     rmSync(dir, { recursive: true, force: true });
   });
   let commit = "a".repeat(40),
-    version = "0.4.5",
+    version = "0.6.5",
     offline = false,
     incompatible = false;
   const transport = {
@@ -51,7 +51,7 @@ test("atomic Hapstack advance pins new requests, keeps in-flight pins, survives 
   const engine = new Engine(store, new T3(store), () => {}, { hapstackManager: manager });
   const old = engine.bundleFor("active-request");
   await manager.check();
-  assert.equal(manager.current().version, "0.4.5");
+  assert.equal(manager.current().version, "0.6.5");
   assert.equal(engine.bundleFor("new-request").commit, commit);
   assert.deepEqual(engine.bundleFor("active-request"), old);
   const again = new HapstackUpdates(store, dir, () => {}, transport);
@@ -59,27 +59,27 @@ test("atomic Hapstack advance pins new requests, keeps in-flight pins, survives 
   offline = true;
   await again.check();
   assert.equal(again.view().update.status, "check_failed");
-  assert.equal(again.current().version, "0.4.5");
+  assert.equal(again.current().version, "0.6.5");
   offline = false;
   commit = "b".repeat(40);
-  version = "0.4.6";
+  version = "0.6.6";
   incompatible = true;
   await again.check();
   assert.equal(again.view().update.status, "incompatible");
-  assert.equal(again.current().version, "0.4.5");
+  assert.equal(again.current().version, "0.6.5");
   incompatible = false;
   await again.check();
-  assert.equal(again.current().version, "0.4.6");
+  assert.equal(again.current().version, "0.6.6");
   writeFileSync(join(again.current().root, "skills/hap-mode/SKILL.md"), "corrupted");
   const recovered = new HapstackUpdates(store, dir, () => {}, transport);
-  assert.equal(recovered.current().version, "0.4.5");
+  assert.equal(recovered.current().version, "0.6.5");
   assert.equal(recovered.view().update.status, "check_failed");
 });
 
 test("native reuse requires exact version and commit; unsafe bundle paths are rejected", () => {
-  const active = { version: "0.4.5", commit: "a".repeat(40) };
+  const active = { version: "0.6.5", commit: "a".repeat(40) };
   assert.equal(nativeHapstackCompatible(active, active), true);
-  assert.equal(nativeHapstackCompatible(active, { version: "0.4.5" }), false);
+  assert.equal(nativeHapstackCompatible(active, { version: "0.6.5" }), false);
   assert.equal(nativeHapstackCompatible(active, { ...active, commit: "b".repeat(40) }), false);
   assert.equal(safeBundlePath("../outside"), false);
   assert.equal(safeBundlePath("/etc/passwd"), false);
@@ -95,7 +95,7 @@ test("startup checks ignore an obsolete installation hold and preserve active ta
     rmSync(dir, { recursive: true, force: true });
   });
   let commit = "a".repeat(40),
-    version = "0.5.1",
+    version = "0.7.1",
     resolves = 0;
   const transport = {
     resolve: async () => {
@@ -111,10 +111,10 @@ test("startup checks ignore an obsolete installation hold and preserve active ta
   const activeTask = engine.bundleFor("active-request");
   store.set("hapstack-pin", commit);
   commit = "b".repeat(40);
-  version = "0.5.3";
+  version = "0.7.3";
   const restarted = new HapstackUpdates(store, dir, () => {}, transport);
   const advanced = await restarted.check();
-  assert.equal(advanced.version, "0.5.3");
+  assert.equal(advanced.version, "0.7.3");
   assert.equal(advanced.commit, "b".repeat(40));
   assert.equal(advanced.update.automatic, true);
   assert.equal(resolves, 2);

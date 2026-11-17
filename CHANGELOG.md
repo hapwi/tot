@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot's workers use only the Hapstack version built into Tot. Every Hapstack skill a worker applies is read from Tot's pinned copy, never from a separately installed Hapstack plugin that may be older. If the pinned copy can't be read, the worker says so and works without it instead of quietly switching to another copy. The Hapstack copy that ships inside Tot moves from 0.4.4 to 0.6.0, matching the version Tot's updater already keeps current.
+
 - Every header button now shows the same hover tip as Settings. Tasks (with what's active), Project changes and Running agents (with how many need you) gained tips in place of the browser's plain title or nothing. Tips stay hidden while their menu is open.
 
 - The desktop apps ship a much smaller built-in host: it now includes only the packages the host actually runs, not the web interface's libraries, which already ship prebuilt. Its node_modules drops from about 39,000 files to under 900, so Mac builds notarize faster (Apple's notary service slows with the number of files it scans) and both apps download and install less.

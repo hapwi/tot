@@ -148,8 +148,8 @@ test("bootstrap and continuation carry the same routing boundaries, without full
     /## Operating details|Response preferences:|"recentConversation":/,
   );
   assert.match(next.prompt, /History: .*\/api\/memory .*read-only/);
-  assert.match(next.prompt, /Workflow pin for engineering only: Hapstack 0\.4\.4/);
-  assert.match(next.prompt, /exact commit ce01cf03969010568112de944fb31d00da20246d/);
+  assert.match(next.prompt, /Workflow pin for engineering only: Hapstack 0\.6\.0/);
+  assert.match(next.prompt, /exact commit 78efe0542358a668405902d6a8023ef43f520f4b/);
   assert.equal(f.calls.length, 0, "prompt composition performs no agent/tool dispatch");
 });
 test("preference refresh preserves custom exclusions and never reinjects the full history", (t) => {
