@@ -2,9 +2,16 @@
 
 ## Unreleased
 
-- Interface polish: header and work-area controls are quiet ghost buttons that take a surface only on hover, open or pressed. Tasks tabs show counts only when non-zero. Loading placeholders are visible in dark mode (they previously matched the card surface). The Settings title lines up with Close on touch and desktop, and the phone header uses the same side gutter as its controls. If Tot can’t load, it shows a titled message with Reload and the technical cause, following the system theme even when the host is unreachable. Onboarding explains when the host has no providers instead of pointing to an empty list.
-- Usage now shows only subscription limits, laid out like T3 Code: provider sections with session and weekly cards, percentage left, pacing marker, reset countdown and banked reset credits. Last-known limits appear immediately on reopen and stay visible while refreshing; failed checks, passed reset times and providers not yet checked are labeled instead of shown as current. Cost and token views were removed from this screen.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.24.0 - pending publication
+
+Usage opens with the latest available subscription limits, and controls and loading states are easier to read across Tot.
+
+- Usage shows subscription limits only. See the percentage left in each session and weekly window, how usage compares with the time remaining, when each window resets and any available reset credits.
+- Tot starts loading limits as soon as it connects. Once available, limits stay visible when you reopen Usage or refresh. Tot labels old readings, overdue resets and providers it has yet to check.
+- Header and work area controls are quieter, Tasks hides zero counts, and loading placeholders are visible in dark mode. Settings and mobile headers have more consistent spacing.
+- If Tot can’t load, it follows your system theme and offers a Reload button. Onboarding explains how to connect a provider when the host has none.
 
 ## 0.23.0 - 2026-11-17
 
