@@ -2,6 +2,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDirectChat } from "@/components/chat/chat-context";
 import { Button } from "@/components/ui/button";
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { ChartLineIcon, RefreshCwIcon } from "@/components/icons";
@@ -20,8 +30,14 @@ import type { ChatMethods } from "../../../src/shared/chat-contracts.ts";
 
 type Config = ChatMethods["server.getConfig"]["output"];
 type Model = ReturnType<typeof summarizeUsage>["models"][number];
-const control =
-  "h-8 rounded-lg border border-border bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const periods = [
+  ["1", "24h"],
+  ["7", "7d"],
+  ["30", "30d"],
+  ["90", "90d"],
+  ["custom", "Custom"],
+] as const;
+const usageCache = new WeakMap<ChatRpc, Map<string, UsageSummary>>();
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const timestamp = (value: string) =>
   new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -404,6 +420,7 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
   const [error, setError] = useState<string | null>(null);
   const [limitsError, setLimitsError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [limitsLoading, setLimitsLoading] = useState(false);
   const [ratesBusy, setRatesBusy] = useState(false);
   const generation = useRef(0);
   const range = useMemo(
@@ -420,29 +437,48 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
       setLoading(true);
       setError(null);
       setLimitsError(null);
-      setSummary(null);
-      const [usageResult, limitsResult] = await Promise.allSettled([
-        rpc.request("server.getUsageSummary", { ...range, awaitRefresh: fresh }),
-        (async () => {
+      setLimitsLoading(true);
+      const key = JSON.stringify(range);
+      setSummary(usageCache.get(rpc)?.get(key) ?? null);
+      const usage = rpc
+        .request("server.getUsageSummary", { ...range, awaitRefresh: fresh })
+        .then((value) => {
+          if (turn !== generation.current) return;
+          if (!compatibleUsage(value.contractVersion)) {
+            setError(
+              "This host uses an incompatible usage format. Update the Tot client and host together.",
+            );
+            return;
+          }
+          const cached = usageCache.get(rpc) ?? new Map<string, UsageSummary>();
+          cached.set(key, value);
+          if (cached.size > 12) cached.delete(cached.keys().next().value!);
+          usageCache.set(rpc, cached);
+          setSummary(value);
+        })
+        .catch((error) => {
+          if (turn === generation.current) setError(message(error));
+        })
+        .finally(() => {
+          if (turn === generation.current) setLoading(false);
+        });
+      // Limits must not hold recorded usage behind provider or account refreshes.
+      void (async () => {
+        try {
           if (refreshLimits) await rpc.request("server.refreshProviders", { fresh: true });
-          return rpc.request("server.getConfig", {});
-        })(),
-      ]);
-      if (turn !== generation.current) return;
-      if (usageResult.status === "fulfilled") {
-        if (compatibleUsage(usageResult.value.contractVersion)) setSummary(usageResult.value);
-        else
-          setError(
-            "This host uses an incompatible usage format. Update the Tot client and host together.",
-          );
-      } else setError(message(usageResult.reason));
-      if (limitsResult.status === "fulfilled")
-        setConfig((current) => ({
-          ...limitsResult.value,
-          ...(current?.usageLimitSources ? { usageLimitSources: current.usageLimitSources } : {}),
-        }));
-      else setLimitsError(message(limitsResult.reason));
-      setLoading(false);
+          const value = await rpc.request("server.getConfig", {});
+          if (turn !== generation.current) return;
+          setConfig((current) => ({
+            ...value,
+            ...(current?.usageLimitSources ? { usageLimitSources: current.usageLimitSources } : {}),
+          }));
+        } catch (error) {
+          if (turn === generation.current) setLimitsError(message(error));
+        } finally {
+          if (turn === generation.current) setLimitsLoading(false);
+        }
+      })();
+      await usage;
     },
     [rpc, range],
   );
@@ -509,27 +545,87 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3">
-        <div aria-label="Usage view" className="mr-auto flex gap-1">
-          {(["usage", "limits"] as const).map((value) => (
-            <Button
-              key={value}
-              aria-pressed={tab === value}
-              size="sm"
-              variant={tab === value ? "secondary" : "ghost"}
-              onClick={() => setTab(value)}
-            >
-              {value === "usage" ? "Usage" : "Provider limits"}
-            </Button>
-          ))}
+        <div className="mr-auto flex min-w-0 items-center gap-2">
+          <span className="hidden text-sm text-muted-foreground sm:inline">Tot host</span>
+          <span className="hidden text-muted-foreground/40 sm:inline">/</span>
+          <Select value={provider} onValueChange={setProvider}>
+            <SelectTrigger size="sm" aria-label="Usage provider">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" align="start">
+              <SelectGroup>
+                <SelectItem value="all">All providers</SelectItem>
+                {providers.map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {p}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
         </div>
+        {tab === "usage" && (
+          <>
+            <ToggleGroup
+              type="single"
+              size="sm"
+              aria-label="Usage period"
+              value={days}
+              className="hidden sm:flex"
+              onValueChange={(value) => {
+                if (value) setDays(value);
+              }}
+            >
+              {periods.map(([value, label]) => (
+                <ToggleGroupItem key={value} value={value}>
+                  {label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <div className="sm:hidden">
+              <Select value={days} onValueChange={setDays}>
+                <SelectTrigger size="sm" aria-label="Usage period">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper" align="end">
+                  <SelectGroup>
+                    {periods.map(([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
+          </>
+        )}
+        <ToggleGroup
+          type="single"
+          size="sm"
+          aria-label="Usage metric"
+          value={tab === "limits" ? "limits" : metric}
+          onValueChange={(value) => {
+            if (value === "limits") setTab("limits");
+            else if (value === "cost" || value === "tokens") {
+              setMetric(value);
+              setTab("usage");
+            }
+          }}
+        >
+          <ToggleGroupItem value="cost">Cost</ToggleGroupItem>
+          <ToggleGroupItem value="tokens">Tokens</ToggleGroupItem>
+          <ToggleGroupItem value="limits">Provider limits</ToggleGroupItem>
+        </ToggleGroup>
         <Button
           size="sm"
-          variant="outline"
+          variant="ghost"
+          aria-label={tab === "limits" ? "Refresh limits" : "Refresh usage"}
           disabled={!rpc || loading}
           onClick={() => void load(true, true)}
         >
           <RefreshCwIcon className={cn("size-3.5", loading && "motion-safe:animate-spin")} />
-          Refresh
+          <span className="hidden sm:inline">Refresh</span>
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
@@ -548,7 +644,7 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
             {config ? (
               <Limits config={config} rpc={rpc} onSaved={() => void load(false, true)} />
             ) : (
-              loading && (
+              limitsLoading && (
                 <p role="status" className="text-sm text-muted-foreground">
                   Reading provider limits…
                 </p>
@@ -558,31 +654,6 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
         ) : (
           <>
             <div className="mb-5 flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Usage period"
-                className={control}
-                value={days}
-                onChange={(e) => setDays(e.target.value)}
-              >
-                <option value="1">Past 24 hours</option>
-                <option value="7">Past 7 days</option>
-                <option value="30">Past 30 days</option>
-                <option value="90">Past 90 days</option>
-                <option value="custom">Custom dates</option>
-              </select>
-              <select
-                aria-label="Usage provider"
-                className={control}
-                value={provider}
-                onChange={(e) => setProvider(e.target.value)}
-              >
-                <option value="all">All providers</option>
-                {providers.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
               <span className="ml-auto text-xs text-muted-foreground">{timeZone}</span>
               {days === "custom" && (
                 <div className="flex w-full flex-wrap gap-2">
@@ -610,68 +681,82 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
                 {error}
               </p>
             )}
-            {loading && (
-              <p role="status" className="py-8 text-sm text-muted-foreground">
-                Reading recorded usage…
-              </p>
+            {loading && !summary && (
+              <div
+                role="status"
+                aria-label="Reading recorded usage"
+                className="flex flex-col gap-6"
+              >
+                <div className="grid gap-8 sm:grid-cols-[18rem_1fr]">
+                  <div className="flex flex-col gap-4">
+                    <Skeleton className="h-10 w-36" />
+                    <Skeleton className="h-4 w-28" />
+                    <Skeleton className="h-20 w-full" />
+                  </div>
+                  <Skeleton className="h-48 w-full" />
+                </div>
+                <Skeleton className="h-40 w-full" />
+              </div>
             )}
             {summary && totals && (
               <>
-                <dl className="grid grid-cols-2 gap-5 sm:grid-cols-4">
-                  {[
-                    [
-                      "Estimated cost",
-                      !totals.readable
-                        ? "Unavailable"
-                        : totals.records > 0 && totals.unpriced >= totals.records
-                          ? "Unpriced"
-                          : totals.unpriced
-                            ? `${usageUsd(totals.cost)}+`
-                            : usageUsd(totals.cost),
-                    ],
-                    ["Tokens", totals.readable ? usageCount(totals.tokens) : "—"],
-                    ["Sessions", totals.readable ? usageCount(totals.sessions) : "—"],
-                    [
-                      "Cache savings",
-                      !totals.readable || (totals.records > 0 && totals.unpriced >= totals.records)
-                        ? "Unavailable"
-                        : usageUsd(totals.savings),
-                    ],
-                  ].map(([label, value]) => (
-                    <div key={label}>
-                      <dt className="text-xs text-muted-foreground">{label}</dt>
-                      <dd className="mt-1 text-xl font-medium tabular-nums">{value}</dd>
-                    </div>
-                  ))}
-                </dl>
+                <section
+                  aria-busy={loading}
+                  className={cn(
+                    "grid gap-8 lg:grid-cols-[18rem_minmax(0,1fr)]",
+                    loading && "opacity-50",
+                  )}
+                >
+                  <dl className="grid content-start grid-cols-2 gap-5 [&>div:first-child]:col-span-2 [&>div:first-child>dd]:text-4xl">
+                    {[
+                      [
+                        metric === "tokens" ? "Tokens" : "Estimated cost",
+                        metric === "tokens"
+                          ? totals.readable
+                            ? usageCount(totals.tokens)
+                            : "—"
+                          : !totals.readable
+                            ? "Unavailable"
+                            : totals.records > 0 && totals.unpriced >= totals.records
+                              ? "Unpriced"
+                              : totals.unpriced
+                                ? `${usageUsd(totals.cost)}+`
+                                : usageUsd(totals.cost),
+                      ],
+                      ["Tokens", totals.readable ? usageCount(totals.tokens) : "—"],
+                      ["Sessions", totals.readable ? usageCount(totals.sessions) : "—"],
+                      [
+                        "Cache savings",
+                        !totals.readable ||
+                        (totals.records > 0 && totals.unpriced >= totals.records)
+                          ? "Unavailable"
+                          : usageUsd(totals.savings),
+                      ],
+                    ].map(([label, value]) => (
+                      <div key={label}>
+                        <dt className="text-xs text-muted-foreground">{label}</dt>
+                        <dd className="mt-1 text-xl font-medium tabular-nums">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {totals.records > 0 &&
+                  (metric === "tokens" || totals.unpriced < totals.records) ? (
+                    <UsageChart periods={totals.periods} metric={metric} />
+                  ) : (
+                    <p className="py-10 text-center text-sm text-muted-foreground">
+                      {totals.records > 0
+                        ? "These records have no price. Switch to Tokens to see their usage."
+                        : "No recorded usage in this period."}
+                    </p>
+                  )}
+                </section>
                 {totals.unpriced > 0 && (
                   <p className="mt-3 text-xs text-muted-foreground">
                     {totals.unpriced} records have no price. Estimated cost includes only priced
                     records.
                   </p>
                 )}
-                <div className="mt-6 flex gap-1" aria-label="Chart metric">
-                  {(["cost", "tokens"] as const).map((value) => (
-                    <Button
-                      key={value}
-                      size="sm"
-                      variant={metric === value ? "secondary" : "ghost"}
-                      aria-pressed={metric === value}
-                      onClick={() => setMetric(value)}
-                    >
-                      {value === "cost" ? "Cost" : "Tokens"}
-                    </Button>
-                  ))}
-                </div>
-                {totals.records > 0 && (metric === "tokens" || totals.unpriced < totals.records) ? (
-                  <UsageChart periods={totals.periods} metric={metric} />
-                ) : (
-                  <p className="py-10 text-center text-sm text-muted-foreground">
-                    {totals.records > 0
-                      ? "These records have no price. Switch to Tokens to see their usage."
-                      : "No recorded usage in this period."}
-                  </p>
-                )}
+
                 <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs">
                   {providers.map((p) => {
                     const found = summary.buckets.filter((b) => b.provider === p);
@@ -698,23 +783,21 @@ export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
                     );
                   })}
                 </div>
-                <div className="mt-7 flex gap-1" aria-label="Usage breakdown">
-                  {(["models", "providers", "time"] as const).map((value) => (
-                    <Button
-                      key={value}
-                      size="sm"
-                      variant={breakdown === value ? "secondary" : "ghost"}
-                      aria-pressed={breakdown === value}
-                      onClick={() => setBreakdown(value)}
-                    >
-                      {value === "models"
-                        ? "Models"
-                        : value === "providers"
-                          ? "Providers"
-                          : "By time"}
-                    </Button>
-                  ))}
-                </div>
+                <ToggleGroup
+                  type="single"
+                  size="sm"
+                  className="mt-7"
+                  aria-label="Usage breakdown"
+                  value={breakdown}
+                  onValueChange={(value) => {
+                    if (value === "models" || value === "providers" || value === "time")
+                      setBreakdown(value);
+                  }}
+                >
+                  <ToggleGroupItem value="models">Models</ToggleGroupItem>
+                  <ToggleGroupItem value="providers">Providers</ToggleGroupItem>
+                  <ToggleGroupItem value="time">By time</ToggleGroupItem>
+                </ToggleGroup>
                 <div className="mt-7 grid grid-cols-[minmax(0,1fr)_5rem_5.5rem] gap-3 border-b border-border pb-2 text-xs text-muted-foreground">
                   <span>
                     {breakdown === "models"
@@ -840,13 +923,13 @@ export function UsageDialog({
   const session = useDirectChat();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(52rem,calc(100dvh-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
+      <DialogContent className="flex h-[min(48rem,calc(100dvh-3rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
         <div className="border-b border-border px-5 py-4">
           <DialogTitle className="flex items-center gap-2 text-base">
             <ChartLineIcon className="size-4" />
             Usage
           </DialogTitle>
-          <DialogDescription className="mt-1 text-xs">
+          <DialogDescription className="sr-only">
             Recorded usage, estimated cost and provider limits on this Tot host.
           </DialogDescription>
         </div>

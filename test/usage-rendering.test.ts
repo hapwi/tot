@@ -25,6 +25,9 @@ test("the Usage section loads its real UI and handles a disconnected Tot host", 
     assert.match(html, /Provider limits/);
     assert.match(html, /Usage period/);
     assert.match(html, /Connect to Tot/);
+    assert.match(html, /data-slot="select-trigger"/);
+    assert.match(html, /data-slot="toggle-group"/);
+    assert.doesNotMatch(html, /<select[^>]*aria-label="Usage (?:period|provider)"/);
     assert.doesNotMatch(html, /NaN|Infinity/);
   } finally {
     await server.close();

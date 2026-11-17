@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Usage follows T3 Code’s compact toolbar and summary layout, with shadcn provider and period menus, segmented metric controls and loading placeholders. Recorded usage appears independently of provider limits and stays visible during refresh; reopening reuses the last result while updating it.
+
 ## 0.22.0 - 2026-11-17
 
 Published as [`v0.22.0`](https://github.com/hapwi/tot/releases/tag/v0.22.0) from `edd347e08373856ee8b9df8c4d71a05f6952337f`. GitHub release `448338583` is Latest stable with twelve verified assets.

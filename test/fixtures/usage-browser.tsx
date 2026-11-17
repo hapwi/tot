@@ -115,9 +115,14 @@ Object.assign(window, { usageFixtureCalls: calls });
 const rpc = {
   request: async (method: string, input: any) => {
     calls.push({ method, input });
-    if (method === "server.getConfig") return structuredClone(config);
-    if (method === "server.getUsageSummary")
+    if (method === "server.getConfig") {
+      if (new URLSearchParams(location.search).has("slowLimits")) return new Promise(() => {});
+      return structuredClone(config);
+    }
+    if (method === "server.getUsageSummary") {
+      if (input.awaitRefresh) await new Promise((resolve) => setTimeout(resolve, 1200));
       return { ...summary, sinceDay: input.sinceDay, untilDay: input.untilDay };
+    }
     if (method === "server.updateSettings") {
       Object.assign(config.settings, input.patch);
       return config.settings;
