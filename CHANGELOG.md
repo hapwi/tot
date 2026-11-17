@@ -4,7 +4,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.23.0 - pending publication
+## 0.23.0 - 2026-11-17
+
+Published as [`v0.23.0`](https://github.com/hapwi/tot/releases/tag/v0.23.0) from `548445d8c8f9b72772ebd74b0d440c30dae41f01`. GitHub release `448630394` is Latest stable with twelve verified assets.
 
 A consistent neutral interface, better browser appearance and more direct follow-through on missed work.
 
