@@ -4,7 +4,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
-import { looksUnfinished, PersonaTotMessages } from "../src/chat/persona-tot-messages.ts";
+import {
+  looksUnfinished,
+  personaTotReplyTarget,
+  PersonaTotMessages,
+} from "../src/chat/persona-tot-messages.ts";
 
 const session = {
   id: "session",
@@ -84,6 +88,9 @@ test("unfinished persona actions trigger follow-through even when accompanied by
     looksUnfinished("I submitted both claims, but I did not fix the conflict between them."),
   );
   assert.ok(looksUnfinished("I said I was checking the issue, then left it unresolved."));
+  assert.ok(looksUnfinished("I reviewed three of the five repositories. Two remain."));
+  assert.ok(looksUnfinished("The list covers the posts. His own site still needs review."));
+  assert.ok(looksUnfinished("The requested update only covers desktop. Mobile is outstanding."));
   assert.equal(
     looksUnfinished(
       "The claim is pending with Sleeper. It processes on Wednesday; no action is available until then.",
@@ -175,8 +182,38 @@ test("follow-through checks fire for unfinished replies, at most twice per user 
   assert.match(event.text, /Persona follow-through check/);
   assert.match(
     event.text,
-    /If the reply is complete, or it genuinely needs the user's decision or approval, do nothing/,
+    /If a decision is required, surface it once; if everything is complete, stay quiet/,
   );
+});
+
+test("explicit unfinished work prompts one exact-thread continuation without new authority", async (t) => {
+  const f = fixture(t);
+  await f.call({ kind: "unfinished", message: "Desktop verified. Run the requested phone check." });
+  assert.equal(
+    f.messages.followThrough({
+      personaId: "nfl-odds",
+      personaName: "NFL Odds Analyst",
+      threadId: "persona-thread",
+      runId: "run-1",
+      reply: "Phone verification is outstanding.",
+      userRequest: true,
+    }),
+    false,
+  );
+  assert.equal(f.messages.deliverNext(), true);
+  const id = f.dispatched[0].work.id;
+  const target = { action: "send", id: "nfl-odds", threadId: "persona-thread" };
+  assert.equal(personaTotReplyTarget(f.store, id, target)?.kind, "unfinished");
+  assert.throws(
+    () => personaTotReplyTarget(f.store, id, { ...target, threadId: "other-job" }),
+    /original, unstopped thread/,
+  );
+  assert.throws(
+    () => personaTotReplyTarget(f.store, id, { ...target, newThread: true }),
+    /original, unstopped thread/,
+  );
+  f.store.set("stopped-run:run-1", true);
+  assert.throws(() => personaTotReplyTarget(f.store, id, target), /original, unstopped thread/);
 });
 
 test("messages from a removed persona thread are not delivered", async (t) => {

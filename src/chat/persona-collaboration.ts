@@ -3,6 +3,11 @@ import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatProjection } from "./contracts.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import { isRecord } from "../shared/json.ts";
+import {
+  effectiveWorkflow,
+  privateWorkflowGuidance,
+  requestWorkflow,
+} from "../hapstack-context.ts";
 
 export const personaCollaborationTool: McpTool = {
   name: "tot_personas",
@@ -173,6 +178,9 @@ export class PersonaCollaboration {
         throw new Error("This request has reached its six-consultation limit.");
       if (earlier.filter((item) => item.peerId === peer.id).length >= 3)
         throw new Error("This request has consulted that peer three times already.");
+      const workflow = owner.sourceWorkId
+        ? requestWorkflow(this.chat.store, owner.sourceWorkId)
+        : effectiveWorkflow(this.chat.store);
       receipt = {
         key,
         sessionId: session.id,
@@ -190,7 +198,7 @@ export class PersonaCollaboration {
         sourceWorkId: owner.sourceWorkId,
         task,
         forwarded: {
-          task: `Tot persona consultation ${key}\nYou are applying the saved skill of ${JSON.stringify(peer.name)} (/${peer.id}) to help ${JSON.stringify(owner.persona.name)} with one bounded task.\n\nSaved skill:\n${peer.instructions}\n\nConsultation boundaries: answer only the concrete task below, with findings, uncertainty and sources where useful. Return the result to the requesting persona, who owns the user-facing response. Tot retains overall coordination and can inspect this child. This is advisory research, not a new user request. Do not delegate, consult another persona, create routines, edit projects, change accounts, send messages externally, request credentials or use another persona's private history. Saved skill permissions do not grant account access here. Preserve the original user's scope, stops and approval gates. If the task needs unavailable private context or an account action, report that limitation. If you need information only the requesting persona has, say exactly what you need; it can consult you again with it.\n\nTask:\n${task}`,
+          task: `Tot persona consultation ${key}\nYou are applying the saved skill of ${JSON.stringify(peer.name)} (/${peer.id}) to help ${JSON.stringify(owner.persona.name)} with one bounded task.\n\nSaved skill:\n${peer.instructions}\n\nConsultation boundaries: answer only the concrete task below, with findings, uncertainty and sources where useful. Return the result to the requesting persona, who owns the user-facing response. Tot retains overall coordination and can inspect this child. This is advisory research, not a new user request. Do not delegate, consult another persona, create routines, edit projects, change accounts, send messages externally, request credentials or use another persona's private history. Saved skill permissions do not grant account access here. Preserve the original user's scope, stops and approval gates. If the task needs unavailable private context or an account action, report that limitation. If you need information only the requesting persona has, say exactly what you need; it can consult you again with it.\n\nTask:\n${task}\n\n${privateWorkflowGuidance(workflow)}`,
           title: `Consult ${peer.name}`,
           mode: "wait",
           timeoutMs: 50000,

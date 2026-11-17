@@ -25,10 +25,11 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   }[] = [];
   const projection: {
     runs: { id: string; userMessageId: string; status: string }[];
-    turnItems: object[];
+    turnItems: { id: string; type: string; runId: string; text?: string; status?: string }[];
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
   const replies = new Map<string, string>();
+  let loseAcceptance = false;
   const main = {
     store,
     requireSession: () => ({ projectId: "scratch", selection: {} }),
@@ -43,6 +44,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
       if (command.type !== "message.dispatch") return;
       messages.push(command);
       dispatches++;
+      if (loseAcceptance) throw Error("Acknowledgement lost");
       if (replyBeforeAck) {
         // A retained request's completion callback can beat acknowledgement reconciliation.
         store.set(`act-as-result:${command.messageId}`, {
@@ -54,14 +56,104 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
       }
     },
   };
-  const threads = new PersonaThreads(main as never, actAs);
+  let threads = new PersonaThreads(main as never, actAs);
   t.after(() => {
     threads.close();
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { threads, store, messages, projection, replies, dispatches: () => dispatches };
+  return {
+    get threads() {
+      return threads;
+    },
+    actAs,
+    store,
+    messages,
+    projection,
+    replies,
+    dispatches: () => dispatches,
+    loseAcceptance: (value = true) => (loseAcceptance = value),
+    restart: () => {
+      threads.close();
+      threads = new PersonaThreads(main as never, actAs);
+    },
+  };
 }
+
+test("a lost acknowledgement and removed persona still relay an accepted result exactly once", async (t) => {
+  const f = fixture(t);
+  f.loseAcceptance();
+  await assert.rejects(
+    f.threads.send("reviewer", "Review this", "original"),
+    /Acknowledgement lost/,
+  );
+  const messageId = f.messages[0]!.messageId!;
+  f.projection.runs.push({ id: "work", userMessageId: messageId, status: "completed" });
+  f.projection.turnItems.push({
+    id: "answer",
+    type: "assistant_message",
+    runId: "work",
+    text: "Review complete.",
+  });
+  f.actAs.delete("reviewer");
+  f.restart();
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  await check();
+  assert.equal(f.replies.get("act-as-reply:work"), "[[act-as:reviewer]]\n\nReview complete.");
+  assert.equal(f.replies.size, 1);
+  assert.equal(f.dispatches(), 1);
+  assert.equal(f.store.get(`act-as-outcome:${messageId}`), "completed");
+});
+
+test("an explicit retry uses the saved native command and original workflow pin", async (t) => {
+  const f = fixture(t);
+  f.loseAcceptance();
+  await assert.rejects(
+    f.threads.send("reviewer", "Review this", "original"),
+    /Acknowledgement lost/,
+  );
+  f.restart();
+  f.loseAcceptance(false);
+  f.store.set("preferences", { hapstack: false });
+  await f.threads.send("reviewer", "Review this", "original");
+  assert.deepEqual(f.messages[1], f.messages[0]);
+});
+
+test("quoted persona replies override the sticky recipient and preserve the exact side thread", async (t) => {
+  const f = fixture(t);
+  const names = [
+    { id: "reviewer", name: "Reviewer" },
+    { id: "planner", name: "Planner" },
+  ];
+  assert.deepEqual(personaInvocation("Check that too", names, "planner", "reviewer"), {
+    type: "invoke",
+    id: "reviewer",
+  });
+  assert.deepEqual(personaInvocation("Tot, explain that", names, "planner", "reviewer"), {
+    type: "ordinary",
+  });
+  assert.deepEqual(personaInvocation("Explain that", names, "planner", null), { type: "ordinary" });
+  const first = await f.threads.send("reviewer", "Review this", "original");
+  const side = await f.threads.send("reviewer", "Check another thing", "side", undefined, [], {
+    newThread: true,
+  });
+  assert.notEqual(first.threadId, side.threadId);
+  f.projection.runs.push({ id: "side-run", userMessageId: side.messageId!, status: "completed" });
+  f.projection.turnItems.push({
+    id: "answer",
+    type: "assistant_message",
+    runId: "side-run",
+    text: "Done",
+  });
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  const threadId = await f.threads.replyThread("reviewer", "act-as-reply:side-run");
+  assert.equal(threadId, side.threadId);
+  const reply = await f.threads.send("reviewer", "Check that too", "follow-up", undefined, [], {
+    threadId,
+  });
+  assert.equal(reply.threadId, side.threadId);
+});
 
 test("interactive persona messages let the host preserve the active model at dispatch", async (t) => {
   const f = fixture(t);
@@ -324,7 +416,7 @@ test("completion does not repost a persona answer already relayed before its las
   f.projection.runs[0]!.status = "completed";
   await check();
   assert.equal(f.replies.size, 1, "the same native answer must not become a second final post");
-  assert.equal(f.store.get("act-as-pending:reviewer")?.length, 0);
+  assert.equal(f.store.get<unknown[]>("act-as-pending:reviewer")?.length, 0);
   assert.equal(
     f.store.get<{ messageId: string }>(`act-as-result:${sent.messageId}`)?.messageId,
     "act-as-progress:active:answer",
@@ -355,7 +447,7 @@ test("a changed final persona answer remains visible after an earlier progress d
   f.projection.runs[0]!.status = "completed";
   await check();
   assert.equal(f.replies.size, 2, "new content in the final answer must remain visible");
-  assert.equal(f.store.get("act-as-pending:reviewer")?.length, 0);
+  assert.equal(f.store.get<unknown[]>("act-as-pending:reviewer")?.length, 0);
   assert.equal(
     f.store.get<{ messageId: string }>(`act-as-result:${sent.messageId}`)?.messageId,
     "act-as-reply:active",

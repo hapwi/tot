@@ -320,10 +320,32 @@ test("like T3, stale fixed-time occurrences are recorded as skipped without a la
   await f.scheduler.tick();
   assert.equal(f.calls.length, 0);
   assert.equal(f.scheduler.history()[0]?.status, "skipped");
+  assert.match(f.scheduler.history()[0]?.error ?? "", /scheduled time and ten-minute grace/);
   assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-25T16:00:00.000Z");
   f.reopen();
   await f.scheduler.tick();
   assert.equal(f.scheduler.history().length, 1);
+});
+
+test("opted-in fixed-time routines catch up once after downtime and keep their cadence", async (t) => {
+  const f = fixture(t);
+  const routine = f.scheduler.command(
+    {
+      ...f.input,
+      schedule: { ...f.input.schedule, missed: "run_once" },
+    },
+    "user-source",
+  ) as Routine;
+  f.reopen();
+  f.now("2026-10-24T17:00:00Z");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.view().routines[0]?.nextRunAt, "2026-10-25T16:00:00.000Z");
+  f.states.set(f.calls[0]!.id, "succeeded");
+  f.reopen();
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.scheduler.history(routine.id).length, 1);
 });
 
 test("a fixed-time occurrence waiting for chat is skipped when its grace expires", async (t) => {

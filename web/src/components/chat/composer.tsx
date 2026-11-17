@@ -358,6 +358,10 @@ function useDirectComposerController({
   };
   const invokedPersona =
     invoked && invoked !== "actas" ? personas.find((persona) => persona.id === invoked) : null;
+  const quotedPersona = reply?.payload.personaId
+    ? (personas.find((persona) => persona.id === reply.payload.personaId)?.name ??
+      reply.payload.personaId)
+    : null;
   const chooseSlash = (id: string) => {
     if (!slashToken) return;
     const start = slashToken.index + slashToken[1]!.length;
@@ -679,6 +683,7 @@ function useDirectComposerController({
         text: item.recipient.text,
         messageId: item.command.messageId,
         attachments: item.command.attachments,
+        ...(item.recipient.replyTo ? { replyTo: item.recipient.replyTo } : {}),
         ...(item.command.context ? { context: item.command.context } : {}),
         clientToken: await totClientToken(),
       },
@@ -714,11 +719,21 @@ function useDirectComposerController({
     };
     // A message to a persona (picked, or typed as its /command) goes to that persona's own thread
     // through the host. It still appears here, and Tot sees it, but Tot takes no turn for it.
-    const invocation = personaInvocation(draft, personas, invoked);
+    const invocation = personaInvocation(
+      draft,
+      personas,
+      invoked,
+      reply ? (reply.payload.personaId ?? null) : undefined,
+    );
     const target =
       invocation.type === "invoke"
         ? personas.find((persona) => persona.id === invocation.id)
         : undefined;
+    if (invocation.type === "invoke" && !target) {
+      sendStarted.current = false;
+      onError("This persona is no longer available. Your draft is retained.");
+      return;
+    }
     if (target) {
       const text = withReplyLink(
         withAppMentionLinks(
@@ -754,7 +769,12 @@ function useDirectComposerController({
         session.personas.stage({
           command,
           phase: "sending",
-          recipient: { id: target.id, name: target.name, text: personaText },
+          recipient: {
+            id: target.id,
+            name: target.name,
+            text: personaText,
+            ...(reply?.payload.personaId === target.id ? { replyTo: reply.payload.messageId } : {}),
+          },
         });
         staged = true;
         attachments.stage(photoIds);
@@ -1078,6 +1098,7 @@ function useDirectComposerController({
     removeAttachment,
     removeReference,
     reply,
+    quotedPersona,
     report,
     restoreStash,
     retry,
@@ -1334,6 +1355,7 @@ function ComposerInput({
     photos,
     readingFiles,
     ready,
+    reply,
     restoreStash,
     savePrompt,
     selectedApps,
@@ -1356,7 +1378,8 @@ function ComposerInput({
       <ComposerEditor viewState={viewState} />
       <ComposerToolbar
         leading={
-          invoked && <ComposerInputDetails sectionState={{ invokedPersona, invoked, setInvoked }} />
+          invoked &&
+          !reply && <ComposerInputDetails sectionState={{ invokedPersona, invoked, setInvoked }} />
         }
         extra={
           <PromptStash
@@ -1416,6 +1439,7 @@ function ComposerPreviews({
     removeAttachment,
     removeReference,
     reply,
+    quotedPersona,
     retry,
     selectedApps,
     session,
@@ -1459,7 +1483,7 @@ function ComposerPreviews({
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-ui-2xs text-muted-foreground">
                   Replying {reply.payload.threadId === session.thread.threadId ? "to" : "via"}{" "}
-                  {prefs.nickname || "Tot"}
+                  {quotedPersona ?? (prefs.nickname || "Tot")}
                 </span>
                 <span className="min-w-0 flex-1 truncate text-xs text-foreground/80">
                   {replyExcerpt(reply)}
