@@ -18,6 +18,7 @@ export interface RetainedRequest {
   runId: string;
   retained: boolean;
   retention?: "explicit" | "delegated" | "task";
+  pendingWorkerDelivery?: { threadId: string };
   status: "pending" | "addressed" | "blocked" | "cancelled";
   reason: string | null;
   revision: number;
@@ -69,6 +70,62 @@ export function requests(store: Store, session: ChatProviderSession) {
         row.epoch === session.epoch &&
         row.threadId === session.threadId,
     );
+}
+
+/** Keep attempted user steering durable until the exact worker accepts it. */
+export function retainWorkerDelivery(
+  store: Store,
+  session: ChatProviderSession,
+  workId: string,
+  runId: string,
+  threadId: string,
+) {
+  const row = store.get(`chat-retained-request:${workId}`);
+  const input = store.get(`provider-input:${workId}`);
+  if (
+    !row ||
+    row.status !== "pending" ||
+    row.runId !== runId ||
+    row.sessionId !== session.id ||
+    row.epoch !== session.epoch ||
+    row.threadId !== session.threadId ||
+    !input?.nativeClient ||
+    input.kind !== "user" ||
+    input.runId !== runId ||
+    requestGate(store, session, row)
+  )
+    return;
+  if (row.pendingWorkerDelivery?.threadId === threadId) return;
+  store.transaction(() => {
+    store.set(`chat-retained-request:${workId}`, {
+      ...row,
+      retained: true,
+      retention: "explicit",
+      pendingWorkerDelivery: { threadId },
+      revision: row.revision + 1,
+      reason:
+        "The worker has not yet accepted this follow-up. Reconcile its exact owner and dispatch receipt, then deliver the pending instruction without duplicating uncertain sends.",
+    });
+    const focus = store.get(`chat-request-focus:${workId}`);
+    if (focus?.workId === workId && focus.revision === row.revision)
+      store.set(`chat-request-focus:${workId}`, { ...focus, revision: row.revision + 1 });
+  });
+}
+
+export function acceptWorkerDelivery(store: Store, workId: string, threadId: string) {
+  const row = store.get(`chat-retained-request:${workId}`);
+  if (!row || row.pendingWorkerDelivery?.threadId !== threadId) return;
+  const { pendingWorkerDelivery: _, ...rest } = row;
+  store.transaction(() => {
+    store.set(`chat-retained-request:${workId}`, {
+      ...rest,
+      revision: row.revision + 1,
+      reason: "Worker follow-up accepted; awaiting its result.",
+    });
+    const focus = store.get(`chat-request-focus:${workId}`);
+    if (focus?.workId === workId && focus.revision === row.revision)
+      store.set(`chat-request-focus:${workId}`, { ...focus, revision: row.revision + 1 });
+  });
 }
 
 // Only newly observed, nonterminal native inputs enroll. Replaying terminal history never rearms it.
@@ -253,6 +310,7 @@ export function settleRequests(
       row = { ...row, retained: true, retention: "task", revision: row.revision + 1 };
       store.set(`chat-retained-request:${row.workId}`, row);
     }
+    if (row.pendingWorkerDelivery) continue;
     const workers = store.get(`workers:${row.workId}`, []),
       outcome = store.get(`provider-outcome:${row.workId}`);
     const acceptance = userTaskAcceptance(
@@ -340,6 +398,7 @@ export function settleFinishedTaskRequests(store: Store) {
     .map((row) => JSON.parse(String(row.value)) as RetainedRequest);
   // Decide from one read generation, then write once: interleaved writes would rebuild task reads per request.
   const finished = pending.flatMap((row) => {
+    if (row.pendingWorkerDelivery) return [];
     const taskId = store.get(`work-goal:${row.workId}`) ?? row.workId;
     const receipt = userTaskDismissal(store, taskId) ?? userTaskAcceptance(store, taskId);
     if (receipt) return [{ row, reason: `Task closed by the user: ${receipt.reason}` }];

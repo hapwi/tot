@@ -4,7 +4,13 @@ import assert from "node:assert/strict";
 import { Store } from "../src/store.ts";
 import { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
-import { requests, settleRequests } from "../src/chat/requests.ts";
+import {
+  requests,
+  settleRequests,
+  retainWorkerDelivery,
+  acceptWorkerDelivery,
+  settleFinishedTaskRequests,
+} from "../src/chat/requests.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeRun } from "./fixtures/native-projection.ts";
@@ -976,4 +982,40 @@ test("addressed accepts concrete result evidence without weakening cancellation 
     /concrete result or unfinished next step/,
   );
   assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+});
+
+test("a failed worker follow-up survives turn completion until its exact worker accepts it", (t) => {
+  const { store, chat } = fixture(t);
+  const run = nativeRun("delivery-run", "thread", "running", { userMessageId: "delivery" });
+  chat.receiveRun(run);
+  chat.receiveMessage(
+    nativeMessage("delivery", {
+      role: "user",
+      createdBy: "user",
+      creationSource: "web",
+      runId: run.id,
+      text: "Change the keyboard; defer tests",
+    }),
+  );
+  chat.receiveRun(run);
+  const session = chat.requireSession();
+  const original = store.get("chat-retained-request:delivery")!;
+  store.set("chat-request-focus:delivery", { workId: "delivery", revision: original.revision });
+  retainWorkerDelivery(store, session, "delivery", run.id, "worker");
+  assert.equal(
+    store.get("chat-request-focus:delivery")?.revision,
+    store.get("chat-retained-request:delivery")?.revision,
+  );
+  const retainedRevision = store.get("chat-retained-request:delivery")!.revision;
+  retainWorkerDelivery(store, session, "delivery", run.id, "worker");
+  assert.equal(store.get("chat-retained-request:delivery")!.revision, retainedRevision);
+  settleRequests(store, session, run.id, "completed");
+  settleFinishedTaskRequests(store);
+  const row = store.get("chat-retained-request:delivery")!;
+  assert.equal(row.status, "pending");
+  assert.deepEqual(row.pendingWorkerDelivery, { threadId: "worker" });
+  acceptWorkerDelivery(store, "delivery", "unrelated-worker");
+  assert.ok(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery);
+  acceptWorkerDelivery(store, "delivery", "worker");
+  assert.equal(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery, undefined);
 });

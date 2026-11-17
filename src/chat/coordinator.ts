@@ -1083,6 +1083,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
       throw new Error("This request was already addressed; a new request does not reopen it.");
+    if (args.action === "addressed" && row.pendingWorkerDelivery)
+      throw new Error("The worker has not accepted this follow-up. Keep it pending and reconcile its exact dispatch receipt before claiming delivery.");
     if (args.action === "addressed" && pendingReconciliation(this.store, row.workId))
       throw new Error("Background verification is unfinished. Keep its original request pending.");
     if (args.action === "focus") {
@@ -1301,14 +1303,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             : personaMessage
               ? personaMessage.text
               : routine
-                ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\n${
-                    routine.projectId
-                      ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
-                      : "Use Tot's own records and normal project tools when needed."
-                  }\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority.`
-                : eventBatch
-                  ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
-                  : work.request,
+              ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\n${
+                  routine.projectId
+                    ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
+                    : "Use Tot's own records and normal project tools when needed."
+                }\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority.`
+              : eventBatch
+                ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
+                : work.request,
         attachments,
         dispatchMode: { type: "start_immediately" },
         ...actor,
@@ -1328,8 +1330,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 : personaMessage
                   ? personaMessage.summary
                   : routine
-                    ? `Tot routine: ${routine.title}`
-                    : "Project work update",
+                  ? `Tot routine: ${routine.title}`
+                  : "Project work update",
             detail: JSON.stringify(eventBatch),
           },
         });

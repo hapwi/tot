@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Tot can deliver tools from a live run marked waiting when no user decision blocks it, while preserving stopped-run, session and approval checks.
+- Tot can deliver tools from a live run marked waiting when no user decision blocks it, while preserving stopped-run, session and approval checks. Attempted worker follow-ups stay pending until their exact worker accepts them; ending a reply or finishing an earlier task no longer silently drops the instruction.
 - Tot and personas default to search, fetch or connected tools for public information, reserving managed browser tabs for requested browsing, account actions, interactive sites and visual inspection.
 
 - Local projects need no Git repository or remote. Workers keep source in its original folder when a new worktree would omit uncommitted or untracked files or start from an empty commit, and distinguish missing source from missing Git metadata. Tot also checks a changed worker run before retrying a correction, keeping routine ownership recovery out of the user’s task.
