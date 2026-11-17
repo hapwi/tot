@@ -50,7 +50,7 @@ export function researchTasks(store: ReadStore) {
         child.threadId !== receipt.threadId)
     )
       continue;
-    const request = store.get(`chat-retained-request:${receipt.sourceWorkId}`);
+    const request = store.get<RetainedRequest>(`chat-retained-request:${receipt.sourceWorkId}`);
     const items = byWork.get(receipt.sourceWorkId) ?? [];
     items.push({
       threadId: receipt.childThreadId,
@@ -60,7 +60,7 @@ export function researchTasks(store: ReadStore) {
         receipt.result?.structuredContent?.status ??
         (receipt.projectionResult === undefined ? "queued" : "completed"),
       ...(typeof receipt.projectionResult === "string" ? { result: receipt.projectionResult } : {}),
-      ...(request?.sessionId === receipt.sessionId && request.threadId === receipt.threadId
+      ...(request && request.sessionId === receipt.sessionId && request.threadId === receipt.threadId
         ? { request }
         : {}),
     });
