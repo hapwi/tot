@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Full persona research uses a source and category coverage checklist, with dated evidence and explicit gaps. Concise answers and test or untracked analyses retain the requested research scope, including both sides of comparisons and requested team and player statistics.
+- When search or fetch cannot read a public source, Tot and personas try its normal browser page before calling it unavailable, while respecting the access gates the page actually presents.
+- Opening menus over a responsive browser page preserves its viewport instead of resizing it behind the menu. Browser and composer layers avoid repeated native reordering during updates.
+- Tot, personas and workers are instructed to close their own unused browser tabs and reopen the URL when needed. Their close tool now permits routine cleanup of tabs created by the current owner while preserving user-created or claimed tabs, recent human input, active automation and unsaved-page protection.
+
 ## 0.22.1 - 2026-11-17
 
 Published as [`v0.22.1`](https://github.com/hapwi/tot/releases/tag/v0.22.1) from `a75b14c85b793a7da7b94748c9f2be8d8f2366ea`. GitHub release `448433488` is Latest stable with twelve verified assets.

@@ -321,14 +321,21 @@ test("local close honors beforeunload, changed pages and current human input", a
     throw Error("A protected page must remain open");
   });
   bridge.attach(page, { threadId: "persona", tabId: "tab" });
-  const close = (expectedUrl = "https://example.com") =>
+  const close = (
+    expectedUrl = "https://example.com",
+    expectedOwner?: { threadId: string; tabId: string },
+  ) =>
     bridge.command({
       type: "manage-tabs",
       operation: "close",
       localTabId: "page",
       expectedUrl,
+      expectedOwner,
       requestId: "request",
     });
+  await close("https://example.com", { threadId: "different-owner", tabId: "tab" });
+  assert.equal(replies.at(-1)!.result.error, "changed");
+  assert.equal(closes, 0, "routine cleanup cannot close a page after an ownership transfer");
   await close("https://changed.example");
   assert.equal(replies.at(-1)!.result.error, "changed");
   wc.emit("before-input-event");
@@ -340,5 +347,15 @@ test("local close honors beforeunload, changed pages and current human input", a
   assert.equal(replies.at(-1)!.result.error, "protected");
   assert.equal(closes, 1);
   assert.equal(bridge.attached.has("page"), true);
+  bridge.attached.get("page")!.agentAt = Date.now();
+  await close();
+  assert.equal(replies.at(-1)!.result.error, "busy");
+  await close("https://example.com", { threadId: "persona", tabId: "tab" });
+  assert.equal(
+    replies.at(-1)!.result.error,
+    "protected",
+    "the owning agent can finish cleanup after its own completed input, retaining beforeunload protection",
+  );
+  assert.equal(closes, 2);
   bridge.stop();
 });

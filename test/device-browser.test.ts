@@ -924,3 +924,72 @@ test("workers claim and release individual local tabs without navigating, creati
   );
   await events;
 });
+
+test("routine cleanup closes only an agent-created page still owned by this exact thread", async (t) => {
+  const { browsers, connect, store } = fixture(t);
+  const device = connect("mac");
+  const tab = await browsers.open(device.clientId, "persona", { url: "https://example.com" }, true);
+  await browsers.event(device.clientId, device.auth, {
+    type: "attached",
+    threadId: "persona",
+    tabId: tab.tabId,
+    localTabId: "agent-page",
+  });
+  const commands: Record<string, unknown>[] = [];
+  const write = device.res.write.bind(device.res);
+  let capability = true;
+  t.mock.method(device.res, "write", ((line: string) => {
+    write(line);
+    const command = JSON.parse(line);
+    if (command.type === "manage-tabs") {
+      commands.push(command);
+      queueMicrotask(
+        () =>
+          void browsers.event(device.clientId, device.auth, {
+            type: "managed-tabs",
+            requestId: command.requestId,
+            result:
+              command.operation === "list"
+                ? {
+                    ownedTabCleanup: capability,
+                    tabs: [
+                      {
+                        localTabId: "agent-page",
+                        url: "https://example.com",
+                        binding: { threadId: "persona", tabId: tab.tabId },
+                      },
+                    ],
+                  }
+                : { status: "closed" },
+          }),
+      );
+    }
+    return true;
+  }) as typeof device.res.write);
+  const close = (threadId = "persona") =>
+    browsers.manage(
+      device.clientId,
+      threadId,
+      "preview_close",
+      { tabId: tab.tabId },
+      () => {},
+      "request",
+    );
+  await assert.rejects(close("another-persona"), /created and still owned/);
+  tab.agentCreated = false; // User-created or legacy pages remain protected, even when claimed.
+  await assert.rejects(close(), /created and still owned/);
+  tab.agentCreated = true;
+  capability = false;
+  await assert.rejects(close(), /does not support owned-tab cleanup/);
+  assert.equal(commands.filter((c) => c.operation === "close").length, 0);
+  capability = true;
+  const result = await close();
+  assert.equal((result.structuredContent as { status: string }).status, "closed");
+  const command = commands.find((c) => c.operation === "close")!;
+  assert.deepEqual(command.expectedOwner, { threadId: "persona", tabId: tab.tabId });
+  assert.equal(command.expectedUrl, "https://example.com");
+  assert.equal(
+    store.get<{ agentCreated: boolean }[]>("desktop-browser-tabs")?.[0]?.agentCreated,
+    true,
+  );
+});
