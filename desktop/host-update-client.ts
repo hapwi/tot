@@ -11,6 +11,7 @@ export type HostUpdateView = {
     phase: "queued" | "downloading" | "installing" | "completed" | "error";
     error?: string;
     detail?: string;
+    progress?: number;
   } | null;
 };
 
@@ -49,7 +50,7 @@ export async function updateRemoteHost({
 }: {
   version: string;
   transport: ReturnType<typeof hostUpdateTransport>;
-  progress: (reason: string) => void;
+  progress: (reason: string, percent?: number) => void;
   wait?: () => Promise<void>;
   attempts?: number;
 }) {
@@ -79,6 +80,7 @@ export async function updateRemoteHost({
         (request.phase === "installing"
           ? "Restarting Tot on the hosting computer. Reconnecting…"
           : "The hosting computer is preparing the Tot update."),
+      request.phase === "downloading" ? request.progress : undefined,
     );
     await wait();
     try {

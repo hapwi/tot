@@ -64,6 +64,7 @@ export function hostUpdateFeedback(request: HostUpdateView["request"], state: Up
           typeof state.progress === "number"
             ? `Downloading Tot: ${Math.round(Math.max(0, Math.min(100, state.progress)))}%.`
             : "Downloading and verifying the Tot app.",
+        ...(typeof state.progress === "number" ? { progress: state.progress } : {}),
       };
   }
   return {};

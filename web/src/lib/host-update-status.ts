@@ -42,7 +42,12 @@ export function hostUpdateMessage(
     return request.error ?? "The host update failed. Check for updates to retry.";
   if (request && request.phase !== "completed") {
     if (!view.available)
-      return "The hosting app is not reporting progress. Keep Tot open on the hosting computer. Your update request is saved; reconnecting…";
+      return request.phase === "installing"
+        ? "Restarting Tot on the hosting computer. It reconnects on its own."
+        : "Waiting for Tot on the hosting computer to pick up the update. Keep it open there; your request is saved.";
+    // The bar shows the percent; the text says what is happening.
+    if (request.phase === "downloading" && typeof request.progress === "number")
+      return "Downloading and verifying the update on the hosting computer.";
     if (request.detail) return request.detail;
     if (request.phase === "queued")
       return "Update requested. Waiting for the hosting computer to start.";

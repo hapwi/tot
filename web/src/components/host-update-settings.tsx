@@ -8,10 +8,13 @@ import {
 } from "@/lib/host-update-status";
 import { machineEpoch, machineStorageKey } from "@/lib/machines";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { HostRecoverySettings } from "@/components/host-recovery-settings";
 import type { HostUpdateView } from "../../../desktop/host-update-client";
+import { useDesktopUpdates } from "@/hooks/use-desktop-updates";
+import { hostedHere } from "@/lib/update-everything";
 
 export function HostUpdateSettings({
   manage,
@@ -68,6 +71,12 @@ export function HostUpdateSettings({
       window.removeEventListener("focus", onFocus);
     };
   }, [pageActive, check]);
+  // Poll every second while an update runs, so each device sees progress as it happens.
+  const updating = Boolean(view?.request && !["completed", "error"].includes(view.request.phase));
+  const updatingRef = useRef(updating);
+  useEffect(() => {
+    updatingRef.current = updating;
+  }, [updating]);
   useEffect(() => {
     let mounted = true;
     const epoch = machineEpoch();
@@ -109,13 +118,18 @@ export function HostUpdateSettings({
         loading = false;
       }
     };
-    void load();
-    const timer = setInterval(() => void load(), 10000);
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = async () => {
+      await load();
+      if (mounted) timer = setTimeout(() => void tick(), updatingRef.current ? 1000 : 10000);
+    };
+    void tick();
     return () => {
       mounted = false;
-      clearInterval(timer);
+      clearTimeout(timer);
     };
   }, []);
+  useDesktopCheckFor(offered);
   // Report what the host can update to, so the page can offer one combined update.
   useOfferReport(
     onOffer,
@@ -177,6 +191,13 @@ export function HostUpdateSettings({
             <span className="block" role="status">
               {hostUpdateMessage(view, connectionError, offered)}
             </span>
+            {active && view.request && (
+              <HostUpdateProgress
+                phase={view.request.phase}
+                progress={view.request.progress}
+                waiting={!view.available || Boolean(connectionError)}
+              />
+            )}
             {!active && checking && <span className="block">Checking for updates…</span>}
             {checkError && (
               <span className="block" role="alert">
@@ -201,6 +222,74 @@ export function HostUpdateSettings({
         manage={manage}
       />
     </SettingsSection>
+  );
+}
+
+/**
+ * On the hosting computer this app is the host, so an update found here is also this app's update.
+ * Ask the app's own updater once per offered version, so the header button shows it right away
+ * instead of after the next background check.
+ */
+function useDesktopCheckFor(offered: string | null) {
+  const { supported, state, run } = useDesktopUpdates();
+  const asked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!offered || !supported || !state || !hostedHere() || asked.current === offered) return;
+    if (state.version === offered && state.phase !== "error") return;
+    if (!["idle", "current", "error", "available"].includes(state.phase)) return;
+    asked.current = offered;
+    void run("check");
+  }, [offered, supported, state, run]);
+}
+
+/** A real bar while the host downloads; an indeterminate one while it waits, installs or restarts. */
+function HostUpdateProgress({
+  phase,
+  progress,
+  waiting,
+}: {
+  phase: NonNullable<HostUpdateView["request"]>["phase"];
+  progress?: number;
+  waiting: boolean;
+}) {
+  const measured = phase === "downloading" && typeof progress === "number" && !waiting;
+  const steps = ["queued", "downloading", "installing"] as const;
+  const current = steps.indexOf(phase as (typeof steps)[number]);
+  return (
+    <span className="mt-2 flex flex-col gap-1.5">
+      <span
+        role={measured ? "progressbar" : undefined}
+        aria-label={measured ? "Host update download" : undefined}
+        aria-valuemin={measured ? 0 : undefined}
+        aria-valuemax={measured ? 100 : undefined}
+        aria-valuenow={measured ? progress : undefined}
+        className="block h-1.5 overflow-hidden rounded-full bg-muted"
+      >
+        <span
+          className={cn(
+            "block h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
+            !measured && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
+          )}
+          style={measured ? { width: `${progress}%` } : undefined}
+        />
+      </span>
+      <span className="flex items-center justify-between text-ui-2xs text-muted-foreground">
+        <span className="flex gap-3">
+          {["Starting", "Downloading", "Installing"].map((label, index) => (
+            <span
+              key={label}
+              className={cn(
+                index < current && "text-foreground/70",
+                index === current && "font-medium text-foreground",
+              )}
+            >
+              {label}
+            </span>
+          ))}
+        </span>
+        {measured && <span className="tabular-nums">{progress}%</span>}
+      </span>
+    </span>
   );
 }
 
@@ -237,13 +326,15 @@ function HostUpdateSettingsButton({
       disabled={busy || checking || Boolean(active) || !view.available}
       onClick={() => void action()}
     >
-      {(busy || checking || (active && view.available && !connectionError)) && (
+      {(busy || checking || active) && (
         <Spinner aria-label="Tot update in progress" className="motion-reduce:animate-none" />
       )}
       {active
-        ? !view.available || connectionError
-          ? "Waiting for host"
-          : "Updating Tot"
+        ? view.request?.phase === "installing"
+          ? "Restarting…"
+          : !view.available || connectionError
+            ? "Waiting for host"
+            : "Updating Tot"
         : offered
           ? `Update to ${offered}`
           : "Check for updates"}

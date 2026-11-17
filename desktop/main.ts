@@ -860,7 +860,13 @@ async function start() {
       await updateRemoteHost({
         version,
         transport: hostUpdateTransportForConnection,
-        progress: (reason) => updates.setHostUpdate({ phase: "waiting", version, reason }),
+        progress: (reason, percent) =>
+          updates.setHostUpdate({
+            phase: "waiting",
+            version,
+            reason,
+            ...(percent === undefined ? {} : { progress: percent }),
+          }),
       });
     } finally {
       updates.setHostUpdate(undefined);

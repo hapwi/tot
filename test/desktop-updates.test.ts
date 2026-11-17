@@ -117,12 +117,16 @@ test("Linux updates pin the selected release and require download before explici
   assert.equal(f.updater.installed, false);
   f.updates.install();
   assert.equal(f.updater.installed, true);
+  // Install reports its steps right away instead of waiting silently for the restart.
+  assert.equal(f.updates.state.installStage, "restarting");
   assert.deepEqual(f.states, [
     "checking",
     "available",
     "downloading",
     "downloading",
     "downloading",
+    "ready",
+    "ready",
     "ready",
   ]);
 });
