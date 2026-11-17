@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.22.2 - pending publication
+## 0.22.2 - 2026-11-17
+
+Published as [`v0.22.2`](https://github.com/hapwi/tot/releases/tag/v0.22.2) from `4020fe74b08dcc7e9588ae426f2eb2f48457f981`. GitHub release `448488670` is Latest stable with twelve verified assets.
 
 - Personas are instructed to check each requested research source and category, save dated evidence and identify gaps before calling an analysis complete. Short answers and test runs keep the requested research scope, including both teams’ records and requested team and player statistics.
 - When search or fetch cannot read a public source, Tot and personas try its normal browser page before calling it unavailable, while respecting the access gates the page actually presents.
