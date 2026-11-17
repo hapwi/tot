@@ -49,7 +49,7 @@ import { ArtifactFrame } from "@/components/chat-media";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { AgentElapsed } from "@/components/agent-task";
 import { ProviderIcon } from "@/components/provider-icon";
-import { providerLabel } from "@/lib/provider-label";
+import { useThreadModel } from "@/hooks/use-thread-model";
 import { cachedThread, cacheThread, threadCacheKey } from "@/lib/agent-thread-cache";
 import { useStoreSelector } from "@/state/selectors";
 import { useNativeThreadEnvironment } from "@/hooks/use-native-thread";
@@ -128,8 +128,15 @@ function AgentThreadHeader({
   );
 }
 
-/** Provider, model and project from the live agents list while the worker runs, else from when it was opened. */
-function AgentThreadContext({ agent }: { agent: Agent }) {
+function AgentThreadContext({
+  agent,
+  thread,
+  run,
+}: {
+  agent: Agent;
+  thread?: AgentThreadResponse["thread"];
+  run?: NonNullable<AgentThreadResponse["recentRuns"]>[number];
+}) {
   const live = useStoreSelector(
     (state) =>
       state.agents?.agents.find(
@@ -139,28 +146,26 @@ function AgentThreadContext({ agent }: { agent: Agent }) {
         (item) => item.threadId === agent.threadId && item.environmentId === agent.environmentId,
       ),
   );
-  const { driverKind, providerInstanceId, model, projectTitle } = live ?? agent;
-  const provider = driverKind ? providerLabel(driverKind) : providerInstanceId;
+  const known = live ?? agent;
+  const providerInstanceId =
+    run?.providerInstanceId ??
+    (typeof thread?.providerInstanceId === "string"
+      ? thread.providerInstanceId
+      : known.providerInstanceId);
+  const model = useThreadModel(
+    {
+      providerInstanceId,
+      driverKind: providerInstanceId === known.providerInstanceId ? known.driverKind : null,
+      model: run?.model ?? (typeof thread?.model === "string" ? thread.model : known.model),
+    },
+    agent.environmentId,
+  );
   return (
     <div className="flex min-w-0 items-center gap-1.5">
-      {driverKind && <ProviderIcon driverKind={driverKind} className="size-3.5 shrink-0" />}
-      {[
-        { role: "provider", part: provider },
-        { role: "model", part: model },
-        { role: "project", part: projectTitle },
-      ]
-        .filter(({ part }) => part)
-        .map(({ role, part }, index) => (
-          <span
-            key={role}
-            className={cn(
-              "truncate",
-              index > 0 && "before:me-1.5 before:text-muted-foreground/50 before:content-['·']",
-            )}
-          >
-            {part}
-          </span>
-        ))}
+      {model.driverKind && <ProviderIcon driverKind={model.driverKind} className="size-3.5 shrink-0" />}
+      <span className="wrap-anywhere">
+        {[model.label, known.projectTitle].filter(Boolean).join(" · ")}
+      </span>
     </div>
   );
 }
@@ -432,10 +437,8 @@ function useLegacyAgentThreadViewController({
     setHistoryBefore(historyRef.current);
     setItems(kept);
   }, [items, following]);
-  const { thread, activeId, status, title, artifacts, startedAt, completedAt } = threadChrome(
-    snapshot,
-    agent,
-  );
+  const { thread, activeId, currentRun, status, title, artifacts, startedAt, completedAt } =
+    threadChrome(snapshot, agent);
   const rows = useMemo(
     () => agentTurns(items, snapshot?.artifacts ?? [], snapshot?.recentRuns, activeId),
     [items, snapshot, activeId],
@@ -510,6 +513,7 @@ function useLegacyAgentThreadViewController({
     agent,
     artifacts,
     completedAt,
+    currentRun,
     embedded,
     error,
     expanded,
@@ -539,6 +543,7 @@ function LegacyAgentThreadViewContent({
   agent,
   artifacts,
   completedAt,
+  currentRun,
   embedded,
   error,
   expanded,
@@ -620,7 +625,7 @@ function LegacyAgentThreadViewContent({
           <AgentThreadJump showJump={showJump} onJump={() => scrollToEnd(true)} />
         </div>
         <div className="mx-auto flex min-h-10 w-full max-w-3xl shrink-0 items-center gap-2 border-t border-border/50 px-5 pt-2 pb-[max(0.5rem,var(--tot-safe-bottom))] text-xs text-muted-foreground sm:px-6">
-          <AgentThreadContext agent={agent} />
+          <AgentThreadContext agent={agent} thread={thread} run={currentRun} />
           <span className="ml-auto shrink-0 capitalize">{status}</span>
           <AgentElapsed status={status} startedAt={startedAt} completedAt={completedAt} />
           <span className="shrink-0">Read-only</span>

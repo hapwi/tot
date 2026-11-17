@@ -376,7 +376,6 @@ export class PersonaThreads {
         threadId,
       });
       this.remember(threadId, projection);
-      const active = runsOf(projection).some((run) => ACTIVE.includes(run.status));
       const messageId = sourceMessageId
         ? `persona:${createHash("sha256")
             .update(JSON.stringify([id, sourceMessageId]))
@@ -398,10 +397,9 @@ export class PersonaThreads {
         createdBy: "user",
         creationSource: "server",
         modelSelection: this.main.modelSelection(session.selection),
-        // Resolve the current run under the native thread lock, just as Tot's composer does.
-        // Scheduled occurrences retain their independent queued execution.
-        ...(!options.jobKey ? { deliveryIntent: "auto" } : {}),
-        dispatchMode: active ? { type: "queue_after_active" } : { type: "start_immediately" },
+        // Start if idle or queue under the thread lock. Auto steering can interrupt the
+        // persona's tools or restart its turn when the main conversation uses another model.
+        dispatchMode: { type: "queue_after_active" },
       } as unknown as ChatCommand);
       this.main.store.set(skillKey, skillVersion);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);

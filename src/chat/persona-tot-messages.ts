@@ -66,9 +66,17 @@ export function looksUnfinished(reply: string) {
     /\b(?:(?:is|are|was|were)n['’]t (?:yet )?(?:built|done|implemented|run|started|tested|created|written)|not (?:yet )?(?:built|implemented|tested|started|written|created)|haven['’]t (?:yet )?(?:built|done|run|started|written|created|tested|implemented)|nothing (?:has been|was) (?:built|run|done))\b/i;
   const remainingWork =
     /\b(?:I|we) (?:(?:still|also) )?(?:need|have) to (?:fix|resolve|check|verify|finish|complete|set|find|compare|research|submit|add|remove|change|update|pick|claim|fill|review|run|build|write|test)\b/i;
+  const leftUnfinished =
+    /\b(?:I|we) (?:still )?(?:did not|didn['’]t) (?:fix|resolve|finish|complete|verify|submit|implement)\b|\b(?:I|we|then) left (?:it|(?:the|this|that) [^.!?\n]{1,80}) (?:unresolved|unfinished|incomplete)\b/i;
   const offer =
     /\b(?:want me to|should I|shall I|would you like me to|do you want me to)\b[^.?!]*\?\s*$/i;
-  return promise.test(tail) || notDone.test(text) || remainingWork.test(text) || offer.test(tail);
+  return (
+    promise.test(tail) ||
+    notDone.test(text) ||
+    remainingWork.test(text) ||
+    leftUnfinished.test(tail) ||
+    offer.test(tail)
+  );
 }
 
 export class PersonaTotMessages {

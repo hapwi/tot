@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { knownThreadAgent, personaThreadAgent } from "../web/src/lib/native-thread-agent.ts";
+import {
+  knownThreadAgent,
+  nativeThreadModel,
+  personaThreadAgent,
+} from "../web/src/lib/native-thread-agent.ts";
 import type { WorkSummaryItem } from "../web/src/lib/api.ts";
+import { nativeProviderThread, nativeRun, nativeThread } from "./fixtures/native-projection.ts";
 const task = {
   title: "Demo",
   projectId: "project",
@@ -38,4 +43,39 @@ test("settled task metadata opens its exact native thread without needing an act
   assert.equal(agent?.status, "completed");
   assert.equal(knownThreadAgent("worker", "other", "native", [], [task]), undefined);
   assert.equal(knownThreadAgent("unknown", "native", "native", [], [task]), undefined);
+});
+
+test("a persona uses its thread selection on open and its actual provider and model while running", () => {
+  const agent = personaThreadAgent({ threadId: "persona", name: "Planner" }, "native")!;
+  const thread = nativeThread("persona", {
+    providerInstanceId: "codex",
+    modelSelection: { instanceId: "codex", model: "gpt-6.1" },
+    activeProviderThreadId: "codex-thread",
+  });
+  const run = nativeRun("run", "persona", "running", {
+    providerInstanceId: "claude-work",
+    providerThreadId: "claude-thread",
+    modelSelection: { instanceId: "claude-work", model: "claude-opus" },
+  });
+  const projection = {
+    thread,
+    providerThreads: [
+      nativeProviderThread("codex-thread", { providerInstanceId: "codex" }),
+      nativeProviderThread("claude-thread", {
+        driver: "claudeAgent",
+        providerInstanceId: "claude-work",
+        nativeMetadata: { modelSelection: { instanceId: "claude-work", model: "claude-opus-5-5" } },
+      }),
+    ],
+  };
+  assert.deepEqual(nativeThreadModel(projection, null, agent), {
+    providerInstanceId: "codex",
+    driverKind: "codex",
+    model: "gpt-6.1",
+  });
+  assert.deepEqual(nativeThreadModel(projection, run, agent), {
+    providerInstanceId: "claude-work",
+    driverKind: "claudeAgent",
+    model: "claude-opus-5-5",
+  });
 });

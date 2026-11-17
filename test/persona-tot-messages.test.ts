@@ -80,6 +80,10 @@ test("unfinished persona actions trigger follow-through even when accompanied by
     ),
   );
   assert.ok(looksUnfinished("The roster is checked. I also need to verify the waiver conflict."));
+  assert.ok(
+    looksUnfinished("I submitted both claims, but I did not fix the conflict between them."),
+  );
+  assert.ok(looksUnfinished("I said I was checking the issue, then left it unresolved."));
   assert.equal(
     looksUnfinished(
       "The claim is pending with Sleeper. It processes on Wednesday; no action is available until then.",

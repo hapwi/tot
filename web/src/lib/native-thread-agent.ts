@@ -1,4 +1,36 @@
 import type { Agent, WorkSummaryItem } from "./api.ts";
+import type { ChatProjection } from "../../../src/chat/contracts.ts";
+
+/** The active run can use a different model from the thread's next-run selection. */
+export function nativeThreadModel(
+  projection: Pick<ChatProjection, "thread" | "providerThreads"> | null,
+  run: ChatProjection["runs"][number] | null,
+  agent: Pick<Agent, "providerInstanceId" | "driverKind" | "model">,
+) {
+  const thread = projection?.thread;
+  const providerInstanceId = run?.providerInstanceId ?? thread?.providerInstanceId;
+  if (!providerInstanceId) return agent;
+  const providerThreadId = run ? run.providerThreadId : thread?.activeProviderThreadId;
+  const providerThread = projection?.providerThreads.find(
+    (item) => item.id === providerThreadId && item.providerInstanceId === providerInstanceId,
+  );
+  const selection = run?.modelSelection ?? thread?.modelSelection;
+  const reported = providerThread?.nativeMetadata?.modelSelection;
+  const model =
+    run &&
+    providerThread?.lastRunOrdinal === run.ordinal &&
+    reported?.instanceId === providerInstanceId &&
+    typeof reported.model === "string"
+      ? reported.model
+      : selection?.model;
+  return {
+    providerInstanceId,
+    driverKind:
+      providerThread?.driver ??
+      (agent.providerInstanceId === providerInstanceId ? agent.driverKind : null),
+    model: typeof model === "string" ? model : null,
+  };
+}
 
 /** A registered persona is a native conversation, not a repository workspace. */
 export function personaThreadAgent(
