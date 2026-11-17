@@ -1,0 +1,195 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/store.ts";
+import { looksUnfinished, PersonaTotMessages } from "../src/chat/persona-tot-messages.ts";
+
+const session = {
+  id: "session",
+  epoch: "epoch",
+  environmentId: "env",
+  threadId: "tot-main",
+  state: "idle",
+};
+
+function fixture(t: test.TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-tot-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const dispatched: { work: { id: string }; events: { kind: string; text: string; summary: string }[] }[] = [];
+  const chat = {
+    store,
+    session: () => session,
+    requireSession: () => session,
+    notify: () => {},
+    actAs: { threadIdsOf: (id: string) => (id === "nfl-odds" ? ["persona-thread"] : []) },
+    personaCollaboration: {
+      owner: () => ({ persona: { id: "nfl-odds", name: "NFL Odds Analyst" }, run: { id: "run-1" } }),
+    },
+    dispatch: async (work: { id: string }, events: never[]) => {
+      dispatched.push({ work, events });
+    },
+  };
+  const messages = new PersonaTotMessages(chat as never);
+  const projection = { thread: { id: "persona-thread" } } as never;
+  const call = (args: Record<string, unknown>) => messages.call({}, args, projection, () => {});
+  return { store, messages, call, dispatched };
+}
+
+test("replies that stop at a plan, promise, offer or unbuilt work are recognized; results are not", () => {
+  // Real endings from the NFL Odds Analyst thread that needed the user to push.
+  assert.ok(
+    looksUnfinished(
+      "Not yet. I'll update the standing instructions and put a simulation workflow in place.",
+    ),
+  );
+  assert.ok(
+    looksUnfinished(
+      "**The simulator itself is not built or tested yet**, and no simulation was run for the picks.",
+    ),
+  );
+  assert.ok(looksUnfinished("I'd build a play-by-play Monte Carlo model. Want me to start?"));
+  assert.ok(looksUnfinished("Yes, I can build and run game simulations using play-by-play data."));
+  assert.ok(looksUnfinished("I haven't written a simulation script or built a program yet."));
+  assert.equal(
+    looksUnfinished(
+      "**My pick is Chargers +4.5 for 1u.** Baltimore wins a close game.\n\n**Record:** 0–0–0 settled.",
+    ),
+    false,
+  );
+  assert.equal(looksUnfinished("Built `sim.py` and ran 10,000 games: Chargers cover 54%."), false);
+  assert.equal(looksUnfinished("```ts\n// I'll refactor later\n```\nDone: all tests pass."), false);
+  assert.equal(looksUnfinished(""), false);
+});
+
+test("a persona message to Tot is durable, idempotent, capped per run and delivered as a notification", async (t) => {
+  const f = fixture(t);
+  await assert.rejects(f.call({ kind: "gossip", message: "hi" }), /Choose kind/);
+  await assert.rejects(f.call({ kind: "question", message: "hi", threadId: "x" }), /derives/);
+  const first = await f.call({ kind: "handoff", message: "Start a project for the simulator." });
+  await f.call({ kind: "handoff", message: "Start a project for the simulator." });
+  await f.call({ kind: "question", message: "Which league?" });
+  await f.call({ kind: "blocked", message: "No play-by-play data source." });
+  await assert.rejects(f.call({ kind: "update", message: "Fourth" }), /three messages/);
+  assert.equal((first.structuredContent as { queued: boolean }).queued, true);
+
+  assert.equal(f.messages.deliverNext(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  const [delivery] = f.dispatched;
+  assert.match(delivery.work.id, /^persona-message-/);
+  assert.equal(f.store.get(`work-kind:${delivery.work.id}`), "persona-message");
+  assert.equal(delivery.events[0].kind, "tot-persona-message");
+  assert.equal(delivery.events[0].summary, "NFL Odds Analyst to Tot");
+  assert.match(delivery.events[0].text, /Kind: handoff/);
+  assert.match(delivery.events[0].text, /tot_act_as send with id "nfl-odds" and threadId "persona-thread"/);
+  assert.match(delivery.events[0].text, /grants no new authority/);
+  assert.match(delivery.events[0].text, /Start a project for the simulator\./);
+  // Delivered messages are not sent twice; the next pending one goes next.
+  assert.equal(f.messages.deliverNext(), true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(f.dispatched[1].events[0].text, /Which league\?/);
+});
+
+test("follow-through checks fire for unfinished replies, at most twice per user request", (t) => {
+  const f = fixture(t);
+  const base = {
+    personaId: "nfl-odds",
+    personaName: "NFL Odds Analyst",
+    threadId: "persona-thread",
+  };
+  assert.equal(
+    f.messages.followThrough({ ...base, runId: "r0", reply: "Picks saved. Record 0–0.", userRequest: true }),
+    false,
+  );
+  const unfinished = "Not yet. I'll put a simulation workflow in place.";
+  assert.equal(f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }), true);
+  assert.equal(f.messages.followThrough({ ...base, runId: "r1", reply: unfinished, userRequest: true }), false);
+  // Tot's nudges continue the chain; a third unfinished reply is left with the user.
+  assert.equal(f.messages.followThrough({ ...base, runId: "r2", reply: unfinished, userRequest: false }), true);
+  assert.equal(f.messages.followThrough({ ...base, runId: "r3", reply: unfinished, userRequest: false }), false);
+  // A new user request starts a new chain.
+  assert.equal(f.messages.followThrough({ ...base, runId: "r4", reply: unfinished, userRequest: true }), true);
+
+  assert.equal(f.messages.deliverNext(), true);
+  const event = f.dispatched[0].events[0];
+  assert.equal(event.summary, "NFL Odds Analyst follow-through");
+  assert.match(event.text, /Persona follow-through check/);
+  assert.match(event.text, /If the reply is complete, or it genuinely needs the user's decision or approval, do nothing/);
+});
+
+test("messages from a removed persona thread are not delivered", async (t) => {
+  const f = fixture(t);
+  f.messages.followThrough({
+    personaId: "deleted",
+    personaName: "Gone",
+    threadId: "old-thread",
+    runId: "r1",
+    reply: "I'll do it next.",
+    userRequest: true,
+  });
+  assert.equal(f.messages.deliverNext(), false);
+  assert.equal(f.dispatched.length, 0);
+});
+
+test("a persona reply that stops at a plan leaves Tot a follow-through check; routines do not", async (t) => {
+  const { ActAs } = await import("../src/act-as.ts");
+  const { PersonaThreads } = await import("../src/chat/persona-threads.ts");
+  const { T3ChatClient } = await import("../src/chat/t3-client.ts");
+  const directory = mkdtempSync(join(tmpdir(), "tot-persona-follow-"));
+  const store = new Store(directory),
+    actAs = new ActAs(directory, store);
+  actAs.save({ id: "nfl-odds", name: "NFL Odds Analyst", instructions: "Pick games." });
+  const checks: Record<string, unknown>[] = [];
+  let reply = "Not yet. I'll put a simulation workflow in place.";
+  const projection = () => {
+    const pending = (store.get<{ messageId: string }[]>("act-as-pending:nfl-odds") ?? [])[0];
+    const id = pending?.messageId ?? "none";
+    return {
+      runs: [{ id: `run-${id}`, status: "completed", userMessageId: id }],
+      messages: [
+        { id, role: "user", runId: `run-${id}` },
+        { id: `reply-${id}`, role: "assistant", runId: `run-${id}`, text: reply, streaming: false },
+      ],
+      turnItems: [
+        { id: `reply-${id}`, messageId: `reply-${id}`, type: "assistant_message", runId: `run-${id}`, text: reply },
+      ],
+    };
+  };
+  const main = {
+    store,
+    requireSession: () => ({ projectId: "scratch", selection: {} }),
+    modelSelection: () => ({}),
+    nativeMcp: { bindPersonaBrowser() {} },
+    rpc: { request: async () => projection() },
+    command: async () => {},
+    recordFact: async () => ({}),
+    personaTot: { followThrough: (input: Record<string, unknown>) => checks.push(input) },
+  };
+  t.mock.method(T3ChatClient.prototype, "request", () => new Promise(() => {}));
+  t.mock.method(T3ChatClient.prototype, "close", () => {});
+  const threads = new PersonaThreads(main as never, actAs);
+  t.after(() => {
+    threads.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const check = () => (threads as unknown as { check(): Promise<void> }).check();
+
+  await threads.send("nfl-odds", "can you run simulations?", "user-message");
+  await check();
+  assert.equal(checks.length, 1);
+  assert.equal(checks[0].personaId, "nfl-odds");
+  assert.equal(checks[0].userRequest, true);
+  assert.equal(checks[0].reply, reply);
+
+  // A scheduled routine occurrence is the persona's own job; it is not nudged.
+  reply = "I'll post tomorrow's picks in the morning.";
+  await threads.send("nfl-odds", "Daily picks", undefined, undefined, [], { jobKey: "routine-1" });
+  await check();
+  assert.equal(checks.length, 1);
+});

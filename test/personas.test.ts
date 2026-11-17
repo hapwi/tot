@@ -29,6 +29,9 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.match(brief, /never replace execution with instructions for the user/);
   assert.match(brief, /a quality bar .* is a request to do that work now/);
   assert.match(brief, /Never end a turn with only a plan, a design or a promise/);
+  assert.match(brief, /Work with the others without being asked/);
+  assert.match(brief, /consult it again when its answer raises a follow-up/);
+  assert.match(brief, /message Tot with tot_message_tot; Tot answers in this thread/);
   assert.match(brief, /Editing your skill or notes records how you will work; it is not the work itself/);
   assert.match(brief, /write, run and test scripts, programs or data pipelines in your notes folder/);
   assert.match(brief, /your own managed Tot browser tab in the background/);
