@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Open a persona or worker thread in the work area to see its provider and model. The display follows the active run when the thread is working.
+- New persona messages wait for the active run to finish. Tot checks for unfinished work when a persona reports that it left an authorized step unresolved.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.24.0 - pending publication

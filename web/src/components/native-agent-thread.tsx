@@ -13,8 +13,9 @@ import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/components/provider-icon";
 import { activeChatRun } from "@/lib/chat/session";
 import { useWorkSummary } from "@/components/work-summary";
-import { useStoreSelector } from "@/state/selectors";
 import { usePreferences } from "@/components/preferences";
+import { nativeThreadModel } from "@/lib/native-thread-agent";
+import { useThreadModel } from "@/hooks/use-thread-model";
 
 export function NativeAgentThread({
   agent,
@@ -46,13 +47,7 @@ export function NativeAgentThread({
   const run = activeChatRun(state.projection);
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
-  // The catalog's label ("Claude Opus 5.5") reads better than the model id it was launched with.
-  const modelLabel = useStoreSelector(
-    (store) =>
-      (store.meta?.coordinator?.composerCatalog ?? store.meta?.discovery)?.providers
-        .find((provider) => provider.providerInstanceId === agent.providerInstanceId)
-        ?.models.find((model) => model.id === agent.model)?.label ?? null,
-  );
+  const model = useThreadModel(nativeThreadModel(state.projection, run, agent), environmentId);
   const status =
     state.status !== "live"
       ? "Syncing…"
@@ -82,17 +77,22 @@ export function NativeAgentThread({
       >
         {/* Everything about this worker in one compact bar: what it is, how it's going, and
             that it is read-only. Replies go through Tot, so there is no composer or footer. */}
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-border/60 px-4">
+        <header className="flex min-h-14 shrink-0 items-center gap-3 border-b border-border/60 px-4 py-2">
           <span
             aria-hidden
             className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted ring-1 ring-border/60"
           >
-            <ProviderIcon driverKind={agent.driverKind} className="size-4" />
+            <ProviderIcon driverKind={model.driverKind} className="size-4" />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="truncate text-ui leading-5 font-medium text-foreground" title={title}>
               {title}
             </h2>
+            {model.label && (
+              <p className="text-ui-xs leading-4 wrap-anywhere text-muted-foreground">
+                {model.label}
+              </p>
+            )}
             <p className="flex min-w-0 items-center gap-1.5 text-ui-xs leading-4 text-muted-foreground">
               <span role="status" className="flex shrink-0 items-center gap-1.5">
                 <span
@@ -112,14 +112,14 @@ export function NativeAgentThread({
                   />
                 </span>
               )}
-              {[agent.projectTitle, modelLabel ?? agent.model].filter(Boolean).map((part) => (
-                <span key={part} className="flex min-w-0 items-center gap-1.5">
+              {agent.projectTitle && (
+                <span className="flex min-w-0 items-center gap-1.5">
                   <span aria-hidden className="text-muted-foreground/50">
                     ·
                   </span>
-                  <span className="truncate">{part}</span>
+                  <span className="truncate">{agent.projectTitle}</span>
                 </span>
-              ))}
+              )}
             </p>
           </div>
           <span

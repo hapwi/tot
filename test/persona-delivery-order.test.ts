@@ -61,13 +61,22 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   return { threads, store, messages, projection, replies, dispatches: () => dispatches };
 }
 
-test("persona follow-ups use native auto steering and settle every input sharing the active run", async (t) => {
+test("a new persona message queues without interrupting the active run", async (t) => {
+  const f = fixture(t);
+  const first = await f.threads.send("reviewer", "Review this", "original");
+  f.projection.runs.push({ id: "active", userMessageId: first.messageId!, status: "running" });
+  const next = await f.threads.send("reviewer", "Also check the other project", "separate");
+  assert.equal(next.threadId, first.threadId);
+  assert.equal(f.messages[1]?.deliveryIntent, undefined);
+  assert.deepEqual(f.messages[1]?.dispatchMode, { type: "queue_after_active" });
+});
+
+test("previously steered persona inputs still settle with their shared run", async (t) => {
   const f = fixture(t);
   const first = await f.threads.send("reviewer", "Review this", "original");
   f.projection.runs.push({ id: "active", userMessageId: first.messageId!, status: "running" });
   f.projection.messages.push({ id: first.messageId, role: "user", runId: "active" });
   const followup = await f.threads.send("reviewer", "Focus on the login bug", "followup");
-  assert.equal(f.messages[1]?.deliveryIntent, "auto");
   assert.equal(followup.threadId, first.threadId);
   f.projection.messages.push({ id: followup.messageId, role: "user", runId: "active" });
   const check = () => (f.threads as unknown as { check(): Promise<void> }).check();

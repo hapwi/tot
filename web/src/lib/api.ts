@@ -205,6 +205,8 @@ export type AgentThreadResponse = {
   recentRuns?: {
     runId?: string;
     status?: string;
+    providerInstanceId?: string | null;
+    model?: string | null;
     startedAt?: string | null;
     completedAt?: string | null;
   }[];
