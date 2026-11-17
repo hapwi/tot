@@ -4,6 +4,7 @@ export type CookieImportFailure =
   | "permissionDenied"
   | "needsFullDiskAccess"
   | "keyringUnavailable"
+  | "browserKeyMissing"
   | "unsupportedEncryption"
   | "readFailed"
   | "invalidSource"
@@ -19,6 +20,8 @@ export const importFailureMessage: Record<CookieImportFailure, string> = {
     "Give Tot Full Disk Access in macOS System Settings, reopen Tot if required, then refresh. You can revoke access after import.",
   keyringUnavailable:
     "Unlock the source browser's keyring. Linux Chromium import needs secret-tool and a Secret Service key. KWallet-only source keys cannot be read by this build.",
+  browserKeyMissing:
+    "Your keyring is unlocked, but it no longer holds this browser's cookie key, so its saved sign-ins can't be read by any app. Open that browser, sign in to the sites you need, quit it, then import again. Or sign in directly in Tot.",
   unsupportedEncryption:
     "This browser uses encryption this build cannot import. Sign in directly in Tot instead.",
   readFailed:

@@ -13,7 +13,7 @@ import {
   sourceRunning,
   type DiscoveredSource,
 } from "../desktop/browser-import-sources.ts";
-import { BrowserCookieImport } from "../desktop/browser-import.ts";
+import { BrowserCookieImport, prepareImportedCookie } from "../desktop/browser-import.ts";
 import {
   CookieReadError,
   cookieScope,
@@ -224,6 +224,12 @@ test("Chromium counts partitioned, expired and unavailable encrypted cookies acc
   assert.equal(result.cookies.length, 1);
   assert.equal(result.skipped, 3);
   assert.deepEqual(result.warnings, ["keyringUnavailable"]);
+  // An unlocked keyring without this browser's key gets its own, accurate advice.
+  const missing = await readSqliteCookies(db, "chromium", new AbortController().signal, {
+    v10: Buffer.alloc(16),
+    keyMissing: true,
+  });
+  assert.deepEqual(missing.warnings, ["browserKeyMissing"]);
 });
 
 test("Safari reader rejects malformed records and preserves synthetic secure/httpOnly cookies", () => {
@@ -364,6 +370,45 @@ test("cookie rejection and flush failure cannot report a successful durable impo
     }
     assert.equal(JSON.stringify(state).includes("secret-"), false);
   }
+});
+
+test("a few cookies the store refuses never fail an import that saved the rest", async () => {
+  const fixture = importFixture({
+    read: async () => ({
+      cookies: [cookie, { ...cookie, name: "refused" }, { ...cookie, name: "kept" }],
+      skipped: 0,
+    }),
+    target: () => ({
+      set: async (value) => {
+        if (value.name === "refused") throw Error("secret-cookie-value");
+      },
+      flushStore: async () => {},
+    }),
+  });
+  fixture.importer.start("firefox", "profile", "operation-partial");
+  const state = await finished(fixture.importer);
+  assert.equal(state.status, "complete");
+  if ("result" in state) {
+    assert.equal(state.result.imported, 2);
+    assert.equal(state.result.failed, 1);
+    assert.equal(state.result.persisted, true);
+  }
+  assert.equal(JSON.stringify(state).includes("secret-"), false);
+});
+
+test("cookies from any browser are fitted to Chromium's write rules or skipped", () => {
+  const plain: ImportedCookie = { ...cookie, name: "session", secure: false, url: "http://zen.test/" };
+  // Firefox and Zen keep SameSite=None without Secure; Chromium refuses that combination.
+  assert.equal(prepareImportedCookie({ ...plain, sameSite: "no_restriction" })?.sameSite, "unspecified");
+  assert.equal(prepareImportedCookie({ ...cookie, sameSite: "no_restriction" })?.sameSite, "no_restriction");
+  assert.equal(prepareImportedCookie(cookie), cookie);
+  assert.equal(prepareImportedCookie({ ...cookie, domain: ".example.test" }), null);
+  assert.equal(prepareImportedCookie({ ...cookie, path: "/app" }), null);
+  assert.equal(prepareImportedCookie({ ...plain, name: "__Secure-id" }), null);
+  assert.equal(prepareImportedCookie({ ...plain, value: "a;b" }), null);
+  assert.equal(prepareImportedCookie({ ...plain, name: "bad\nname" }), null);
+  assert.equal(prepareImportedCookie({ ...plain, name: "", value: "k=v" }), null);
+  assert.equal(prepareImportedCookie({ ...plain, value: "tab\tok" })?.value, "tab\tok");
 });
 
 test("Linux preserves recognized desktop selection and restricts overrides to protected backends", () => {
