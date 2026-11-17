@@ -1,5 +1,5 @@
 import { controlAgent } from "../job-control.ts";
-import { hasCommittedHistory, isLocalEnvironment } from "./project-history.ts";
+import { canIsolateProject, isLocalEnvironment } from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { assertExternalProjectIdle } from "../projects.ts";
 import type { T3 } from "../t3.ts";
@@ -1061,16 +1061,16 @@ export class WorkerMcp {
               integrationOwnerWorkId: requestWorkId,
             },
           });
-        // A local folder without Git history (not a repository, or no commit yet) has nothing to
-        // branch a worktree from, so its writer works in the folder itself, as T3 Code does.
-        const folderOnly =
+        // Local source absent from HEAD must stay in the project folder: an automatic
+        // worktree would silently omit uncommitted/untracked files or an empty initial tree.
+        const localRootRequired =
           worker.connection()?.owner === "tot" &&
           !!contract?.workspaceRoot &&
           isLocalEnvironment(this.chat, environmentId) &&
-          !(await hasCommittedHistory(contract.workspaceRoot));
+          !(await canIsolateProject(contract.workspaceRoot));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
-        const requested: WorkspaceBinding = folderOnly
+        const requested: WorkspaceBinding = localRootRequired
           ? { type: "root" }
           : args.workspaceStrategy
             ? workspaceBinding(args.workspaceStrategy)
@@ -1079,9 +1079,9 @@ export class WorkerMcp {
           await reserve(requested);
           args.workspaceStrategy = requested;
         } catch (error) {
-          if (folderOnly && error instanceof WriterBusyError)
+          if (localRootRequired && error instanceof WriterBusyError)
             throw new Error(
-              "This project folder has no Git history, so its work cannot run in a separate worktree and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
+              "This project needs its local files, and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
             );
           // New work never waits for another writer: it starts now in its own worktree.
           if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested))

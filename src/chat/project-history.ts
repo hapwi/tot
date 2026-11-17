@@ -19,6 +19,24 @@ export async function hasCommittedHistory(root: string): Promise<boolean> {
   );
 }
 
+/** An automatic worktree must contain the project's source, including local edits. */
+export async function canIsolateProject(root: string): Promise<boolean> {
+  if (!existsSync(root)) return true; // External folders are inspected by their own host.
+  if (!(await hasCommittedHistory(root))) return false;
+  try {
+    const tree = await run("git", ["-C", root, "ls-tree", "HEAD"], { timeout: 15_000 });
+    if (!tree.stdout.trim()) return false;
+    const status = await run(
+      "git",
+      ["-C", root, "status", "--porcelain", "--untracked-files=normal"],
+      { timeout: 15_000 },
+    );
+    return !status.stdout.trim();
+  } catch {
+    return false;
+  }
+}
+
 /** True when the worker environment is Tot's own backend on this host, where its folders are local. */
 export function isLocalEnvironment(
   chat: { rpc: { runtime(): { environmentId?: string | undefined } } },
