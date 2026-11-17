@@ -732,7 +732,6 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   font-weight: 600;
 }
 
-/* T3's row-separated Markdown tables, adapted to Tot's opaque surfaces and type scale. */
 /* T3's insertion-only opacity transition smooths new streaming blocks without reflow or replay. */
 @media (prefers-reduced-motion: no-preference) {
   .tot-chat-markdown[data-streaming] > * {
@@ -742,18 +741,62 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     }
   }
 }
+/* T3's row-separated Markdown tables, adapted to Tot's type scale. */
+.tot-markdown-table [role="region"] {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklab, var(--muted-foreground) 35%, transparent) transparent;
+}
+/* A table wider than the reply fades at the edge that has more to scroll to. The scroll timeline
+   is inactive when nothing overflows, so fitting tables never fade. */
+@property --tot-table-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes tot-table-fade {
+  0%,
+  96% {
+    --tot-table-fade: 2.5rem;
+  }
+  100% {
+    --tot-table-fade: 0px;
+  }
+}
+@supports (animation-timeline: scroll()) {
+  .tot-markdown-table [role="region"] {
+    animation: tot-table-fade linear both;
+    animation-timeline: scroll(self inline);
+    mask-image: linear-gradient(to left, transparent, #000 var(--tot-table-fade));
+  }
+}
 .tot-markdown-table table {
   width: 100%;
-  min-width: max-content;
   border-collapse: collapse;
   overflow-wrap: normal;
   word-break: normal;
-  font-size: 0.8125rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
 }
 .tot-markdown-table th,
 .tot-markdown-table td {
-  padding: 0.45rem 0.75rem;
+  padding: 0.5rem 0.75rem;
   vertical-align: top;
+  text-wrap: pretty;
+}
+/* Open rows: the first and last columns line up with the reply's text. */
+.tot-markdown-table :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+.tot-markdown-table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+.tot-markdown-table th,
+.tot-markdown-table td[data-short] {
+  white-space: nowrap;
+}
+.tot-markdown-table td:not([data-short]) {
+  min-width: 12rem;
 }
 .tot-markdown-table th:not([align]),
 .tot-markdown-table td:not([align]) {
@@ -761,25 +804,13 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 }
 .tot-markdown-table thead th {
   border-bottom: 1px solid var(--border);
-  padding-block: 0.55rem;
-  font-weight: 600;
-  color: var(--foreground);
+  padding-block: 0.4rem;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--muted-foreground);
 }
 .tot-markdown-table tbody tr:not(:last-child) td {
-  border-bottom: 1px solid var(--border);
-}
-.tot-markdown-table [data-wrapped="false"] th,
-.tot-markdown-table [data-wrapped="false"] td {
-  max-width: 24rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tot-markdown-table [data-wrapped="true"] th,
-.tot-markdown-table [data-wrapped="true"] td {
-  max-width: 24rem;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
 }
 
 @media (max-width: 767px), (pointer: coarse) {

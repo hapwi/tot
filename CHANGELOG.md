@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tables in replies read as part of the answer: open rows with hairline separators, cells that wrap instead of being cut off with an ellipsis, short values kept on one line, aligned numbers, and a copy button that appears over the corner on hover instead of leaving a gap under every table. Only tables wider than the reply scroll sideways, with a thin scrollbar and a soft fade at the edge that has more to see.
+- Reply headings have clearer levels, and links use a quiet underline instead of the accent color.
 - Fantasy matchup cards accept fractional points, and malformed result-card payloads stay out of chat instead of exposing formatting errors or raw JSON.
 - Personas carry out authorized account work in their own managed browser tabs, prepare any action needing approval, and execute it themselves once approved instead of giving the user website instructions.
 - Worker replies show the complete saved answer, preserving tables and result cards without character-count notices or an extra display cutoff.

@@ -75,7 +75,7 @@ const components: Components = {
       return (
         <LocalThreadLink
           href={safe}
-          className="font-medium text-primary underline underline-offset-3"
+          className="font-medium underline decoration-foreground/30 underline-offset-3 transition-colors hover:decoration-foreground"
         >
           {children}
         </LocalThreadLink>
@@ -83,7 +83,7 @@ const components: Components = {
     return safe ? (
       <LocalBrowserLink
         href={safe}
-        className="font-medium text-primary underline decoration-primary/30 underline-offset-3 hover:decoration-primary"
+        className="font-medium underline decoration-foreground/30 underline-offset-3 transition-colors hover:decoration-foreground"
       >
         {children}
       </LocalBrowserLink>
@@ -108,10 +108,25 @@ const components: Components = {
     );
   },
   p: ({ children }) => <p className="leading-relaxed">{children}</p>,
-  h1: ({ children }) => <h3 className="mt-3 text-base font-semibold">{children}</h3>,
-  h2: ({ children }) => <h3 className="mt-3 text-base font-semibold">{children}</h3>,
-  h3: ({ children }) => <h4 className="mt-2 text-body font-semibold">{children}</h4>,
-  h4: ({ children }) => <h4 className="mt-1 text-sm font-semibold">{children}</h4>,
+  // Reply headings stay close to body size: weight and space carry the hierarchy, not scale.
+  h1: ({ children }) => (
+    <h3 className="mt-4 text-lg leading-snug font-semibold tracking-tight first:mt-0">
+      {children}
+    </h3>
+  ),
+  h2: ({ children }) => (
+    <h3 className="mt-4 text-base leading-snug font-semibold tracking-tight first:mt-0">
+      {children}
+    </h3>
+  ),
+  h3: ({ children }) => (
+    <h4 className="mt-2 text-body leading-snug font-semibold first:mt-0">{children}</h4>
+  ),
+  h4: ({ children }) => (
+    <h4 className="mt-1 text-sm leading-snug font-semibold text-muted-foreground first:mt-0">
+      {children}
+    </h4>
+  ),
   ul: ({ children }) => (
     <ul className="flex list-disc flex-col gap-1.5 pl-5 marker:text-muted-foreground">
       {children}
@@ -124,15 +139,30 @@ const components: Components = {
   ),
   li: ({ children }) => <li className="pl-1 leading-relaxed">{children}</li>,
   blockquote: ({ children }) => (
-    <blockquote className="border-l-2 border-border pl-4 text-muted-foreground">
+    <blockquote className="flex flex-col gap-2 border-l-2 border-border pl-4 text-muted-foreground">
       {children}
     </blockquote>
   ),
-  hr: () => <Separator className="my-2" />,
+  hr: () => <Separator className="my-1 bg-border/70" />,
   // Models sometimes use a headerless grid. Keep its data without drawing an empty header band.
   thead: ({ node, children }) => (hasHeaderContent(node ?? {}) ? <thead>{children}</thead> : null),
   table: TableRenderer,
+  // Short values such as names, dates and prices stay on one line so long notes take the wrap.
+  td: ({ node, children, ...props }) => (
+    <td {...props} data-short={plainTextLength(node) <= SHORT_CELL || undefined}>
+      {children}
+    </td>
+  ),
 };
+
+const SHORT_CELL = 24;
+function plainTextLength(node: unknown): number {
+  if (!node || typeof node !== "object") return 0;
+  if ("value" in node && typeof node.value === "string") return node.value.length;
+  return "children" in node && Array.isArray(node.children)
+    ? node.children.reduce((total: number, child: unknown) => total + plainTextLength(child), 0)
+    : 0;
+}
 
 function hasHeaderContent(node: unknown): boolean {
   if (!node || typeof node !== "object") return false;
