@@ -10,8 +10,8 @@ struct SettingsView: View {
                     CompanionView(appearance: store.appearance, accent: store.accent).frame(width: 64, height: 64)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(store.nickname).font(.title2.weight(.semibold))
-                        Text("Your head developer").font(.subheadline).foregroundStyle(.secondary)
+                        Text(store.nickname).font(.tot(.title2, weight: .medium))
+                        Text("Your head developer").font(.tot(.subheadline)).foregroundStyle(.secondary)
                     }
                 }.padding(.vertical, 6)
             }
@@ -34,14 +34,14 @@ struct SettingsView: View {
                     Label("Connection & access", systemImage: "network")
                 }
                 LabeledContent("Status", value: store.phase)
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.tot(.subheadline)).foregroundStyle(.secondary)
             }
             Section {
                 LabeledContent("Tot for iPhone", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.tot(.footnote)).foregroundStyle(.secondary)
                 if store.connection?.scopes.contains("settings:write") != true {
                     Text("This device can view settings. Changing host preferences requires settings access.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.tot(.footnote)).foregroundStyle(.secondary)
                 }
             }
         }

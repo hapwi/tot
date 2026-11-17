@@ -63,12 +63,12 @@ struct PreferencesView: View {
                 Section {
                     TextField("Standing guidance for Tot", text: $instructions, axis: .vertical).lineLimit(5...14)
                         .accessibilityLabel("Custom instructions")
-                    Text("\(instructions.count) of 6,000 characters").font(.caption).foregroundStyle(.secondary)
+                    Text("\(instructions.count) of 6,000 characters").font(.tot(.caption)).foregroundStyle(.secondary)
                 } header: { Text("Custom instructions") }
             }
             Section {
-                Text("Changes apply to your Tot host when you save.").font(.footnote).foregroundStyle(.secondary)
-                if let notice { Text(notice).font(.footnote).accessibilityIdentifier("tot.settings-notice") }
+                Text("Changes apply to your Tot host when you save.").font(.tot(.footnote)).foregroundStyle(.secondary)
+                if let notice { Text(notice).font(.tot(.footnote)).accessibilityIdentifier("tot.settings-notice") }
             }
         }
         .navigationTitle(page.rawValue).inlineNavigationTitle()

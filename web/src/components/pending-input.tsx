@@ -354,7 +354,7 @@ function QuestionHeader({
       <Button
         variant="ghost"
         size="icon-xs"
-        className="min-h-11 min-w-11 rounded-full text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-muted md:min-h-7 md:min-w-7"
+        className="min-h-11 min-w-11 rounded-lg text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-muted md:min-h-7 md:min-w-7"
         aria-label={collapsed ? "Show question" : "Minimize question"}
         aria-expanded={!collapsed}
         onClick={onToggle}
@@ -581,7 +581,7 @@ function QuestionForm({
             type="button"
             variant="ghost"
             size="icon-sm"
-            className="min-h-11 min-w-11 rounded-full text-muted-foreground md:min-h-9 md:min-w-9"
+            className="min-h-11 min-w-11 rounded-lg text-muted-foreground md:min-h-9 md:min-w-9"
             aria-label="Back"
             disabled={!index || submitting}
             onClick={onBack}
@@ -680,7 +680,7 @@ function CustomAnswer({
               note || !event.target.value.trim() ? answer?.selectedOptionValues : [],
           })
         }
-        className="max-h-32 min-h-11 resize-none rounded-[1.375rem] border-border/70 bg-muted/30 px-3.5 py-2.5 text-base text-foreground md:min-h-9 md:rounded-[1.125rem] md:py-[0.45rem] md:text-sm dark:bg-muted/20"
+        className="max-h-32 min-h-11 resize-none rounded-xl border-border/70 bg-muted/30 px-3.5 py-2.5 text-base text-foreground md:min-h-9 md:rounded-xl md:py-[0.45rem] md:text-sm dark:bg-muted/20"
       />
     </div>
   );
@@ -780,7 +780,7 @@ function QuestionFormButton({
     <Button
       type="submit"
       size="sm"
-      className="min-h-11 shrink-0 rounded-full px-4 md:min-h-9"
+      className="min-h-11 shrink-0 rounded-lg px-4 md:min-h-9"
       disabled={
         last
           ? blocked || !complete

@@ -5215,6 +5215,7 @@ type ChatRecord309 = {
       )
     | null;
   colorScheme?: "system" | "light" | "dark" | null;
+  systemColorScheme?: "light" | "dark" | null;
   zoomFactor?:
     | 0.25
     | 0.33
@@ -5254,6 +5255,7 @@ type ChatRecord311 = {
   threadId: string;
   tabId: string;
   colorScheme?: "system" | "light" | "dark" | null;
+  systemColorScheme?: "light" | "dark" | null;
   zoomFactor?:
     | 0.25
     | 0.33

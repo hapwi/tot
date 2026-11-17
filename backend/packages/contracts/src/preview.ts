@@ -167,6 +167,8 @@ export const PreviewSessionSnapshot = Schema.Struct({
   canGoForward: Schema.Boolean,
   viewport: Schema.optional(PreviewViewportSetting),
   colorScheme: Schema.optional(PreviewAppearancePreference),
+  /** OS preference of the controlling viewer; used only when appearance is system. */
+  systemColorScheme: Schema.optional(Schema.Literals(["light", "dark"])),
   zoomFactor: Schema.optional(PreviewZoomFactor),
   /**
    * Browser profile the tab's Chromium partition is derived from. Fixed at
@@ -233,6 +235,8 @@ export const PreviewAdjustInput = Schema.Struct({
   threadId: ThreadId,
   tabId: PreviewTabId,
   colorScheme: Schema.optional(PreviewAppearancePreference),
+  /** OS preference of the controlling viewer; used only when appearance is system. */
+  systemColorScheme: Schema.optional(Schema.Literals(["light", "dark"])),
   zoomFactor: Schema.optional(PreviewZoomFactor),
   hardReload: Schema.optional(Schema.Boolean),
   clear: Schema.optional(Schema.Literals(["cookies", "cache"])),

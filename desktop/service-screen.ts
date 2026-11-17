@@ -28,7 +28,7 @@ export function createServiceScreen(
       webSecurity: true,
     },
   });
-  view.setBackgroundColor("#141414");
+  view.setBackgroundColor("#1c1c1c");
   view.setVisible(false);
   const page = pathToFileURL(join(directory, "service-screen.html")).href;
   const channel = `tot:service-screen:${view.webContents.id}`;

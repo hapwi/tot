@@ -45,7 +45,7 @@ export function chooseConnection(
       height: 620,
       resizable: false,
       title: "Connect Tot",
-      backgroundColor: "#141414",
+      backgroundColor: "#1c1c1c",
       autoHideMenuBar: true,
       webPreferences: {
         preload: join(directory, "connection-preload.cjs"),

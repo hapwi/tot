@@ -41,7 +41,6 @@ import {
   type PreviewViewportSetting,
   ThreadId,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
-  type PreviewAppearancePreference,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { normalizePreviewUrl } from "@t3tools/shared/preview";
@@ -300,7 +299,7 @@ interface ServerTab {
   } | null;
   dialog: Dialog | null;
   setting: PreviewViewportSetting;
-  colorScheme: PreviewAppearancePreference;
+  colorScheme: "light" | "dark" | null | undefined;
   zoomFactor: number;
   loading: boolean;
   closing: boolean;
@@ -632,10 +631,11 @@ const make = Effect.gen(function* () {
   };
 
   const applyRendering = async (tab: ServerTab, snapshot: PreviewSessionSnapshot) => {
-    const colorScheme = snapshot.colorScheme ?? "system";
+    const preference = snapshot.colorScheme ?? "system";
+    const colorScheme = preference === "system" ? (snapshot.systemColorScheme ?? null) : preference;
     if (colorScheme !== tab.colorScheme) {
+      await tab.page.emulateMedia({ colorScheme });
       tab.colorScheme = colorScheme;
-      await tab.page.emulateMedia({ colorScheme: colorScheme === "system" ? null : colorScheme });
     }
     const zoomFactor = snapshot.zoomFactor ?? 1;
     if (zoomFactor !== tab.zoomFactor && !tab.desktop) {
@@ -755,7 +755,8 @@ const make = Effect.gen(function* () {
       fileChooser: null,
       dialog: null,
       setting: snapshot.viewport ?? FILL_PREVIEW_VIEWPORT,
-      colorScheme: "system",
+      // A newly attached Playwright page may already emulate light. Apply even the system default.
+      colorScheme: undefined,
       zoomFactor: 1,
       loading: false,
       closing: false,

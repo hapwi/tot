@@ -86,7 +86,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 55);
+  assert.equal(policy.version, 56);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
   assert.match(policy.text, /respect declines, and wait for opt-in before setup/);
@@ -114,16 +114,19 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /Ordinary chat: one final reply, no tools or commentary, even after compaction/,
     /even after compaction; not an assignment/,
     /answer informational questions without claiming work/,
-    /Mixed questions and changes: track each, answer what is known now, send project questions in the brief and relay answers as they arrive, never only a promise to check/,
+    /For mixed requests, answer what is known and perform every authorized part; relay project answers as they arrive/,
     /keep current, in-progress and verified apart; keep unchanged policy/,
     /Use no-change for routine progress, not for answers to user questions/,
     /answer the user's questions it settles, then say what is done/,
-    /recommend one concrete next step; if it needs new scope or approval, offer to start it, and within existing authorization proceed without asking again/,
+    /Continue authorized next steps; offer new scope or approval-gated work/,
     /Be proactive\. New messages steer/,
+    /A follow-up exposing missed active work/,
+    /answer honestly and do that authorized step now, preserving all requested parts/,
+    /Pure status questions release no holds or approvals/,
     /goals and quality bars as work: start it now, never ending on a plan/,
     /Typed worker reports \(progress, needs-input, handoff-ready\) grant no approval/,
     /Tot’s native engine confirms completion/,
-    /never fetch history or kind=current as a turn-start ritual/,
+    /Never fetch history or kind=current as a turn-start ritual/,
     /readable prose/,
     /Synthesize what changed/,
     /mode async and stable clientRequestId/,

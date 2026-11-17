@@ -33,13 +33,13 @@ struct ConversationView: View {
                                 ProgressView().controlSize(.small)
                                 Text("Connecting to \(store.nickname)…")
                             }
-                            .font(.subheadline).foregroundStyle(TotPalette.mutedForeground)
+                            .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
                             .frame(maxWidth: .infinity).padding(.vertical, 48)
                         } else if rows.isEmpty && store.draft.pending == nil {
                             VStack(spacing: 8) {
-                                Text("What are we working on?").font(.title3.weight(.semibold))
+                                Text("What are we working on?").font(.tot(.title3, weight: .medium))
                                 Text("One continuing conversation with your head developer.")
-                                    .font(.subheadline).foregroundStyle(TotPalette.mutedForeground)
+                                    .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
                             }
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
                         }
@@ -150,7 +150,7 @@ struct ConversationView: View {
                                     proxy.scrollTo(latestAnchor, anchor: .bottom)
                                 }
                             } label: {
-                                Image(systemName: "arrow.down").font(.subheadline.weight(.semibold))
+                                Image(systemName: "arrow.down").font(.tot(.subheadline, weight: .medium))
                                     .frame(width: 44, height: 44).contentShape(.circle)
                             }
                             .buttonStyle(.plain)
@@ -198,7 +198,7 @@ struct ConversationView: View {
                     if store.busy { ProgressView().controlSize(.mini) }
                     Text(store.busy ? "Loading earlier messages…" : "Load earlier messages")
                 }
-                .font(.footnote).frame(maxWidth: .infinity, minHeight: 44)
+                .font(.tot(.footnote)).frame(maxWidth: .infinity, minHeight: 44)
             }
             .buttonStyle(.plain).foregroundStyle(TotPalette.mutedForeground)
             .disabled(store.busy).padding(.bottom, 8)
@@ -220,7 +220,7 @@ struct ConversationView: View {
                     Button("Retry") { store.reconnect() }.fontWeight(.medium).frame(minHeight: 32)
                 }
             }
-            .font(.caption)
+            .font(.tot(.caption))
             .padding(.horizontal, 12).padding(.vertical, 6)
             .glassEffect(.regular, in: .capsule)
             .accessibilityElement(children: .combine)
@@ -240,13 +240,13 @@ struct ConversationView: View {
                     Image(systemName: "questionmark.bubble").foregroundStyle(TotPalette.waiting)
                     Text(open.count == 1 ? pending.heading : "\(open.count) open decisions").lineLimit(1)
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(TotPalette.mutedForeground)
+                    Image(systemName: "chevron.right").font(.tot(.caption, weight: .medium)).foregroundStyle(TotPalette.mutedForeground)
                 }
-                .font(.subheadline).padding(.horizontal, 14).frame(minHeight: 44).contentShape(.rect)
+                .font(.tot(.subheadline)).padding(.horizontal, 14).frame(minHeight: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .background(TotPalette.card, in: .rect(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(TotPalette.border) }
+            .background(TotPalette.card, in: .rect(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(TotPalette.border) }
             .accessibilityHint(open.count == 1 ? "Opens the request" : "Opens all waiting decisions")
         }
     }
@@ -261,7 +261,7 @@ private struct DayMarker: View {
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(TotPalette.border).frame(height: 1)
-            Text(label).font(.caption).foregroundStyle(TotPalette.mutedForeground).fixedSize()
+            Text(label).font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground).fixedSize()
             Rectangle().fill(TotPalette.border).frame(height: 1)
         }
         .padding(.vertical, 4)

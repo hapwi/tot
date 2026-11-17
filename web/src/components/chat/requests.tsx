@@ -83,7 +83,7 @@ export function ChatApprovals({ owner = "Tot" }: { owner?: string }) {
                 <div key={option.decision} className="flex flex-col gap-1">
                   <Button
                     size="sm"
-                    className="min-h-11 rounded-full px-4 md:min-h-8"
+                    className="min-h-11 rounded-lg px-4 md:min-h-8"
                     variant={option.decision === "accept" ? "default" : "outline"}
                     disabled={responding.has(request.id) || state.status !== "live"}
                     onClick={() => void respond(option.decision)}

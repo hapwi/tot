@@ -49,7 +49,7 @@ function TabFavicon({ src }: { src: string | null | undefined }) {
       alt=""
       referrerPolicy="no-referrer"
       loading="lazy"
-      className="size-3.5 rounded-[3px] object-contain"
+      className="size-3.5 rounded-md object-contain"
       onError={() => setFailed(src)}
     />
   );

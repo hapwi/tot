@@ -25,7 +25,7 @@ def settings(values):
 FILE_TYPES = {
     '.swift': 'sourcecode.swift', '.plist': 'text.plist.xml', '.xcprivacy': 'text.plist.xml',
     '.entitlements': 'text.plist.entitlements', '.xcconfig': 'text.xcconfig', '.txt': 'text',
-    '.xcassets': 'folder.assetcatalog',
+    '.xcassets': 'folder.assetcatalog', '.ttf': 'file',
 }
 
 shared_sources = sorted(p.relative_to(root).as_posix() for p in (root / 'Shared').rglob('*.swift'))
@@ -34,6 +34,7 @@ platforms = {
         'target': 'Tot iOS',
         'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')),
         'resources': ['Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
+                      'Shared/Resources/Fonts/Inter-Regular.ttf', 'Shared/Resources/Fonts/Inter-Medium.ttf', 'Shared/Resources/Fonts/LICENSE.txt',
                       'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
         'plain': ['iOS/Resources/Info.plist', 'iOS/Tot.entitlements'],
     },

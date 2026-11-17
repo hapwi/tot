@@ -205,7 +205,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 /* One composer surface keeps recovery, the prompt and controls in the same panel. */
 .tot-composer-main[data-slot="input-group"] {
   background: var(--tot-composer-surface);
-  border-radius: 16px;
+  border-radius: 12px;
   padding: 0;
   transition: border-color 150ms ease-out;
 }
@@ -236,7 +236,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 .tot-workbench {
   margin: 8px;
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: 12px;
   background: var(--background);
 }
 .tot-workbench:not([data-overlay]) {
@@ -292,9 +292,11 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 
 @theme inline {
   --font-heading: var(--font-sans);
-  /* T3's system-first stack (MIT, vendor/t3/LICENSE): native UI type on Apple, Inter elsewhere. */
-  --font-sans:
-    -apple-system, BlinkMacSystemFont, "Inter Variable", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Inter Variable", Inter, system-ui, sans-serif;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 500;
+  --font-weight-bold: 500;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -326,59 +328,58 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+  --radius-sm: 8px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 12px;
+  --radius-3xl: 12px;
+  --radius-4xl: 12px;
 }
 
-/* T3 Soft (the user's chosen theme): a soft neutral canvas, slightly lighter raised surfaces, and
-   a neutral sidebar shade that frames the panes. Color is kept for meaning; the accent follows the
-   companion, and the default Cobalt companion uses the theme's own blue. */
+/* Tot interface: neutral surfaces, two text weights, and 8–12px control corners.
+   Companion artwork and meaningful status colors keep their own identities. */
 :root {
   --tot-accent: #1b4ed8;
-  --background: oklch(0.973146 0 0);
-  --foreground: oklch(0.273936 0.005477 286.033);
-  --card: oklch(0.988087 0 0);
-  --card-foreground: oklch(0.273936 0.005477 286.033);
+  --background: #fafafa;
+  --foreground: #262626;
+  --card: #ffffff;
+  --card-foreground: #262626;
   --tot-card-surface: var(--card);
-  --tot-floating-surface: oklch(0.988087 0 0);
-  --tot-floating-hover: oklch(0.946388 0.001333 286.374);
-  --tot-floating-border: oklch(0.907562 0.004045 286.319);
-  --tot-floating-border-hover: oklch(0.858774 0.005471 286.284);
+  --tot-floating-surface: #ffffff;
+  --tot-floating-hover: #f5f5f5;
+  --tot-floating-border: #e5e5e5;
+  --tot-floating-border-hover: #d4d4d4;
   --tot-floating-shadow: none;
-  --popover: oklch(0.988087 0 0);
-  --popover-foreground: oklch(0.273936 0.005477 286.033);
-  --primary: var(--tot-accent);
-  --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.964154 0 0);
-  --secondary-foreground: oklch(0.273936 0.005477 286.033);
-  --muted: oklch(0.964154 0 0);
-  --muted-foreground: oklch(0.524253 0.015552 285.851);
-  --accent: oklch(0.946388 0.001333 286.374);
-  --accent-foreground: oklch(0.210331 0.00586 285.885);
-  --message-surface: oklch(0.946388 0.001333 286.374);
+  --popover: #ffffff;
+  --popover-foreground: #262626;
+  --primary: #262626;
+  --primary-foreground: #fafafa;
+  --secondary: #f5f5f5;
+  --secondary-foreground: #262626;
+  --muted: #f5f5f5;
+  --muted-foreground: #737373;
+  --accent: #f5f5f5;
+  --accent-foreground: #262626;
+  --message-surface: #f5f5f5;
   --destructive: oklch(0.509494 0.208583 28.513);
-  --border: oklch(0.907562 0.004045 286.319);
-  --input: oklch(0.858774 0.005471 286.284);
-  --ring: var(--tot-accent);
+  --border: #e5e5e5;
+  --input: #d4d4d4;
+  --ring: #737373;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
   --radius: 0.625rem;
-  --sidebar: oklch(0.952131 0 0);
-  --sidebar-foreground: oklch(0.273936 0.005477 286.033);
-  --sidebar-primary: var(--tot-accent);
-  --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.928255 0.00134 286.373);
-  --sidebar-accent-foreground: oklch(0.273936 0.005477 286.033);
-  --sidebar-border: oklch(0.907562 0.004045 286.319);
-  --sidebar-ring: var(--tot-accent);
+  --sidebar: #f5f5f5;
+  --sidebar-foreground: #262626;
+  --sidebar-primary: #262626;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-accent: #e5e5e5;
+  --sidebar-accent-foreground: #262626;
+  --sidebar-border: #e5e5e5;
+  --sidebar-ring: #737373;
   /* Workbench: the same canvas as the conversation, plus the states the assignment spine shows. */
   --tot-bench: var(--background);
   --tot-waiting: oklch(0.544718 0.153926 45.693);
@@ -386,7 +387,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --tot-weather-cool: #0369a1;
   /* Elevation: cards rest on a faint shadow; menus and popovers float; dialogs float highest. */
   --tot-shadow-card: 0 1px 2px rgb(0 0 0 / 4%);
-  --tot-card-border-hover: oklch(0.858774 0.005471 286.284);
+  --tot-card-border-hover: #d4d4d4;
   --tot-shadow-composer: 0 1px 2px rgb(0 0 0 / 5%), 0 6px 16px -6px rgb(0 0 0 / 10%);
   --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px -6px rgb(0 0 0 / 12%);
   --tot-shadow-dialog: 0 2px 6px rgb(0 0 0 / 4%), 0 24px 64px -12px rgb(0 0 0 / 22%);
@@ -426,57 +427,53 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   --tot-accent: #4b5260;
 }
 
-/* T3 Soft dark: a soft charcoal canvas, raised surfaces one step lighter, hairline borders. Depth
+/* Dark mode: a soft charcoal canvas, raised surfaces one step lighter, hairline borders. Depth
    comes from surface steps rather than shadows. */
 .dark {
-  --background: oklch(0.191251 0 0);
-  --foreground: oklch(0.970151 0 0);
-  --card: oklch(0.222129 0 0);
-  --card-foreground: oklch(0.970151 0 0);
+  --background: #1c1c1c;
+  --foreground: #e5e5e5;
+  --card: #262626;
+  --card-foreground: #e5e5e5;
   --tot-card-surface: var(--card);
-  --tot-floating-surface: oklch(0.222129 0 0);
-  --tot-floating-hover: oklch(0.235031 0 0);
-  --tot-floating-border: oklch(0.260325 0 0);
-  --tot-floating-border-hover: oklch(0.301184 0 0);
+  --tot-floating-surface: #262626;
+  --tot-floating-hover: #404040;
+  --tot-floating-border: #404040;
+  --tot-floating-border-hover: #525252;
   --tot-floating-shadow: none;
-  --popover: oklch(0.222129 0 0);
-  --popover-foreground: oklch(0.970151 0 0);
-  --primary: color-mix(in oklab, var(--tot-accent) 82%, white);
-  --primary-foreground: oklch(1 0 0);
+  --popover: #262626;
+  --popover-foreground: #e5e5e5;
+  --primary: #e5e5e5;
+  --primary-foreground: #1c1c1c;
   /* Fills stay opaque: Tot swaps a card's background for these on hover, and a translucent fill
      there would show the canvas through the card. */
-  --secondary: oklch(0.222129 0 0);
-  --secondary-foreground: oklch(0.970151 0 0);
-  --muted: oklch(0.222129 0 0);
-  --muted-foreground: oklch(0.646727 0 0);
-  --accent: oklch(0.235031 0 0);
-  --accent-foreground: oklch(0.970151 0 0);
-  --message-surface: oklch(0.235031 0 0);
+  --secondary: #262626;
+  --secondary-foreground: #e5e5e5;
+  --muted: #262626;
+  --muted-foreground: #a1a1a1;
+  --accent: #404040;
+  --accent-foreground: #e5e5e5;
+  --message-surface: #262626;
   --destructive: oklch(0.702184 0.189226 22.228);
-  --border: oklch(0.260325 0 0);
-  --input: oklch(0.285017 0 0);
-  --ring: var(--primary);
-  --sidebar: oklch(0.22645 0 0);
-  --sidebar-foreground: oklch(0.963768 0.005758 264.532);
-  --sidebar-primary: var(--primary);
-  --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.285017 0 0);
-  --sidebar-accent-foreground: oklch(0.970151 0 0);
-  --sidebar-border: oklch(0.28908 0 0);
-  --sidebar-ring: var(--primary);
+  --border: #404040;
+  --input: #525252;
+  --ring: #a1a1a1;
+  --sidebar: #1c1c1c;
+  --sidebar-foreground: #e5e5e5;
+  --sidebar-primary: #e5e5e5;
+  --sidebar-primary-foreground: #1c1c1c;
+  --sidebar-accent: #262626;
+  --sidebar-accent-foreground: #e5e5e5;
+  --sidebar-border: #404040;
+  --sidebar-ring: #a1a1a1;
   --tot-bench: var(--background);
   --tot-waiting: oklch(0.829017 0.171221 81.038);
   --tot-settled: #34d399;
   --tot-weather-cool: #7dd3fc;
   --tot-shadow-card: none;
-  --tot-card-border-hover: oklch(0.301184 0 0);
+  --tot-card-border-hover: #525252;
   --tot-shadow-composer: none;
   --tot-shadow-popover: 0 1px 2px rgb(0 0 0 / 40%), 0 12px 32px -8px rgb(0 0 0 / 55%);
   --tot-shadow-dialog: 0 2px 8px rgb(0 0 0 / 40%), 0 32px 80px -16px rgb(0 0 0 / 70%);
-}
-/* The default Cobalt companion takes the theme's exact dark blue instead of a mixed tint. */
-:root.dark:is([data-tot-color="blue"], :not([data-tot-color])) {
-  --primary: oklch(0.570912 0.210134 263.99);
 }
 
 @layer base {
@@ -486,12 +483,25 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   body {
     @apply bg-background text-foreground;
   }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6,
+  strong,
+  b {
+    font-weight: 500;
+  }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
     cursor: pointer;
   }
   html {
     @apply font-sans;
+    font-weight: 400;
+    letter-spacing: -0.15px;
+    font-synthesis: none;
   }
 }
 /* Registered so viewport and safe-area measurements resolve to plain lengths. */
@@ -729,7 +739,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 }
 
 .tot-chat-markdown strong {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* T3's insertion-only opacity transition smooths new streaming blocks without reflow or replay. */
@@ -1127,11 +1137,11 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     --tot-bench: var(--background);
   }
   .tot-workbench > [data-slot="workbench-header"] {
-    border-radius: 17px 17px 0 0;
+    border-radius: 11px 11px 0 0;
   }
   .tot-workbench-content {
     padding: 0 8px 8px;
-    border-radius: 0 0 17px 17px;
+    border-radius: 0 0 11px 11px;
   }
   @media (max-width: 639px) {
     .tot-workbench {
@@ -1210,7 +1220,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   }
 
   .tot-status-pill {
-    border-radius: 0.25rem;
+    border-radius: 8px;
     padding: 0 0.5rem;
     line-height: 1.25rem;
     background: var(--muted);

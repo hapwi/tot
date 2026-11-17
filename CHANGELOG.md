@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Unifies web, desktop startup and native iPhone typography and surfaces around Inter, regular/medium weights, neutral dark colors and 8–12px container corners. Keeps the existing free Hugeicons set.
+- Tot is instructed to treat follow-ups identifying missed active work as corrections, acknowledge the gap and perform the already-authorized step in the same turn while preserving the full request and existing approval/stop boundaries.
+- Browser System appearance clears Playwright’s default light emulation and follows the controlling remote viewer’s OS appearance, including changes between dark and light. Explicit per-tab appearance choices remain authoritative.
+
 - Browser passkey requests can use the native macOS credential-provider sheet in signed builds provisioned for browser passkeys, including Apple Passwords and enabled third-party providers such as 1Password. Adds account selection, focused-tab and navigation safeguards, and profile-gated packaging. Browser settings explain the available support and external-browser/cookie-import fallback. Apple provisioning and real-device sign-in verification remain required; this does not enable password-manager extensions on Linux.
 
 ## 0.22.3 - 2026-11-17

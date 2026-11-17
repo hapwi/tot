@@ -29,9 +29,9 @@ struct RequestView: View {
         Form {
             Section {
                 Text(request.heading).textSelection(.enabled)
-                if let project = request.projectTitle { Text(project).font(.footnote).foregroundStyle(.secondary) }
-                if let problem = request.error { Text(problem).font(.footnote).foregroundStyle(.red) }
-                if !valid { Text(sent ? "Answer sent. Waiting for backend acknowledgement." : "This request is no longer live, or an answer needs reconciliation. Refresh on the host before retrying.").font(.footnote).foregroundStyle(.secondary) }
+                if let project = request.projectTitle { Text(project).font(.tot(.footnote)).foregroundStyle(.secondary) }
+                if let problem = request.error { Text(problem).font(.tot(.footnote)).foregroundStyle(.red) }
+                if !valid { Text(sent ? "Answer sent. Waiting for backend acknowledgement." : "This request is no longer live, or an answer needs reconciliation. Refresh on the host before retrying.").font(.tot(.footnote)).foregroundStyle(.secondary) }
             }
             if request.kind == "permission" {
                 Section("Permission") {
@@ -54,7 +54,7 @@ struct RequestView: View {
                                     Image(systemName: (selected[question.id] ?? []).contains(option.answer) ? "checkmark.circle.fill" : "circle")
                                     VStack(alignment: .leading) {
                                         Text(option.label)
-                                        if let detail = option.description { Text(detail).font(.caption).foregroundStyle(.secondary) }
+                                        if let detail = option.description { Text(detail).font(.tot(.caption)).foregroundStyle(.secondary) }
                                     }
                                 }.frame(minHeight: 44)
                             }.buttonStyle(.plain).disabled(!valid)

@@ -13,7 +13,7 @@
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
   // T3 Soft: phones paint the conversation canvas; wider windows paint the sidebar frame.
   const phone = matchMedia("(max-width: 639px)").matches;
-  const background = dark ? (phone ? "#141414" : "#1c1c1c") : phone ? "#f6f6f6" : "#efefef";
+  const background = dark ? "#1c1c1c" : phone ? "#fafafa" : "#f5f5f5";
   document.documentElement.style.backgroundColor = background;
   // Kept in step with src/shared/companion.ts by test/companion-contract.test.ts.
   const colors = "blue sky teal green violet plum rose coral orange amber silver graphite".split(

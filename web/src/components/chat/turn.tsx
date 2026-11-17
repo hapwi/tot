@@ -65,7 +65,7 @@ export function TotTurn({
                 label={name}
               />
             )}
-            <span className="text-ui font-semibold">{name}</span>
+            <span className="text-ui font-medium">{name}</span>
             {task}
           </div>
           {work && <TurnWorkLine work={work} />}

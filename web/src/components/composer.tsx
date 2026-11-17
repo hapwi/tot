@@ -61,7 +61,7 @@ import {
 } from "@/lib/text-paste";
 import { PastedTextViewer } from "@/components/pasted-text-viewer";
 
-const controlButton = "size-7 rounded-full text-muted-foreground hover:text-foreground";
+const controlButton = "size-7 rounded-lg text-muted-foreground hover:text-foreground";
 const MAX_DRAFT = 30000;
 const MAX_FILE_BYTES = 50 * 1024 * 1024;
 const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform);

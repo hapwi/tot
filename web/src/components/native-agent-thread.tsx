@@ -124,7 +124,7 @@ export function NativeAgentThread({
           </div>
           <span
             title={`Read-only worker thread. Send follow-ups to ${totName} to keep them with this task.`}
-            className="flex h-6 shrink-0 items-center gap-1 rounded-full border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
+            className="flex h-6 shrink-0 items-center gap-1 rounded-lg border border-border/70 px-2 text-ui-xs max-sm:px-1.5 text-muted-foreground [&_svg]:size-3"
           >
             <LockIcon aria-hidden />
             <span className="max-sm:sr-only">Read-only</span>

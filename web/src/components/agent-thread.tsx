@@ -219,7 +219,7 @@ function AgentThreadJump({ showJump, onJump }: { showJump: boolean; onJump: () =
       tabIndex={showJump ? 0 : -1}
       aria-hidden={!showJump}
       className={cn(
-        "absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border shadow-sm",
+        "absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border shadow-sm",
         !showJump && "pointer-events-none opacity-0",
       )}
     >

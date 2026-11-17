@@ -18,7 +18,7 @@ struct TaskDetailView: View {
     private func content(_ task: TaskSummary) -> some View {
         List {
             Section {
-                Text(task.title).font(.headline).textSelection(.enabled)
+                Text(task.title).font(.tot(.headline)).textSelection(.enabled)
                 LabeledContent("Status", value: task.label)
                 if let project = task.project { LabeledContent("Project", value: project) }
                 if let when = task.updatedAt.flatMap(NativeTimestampParser.parse) {
@@ -35,7 +35,7 @@ struct TaskDetailView: View {
                     ForEach(task.remaining) { step in
                         VStack(alignment: .leading) {
                             Text(step.title)
-                            Text(step.gate).font(.caption).foregroundStyle(.secondary)
+                            Text(step.gate).font(.tot(.caption)).foregroundStyle(.secondary)
                         }.accessibilityElement(children: .combine)
                     }
                 }
@@ -47,7 +47,7 @@ struct TaskDetailView: View {
                             VStack(alignment: .leading) {
                                 Text(worker.title)
                                 Text([worker.model, worker.status].compactMap { $0 }.formatted(.list(type: .and, width: .narrow)))
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.tot(.caption)).foregroundStyle(.secondary)
                             }.accessibilityElement(children: .combine)
                         }
                     }
@@ -59,7 +59,7 @@ struct TaskDetailView: View {
                         Button { open(pull.url) } label: {
                             VStack(alignment: .leading) {
                                 Text(pull.title ?? "\(pull.repository) #\(pull.number)")
-                                Text(pullDetail(pull)).font(.caption).foregroundStyle(.secondary)
+                                Text(pullDetail(pull)).font(.tot(.caption)).foregroundStyle(.secondary)
                             }.accessibilityElement(children: .combine)
                         }
                     }

@@ -110,20 +110,20 @@ const components: Components = {
   p: ({ children }) => <p className="leading-relaxed">{children}</p>,
   // Reply headings stay close to body size: weight and space carry the hierarchy, not scale.
   h1: ({ children }) => (
-    <h3 className="mt-4 text-lg leading-snug font-semibold tracking-tight first:mt-0">
+    <h3 className="mt-4 text-lg leading-snug font-medium tracking-[-0.15px] first:mt-0">
       {children}
     </h3>
   ),
   h2: ({ children }) => (
-    <h3 className="mt-4 text-base leading-snug font-semibold tracking-tight first:mt-0">
+    <h3 className="mt-4 text-base leading-snug font-medium tracking-[-0.15px] first:mt-0">
       {children}
     </h3>
   ),
   h3: ({ children }) => (
-    <h4 className="mt-2 text-body leading-snug font-semibold first:mt-0">{children}</h4>
+    <h4 className="mt-2 text-body leading-snug font-medium first:mt-0">{children}</h4>
   ),
   h4: ({ children }) => (
-    <h4 className="mt-1 text-sm leading-snug font-semibold text-muted-foreground first:mt-0">
+    <h4 className="mt-1 text-sm leading-snug font-medium text-muted-foreground first:mt-0">
       {children}
     </h4>
   ),

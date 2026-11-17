@@ -1088,7 +1088,7 @@ function ThemePreview({ theme }: { theme: Theme }) {
     <span
       className={cn(
         "flex flex-1 flex-col justify-end gap-1.5 p-2.5",
-        dark ? "bg-[#141414]" : "bg-[#f6f6f6]",
+        dark ? "bg-[#1c1c1c]" : "bg-[#fafafa]",
       )}
     >
       <span className={cn("h-1.5 w-3/5 rounded-full", dark ? "bg-white/25" : "bg-black/15")} />
@@ -1235,12 +1235,12 @@ function deriveAppUpdateSectionStatus(
         : step === "installing"
           ? `Installing v${state.version} · ${updateControl(state).label}`
           : step === "install"
-          ? `v${state.version} is downloaded and ready to install.`
-          : step
-            ? `Outdated · v${state.version} is available.`
-            : state.phase === "current"
-              ? `Up to date${checked}`
-              : "Not checked yet.")
+            ? `v${state.version} is downloaded and ready to install.`
+            : step
+              ? `Outdated · v${state.version} is available.`
+              : state.phase === "current"
+                ? `Up to date${checked}`
+                : "Not checked yet.")
   );
 }
 

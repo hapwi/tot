@@ -18,7 +18,7 @@ struct ProjectIconView: View {
             else if missing || projectId == nil { Image(systemName: "folder").foregroundStyle(.secondary) }
             else { Color.clear }
         }
-        .frame(width: 14, height: 14).clipShape(.rect(cornerRadius: 2))
+        .frame(width: 14, height: 14).clipShape(.rect(cornerRadius: 8))
         .accessibilityHidden(true)
         .task(id: "\(store.connection?.instanceId ?? ""):\(projectId ?? ""):\(version ?? "")") {
             image = nil; missing = false

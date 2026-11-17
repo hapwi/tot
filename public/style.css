@@ -1,12 +1,37 @@
+@font-face {
+  font-family: Inter;
+  src: url("/assets/inter-latin.woff2") format("woff2");
+  font-weight: 400 500;
+  font-display: swap;
+}
 :root {
-  font-family: "Aptos", "Segoe UI", system-ui, sans-serif;
-  color: #24324b;
-  background: #f7f9fc;
-  --accent: #315fdc;
-  --ink: #24324b;
-  --muted: #748198;
-  --line: #e2e7f0;
+  --background: #fafafa;
   --surface: #fff;
+  --soft: #f5f5f5;
+  --ink: #262626;
+  --muted: #737373;
+  --line: #e5e5e5;
+  --accent: #262626;
+  --on-accent: #fafafa;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #1c1c1c;
+    --surface: #262626;
+    --soft: #404040;
+    --ink: #e5e5e5;
+    --muted: #a1a1a1;
+    --line: #404040;
+    --accent: #e5e5e5;
+    --on-accent: #1c1c1c;
+  }
+}
+:root {
+  font-family: Inter, system-ui, sans-serif;
+  letter-spacing: -0.15px;
+  color-scheme: light dark;
+  color: var(--ink);
+  background: var(--background);
   font-synthesis: none;
 }
 * {
@@ -45,7 +70,7 @@ a:hover {
 button:focus-visible,
 a:focus-visible,
 summary:focus-visible {
-  outline: 3px solid #94b3ff;
+  outline: 3px solid var(--line);
   outline-offset: 4px;
 }
 button {
@@ -63,7 +88,7 @@ svg {
   gap: 24px;
   padding: 0 44px;
   border-bottom: 1px solid var(--line);
-  background: #f7f9fc;
+  background: var(--background);
 }
 .brand {
   display: flex;
@@ -71,14 +96,14 @@ svg {
   gap: 10px;
   color: var(--ink);
   font-size: 28px;
-  font-weight: 720;
-  letter-spacing: -1.5px;
+  font-weight: 500;
+  letter-spacing: -0.15px;
   text-decoration: none !important;
 }
 .tagline {
   font-size: 13px;
   color: var(--muted);
-  border-left: 1px solid #d9e0eb;
+  border-left: 1px solid var(--line);
   padding-left: 24px;
 }
 nav {
@@ -94,11 +119,11 @@ nav {
   justify-content: center;
   background: transparent;
   border: 0;
-  color: #738198;
+  color: var(--muted);
   border-radius: 10px;
 }
 .icon-button:hover {
-  background: #eaf0f9;
+  background: var(--soft);
   color: var(--accent);
 }
 .avatar {
@@ -190,8 +215,8 @@ nav {
 h1 {
   font-size: 40px;
   line-height: 1.17;
-  letter-spacing: -1.8px;
-  font-weight: 600;
+  letter-spacing: -0.15px;
+  font-weight: 500;
   margin: 16px 0;
 }
 .intro-copy {
@@ -201,9 +226,9 @@ h1 {
   margin: 18px 0 32px;
 }
 .setup-panel {
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 12px;
   padding: 26px 28px;
   text-align: left;
   box-shadow: 0 12px 50px #263e6510;
@@ -217,12 +242,12 @@ h1 {
 }
 h2 {
   font-size: 16px;
-  font-weight: 620;
+  font-weight: 500;
   margin: 0;
 }
 h3 {
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 500;
 }
 .connection {
   font-size: 11px;
@@ -243,7 +268,7 @@ h3 {
   color: var(--muted);
 }
 .connection.muted i {
-  background: #a5afbf;
+  background: var(--muted);
 }
 .stack {
   display: flex;
@@ -253,8 +278,8 @@ h3 {
 .stack label,
 .field-label {
   font-size: 12px;
-  font-weight: 600;
-  color: #5a6982;
+  font-weight: 500;
+  color: var(--ink);
 }
 .stack label:not(:first-child) {
   margin-top: 7px;
@@ -265,9 +290,9 @@ input:not([type]),
 select {
   width: 100%;
   height: 44px;
-  border: 1px solid #d8e0ed;
+  border: 1px solid var(--line);
   border-radius: 9px;
-  background: #fff;
+  background: var(--surface);
   padding: 0 12px;
   color: var(--ink);
   font-size: 14px;
@@ -275,7 +300,7 @@ select {
 input:focus,
 select:focus,
 textarea:focus {
-  outline: 2px solid #a7bdf4;
+  outline: 2px solid var(--line);
   outline-offset: 1px;
 }
 .help {
@@ -294,10 +319,10 @@ textarea:focus {
   border-radius: 10px;
   padding: 13px 18px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .primary {
-  color: white;
+  color: var(--on-accent);
   background: var(--accent);
 }
 .primary:hover {
@@ -309,7 +334,7 @@ textarea:focus {
 }
 .secondary {
   border: 1px solid var(--line);
-  background: #fff;
+  background: var(--surface);
   color: var(--ink);
 }
 .provider-discovery {
@@ -319,7 +344,7 @@ textarea:focus {
 }
 .provider-discovery summary {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   line-height: 1.8;
 }
@@ -336,7 +361,7 @@ textarea:focus {
   gap: 11px;
   flex-wrap: wrap;
   padding: 14px 0;
-  border-bottom: 1px solid #eef1f7;
+  border-bottom: 1px solid var(--soft);
 }
 .provider-row:last-child {
   border-bottom: 0;
@@ -346,16 +371,16 @@ textarea:focus {
   place-items: center;
   width: 30px;
   height: 32px;
-  background: #f0f4fa;
+  background: var(--soft);
   border-radius: 9px;
   font-size: 12px;
-  font-weight: 650;
-  color: #61728e;
+  font-weight: 500;
+  color: var(--ink);
 }
 .provider-row strong {
   display: block;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .provider-row small {
   display: block;
@@ -368,9 +393,9 @@ textarea:focus {
 }
 .status {
   font-size: 10px;
-  border-radius: 20px;
-  background: #f0f3f8;
-  color: #77859b;
+  border-radius: 12px;
+  background: var(--soft);
+  color: var(--muted);
   padding: 5px 8px;
   white-space: nowrap;
 }
@@ -400,9 +425,9 @@ textarea:focus {
   height: 27px;
   display: grid;
   place-items: center;
-  border: 1px solid #d8e3ff;
+  border: 1px solid var(--soft);
   border-radius: 50%;
-  background: #f2f6ff;
+  background: var(--soft);
 }
 .included-dot svg {
   width: 14px;
@@ -410,7 +435,7 @@ textarea:focus {
 .included strong {
   display: block;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .included small {
   display: block;
@@ -421,7 +446,7 @@ textarea:focus {
 }
 .setup-footer {
   font-size: 11px;
-  color: #8b97aa;
+  color: var(--muted);
   margin: 24px 0;
 }
 .chat-shell {
@@ -443,7 +468,7 @@ textarea:focus {
   gap: 7px;
   align-items: center;
   font-size: 12px;
-  color: #66748c;
+  color: var(--ink);
 }
 .project-tag svg {
   width: 14px;
@@ -453,7 +478,7 @@ textarea:focus {
   flex: 1;
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: #dce3ef transparent;
+  scrollbar-color: var(--line) transparent;
   padding: 16px 10px 40px 0;
 }
 .welcome {
@@ -469,7 +494,7 @@ textarea:focus {
 .welcome h1 {
   font-size: 33px;
   margin: 24px 0 12px;
-  letter-spacing: -1.3px;
+  letter-spacing: -0.15px;
 }
 .welcome p {
   font-size: 15px;
@@ -483,11 +508,11 @@ textarea:focus {
   align-items: center;
   gap: 18px;
   padding: 13px 16px;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 12px;
   font-size: 12px;
-  color: #66748b;
+  color: var(--ink);
 }
 .suggestion svg {
   width: 14px;
@@ -497,14 +522,14 @@ textarea:focus {
   padding: 0 0 16px;
 }
 #composer {
-  background: #fff;
-  border: 1px solid #d9e1ee;
-  border-radius: 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   padding: 14px 16px 10px;
   box-shadow: 0 5px 24px #1c356308;
 }
 #composer:focus-within {
-  border-color: #9db3e8;
+  border-color: var(--line);
   box-shadow: 0 0 0 3px #315fdc09;
 }
 textarea {
@@ -522,7 +547,7 @@ textarea {
   padding: 0 2px;
 }
 textarea::placeholder {
-  color: #9aa5b7;
+  color: var(--muted);
 }
 .compose-bottom {
   display: flex;
@@ -532,11 +557,11 @@ textarea::placeholder {
 }
 .compose-bottom > span {
   font-size: 10px;
-  color: #8693a8;
+  color: var(--muted);
 }
 .subtle-dot {
   padding: 0 8px;
-  color: #b2bccb;
+  color: var(--muted);
 }
 .send {
   display: grid;
@@ -546,7 +571,7 @@ textarea::placeholder {
   border: 0;
   border-radius: 11px;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 .send svg {
   width: 18px;
@@ -554,7 +579,7 @@ textarea::placeholder {
 .composer-note {
   text-align: center;
   font-size: 10px;
-  color: #929eb0;
+  color: var(--muted);
   line-height: 1.6;
   margin: 10px 0 0;
 }
@@ -573,7 +598,7 @@ textarea::placeholder {
 }
 .message-byline {
   font-size: 11px;
-  font-weight: 650;
+  font-weight: 500;
   display: flex;
   align-items: center;
   gap: 14px;
@@ -581,14 +606,14 @@ textarea::placeholder {
 }
 .message-byline time {
   font-size: 10px;
-  color: #9ba6b8;
+  color: var(--muted);
   font-weight: 400;
 }
 .message.user .prose {
   display: inline-block;
-  background: #edf2fa;
+  background: var(--soft);
   padding: 14px 18px;
-  border-radius: 4px 16px 16px 16px;
+  border-radius: 8px 12px 12px 12px;
 }
 .prose {
   font-size: 14px;
@@ -608,12 +633,12 @@ textarea::placeholder {
 .data-path {
   font-family: ui-monospace, monospace;
   font-size: 11px;
-  background: #edf1f7;
-  border-radius: 4px;
+  background: var(--soft);
+  border-radius: 8px;
   padding: 2px 5px;
 }
 .prose pre {
-  background: #eef2f8;
+  background: var(--soft);
   border: 1px solid var(--line);
   border-radius: 10px;
   padding: 16px;
@@ -657,7 +682,7 @@ textarea::placeholder {
   gap: 8px;
   align-items: center;
   font-size: 10px;
-  color: #8693a7;
+  color: var(--muted);
   margin: 0 5px 12px;
 }
 .last-work .text-link {
@@ -673,7 +698,7 @@ textarea::placeholder {
 .work-card {
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #f0f4fa;
+  background: var(--soft);
   margin-bottom: 10px;
 }
 .work-card > summary {
@@ -684,7 +709,7 @@ textarea::placeholder {
   cursor: pointer;
   list-style: none;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
 }
 .work-card summary small {
   display: block;
@@ -740,7 +765,7 @@ textarea::placeholder {
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: #8293b0;
+  background: var(--muted);
 }
 .activity-line small {
   margin-left: auto;
@@ -773,9 +798,9 @@ dialog {
   width: min(540px, calc(100vw - 28px));
   max-height: 88dvh;
   border: 1px solid var(--line);
-  border-radius: 20px;
+  border-radius: 12px;
   padding: 24px 28px;
-  background: #fff;
+  background: var(--surface);
   color: var(--ink);
   box-shadow: 0 30px 100px #1b335c25;
 }
@@ -792,7 +817,7 @@ dialog::backdrop {
 }
 .dialog-head h2 {
   font-size: 19px;
-  letter-spacing: -0.4px;
+  letter-spacing: -0.15px;
 }
 .dialog-head .icon-button {
   font-size: 25px;
@@ -831,14 +856,14 @@ dialog::backdrop {
   gap: 7px;
   padding: 12px;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 12px;
   font-size: 11px;
   color: var(--muted);
   cursor: pointer;
 }
 .avatar-choice:has(input:checked) {
   border-color: var(--accent);
-  background: #f4f7fe;
+  background: var(--soft);
   color: var(--accent);
 }
 .avatar-choice input {
@@ -851,7 +876,7 @@ dialog::backdrop {
   margin: 0;
 }
 .avatar-choice:focus-within {
-  outline: 3px solid #a7bdf4;
+  outline: 3px solid var(--line);
   outline-offset: 2px;
 }
 .color-picker {
@@ -881,7 +906,7 @@ dialog::backdrop {
   height: 26px;
   border-radius: 50%;
   border: 3px solid white;
-  outline: 1px solid #e1e7f0;
+  outline: 1px solid var(--line);
 }
 .color-choice input:checked + span {
   outline: 2px solid var(--swatch);
@@ -896,7 +921,7 @@ dialog::backdrop {
   cursor: pointer;
 }
 .color-choice:focus-within {
-  outline: 3px solid #a7bdf4;
+  outline: 3px solid var(--line);
   outline-offset: 3px;
 }
 .field-label {
@@ -909,12 +934,12 @@ dialog::backdrop {
   justify-content: space-between;
   gap: 20px;
   padding: 20px 0;
-  border-bottom: 1px solid #eff2f7;
+  border-bottom: 1px solid var(--soft);
 }
 .toggle-row strong {
   font-size: 12px;
   display: block;
-  font-weight: 600;
+  font-weight: 500;
 }
 .toggle-row small {
   font-size: 11px;
@@ -927,7 +952,7 @@ dialog::backdrop {
   appearance: none;
   width: 34px;
   height: 20px;
-  background: #ced6e4;
+  background: var(--line);
   border: 0;
   border-radius: 12px;
   position: relative;
@@ -941,7 +966,7 @@ dialog::backdrop {
   left: 3px;
   width: 14px;
   height: 14px;
-  background: white;
+  background: var(--surface);
   border-radius: 50%;
   transition: transform 0.15s;
 }
@@ -969,15 +994,15 @@ dialog::backdrop {
   height: 36px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: #fff;
-  color: #8493ac;
+  background: var(--surface);
+  color: var(--muted);
 }
 .project-symbol svg {
   width: 17px;
 }
 .project-name {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -990,7 +1015,7 @@ dialog::backdrop {
   margin-top: 5px;
 }
 .change-count {
-  color: #76839a;
+  color: var(--muted);
   font-size: 10px;
   min-width: 120px;
   text-align: right;
@@ -1007,11 +1032,11 @@ dialog::backdrop {
   justify-content: space-between;
   gap: 12px;
   padding: 12px 0;
-  border-bottom: 1px solid #edf0f7;
+  border-bottom: 1px solid var(--soft);
   font-size: 11px;
 }
 .thread-row a {
-  color: #52657f;
+  color: var(--ink);
   overflow-wrap: anywhere;
 }
 .pr-link {
@@ -1059,8 +1084,8 @@ dialog::backdrop {
   left: 50%;
   transform: translateX(-50%);
   z-index: 20;
-  background: #24324b;
-  color: #fff;
+  background: var(--ink);
+  color: var(--surface);
   border-radius: 12px;
   padding: 14px 20px;
   box-shadow: 0 10px 30px #14284a25;
@@ -1238,7 +1263,7 @@ dialog::backdrop {
 .onboarding.compact h1 {
   font-size: 29px;
   margin: 12px 0;
-  letter-spacing: -1px;
+  letter-spacing: -0.15px;
 }
 .onboarding.compact .intro-copy {
   font-size: 13px;

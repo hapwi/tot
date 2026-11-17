@@ -43,7 +43,7 @@ export function ProviderIcon({ driverKind, label, className }: ProviderIconProps
       <span
         {...a11y}
         className={cn(
-          "inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-[0.6rem] leading-none font-semibold text-muted-foreground uppercase ring-1 ring-border/60",
+          "inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-muted text-[0.6rem] leading-none font-medium text-muted-foreground uppercase ring-1 ring-border/60",
           className,
         )}
       >

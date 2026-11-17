@@ -13,9 +13,9 @@ struct ConversationTaskCard: View {
                 HStack(alignment: .top, spacing: 10) {
                     ProjectIconView(projectId: task.projectId)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(task.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        Text(task.title).font(.tot(.subheadline, weight: .medium)).lineLimit(2)
                         if let summary = [task.activity, task.result, task.reason].compactMap({ $0 }).first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
-                            Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                            Text(summary).font(.tot(.subheadline)).foregroundStyle(.secondary).lineLimit(2)
                         }
                     }
                     Spacer(minLength: 0)
@@ -23,7 +23,7 @@ struct ConversationTaskCard: View {
                 HStack(spacing: 6) {
                     TaskStateMark(state: task.status)
                     Text([task.project, task.label].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.tot(.caption)).foregroundStyle(.secondary).lineLimit(1)
                     Spacer(minLength: 0)
                     if let first = task.workers.first {
                         Button(task.workers.count == 1 ? "Open thread" : "Open \(task.workers.count) threads", systemImage: "bubble.left.and.bubble.right") {
@@ -40,12 +40,12 @@ struct ConversationTaskCard: View {
                         .accessibilityLabel("Task details for \(task.title)")
                         .frame(width: 44, height: 44)
                 }
-                .font(.caption).buttonStyle(.plain).labelStyle(.iconOnly)
+                .font(.tot(.caption)).buttonStyle(.plain).labelStyle(.iconOnly)
                 .foregroundStyle(.secondary).tint(.primary)
                 .controlSize(.small)
             }
             .padding(14)
-            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+            .glassEffect(.regular, in: .rect(cornerRadius: 12))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("tot.task-card.\(task.id)")
             .sheet(isPresented: $details) {
@@ -67,7 +67,7 @@ struct ConversationTaskCard: View {
                         NavigationLink(value: thread.reference) {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(thread.title)
-                                Text(thread.status).font(.caption).foregroundStyle(.secondary)
+                                Text(thread.status).font(.tot(.caption)).foregroundStyle(.secondary)
                             }
                         }
                     }

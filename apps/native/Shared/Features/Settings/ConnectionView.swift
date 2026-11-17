@@ -13,8 +13,8 @@ struct ConnectionView: View {
                 HStack {
                     CompanionView(appearance: store.appearance, accent: store.accent).frame(width: 76, height: 76)
                     VStack(alignment: .leading) {
-                        Text("Your head developer").font(.headline)
-                        Text("Connect to your existing Tot.").font(.subheadline).foregroundStyle(.secondary)
+                        Text("Your head developer").font(.tot(.headline))
+                        Text("Connect to your existing Tot.").font(.tot(.subheadline)).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -30,7 +30,7 @@ struct ConnectionView: View {
                         LabeledContent("Last synchronized") { Text(synced, style: .relative) }
                     }
                     if let issue = store.connectionIssue {
-                        Text(issue.guidance).font(.footnote).foregroundStyle(.secondary)
+                        Text(issue.guidance).font(.tot(.footnote)).foregroundStyle(.secondary)
                     }
                     Button("Retry connection") { store.reconnect() }
                     LabeledContent("Access", value: connection.canChat ? "Chat enabled" : "Read only")
@@ -47,7 +47,7 @@ struct ConnectionView: View {
             }
             Section(store.connection == nil ? "Connect to your Tot host" : "Pair with a different host") {
                 Text("Scan the QR code or paste the pairing link from your Tot host. Each link works once, within five minutes.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.tot(.footnote)).foregroundStyle(.secondary)
                 #if os(iOS)
                 ScanPairingCodeButton(disabled: pairing || store.busy) { scanned in
                     link = scanned
@@ -58,7 +58,7 @@ struct ConnectionView: View {
                 if let preview = linkPreview {
                     switch preview {
                     case .success(let invitation): LabeledContent("Host") { Text(invitation.host).textSelection(.enabled) }
-                    case .failure(let problem): Text(problem.localizedDescription).font(.footnote).foregroundStyle(.red)
+                    case .failure(let problem): Text(problem.localizedDescription).font(.tot(.footnote)).foregroundStyle(.red)
                     }
                 }
                 Button(pairing ? "Connecting…" : "Connect") { connect() }
@@ -67,7 +67,7 @@ struct ConnectionView: View {
             if let error { Section { Text(error).foregroundStyle(.red) } }
             Section {
                 Text("Credentials stay in this device’s Keychain. To revoke access, remove this device on your host.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.tot(.footnote)).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

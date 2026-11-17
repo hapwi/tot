@@ -270,7 +270,7 @@ export function Machines({ children }: { children: ReactNode }) {
                 className="size-16 object-contain drop-shadow-sm"
               />
               <div className="flex flex-col gap-2">
-                <h1 className="text-2xl font-semibold tracking-tight text-balance">
+                <h1 className="text-2xl font-medium tracking-[-0.15px] text-balance">
                   Connect to your Tot host
                 </h1>
                 <p className="text-[0.95rem] leading-relaxed text-balance text-muted-foreground">

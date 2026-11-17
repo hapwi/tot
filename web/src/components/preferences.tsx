@@ -51,7 +51,7 @@ export function PreferencesProvider({
   useEffect(() => {
     const apply = () => {
       const root = document.documentElement;
-      const background = dark ? (phone ? "#141414" : "#1c1c1c") : phone ? "#f6f6f6" : "#efefef";
+      const background = dark ? "#1c1c1c" : phone ? "#fafafa" : "#f5f5f5";
       root.classList.toggle("dark", dark);
       root.style.colorScheme = dark ? "dark" : "light";
       // iOS's translucent status bar samples the page behind the fixed shell.

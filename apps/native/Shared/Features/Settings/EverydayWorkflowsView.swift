@@ -25,21 +25,21 @@ struct EverydayWorkflowsView: View {
                 Section("Everyday workflows") {
                     ForEach(catalog.workflows) { workflow in
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(workflow.title).font(.headline)
-                            Text(workflow.description).font(.subheadline).foregroundStyle(.secondary)
-                            Text("Uses: \(workflow.requires)").font(.caption).foregroundStyle(.secondary)
+                            Text(workflow.title).font(.tot(.headline))
+                            Text(workflow.description).font(.tot(.subheadline)).foregroundStyle(.secondary)
+                            Text("Uses: \(workflow.requires)").font(.tot(.caption)).foregroundStyle(.secondary)
                             Button(store.composerText.isEmpty ? "Prepare request" : "Add to draft") { prepare(workflow.prompt) }.disabled(store.draft.pending != nil)
                         }.padding(.vertical, 4)
                     }
                 }
                 Section("Apps & connections") {
-                    Text(catalog.connectionNotice).font(.footnote).foregroundStyle(.secondary)
+                    Text(catalog.connectionNotice).font(.tot(.footnote)).foregroundStyle(.secondary)
                     ForEach(catalog.connections) { connection in
                         LabeledContent(connection.name ?? connection.id, value: connection.state.capitalized)
                     }
                     if catalog.connections.isEmpty { Text("No installed apps reported by the selected provider.").foregroundStyle(.secondary) }
                     Text("Manage apps and provider sign-ins on your Tot host. Requests check actual access before using a service.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.tot(.footnote)).foregroundStyle(.secondary)
                 }
             }
             if !saved.isEmpty {

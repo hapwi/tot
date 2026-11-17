@@ -41,7 +41,7 @@ struct ComposerView: View {
                         Button("Retry exact message") { Task { await store.retrySubmission() } }.disabled(store.busy)
                     }.frame(minHeight: 32)
                 }
-                .font(.footnote).foregroundStyle(TotPalette.mutedForeground)
+                .font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
                 .padding(.horizontal, 16).padding(.top, 12)
             }
             if let reply = store.draft.reply { replyPreview(reply) }
@@ -55,7 +55,7 @@ struct ComposerView: View {
                     .overlay(alignment: .topLeading) {
                         if store.draft.text.isEmpty {
                             Text(blocked ?? "Ask \(store.nickname) anything")
-                                .font(.callout).foregroundStyle(.secondary)
+                                .font(.tot(.callout)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 5).padding(.vertical, 8)
                                 .allowsHitTesting(false).accessibilityHidden(true)
@@ -66,14 +66,14 @@ struct ComposerView: View {
                 submissionControl
             }
             if let reason = blocked, !store.draft.text.isEmpty {
-                Text(reason).font(.caption).foregroundStyle(TotPalette.mutedForeground)
+                Text(reason).font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
-        .background(TotPalette.card.opacity(0.65), in: .rect(cornerRadius: 24))
-        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+        .background(TotPalette.card.opacity(0.65), in: .rect(cornerRadius: 12))
+        .glassEffect(.regular, in: .rect(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 24)
+            RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(dropTargeted ? store.tintColor : colorScheme == .dark ? Color.white.opacity(0.07) : TotPalette.foreground.opacity(0.08), lineWidth: dropTargeted ? 2 : 1)
         }
         .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.12), radius: 14, y: 8)
@@ -144,7 +144,7 @@ struct ComposerView: View {
             .accessibilityHint("Shows the replied message")
             clearButton("Cancel reply") { store.clearReply() }
         }
-        .font(.caption).padding(.leading, 10)
+        .font(.tot(.caption)).padding(.leading, 10)
         .background(TotPalette.muted, in: .rect(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(TotPalette.border) }
         .padding(.horizontal, 12).padding(.top, 10)
@@ -164,7 +164,7 @@ struct ComposerView: View {
             .accessibilityLabel("Open task: \(task.title)\(task.project.isEmpty ? "" : ", \(task.project)")")
             clearButton("Remove task reference") { store.clearTask() }
         }
-        .font(.caption).padding(.leading, 10)
+        .font(.tot(.caption)).padding(.leading, 10)
         .background(TotPalette.muted, in: .rect(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(TotPalette.border) }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -193,7 +193,7 @@ struct ComposerView: View {
                         Button("Remove \(photo.name)", systemImage: "xmark.circle.fill") { Task { await store.remove(photo) } }
                             .labelStyle(.iconOnly).foregroundStyle(TotPalette.mutedForeground).frame(width: 44, height: 44)
                     }
-                    .font(.caption).padding(.leading, 6)
+                    .font(.tot(.caption)).padding(.leading, 6)
                     .background(TotPalette.muted, in: .rect(cornerRadius: 12))
                 }
             }.padding(.horizontal, 12)
@@ -210,13 +210,13 @@ struct ComposerView: View {
                     Text(store.modelLabel).lineLimit(1)
                     Image(systemName: "chevron.down").imageScale(.small)
                 }
-                .font(.caption).foregroundStyle(TotPalette.mutedForeground)
+                .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
                 .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
             }
             .buttonStyle(.plain).layoutPriority(-1)
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
             Button("Conversation settings", systemImage: "gearshape") { settings = true }
-                .labelStyle(.iconOnly).font(.footnote).foregroundStyle(TotPalette.mutedForeground)
+                .labelStyle(.iconOnly).font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
                 .frame(width: 44, height: 44).contentShape(.rect)
             Spacer(minLength: 0)
         }
@@ -226,7 +226,7 @@ struct ComposerView: View {
         Button { attachmentMenu = true } label: {
             Group {
                 if store.uploading { ProgressView().controlSize(.small) }
-                else { Image(systemName: "plus").font(.body) }
+                else { Image(systemName: "plus").font(.tot(.body)) }
             }
             .foregroundStyle(TotPalette.mutedForeground).frame(width: 44, height: 44).contentShape(.rect)
         }
@@ -235,7 +235,7 @@ struct ComposerView: View {
         .disabled(store.uploading || store.busy || store.draft.pending != nil || !editable)
         .popover(isPresented: $attachmentMenu, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Add an attachment").font(.headline).padding(.horizontal, 12).padding(.vertical, 8)
+                Text("Add an attachment").font(.tot(.headline)).padding(.horizontal, 12).padding(.vertical, 8)
                 PhotosPicker(selection: $photo, matching: .images) {
                     Label("Photo library", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
@@ -256,7 +256,7 @@ struct ComposerView: View {
                 }
                 .labelStyle(.titleAndIcon)
                 Text("You can also drop a screenshot or file onto the composer.")
-                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                    .font(.tot(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             }
             .buttonStyle(.plain).padding(16).frame(idealWidth: 300, maxWidth: 340)
             .presentationCompactAdaptation(.popover)
@@ -272,14 +272,14 @@ struct ComposerView: View {
             Task { if stopAction { await store.stop() } else { await store.send() } }
         } label: {
             ZStack {
-                Circle().fill(stopAction ? TotPalette.foreground : store.canSend || store.sending ? store.tintColor : TotPalette.muted)
+                RoundedRectangle(cornerRadius: 8).fill(stopAction ? TotPalette.foreground : store.canSend || store.sending ? store.tintColor : TotPalette.muted)
                 if store.sending {
                     ProgressView().controlSize(.small).tint(.white)
                 } else if stopAction {
-                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .bold)).foregroundStyle(TotPalette.background)
+                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(TotPalette.background)
                 } else {
-                    Image(systemName: "arrow.up").font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(store.canSend ? Color.white : TotPalette.mutedForeground.opacity(0.7))
+                    Image(systemName: "arrow.up").font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(store.canSend ? TotPalette.background : TotPalette.mutedForeground.opacity(0.7))
                 }
             }
             .frame(width: 32, height: 32)

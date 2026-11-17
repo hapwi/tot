@@ -81,6 +81,7 @@ describe("ServerBrowserContexts", () => {
     expect(launches.launch).toHaveBeenCalledTimes(1);
     expect(launches.persistent).not.toHaveBeenCalled();
     expect(browser.newContext).toHaveBeenCalledWith({
+      colorScheme: null,
       viewport: { width: 1280, height: 800 },
       deviceScaleFactor: 2,
     });
@@ -100,7 +101,11 @@ describe("ServerBrowserContexts", () => {
     expect(await pool.contextFor("work/team", "agent")).not.toBe(persistent);
     expect(launches.persistent).toHaveBeenCalledExactlyOnceWith(
       "/test/profiles/work%2Fteam",
-      expect.objectContaining({ chromiumSandbox: true, executablePath: "/test/chromium" }),
+      expect.objectContaining({
+        chromiumSandbox: true,
+        executablePath: "/test/chromium",
+        colorScheme: null,
+      }),
     );
     expect(launches.mkdir).toHaveBeenCalledWith("/test/profiles/work%2Fteam", { recursive: true });
     await pool.close();

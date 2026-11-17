@@ -37,9 +37,10 @@ struct ComposerTextView: UIViewRepresentable {
         let view = container.editor
         container.alwaysBounceVertical = focused
         context.coordinator.parent = self
-        let font = UIFont.preferredFont(forTextStyle: .callout)
+        let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
-        view.textColor = .label
+        view.typingAttributes[.kern] = -0.15
+        view.textColor = UIColor(TotPalette.foreground)
         view.isEditable = editable
         view.isSelectable = true
         if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }
@@ -63,12 +64,12 @@ struct ComposerTextView: UIViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, uiView container: Container, context: Context) -> CGSize? {
         let view = container.editor
         guard let width = proposal.width, width > 0 else { return nil }
-        let font = view.font ?? UIFont.preferredFont(forTextStyle: .callout)
+        let font = view.font ?? TotTypography.uiFont(.callout, size: 16)
         let minimum = ceil(font.lineHeight) + 16
         let cap = ceil(font.lineHeight) * CGFloat(maximumLines) + 16
         // UITextView's current bounds can still be the idle width. Measure its text container
         // at the proposed width explicitly so long words and pasted text cannot expand it.
-        let storage = NSTextStorage(string: view.text ?? "", attributes: [.font: font])
+        let storage = NSTextStorage(string: view.text ?? "", attributes: [.font: font, .kern: -0.15])
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 5

@@ -35,13 +35,13 @@ struct ThreadsView: View {
             }
             .frame(width: 20)
             VStack(alignment: .leading, spacing: 3) {
-                Text(agent.title).font(.body.weight(.medium)).lineLimit(2)
+                Text(agent.title).font(.tot(.body, weight: .medium)).lineLimit(2)
                 HStack(spacing: 4) {
                     Text(agent.status).foregroundStyle(agent.isExecuting ? store.tintColor : Color.secondary)
                     if let project = agent.projectTitle { Text("·"); Text(project).lineLimit(1) }
                     if let model = agent.model { Text("·"); Text(model).lineLimit(1) }
                 }
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.tot(.footnote)).foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 2)

@@ -55,7 +55,7 @@ try {
           "base64",
         ),
       });
-    return route.fulfill({ json: { personas: [], entries: [] } });
+    return route.fulfill({ json: { personas: [], entries: [], routines: [] } });
   });
   await mkdir(".tot/handoffs/ui-redesign", { recursive: true });
   for (const [name, width, height] of [
@@ -70,6 +70,24 @@ try {
       );
       const editor = page.getByRole("textbox", { name: "Message" });
       await editor.waitFor({ timeout: 15000 });
+      await page.evaluate(() => document.fonts.ready);
+      const design = await page.evaluate(() => {
+        const root = getComputedStyle(document.documentElement);
+        return {
+          font: root.fontFamily,
+          tracking: root.letterSpacing,
+          background: root.getPropertyValue("--background").trim(),
+          text: root.getPropertyValue("--foreground").trim(),
+          muted: root.getPropertyValue("--muted-foreground").trim(),
+        };
+      });
+      assert.match(design.font, /Inter/);
+      assert.equal(design.tracking, "-0.15px");
+      if (state !== "light")
+        assert.deepEqual(
+          [design.background, design.text, design.muted],
+          ["#1c1c1c", "#e5e5e5", "#a1a1a1"],
+        );
       assert.equal(await page.getByText("Conversation", { exact: true }).count(), 0);
       const dock = page.getByRole("region", { name: "Background activity" });
       if (state !== "active")
@@ -124,8 +142,10 @@ try {
       if (state === "active")
         await page.getByRole("button", { name: "Stop response", exact: true }).waitFor();
       await editor.fill("Keep this draft while opening controls");
-      await page.getByRole("button", { name: "Run settings", exact: true }).click();
-      await page.getByRole("dialog", { name: "Run settings" }).waitFor();
+      await page.getByRole("button", { name: /^Model that leads Tot:/ }).click();
+      await page.locator('[role="dialog"][data-state="open"]').waitFor();
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-${state}-settings.png` });
       await page.keyboard.press("Escape");
       assert.equal(await editor.inputValue(), "Keep this draft while opening controls");
       await editor.fill("A longer prompt\n".repeat(25));
@@ -158,21 +178,23 @@ try {
       }
     }
   }
-  await page.goto("http://127.0.0.1:5199/__ui-redesign?cold");
-  const coldEditor = page.getByTestId("composer-editor");
-  await coldEditor.fill("First draft stays here");
-  await page.getByRole("status").filter({ hasText: "Connecting to Tot" }).waitFor();
-  assert.ok(
-    (await page.locator("form").innerText()).includes("Connecting to Tot"),
-    "cold connection is not reconnecting",
-  );
-  await page.evaluate(() => (window as any).connectionFixture.snapshot());
-  assert.ok((await page.locator("form").innerText()).includes("Syncing conversation"));
-  await page.evaluate(() => (window as any).connectionFixture.synchronized());
-  await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
-  await page.evaluate(() => (window as any).connectionFixture.offline());
-  assert.ok((await page.locator("form").innerText()).includes("Reconnecting to Tot"));
-  assert.equal(await coldEditor.inputValue(), "First draft stays here");
+  if (!process.argv.includes("--visual-only")) {
+    await page.goto("http://127.0.0.1:5199/__ui-redesign?cold");
+    const coldEditor = page.getByTestId("composer-editor");
+    await coldEditor.fill("First draft stays here");
+    await page.getByRole("status").filter({ hasText: "Connecting to Tot" }).waitFor();
+    assert.ok(
+      (await page.locator("form").innerText()).includes("Connecting to Tot"),
+      "cold connection is not reconnecting",
+    );
+    await page.evaluate(() => (window as any).connectionFixture.snapshot());
+    await page.getByRole("status").filter({ hasText: "Syncing conversation" }).waitFor();
+    await page.evaluate(() => (window as any).connectionFixture.synchronized());
+    await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
+    await page.evaluate(() => (window as any).connectionFixture.offline());
+    await page.getByRole("status").filter({ hasText: "Reconnecting to Tot" }).waitFor();
+    assert.equal(await coldEditor.inputValue(), "First draft stays here");
+  }
   assert.deepEqual(errors, []);
   console.log(
     "PASS: desktop/mobile idle, active, light, multiline cap, task access, settings, retained draft and no overflow. Screenshots in .tot/handoffs/ui-redesign.",

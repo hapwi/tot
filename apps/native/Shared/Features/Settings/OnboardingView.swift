@@ -35,7 +35,7 @@ struct OnboardingView: View {
             .frame(maxWidth: 380)
             Spacer(minLength: 24)
             Label("Stored securely in your Keychain", systemImage: "lock.fill")
-                .font(.caption)
+                .font(.tot(.caption))
                 .foregroundStyle(.tertiary)
                 .padding(.bottom, 20)
         }
@@ -60,9 +60,9 @@ struct OnboardingView: View {
                 .accessibilityHidden(true)
             VStack(spacing: 6) {
                 Text(store.connection == nil ? "Welcome to Tot" : "Reconnect to Tot")
-                    .font(.largeTitle.weight(.semibold))
+                    .font(.tot(.largeTitle, weight: .medium))
                 Text(store.connection == nil ? "Scan or paste a pairing link from your Tot host to connect." : "Scan or paste a new pairing link from your Tot host. Your conversation stays on that host.")
-                    .font(.title3)
+                    .font(.tot(.title3))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -108,7 +108,7 @@ struct OnboardingView: View {
                     .disabled(pairing)
             }
         }
-        .font(.body)
+        .font(.tot(.body))
         .padding(.horizontal, 12)
         .frame(minHeight: 48)
         .background(.background.secondary, in: .rect(cornerRadius: 10))
@@ -142,7 +142,7 @@ struct OnboardingView: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .font(.callout)
+        .font(.tot(.callout))
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
         .padding(.horizontal, 4)

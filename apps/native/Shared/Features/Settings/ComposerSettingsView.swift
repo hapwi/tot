@@ -13,7 +13,7 @@ struct ComposerSettingsView: View {
             if let error { Section { Text(error).foregroundStyle(.red) } }
             if let reason = store.modelSettingsBlocker { Section { Text(reason).foregroundStyle(.secondary) } }
             Section("Model") {
-                Text(store.modelLabel).font(.headline)
+                Text(store.modelLabel).font(.tot(.headline))
                 ForEach(store.composerProviders) { provider in
                     Menu(provider.displayName ?? provider.id) {
                         ForEach(provider.models) { model in
@@ -47,7 +47,7 @@ struct ComposerSettingsView: View {
                     }
                     if let access = selected.runtimeMode { LabeledContent("Execution access", value: access) }
                     Text("Changes use the host’s advertised settings and apply to new requests. Execution permissions stay under the host’s existing approval policy.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                        .font(.tot(.footnote)).foregroundStyle(.secondary)
                 }
             }
         }

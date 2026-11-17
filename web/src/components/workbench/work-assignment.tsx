@@ -107,7 +107,7 @@ function Station({
         className="tot-station-node relative z-10 mt-1 size-4 justify-self-center rounded-full"
       />
       <div className="flex min-w-0 flex-col gap-2 pb-7">
-        <h3 className="flex flex-wrap items-baseline gap-x-2 text-ui leading-6 font-semibold">
+        <h3 className="flex flex-wrap items-baseline gap-x-2 text-ui leading-6 font-medium">
           {title}
           <span className="sr-only">: {markLabel[mark]}</span>
           {meta && <span className="text-xs font-normal text-muted-foreground">{meta}</span>}
