@@ -6,7 +6,9 @@
 - New persona messages wait for the active run to finish. Tot checks for unfinished work when a persona reports that it left an authorized step unresolved.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.24.0 - pending publication
+## 0.24.0 - 2026-11-17
+
+Published as [`v0.24.0`](https://github.com/hapwi/tot/releases/tag/v0.24.0) from `f5240e94c266a4481a2ff3037abba6051ee1596b`. GitHub release `449128548` is Latest stable with twelve verified assets.
 
 Usage opens with the latest available subscription limits, and controls and loading states are easier to read across Tot.
 
