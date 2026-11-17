@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Personas read their skill the way agents read skills: by file. A persona's thread starts with a short note pointing to its SKILL.md and Tot's rules for personas, instead of a 10,000-character paste of both shown as your message. When either changes, the persona gets a one-line notice to re-read them instead of another full paste.
+
 - Project workers can manage their project's routines when your request asks for it. A worker can list them, create one for its project, change an existing routine's title, prompt, schedule or time zone, and pause, resume or delete it. Each change has to quote your words from the task. Routines owned by Tot or a persona stay with Tot and that persona, which could already edit theirs.
 
 ## 0.21.2 - 2026-11-16

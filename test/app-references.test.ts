@@ -64,7 +64,7 @@ test("persona app references survive saving and reload, retain on omission and c
   assert.deepEqual(persona.apps, [app]);
   assert.match(readFileSync(join(personas.root, persona.id, "SKILL.md"), "utf8"), /  apps: \[/);
   assert.deepEqual(new ActAs(directory, store).get(persona.id).apps, [app]);
-  assert.ok(personas.brief(persona).includes(appReferenceGuidance([app])));
+  assert.ok(personas.rules(persona).includes(appReferenceGuidance([app])));
   assert.deepEqual(personas.save({ id: persona.id, name: persona.name }).apps, [app]);
   assert.deepEqual(personas.save({ id: persona.id, name: persona.name, apps: [] }).apps, []);
   assert.throws(() =>
