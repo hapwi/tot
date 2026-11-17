@@ -22,9 +22,7 @@ test("the Usage view shows only limits and handles a disconnected Tot host", asy
     oxc: { jsx: { runtime: "automatic" } },
   });
   try {
-    const { UsageView } = await server.ssrLoadModule(
-      "/src/components/usage.tsx",
-    );
+    const { UsageView } = await server.ssrLoadModule("/src/components/usage.tsx");
     const html = renderToStaticMarkup(createElement(UsageView, { rpc: null }));
     assert.match(html, /Usage/);
     assert.match(html, /Connect to Tot/);

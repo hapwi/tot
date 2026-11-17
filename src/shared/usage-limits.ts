@@ -6,8 +6,7 @@ type Config = ChatMethods["server.getConfig"]["output"];
 type RawProvider = NonNullable<Config["providers"][number]>;
 type RawSource = NonNullable<NonNullable<Config["usageLimitSources"]>[number]>;
 type RawLimits = NonNullable<RawProvider["usageLimits"]>;
-export type ResetCreditInput =
-  ChatMethods["provider.consumeResetCredit"]["input"];
+export type ResetCreditInput = ChatMethods["provider.consumeResetCredit"]["input"];
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -41,16 +40,10 @@ export interface Limits {
 }
 
 /** The wire format admits nulls and non-finite numbers; the view only sees finite, typed limits. */
-export function parseLimits(
-  raw: RawLimits | null | undefined,
-): Limits | undefined {
+export function parseLimits(raw: RawLimits | null | undefined): Limits | undefined {
   if (!raw || typeof raw.checkedAt !== "string") return undefined;
   const windows = (raw.windows ?? []).flatMap((window): LimitWindow[] => {
-    if (
-      !window ||
-      typeof window.usedPercent !== "number" ||
-      !Number.isFinite(window.usedPercent)
-    )
+    if (!window || typeof window.usedPercent !== "number" || !Number.isFinite(window.usedPercent))
       return [];
     return [
       {
@@ -69,19 +62,13 @@ export function parseLimits(
   return {
     checkedAt: raw.checkedAt,
     windows,
-    ...(raw.credentialFingerprint
-      ? { credentialFingerprint: raw.credentialFingerprint }
-      : {}),
+    ...(raw.credentialFingerprint ? { credentialFingerprint: raw.credentialFingerprint } : {}),
     ...(credits
       ? {
           resetCredits: {
             availableCount: credits.availableCount,
-            ...(credits.nextExpiresAt
-              ? { nextExpiresAt: credits.nextExpiresAt }
-              : {}),
-            ...(credits.nextCreditId
-              ? { nextCreditId: credits.nextCreditId }
-              : {}),
+            ...(credits.nextExpiresAt ? { nextExpiresAt: credits.nextExpiresAt } : {}),
+            ...(credits.nextCreditId ? { nextCreditId: credits.nextCreditId } : {}),
           },
         }
       : {}),
@@ -97,9 +84,7 @@ export function parseLimits(
       ? {
           unavailable: {
             reason: raw.unavailable.reason,
-            ...(raw.unavailable.message
-              ? { message: raw.unavailable.message }
-              : {}),
+            ...(raw.unavailable.message ? { message: raw.unavailable.message } : {}),
           },
         }
       : {}),
@@ -116,21 +101,14 @@ export function limitsSnapshot(
   sources: Config["usageLimitSources"] | undefined,
 ): LimitsSnapshot {
   return {
-    providers: (providers ?? []).filter(
-      (provider): provider is RawProvider => provider !== null,
-    ),
-    sources: (sources ?? []).filter(
-      (source): source is RawSource => source !== null,
-    ),
+    providers: (providers ?? []).filter((provider): provider is RawProvider => provider !== null),
+    sources: (sources ?? []).filter((source): source is RawSource => source !== null),
   };
 }
 
 function providersWithLimits(providers: readonly RawProvider[]) {
   return providers.filter(
-    (provider) =>
-      provider.enabled &&
-      provider.installed &&
-      provider.availability !== "unavailable",
+    (provider) => provider.enabled && provider.installed && provider.availability !== "unavailable",
   );
 }
 
@@ -169,10 +147,7 @@ function accountKeyResolver(reports: Iterable<AccountReport>) {
   for (const report of reports) {
     const key = accountKey(report);
     if (key && report.workspaceId)
-      workspaces.set(
-        key,
-        (workspaces.get(key) ?? new Set()).add(report.workspaceId),
-      );
+      workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
   }
   return (report: AccountReport): string | null => {
     const key = accountKey(report);
@@ -188,23 +163,17 @@ const nativeReport = (provider: RawProvider): AccountReport => ({
   driver: provider.driver,
   email: provider.auth.email,
   workspaceId: provider.auth.workspaceId,
-  credentialFingerprint:
-    provider.usageLimits?.credentialFingerprint ?? undefined,
+  credentialFingerprint: provider.usageLimits?.credentialFingerprint ?? undefined,
 });
 
-const hubAccountName = (account: { readonly id: string }) =>
-  account.id.replace(/\.json$/i, "");
+const hubAccountName = (account: { readonly id: string }) => account.id.replace(/\.json$/i, "");
 
 /** A failed probe that still carries windows keeps its last bars, marked stale. */
 function showsBars(limits: Limits) {
-  return (
-    limits.windows.length > 0 && limits.unavailable?.reason !== "unsupported"
-  );
+  return limits.windows.length > 0 && limits.unavailable?.reason !== "unsupported";
 }
 
-export function collectLimitAccounts(
-  snapshot: LimitsSnapshot,
-): readonly LimitAccount[] {
+export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
   const time = (account: LimitAccount) => Date.parse(account.limits.checkedAt);
   const merge = (key: string, next: LimitAccount) => {
@@ -225,17 +194,14 @@ export function collectLimitAccounts(
       sourceLabel: previous.sourceLabel === null ? null : next.sourceLabel,
       // Prefer hub redemption: it also clears the hub's routing cooldown.
       redeem:
-        [next, previous].find(
-          (account) => account.redeem && "sourceId" in account.redeem,
-        )?.redeem ??
+        [next, previous].find((account) => account.redeem && "sourceId" in account.redeem)
+          ?.redeem ??
         credits?.redeem ??
         winner.redeem,
       stale: winner.stale,
       limits: {
         ...winner.limits,
-        ...(credits?.limits.resetCredits
-          ? { resetCredits: credits.limits.resetCredits }
-          : {}),
+        ...(credits?.limits.resetCredits ? { resetCredits: credits.limits.resetCredits } : {}),
       },
     });
   };
@@ -250,8 +216,7 @@ export function collectLimitAccounts(
                 driver: account.driver,
                 email: account.email,
                 workspaceId: account.workspaceId,
-                credentialFingerprint:
-                  account.usageLimits.credentialFingerprint ?? undefined,
+                credentialFingerprint: account.usageLimits.credentialFingerprint ?? undefined,
               },
             ]
           : [],
@@ -311,9 +276,7 @@ export function collectLimitAccounts(
 
 export function limitsNotice(limits: Limits): string | null {
   if (limits.unavailable?.reason === "unsupported")
-    return (
-      limits.unavailable.message ?? "This account has no subscription limits."
-    );
+    return limits.unavailable.message ?? "This account has no subscription limits.";
   if (limits.unavailable?.reason === "probeFailed")
     return limits.unavailable.message ?? "Could not read limits.";
   return limits.windows.length === 0 ? "No limits reported." : null;
@@ -329,9 +292,7 @@ export interface LimitNotice {
  * What the bars cannot show: failed reads (with or without last-known bars), sources that
  * report nothing, and providers whose first check has not landed yet.
  */
-export function collectLimitNotices(
-  snapshot: LimitsSnapshot,
-): readonly LimitNotice[] {
+export function collectLimitNotices(snapshot: LimitsSnapshot): readonly LimitNotice[] {
   const notices: LimitNotice[] = [];
   for (const provider of providersWithLimits(snapshot.providers)) {
     const subject = provider.displayName?.trim() || provider.driver;
@@ -386,8 +347,7 @@ export function collectExternalUsageLinks(snapshot: LimitsSnapshot) {
   >();
   for (const provider of providersWithLimits(snapshot.providers)) {
     const limits = parseLimits(provider.usageLimits);
-    if (!limits?.externalUsage || provider.auth.status !== "authenticated")
-      continue;
+    if (!limits?.externalUsage || provider.auth.status !== "authenticated") continue;
     const entry = links.get(limits.externalUsage.url) ?? {
       ...limits.externalUsage,
       message: limits.unavailable?.message,
@@ -449,8 +409,7 @@ export const CURSOR_USAGE_WINDOWS = [
   {
     id: "apiPercentUsed",
     label: "Other Models",
-    description:
-      "Usage allowance for third-party models such as Claude, GPT, and Gemini.",
+    description: "Usage allowance for third-party models such as Claude, GPT, and Gemini.",
   },
 ] as const;
 
@@ -477,8 +436,7 @@ function hasDuplicateCursorTotal(pool: LimitPool): boolean {
 export function cursorUsageWindowDetails(id: string, pool: LimitPool) {
   const details = CURSOR_USAGE_WINDOWS.find((window) => window.id === id);
   return details &&
-    ((pool.windows.length === 1 && id === "totalPercentUsed") ||
-      hasDuplicateCursorTotal(pool))
+    ((pool.windows.length === 1 && id === "totalPercentUsed") || hasDuplicateCursorTotal(pool))
     ? { ...details, label: null, description: undefined }
     : details;
 }
@@ -492,8 +450,7 @@ export function displayLimitWindows(pool: LimitPool) {
   if (pool.driver === "antigravity") {
     return [...pool.windows].sort(
       (left, right) =>
-        Number(!left.id.startsWith("gemini-")) -
-          Number(!right.id.startsWith("gemini-")) ||
+        Number(!left.id.startsWith("gemini-")) - Number(!right.id.startsWith("gemini-")) ||
         left.id
           .replace(/-(5h|weekly|quota)$/, "")
           .localeCompare(right.id.replace(/-(5h|weekly|quota)$/, "")) ||
@@ -501,17 +458,12 @@ export function displayLimitWindows(pool: LimitPool) {
     );
   }
   if (pool.driver !== "cursor") return pool.windows;
-  const hasAuto = pool.windows.some(
-    (window) => window.id === "autoPercentUsed",
-  );
+  const hasAuto = pool.windows.some((window) => window.id === "autoPercentUsed");
   const hasApi = pool.windows.some((window) => window.id === "apiPercentUsed");
   const hideTotal = (hasAuto && hasApi) || hasDuplicateCursorTotal(pool);
   return pool.windows
     .filter((window) => !hideTotal || window.id !== "totalPercentUsed")
-    .sort(
-      (left, right) =>
-        cursorUsageWindowRank(left.id) - cursorUsageWindowRank(right.id),
-    );
+    .sort((left, right) => cursorUsageWindowRank(left.id) - cursorUsageWindowRank(right.id));
 }
 
 const CODEX_PLAN_CAPACITY: Record<string, number> = {
@@ -546,11 +498,7 @@ export function resetMillis(window: LimitWindow): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
-function poolMember(
-  account: LimitAccount,
-  reported: LimitWindow,
-  now: number,
-): LimitPoolMember {
+function poolMember(account: LimitAccount, reported: LimitWindow, now: number): LimitPoolMember {
   const spentWeekly =
     reported.kind === "session"
       ? account.limits.windows.find(
@@ -561,8 +509,7 @@ function poolMember(
               : account.driver === "codex" && window.kind === "weekly"),
         )
       : undefined;
-  if (!spentWeekly)
-    return { account, window: reported, refillPercent: reported.usedPercent };
+  if (!spentWeekly) return { account, window: reported, refillPercent: reported.usedPercent };
 
   const weeklyReset = resetMillis(spentWeekly);
   const sessionReset = resetMillis(reported);
@@ -588,11 +535,7 @@ function poolMember(
     }
   }
   // Suppression is not session spending, so it has no session pace clock.
-  const {
-    windowDurationMins: _duration,
-    resetsAt: _resetsAt,
-    ...rest
-  } = reported;
+  const { windowDurationMins: _duration, resetsAt: _resetsAt, ...rest } = reported;
   return {
     account,
     window: { ...rest, usedPercent: 100, ...(resetsAt ? { resetsAt } : {}) },
@@ -600,10 +543,7 @@ function poolMember(
   };
 }
 
-function poolWindows(
-  accounts: readonly LimitAccount[],
-  now: number,
-): readonly LimitPoolWindow[] {
+function poolWindows(accounts: readonly LimitAccount[], now: number): readonly LimitPoolWindow[] {
   const byKey = new Map<string, LimitPoolMember[]>();
   for (const account of accounts) {
     for (const reported of account.limits.windows) {
@@ -618,28 +558,19 @@ function poolWindows(
     }
   }
   const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
-    const memberByAccount = new Map(
-      members.map((member) => [member.account.key, member]),
-    );
+    const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
     const id = members[0]!.account.driver === "codex" ? key : first.id;
     // One unknown plan makes the pool incomparable by plan, so every member then counts once.
-    const capacities = members.map((member) =>
-      planCapacity(member.account, first.kind),
-    );
+    const capacities = members.map((member) => planCapacity(member.account, first.kind));
     const weights = capacities.every((capacity) => capacity !== undefined)
       ? (capacities as number[])
       : members.map(() => 1);
-    const weightOf = new Map(
-      members.map((member, index) => [member, weights[index]!]),
-    );
+    const weightOf = new Map(members.map((member, index) => [member, weights[index]!]));
     const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
     const usedPercent =
-      members.reduce(
-        (sum, member) =>
-          sum + member.window.usedPercent * weightOf.get(member)!,
-        0,
-      ) / totalWeight;
+      members.reduce((sum, member) => sum + member.window.usedPercent * weightOf.get(member)!, 0) /
+      totalWeight;
     // Judge pace only for windows with live reset clocks; others add spend without elapsed time.
     const timed = members.flatMap((member) => {
       const share = elapsedShare(member.window, now);
@@ -655,12 +586,10 @@ function poolWindows(
     });
     const timedWeight = timed.reduce((sum, entry) => sum + entry.weight, 0);
     const timedUsed =
-      timed.reduce((sum, entry) => sum + entry.used * entry.weight, 0) /
-      timedWeight;
+      timed.reduce((sum, entry) => sum + entry.used * entry.weight, 0) / timedWeight;
     const meanElapsed =
       timed.length > 0
-        ? timed.reduce((sum, entry) => sum + entry.elapsed * entry.weight, 0) /
-          timedWeight
+        ? timed.reduce((sum, entry) => sum + entry.elapsed * entry.weight, 0) / timedWeight
         : null;
     const resets = members
       .flatMap((member) => {
@@ -684,18 +613,14 @@ function poolWindows(
       label: first.label,
       members,
       columns: accounts.map(
-        (account) =>
-          memberByAccount.get(account.key) ?? { account, window: null },
+        (account) => memberByAccount.get(account.key) ?? { account, window: null },
       ),
       remainingPercent: Math.round(100 - usedPercent),
       pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
       resets,
     };
   });
-  return pools.sort(
-    (left, right) =>
-      WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind],
-  );
+  return pools.sort((left, right) => WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind]);
 }
 
 export function collectLimitPools(
@@ -711,20 +636,14 @@ export function collectLimitPools(
   return [...byDriver].map(([driver, members]) => {
     const orderWindow = members
       .flatMap((account) => account.limits.windows)
-      .sort(
-        (left, right) =>
-          WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind],
-      )[0];
+      .sort((left, right) => WINDOW_KIND_ORDER[left.kind] - WINDOW_KIND_ORDER[right.kind])[0];
     const orderReset = (account: LimitAccount) => {
       const window = account.limits.windows.find(
-        (candidate) =>
-          orderWindow &&
-          poolKey(driver, candidate) === poolKey(driver, orderWindow),
+        (candidate) => orderWindow && poolKey(driver, candidate) === poolKey(driver, orderWindow),
       );
       return (
-        (window
-          ? resetMillis(poolMember(account, window, now).window)
-          : null) ?? Number.POSITIVE_INFINITY
+        (window ? resetMillis(poolMember(account, window, now).window) : null) ??
+        Number.POSITIVE_INFINITY
       );
     };
     const name = (account: LimitAccount) =>
@@ -751,22 +670,14 @@ export function resetPassed(window: LimitWindow, now: number): boolean {
 
 export function elapsedShare(window: LimitWindow, now: number): number | null {
   const resetsAt = resetMillis(window);
-  if (
-    resetsAt === null ||
-    window.windowDurationMins === undefined ||
-    resetsAt <= now
-  )
-    return null;
+  if (resetsAt === null || window.windowDurationMins === undefined || resetsAt <= now) return null;
   const length = window.windowDurationMins * MINUTE;
   if (length <= 0) return null;
   return Math.max(0, Math.min(1, (length - (resetsAt - now)) / length));
 }
 
 // Bars show quota remaining, so even pace tracks time remaining.
-export function paceRemainingPercent(
-  window: LimitWindow,
-  now: number,
-): number | null {
+export function paceRemainingPercent(window: LimitWindow, now: number): number | null {
   const elapsed = elapsedShare(window, now);
   return elapsed === null ? null : Math.round((1 - elapsed) * 100);
 }
@@ -791,10 +702,7 @@ export function formatDuration(ms: number): string {
 }
 
 /** Compact countdown for a bar chip; a passed reset is never shown as a countdown. */
-export function formatResetsIn(
-  window: LimitWindow,
-  now: number,
-): string | null {
+export function formatResetsIn(window: LimitWindow, now: number): string | null {
   const resetsAt = resetMillis(window);
   if (resetsAt === null) return null;
   if (resetsAt <= now) return "reset due";

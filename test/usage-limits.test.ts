@@ -13,11 +13,7 @@ const now = Date.parse("2026-11-17T12:00:00Z");
 const iso = (offsetMs: number) => new Date(now + offsetMs).toISOString();
 const HOUR = 3_600_000;
 
-const provider = (
-  driver: string,
-  usageLimits: unknown,
-  extra: Record<string, unknown> = {},
-) =>
+const provider = (driver: string, usageLimits: unknown, extra: Record<string, unknown> = {}) =>
   ({
     instanceId: driver,
     driver,
@@ -76,10 +72,7 @@ test("limits pool per provider with remaining share, pace and reset countdown", 
   );
   const pools = collectLimitPools(collectLimitAccounts(snapshot), now);
   assert.deepEqual(
-    pools.map((pool) => [
-      pool.driver,
-      pool.windows.map((w) => [w.label, w.remainingPercent]),
-    ]),
+    pools.map((pool) => [pool.driver, pool.windows.map((w) => [w.label, w.remainingPercent])]),
     [
       [
         "claudeAgent",
@@ -121,11 +114,7 @@ test("absence, failures and passed resets are reported honestly, never as 0% or 
         windows: [],
         unavailable: { reason: "unsupported" },
       }),
-      provider(
-        "opencode",
-        { checkedAt: iso(0), windows: [] },
-        { enabled: false },
-      ),
+      provider("opencode", { checkedAt: iso(0), windows: [] }, { enabled: false }),
     ],
     [
       {
@@ -146,18 +135,10 @@ test("absence, failures and passed resets are reported honestly, never as 0% or 
   const window = accounts[0]!.limits.windows[0]!;
   assert.equal(formatResetsIn(window, now), "reset due");
   assert.equal(paceRemainingPercent(window, now), null);
-  assert.equal(
-    collectLimitPools(accounts, now)[0]!.windows[0]!.remainingPercent,
-    60,
-  );
-  const notices = collectLimitNotices(snapshot).map(
-    (n) => `${n.subject}: ${n.message}`,
-  );
+  assert.equal(collectLimitPools(accounts, now)[0]!.windows[0]!.remainingPercent, 60);
+  const notices = collectLimitNotices(snapshot).map((n) => `${n.subject}: ${n.message}`);
   assert.equal(notices[0], "grok: Limits not reported yet.");
-  assert.match(
-    notices[1]!,
-    /^cursor: Cursor timed out\. Showing limits last read/,
-  );
+  assert.match(notices[1]!, /^cursor: Cursor timed out\. Showing limits last read/);
   assert.equal(notices[2], "Hub: Bad key.");
   assert.equal(notices.length, 3);
 });
@@ -167,9 +148,7 @@ test("a hub account for the same login merges into the native account and keeps 
     [
       provider("codex", {
         checkedAt: iso(-HOUR),
-        windows: [
-          { id: "primary", kind: "session", label: "Session", usedPercent: 10 },
-        ],
+        windows: [{ id: "primary", kind: "session", label: "Session", usedPercent: 10 }],
       }),
     ],
     [

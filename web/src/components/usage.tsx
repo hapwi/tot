@@ -26,11 +26,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from "@/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ProviderIcon } from "@/components/provider-icon";
 import {
@@ -70,8 +66,7 @@ import {
   type ResetCreditInput,
 } from "../../../src/shared/usage-limits.ts";
 
-const message = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 // ---------------------------------------------------------------------------------------------
 // Live limits feed. One subscription per host outlives the dialog, so reopening renders the
@@ -127,25 +122,21 @@ function startFeed(feed: Feed, rpc: ChatRpc) {
       error: null,
     });
   const connect = () => {
-    const stream = rpc.subscribe(
-      "subscribeServerConfig",
-      { usageLimitSources: true },
-      (event) => {
-        if (disposed) return;
-        attempt = 0;
-        if (event.type === "snapshot") {
-          providers = event.config.providers;
-          sources = event.config.usageLimitSources ?? sources;
-          publish();
-        } else if (event.type === "providerStatuses") {
-          providers = event.payload.providers;
-          publish();
-        } else if (event.type === "usageLimitSourcesUpdated") {
-          sources = event.payload.sources;
-          if (providers) publish();
-        }
-      },
-    );
+    const stream = rpc.subscribe("subscribeServerConfig", { usageLimitSources: true }, (event) => {
+      if (disposed) return;
+      attempt = 0;
+      if (event.type === "snapshot") {
+        providers = event.config.providers;
+        sources = event.config.usageLimitSources ?? sources;
+        publish();
+      } else if (event.type === "providerStatuses") {
+        providers = event.payload.providers;
+        publish();
+      } else if (event.type === "usageLimitSourcesUpdated") {
+        sources = event.payload.sources;
+        if (providers) publish();
+      }
+    });
     cancel = stream.cancel;
     const again = (error?: unknown) => {
       if (disposed) return;
@@ -226,9 +217,7 @@ const BAR_COLOR: Record<string, string> = {
   muse: "#0866ff",
 };
 const barColor = (driver: string, accent?: string) =>
-  (accent && /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(accent)
-    ? accent
-    : undefined) ??
+  (accent && /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(accent) ? accent : undefined) ??
   BAR_COLOR[driver] ??
   "var(--foreground)";
 
@@ -247,12 +236,7 @@ const PACE: Record<LimitPace, { label: string; Icon: typeof GaugeIcon }> = {
 function PaceIcon({ pace }: { pace: LimitPace }) {
   const { label, Icon } = PACE[pace];
   return (
-    <span
-      role="img"
-      aria-label={label}
-      title={label}
-      className="inline-flex text-muted-foreground"
-    >
+    <span role="img" aria-label={label} title={label} className="inline-flex text-muted-foreground">
       <Icon className="size-3.5" />
     </span>
   );
@@ -260,11 +244,7 @@ function PaceIcon({ pace }: { pace: LimitPace }) {
 
 const resetsLabel = (window: LimitWindow, now: number) => {
   const text = formatResetsIn(window, now);
-  return text === null
-    ? null
-    : text === "reset due"
-      ? text
-      : `resets in ${text}`;
+  return text === null ? null : text === "reset due" ? text : `resets in ${text}`;
 };
 
 const timestamp = (value: string | number) =>
@@ -312,19 +292,11 @@ function accountName(account: LimitAccount) {
   return account.displayName ?? account.email ?? providerLabel(account.driver);
 }
 
-function Row({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
+function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3">
       <span className="text-muted-foreground">{label}</span>
-      <span className="min-w-0 break-words text-foreground tabular-nums">
-        {children}
-      </span>
+      <span className="min-w-0 break-words text-foreground tabular-nums">{children}</span>
     </div>
   );
 }
@@ -370,16 +342,12 @@ function SegmentDetails({
           <span className="truncate">{accountName(account)}</span>
         </span>
         {account.email && account.displayName ? (
-          <span className="truncate text-muted-foreground">
-            {account.email}
-          </span>
+          <span className="truncate text-muted-foreground">{account.email}</span>
         ) : null}
       </div>
       <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
         {account.plan ? <Row label="Plan">{account.plan}</Row> : null}
-        {account.sourceLabel ? (
-          <Row label="Via">{account.sourceLabel}</Row>
-        ) : null}
+        {account.sourceLabel ? <Row label="Via">{account.sourceLabel}</Row> : null}
         <Row label="Checked">{timestamp(account.limits.checkedAt)}</Row>
       </div>
       <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
@@ -391,9 +359,7 @@ function SegmentDetails({
               : `${timestamp(window.resetsAt)}${resets ? ` · in ${resets}` : ""}`}
           </Row>
         ) : null}
-        {timeLeft !== null ? (
-          <Row label="Even pace">{timeLeft}% left by now</Row>
-        ) : null}
+        {timeLeft !== null ? <Row label="Even pace">{timeLeft}% left by now</Row> : null}
         {restores ? <Row label="Restores">+{restores}% of pool</Row> : null}
       </div>
       {account.stale ? (
@@ -405,21 +371,16 @@ function SegmentDetails({
         <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
           <span className="text-muted-foreground tabular-nums">
             {credits.availableCount}{" "}
-            {credits.availableCount === 1 ? "reset credit" : "reset credits"}{" "}
-            banked{expires ? ` · next expires in ${expires}` : ""}
+            {credits.availableCount === 1 ? "reset credit" : "reset credits"} banked
+            {expires ? ` · next expires in ${expires}` : ""}
           </span>
           {confirming ? (
             <div className="flex flex-col gap-2 rounded-lg bg-muted/60 p-2.5">
               <span className="text-foreground">
-                Redeem one credit and clear this account’s current windows? This
-                cannot be undone.
+                Redeem one credit and clear this account’s current windows? This cannot be undone.
               </span>
               <div className="flex justify-end gap-1.5">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => setConfirming(false)}
-                >
+                <Button size="xs" variant="ghost" onClick={() => setConfirming(false)}>
                   Cancel
                 </Button>
                 <Button
@@ -451,13 +412,7 @@ function SegmentDetails({
   );
 }
 
-function ResetChip({
-  resets,
-  credits,
-}: {
-  resets: string | null;
-  credits: number;
-}) {
+function ResetChip({ resets, credits }: { resets: string | null; credits: number }) {
   if (!resets && !credits) return null;
   return (
     <span className="ms-auto flex min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-background/85 px-1.5 py-0.5 text-ui-2xs whitespace-nowrap text-foreground tabular-nums">
@@ -537,10 +492,7 @@ function PoolSegment({
             style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
             className="relative h-5 min-w-0 cursor-pointer rounded-lg bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[state=open]:ring-1 data-[state=open]:ring-border @lg/pool:h-8"
           >
-            <span
-              aria-hidden
-              className="absolute inset-0 overflow-hidden rounded-lg"
-            >
+            <span aria-hidden className="absolute inset-0 overflow-hidden rounded-lg">
               <span className="absolute inset-0" style={paceMark?.gap}>
                 <span
                   className={cn(
@@ -579,9 +531,7 @@ function PoolSegment({
             >
               {showAccountName ? (
                 <>
-                  <span className="min-w-0 truncate font-medium text-foreground">
-                    {name}
-                  </span>
+                  <span className="min-w-0 truncate font-medium text-foreground">{name}</span>
                   <span className="shrink-0 font-medium text-foreground tabular-nums">
                     {remaining}%
                   </span>
@@ -591,11 +541,7 @@ function PoolSegment({
             </span>
           </button>
         </PopoverTrigger>
-        <PopoverContent
-          side="top"
-          sideOffset={6}
-          className="w-72 max-w-[calc(100vw-2rem)]"
-        >
+        <PopoverContent side="top" sideOffset={6} className="w-72 max-w-[calc(100vw-2rem)]">
           {details}
         </PopoverContent>
       </Popover>
@@ -612,12 +558,8 @@ function PoolSegment({
           />
           <span className="relative">{index}</span>
         </span>
-        <span className="min-w-0 truncate font-medium text-foreground">
-          {name}
-        </span>
-        <span className="shrink-0 font-medium text-foreground tabular-nums">
-          {remaining}%
-        </span>
+        <span className="min-w-0 truncate font-medium text-foreground">{name}</span>
+        <span className="shrink-0 font-medium text-foreground tabular-nums">{remaining}%</span>
         <span className="ms-auto flex shrink-0 items-center gap-1.5 text-ui-2xs text-muted-foreground tabular-nums">
           {resets ? (
             <span className="inline-flex items-center gap-1">
@@ -656,18 +598,13 @@ function PoolWindowCard({
 }) {
   const nextRefill = pool.resets.find((reset) => reset.restoresPercent > 0);
   const restores = new Map(
-    pool.resets.map((reset) => [
-      reset.member.account.key,
-      reset.restoresPercent,
-    ]),
+    pool.resets.map((reset) => [reset.member.account.key, reset.restoresPercent]),
   );
   return (
     <div className="grid items-center gap-x-6 gap-y-3 rounded-xl border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
         {label !== null ? (
-          <span className="text-sm font-medium text-foreground">
-            {label ?? pool.label}
-          </span>
+          <span className="text-sm font-medium text-foreground">{label ?? pool.label}</span>
         ) : null}
         <span className="flex items-baseline gap-2">
           <span className="text-3xl font-medium text-foreground tabular-nums">
@@ -701,10 +638,7 @@ function PoolWindowCard({
                 refillPercent={member.refillPercent}
                 color={
                   member.account.accentColor
-                    ? barColor(
-                        member.account.driver,
-                        member.account.accentColor,
-                      )
+                    ? barColor(member.account.driver, member.account.accentColor)
                     : color
                 }
                 now={now}
@@ -718,9 +652,7 @@ function PoolWindowCard({
         </div>
       </div>
       {description ? (
-        <p className="text-xs text-muted-foreground md:col-span-2">
-          {description}
-        </p>
+        <p className="text-xs text-muted-foreground md:col-span-2">{description}</p>
       ) : null}
     </div>
   );
@@ -746,9 +678,7 @@ function PoolSection({
       </h2>
       {displayLimitWindows(pool).map((window) => {
         const details =
-          pool.driver === "cursor"
-            ? cursorUsageWindowDetails(window.id, pool)
-            : undefined;
+          pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool) : undefined;
         return (
           <PoolWindowCard
             key={`${window.kind}:${window.id}`}
@@ -768,11 +698,7 @@ function PoolSection({
 
 function LimitsSkeleton() {
   return (
-    <div
-      role="status"
-      aria-label="Reading provider limits"
-      className="flex flex-col gap-8"
-    >
+    <div role="status" aria-label="Reading provider limits" className="flex flex-col gap-8">
       {[0, 1].map((key) => (
         <div key={key} className="flex flex-col gap-3">
           <Skeleton className="h-5 w-24" />
@@ -793,11 +719,7 @@ const HIDDEN_KEY = "tot:usage-limits:hidden-providers";
 function readHidden(): Set<string> {
   try {
     const value = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]");
-    return new Set(
-      Array.isArray(value)
-        ? value.filter((item) => typeof item === "string")
-        : [],
-    );
+    return new Set(Array.isArray(value) ? value.filter((item) => typeof item === "string") : []);
   } catch {
     return new Set();
   }
@@ -876,13 +798,9 @@ export function UsageView({
         setBusyKey(account.key);
         setStatus(null);
         try {
-          const receipt = await rpc.request(
-            "provider.consumeResetCredit",
-            input,
-            {
-              mutation: true,
-            },
-          );
+          const receipt = await rpc.request("provider.consumeResetCredit", input, {
+            mutation: true,
+          });
           setStatus(
             `${accountName(account)}: ${receipt.warning ?? OUTCOME[receipt.outcome] ?? "Done."}`,
           );
@@ -899,17 +817,12 @@ export function UsageView({
 
   const pools = view?.pools.filter((pool) => !hidden.has(pool.driver)) ?? [];
   const notices =
-    view?.notices.filter(
-      (notice) => !notice.driver || !hidden.has(notice.driver),
-    ) ?? [];
+    view?.notices.filter((notice) => !notice.driver || !hidden.has(notice.driver)) ?? [];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-12 items-center gap-1 border-b border-border px-3 py-2 sm:px-4">
-        <nav
-          aria-label="Usage filters"
-          className="mr-auto flex min-w-0 items-center gap-1 text-sm"
-        >
+        <nav aria-label="Usage filters" className="mr-auto flex min-w-0 items-center gap-1 text-sm">
           <DialogTitleOrSpan closable={closable} />
           <span aria-hidden className="text-muted-foreground/50">
             /
@@ -933,9 +846,7 @@ export function UsageView({
                   key={driver}
                   checked={!hidden.has(driver)}
                   onSelect={(event) => event.preventDefault()}
-                  onCheckedChange={(checked) =>
-                    toggle(driver, checked === true)
-                  }
+                  onCheckedChange={(checked) => toggle(driver, checked === true)}
                 >
                   <ProviderIcon driverKind={driver} className="size-4" />
                   {providerLabel(driver)}
@@ -966,9 +877,7 @@ export function UsageView({
           onClick={() => void feed.refresh()}
           className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
         >
-          <RefreshCwIcon
-            className={cn(feed.refreshing && "motion-safe:animate-spin")}
-          />
+          <RefreshCwIcon className={cn(feed.refreshing && "motion-safe:animate-spin")} />
         </Button>
         {closable ? (
           <DialogClose asChild>
@@ -984,10 +893,7 @@ export function UsageView({
         ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
-        <div
-          className="mx-auto flex max-w-4xl flex-col gap-8"
-          aria-busy={feed.refreshing}
-        >
+        <div className="mx-auto flex max-w-4xl flex-col gap-8" aria-busy={feed.refreshing}>
           {!rpc ? (
             <p className="text-sm text-muted-foreground">
               Connect to Tot to see your providers’ subscription limits.
@@ -1004,8 +910,7 @@ export function UsageView({
             <>
               {feed.error ? (
                 <p role="status" className="text-xs text-muted-foreground">
-                  Lost the live connection. Showing the last limits received;
-                  reconnecting…
+                  Lost the live connection. Showing the last limits received; reconnecting…
                 </p>
               ) : null}
               {status ? (
@@ -1013,9 +918,7 @@ export function UsageView({
                   {status}
                 </p>
               ) : null}
-              {pools.length === 0 &&
-              notices.length === 0 &&
-              view.links.length === 0 ? (
+              {pools.length === 0 && notices.length === 0 && view.links.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   {drivers.length > 0 && shown.length === 0
                     ? "Every provider is filtered out."
@@ -1042,9 +945,7 @@ export function UsageView({
                       {link.accounts.join(", ")}
                     </p>
                     {link.message ? (
-                      <p className="max-w-xl text-xs text-muted-foreground">
-                        {link.message}
-                      </p>
+                      <p className="max-w-xl text-xs text-muted-foreground">{link.message}</p>
                     ) : null}
                   </div>
                   <Button asChild variant="ghost" size="xs">
@@ -1063,17 +964,12 @@ export function UsageView({
                       className="flex items-start gap-2 text-muted-foreground"
                     >
                       {notice.driver ? (
-                        <ProviderIcon
-                          driverKind={notice.driver}
-                          className="mt-px size-3.5"
-                        />
+                        <ProviderIcon driverKind={notice.driver} className="mt-px size-3.5" />
                       ) : (
                         <TriangleAlertIcon className="mt-px size-3.5 text-amber-600 dark:text-amber-400" />
                       )}
                       <span className="min-w-0 break-words">
-                        <span className="font-medium text-foreground">
-                          {notice.subject}
-                        </span>{" "}
+                        <span className="font-medium text-foreground">{notice.subject}</span>{" "}
                         {notice.message}
                       </span>
                     </li>
