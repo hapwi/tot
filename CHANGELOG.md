@@ -6,7 +6,7 @@
 
 - Closing Tot clears the work area, including when the hosting window moves to the tray. Reopening starts with an empty work area while keeping the preferred panel width.
 - Browser pages receive their selected desktop dimensions before the first site's scripts run. Dimensions survive navigation, and agent input waits for resizing to finish before mapping a click to the page.
-- Independent jobs in Tot's conversation keep separate browser tabs. A related follow-up can continue its original job; another unfinished job's page is protected from reuse.
+- Independent jobs in Tot's conversation keep separate browser tabs. Tot, personas and workers open a fresh tab unless reuse is explicit. A related follow-up can continue its original job; another unfinished job's page is protected from reuse.
 - Browser observations wait briefly for your typing to finish, then continue from the updated page. Delayed agent input is marked when it actually runs so it is not mistaken for your input.
 - Answering an in-app question keeps Tot's tools connected to the live request and its original browser. A sign-in-blocked request gives a concrete resume step, and narrower stops are instructed to preserve other authorized work.
 

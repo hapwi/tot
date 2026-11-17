@@ -404,7 +404,7 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
       mac.clientId,
       "parent",
       operation,
-      operation === "preview_open" ? { url: "https://example.com" } : {},
+      operation === "preview_open" ? { url: "https://example.com", reuseExistingTab: true } : {},
       async (name) => {
         calls.push(name);
         return { content: [], structuredContent: { available: true } };
@@ -1027,4 +1027,66 @@ test("independent jobs in Tot's same conversation never borrow or implicitly nav
   const lease = await browsers.pin(device.clientId, "tot", a.tabId, "job-a");
   [...browsers.tabs.values()].find((tab) => tab.tabId === a.tabId)!.ownerId = "job-b";
   await assert.rejects(lease.run("preview_click", {}, invoke), /changed/);
+});
+
+test("persona and worker browser opens are fresh unless their own tab reuse is explicit", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const device = connect("desktop");
+  const open = browsers.open.bind(browsers);
+  t.mock.method(browsers, "open", async (...args: Parameters<typeof browsers.open>) => {
+    const tab = await open(...args);
+    tab.attached = true;
+    tab.localTabId = `local-${tab.tabId}`;
+    return tab;
+  });
+  const invoke = async (_name: string, args: Record<string, unknown>) => ({
+    structuredContent: { tabId: args.tabId, tabs: [] },
+  });
+  for (const thread of ["persona", "worker"]) {
+    const first = (
+      await browsers.call(
+        device.clientId,
+        thread,
+        "preview_open",
+        { url: "https://example.com/a" },
+        invoke,
+      )
+    ).structuredContent as any;
+    const second = (
+      await browsers.call(
+        device.clientId,
+        thread,
+        "preview_open",
+        { url: "https://example.com/b" },
+        invoke,
+      )
+    ).structuredContent as any;
+    assert.notEqual(first.tabId, second.tabId);
+    const reused = (
+      await browsers.call(
+        device.clientId,
+        thread,
+        "preview_open",
+        { url: "https://example.com/c", reuseExistingTab: true },
+        invoke,
+      )
+    ).structuredContent as any;
+    assert.equal(reused.tabId, second.tabId);
+  }
+});
+
+test("host fallback opens fresh by default and honors an explicit owned tab", async (t) => {
+  const { browsers } = fixture(t);
+  t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: [{ tabId: "existing" }] }));
+  const received: Record<string, unknown>[] = [];
+  const invoke = async (_name: string, args: Record<string, unknown>) => {
+    received.push(args);
+    return { content: [] };
+  };
+  await browsers.callHost("persona", "preview_open", {}, invoke);
+  assert.equal(received.at(-1)!.reuseExistingTab, false);
+  assert.equal(received.at(-1)!.tabId, undefined);
+  await browsers.callHost("persona", "preview_open", { tabId: "existing" }, invoke);
+  assert.equal(received.at(-1)!.reuseExistingTab, true);
+  assert.equal(received.at(-1)!.tabId, "existing");
 });
