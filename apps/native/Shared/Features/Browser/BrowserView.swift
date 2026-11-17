@@ -53,7 +53,7 @@ struct BrowserView: View {
                 Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
                     .accessibilityIdentifier("tot.browser-close")
             }
-            .labelStyle(.iconOnly).font(.body)
+            .labelStyle(.iconOnly).font(.tot(.body))
             .buttonStyle(FloatingBrowserControlStyle())
             .glassEffect(.regular.interactive(), in: .capsule)
             .padding(.trailing, 12).padding(.top, 4)
@@ -78,7 +78,7 @@ struct BrowserView: View {
                     Button("Refresh viewport diagnostics") {
                         Task { await refreshDiagnostics() }
                     }.accessibilityIdentifier("tot.browser-refresh-diagnostics")
-                    Text("Browser diagnostics").font(.caption2)
+                    Text("Browser diagnostics").font(.tot(.caption2))
                         .accessibilityIdentifier("tot.browser-diagnostics")
                         .accessibilityValue(model.viewportDiagnostic + scrollDiagnostic + layoutDiagnostic)
                 }
@@ -127,7 +127,7 @@ struct BrowserView: View {
                 TextField("Search Brave or enter address", text: $model.address).addressEntry().keyboardType(.webSearch).focused($addressFocused)
                     .submitLabel(.go).onSubmit { addressFocused = false; model.open(model.address) }
                     .accessibilityIdentifier("tot.browser-address")
-                    .font(.callout).frame(minHeight: 44)
+                    .font(.tot(.callout)).frame(minHeight: 44)
                 if addressFocused && !model.address.isEmpty {
                     Button("Clear address", systemImage: "xmark.circle.fill") { model.address = "" }
                         .labelStyle(.iconOnly).frame(width: 44, height: 44).foregroundStyle(.secondary)
@@ -145,12 +145,12 @@ struct BrowserView: View {
             .padding(.horizontal, 4)
             .glassEffect(.regular.interactive(), in: .capsule)
             if let url = model.page.url, BrowserAddress.isLoopback(url) {
-                Text("Localhost is this iPhone").font(.caption).foregroundStyle(.orange).padding(.horizontal, 14)
+                Text("Localhost is this iPhone").font(.tot(.caption)).foregroundStyle(.orange).padding(.horizontal, 14)
             } else if model.page.url?.scheme == "http" {
-                Text("HTTP · Not encrypted").font(.caption).foregroundStyle(.orange).padding(.horizontal, 14)
+                Text("HTTP · Not encrypted").font(.tot(.caption)).foregroundStyle(.orange).padding(.horizontal, 14)
             }
             if let error = model.error {
-                Text(error).font(.footnote).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(error).font(.tot(.footnote)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("tot.browser-error")
             }
             if model.page.isLoading {

@@ -4,26 +4,40 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; form-action 'none'; base-uri 'none'"
     />
     <title>Connect Tot</title>
     <style>
+      @font-face {
+        font-family: Inter;
+        src: url("assets/inter-latin.woff2") format("woff2");
+        font-weight: 400 500;
+        font-display: swap;
+      }
+      h1,
+      h2,
+      h3,
+      strong,
+      b {
+        font-weight: 500;
+      }
       :root {
-        color-scheme: dark light;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-        background: #141414;
-        color: #f5f5f5;
+        color-scheme: dark;
+        letter-spacing: -0.15px;
+        font-family: Inter, system-ui, sans-serif;
+        background: #1c1c1c;
+        color: #e5e5e5;
       }
       body {
         margin: 32px;
       }
       h1 {
         font-size: 24px;
-        font-weight: 600;
+        font-weight: 500;
         margin: 0 0 12px;
       }
       p {
-        color: #8e8e8e;
+        color: #a1a1a1;
         line-height: 1.5;
         font-size: 14px;
       }
@@ -36,9 +50,9 @@
         box-sizing: border-box;
         width: 100%;
         padding: 12px;
-        border: 1px solid #2a2a2a;
+        border: 1px solid #404040;
         border-radius: 8px;
-        background: #1b1b1b;
+        background: #262626;
         color: inherit;
         font: inherit;
         font-size: 14px;
@@ -49,8 +63,8 @@
         padding: 10px 16px;
         border: 0;
         border-radius: 8px;
-        background: #346bf1;
-        color: #ffffff;
+        background: #e5e5e5;
+        color: #1c1c1c;
         font: inherit;
         cursor: pointer;
       }
@@ -61,7 +75,7 @@
       }
       input:focus-visible,
       button:focus-visible {
-        outline: 2px solid #346bf1;
+        outline: 2px solid #e5e5e5;
         outline-offset: 3px;
       }
     </style>

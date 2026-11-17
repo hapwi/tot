@@ -28,10 +28,10 @@ struct WorkerResultCard: View {
         let showsDetails = expanded && hasDetails
         VStack(alignment: .leading, spacing: 8) {
             Label(result.title, systemImage: result.failed ? "exclamationmark.circle" : result.unreported ? "circle.dashed" : "checkmark.circle")
-                .font(.subheadline.weight(.semibold)).lineLimit(2)
+                .font(.tot(.subheadline, weight: .medium)).lineLimit(2)
             if !showsDetails {
                 Text((try? AttributedString(markdown: preview, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(preview))
-                    .font(.subheadline).foregroundStyle(.secondary).lineLimit(hasDetails ? 2 : nil)
+                    .font(.tot(.subheadline)).foregroundStyle(.secondary).lineLimit(hasDetails ? 2 : nil)
                     .accessibilityIdentifier("tot.result-preview")
             }
             HStack {
@@ -52,7 +52,7 @@ struct WorkerResultCard: View {
                 if hasDetails {
                     Button(showsDetails ? "Less" : "Details", systemImage: showsDetails ? "chevron.up" : "chevron.down") { expanded.toggle() }
                 }
-            }.font(.caption).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
+            }.font(.tot(.caption)).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
             if showsDetails {
                 Divider()
                 MarkdownView(text: narrative, resultDetails: true)
@@ -62,12 +62,12 @@ struct WorkerResultCard: View {
                     }
                     Spacer()
                     Button("Copy result", systemImage: "doc.on.doc") { Clipboard.copy(narrative) }
-                }.font(.caption).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
+                }.font(.tot(.caption)).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
             }
         }
         .padding(14)
         .tint(.primary)
-        .glassEffect(.regular, in: .rect(cornerRadius: 18))
+        .glassEffect(.regular, in: .rect(cornerRadius: 12))
         .contextMenu { Button("Copy result", systemImage: "doc.on.doc") { Clipboard.copy(narrative) } }
         .accessibilityActions { Button("Copy result") { Clipboard.copy(narrative) } }
         .accessibilityElement(children: .contain)

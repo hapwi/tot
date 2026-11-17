@@ -1,0 +1,39 @@
+import SwiftUI
+import UIKit
+
+/// The same two Inter weights as the desktop, retaining native Dynamic Type scaling.
+extension Font {
+    static func tot(_ style: Font.TextStyle, weight: Font.Weight? = nil) -> Font {
+        let size: CGFloat
+        let heading: Bool
+        switch style {
+        case .largeTitle: (size, heading) = (34, true)
+        case .title: (size, heading) = (28, true)
+        case .title2: (size, heading) = (22, true)
+        case .title3: (size, heading) = (20, true)
+        case .headline: (size, heading) = (17, true)
+        case .body: (size, heading) = (17, false)
+        case .callout: (size, heading) = (16, false)
+        case .subheadline: (size, heading) = (15, false)
+        case .footnote: (size, heading) = (13, false)
+        case .caption: (size, heading) = (12, false)
+        case .caption2: (size, heading) = (11, false)
+        @unknown default: (size, heading) = (17, false)
+        }
+        let medium = weight == .medium || (weight == nil && heading)
+        return .custom(medium ? "Inter-Medium" : "Inter-Regular", size: size, relativeTo: style)
+    }
+}
+
+enum TotTypography {
+    static func uiFont(_ style: UIFont.TextStyle, size: CGFloat, medium: Bool = false) -> UIFont {
+        let font = UIFont(name: medium ? "Inter-Medium" : "Inter-Regular", size: size)
+            ?? UIFont.systemFont(ofSize: size, weight: medium ? .medium : .regular)
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: font)
+    }
+
+    @MainActor static func configureNavigation() {
+        UINavigationBar.appearance().titleTextAttributes = [.font: uiFont(.headline, size: 17, medium: true), .kern: -0.15]
+        UINavigationBar.appearance().largeTitleTextAttributes = [.font: uiFont(.largeTitle, size: 34, medium: true), .kern: -0.15]
+    }
+}

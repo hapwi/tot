@@ -47,7 +47,7 @@ struct RootView: View {
                                     CompanionView(appearance: store.appearance, accent: store.accent, working: store.running)
                                         .frame(width: 38, height: 38).accessibilityHidden(true)
                                 }
-                                Text(store.nickname).font(.headline).lineLimit(1)
+                                Text(store.nickname).font(.tot(.headline)).lineLimit(1)
                             }
                             .accessibilityAddTraits(.isHeader)
                         }

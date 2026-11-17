@@ -44,7 +44,7 @@ export function MessageTask({
       title={label}
       aria-label={label}
       className={cn(
-        "focus-ring mb-2 inline-flex h-6 w-fit max-w-full items-center gap-1.5 rounded-full border border-border/70 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground",
+        "focus-ring mb-2 inline-flex h-6 w-fit max-w-full items-center gap-1.5 rounded-lg border border-border/70 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground",
         className,
       )}
       onClick={() => navigation?.work(task.reference.taskId)}

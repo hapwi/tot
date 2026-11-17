@@ -20,6 +20,7 @@ import { Address, BrowserMenu } from "./browser-surface";
 import { DeviceToolbar } from "./device-toolbar";
 import { validViewport, type BrowserViewport } from "../../../../desktop/browser-viewport";
 import { useSharedBrowsers, useSharedBrowserState } from "./shared-browser-context";
+import { useMediaQuery } from "@/hooks/use-media-query";
 import { useSurfaceActive } from "./surface-active";
 import {
   browserAddress,
@@ -155,6 +156,38 @@ function useSharedPageController({
   // A trackpad fires wheel events far faster than the host can scroll; one sum per frame keeps up.
   const pendingWheel = useRef<Extract<PreviewStreamInput, { type: "wheel" }> | null>(null);
   const canInput = connected && control?.controller === "you" && control.canOperate;
+  const systemDark = useMediaQuery("(prefers-color-scheme: dark)");
+  const systemColorScheme = systemDark ? "dark" : "light";
+  useEffect(() => {
+    if (
+      !active ||
+      !canInput ||
+      (tab.colorScheme ?? "system") !== "system" ||
+      tab.systemColorScheme === systemColorScheme
+    )
+      return;
+    void browser.rpc
+      .request(
+        "preview.adjust",
+        {
+          threadId: tab.threadId,
+          tabId: tab.tabId,
+          systemColorScheme,
+        },
+        { mutation: true },
+      )
+      .catch((reason) => setError(String(reason)));
+  }, [
+    active,
+    canInput,
+    browser,
+    tab.threadId,
+    tab.tabId,
+    tab.colorScheme,
+    tab.systemColorScheme,
+    systemColorScheme,
+  ]);
+
   const send = (input: PreviewStreamInput) => client.current?.send(input) ?? false;
   useEffect(() => {
     setAgentCursor(null);

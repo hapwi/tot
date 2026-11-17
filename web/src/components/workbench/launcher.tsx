@@ -124,7 +124,7 @@ export function Launcher({ context }: { context: AddContext }) {
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" onKeyDown={onKeyDown}>
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-8">
-        <h2 className="px-3 text-sm font-semibold">Work area</h2>
+        <h2 className="px-3 text-sm font-medium">Work area</h2>
         <div className="flex flex-col gap-1">
           {actions.map((action) =>
             action.reason || isDirectAdd(action.key) ? (

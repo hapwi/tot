@@ -22,7 +22,7 @@ struct AttachmentViewer: View {
                 .accessibilityAction(named: "Reset zoom") { scale = 1 }
             } else if let file {
                 VStack(spacing: 20) {
-                    Label(photo.name, systemImage: "doc").font(.headline)
+                    Label(photo.name, systemImage: "doc").font(.tot(.headline))
                     ShareLink("Save or share file", item: file)
                 }.padding()
             } else if let error { ContentUnavailableView(error, systemImage: "doc.badge.ellipsis") }

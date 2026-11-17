@@ -1650,7 +1650,7 @@ function ComposerInputDetails({
   return (
     <span
       data-slot="composer-act-as"
-      className="ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-full border border-border bg-muted/50 pr-0.5 pl-1 text-xs"
+      className="ml-1 flex h-7 min-w-0 items-center gap-1.5 rounded-lg border border-border bg-muted/50 pr-0.5 pl-1 text-xs"
     >
       {invokedPersona ? (
         <PersonaIcon persona={invokedPersona} className="size-5 rounded-full" />
@@ -1671,7 +1671,7 @@ function ComposerInputDetails({
         size="icon-xs"
         variant="ghost"
         aria-label="Remove persona"
-        className="size-5 shrink-0 rounded-full text-muted-foreground"
+        className="size-5 shrink-0 rounded-lg text-muted-foreground"
         onClick={() => setInvoked(null)}
       >
         <XIcon />
@@ -1844,7 +1844,7 @@ function ComposerEditor({
           type="button"
           onPointerDown={(event) => event.preventDefault()}
           onClick={acceptSuggestion}
-          className="mx-4 mb-1 w-fit max-w-[calc(100%-2rem)] truncate rounded-full border border-border px-2.5 py-1 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="mx-4 mb-1 w-fit max-w-[calc(100%-2rem)] truncate rounded-lg border border-border px-2.5 py-1 text-left text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/60"
         >
           Use suggestion
         </button>

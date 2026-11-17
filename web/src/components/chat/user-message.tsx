@@ -34,7 +34,7 @@ function ActAsMarker({ text }: { text: string }) {
   return (
     <span className="mb-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
       {persona ? (
-        <PersonaIcon persona={persona} className="size-4 rounded-[5px]" />
+        <PersonaIcon persona={persona} className="size-4 rounded-md" />
       ) : (
         <MaskTheaterIcon className="size-3.5" />
       )}

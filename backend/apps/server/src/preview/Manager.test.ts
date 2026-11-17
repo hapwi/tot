@@ -112,9 +112,15 @@ it.layer(layer)("PreviewManager", (it) => {
         threadId,
         tabId: opened.tabId,
         colorScheme: "dark",
+        systemColorScheme: "light",
         zoomFactor: 1.25,
       });
-      expect(adjusted).toMatchObject({ viewport, colorScheme: "dark", zoomFactor: 1.25 });
+      expect(adjusted).toMatchObject({
+        viewport,
+        colorScheme: "dark",
+        systemColorScheme: "light",
+        zoomFactor: 1.25,
+      });
       yield* manager.adjust({ threadId, tabId: opened.tabId, hardReload: true, clear: "cache" });
       const events = (yield* collector.drain).filter((event) => event.type === "resized");
       expect(events.at(-1)).toMatchObject({

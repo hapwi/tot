@@ -7,18 +7,18 @@ struct ErrorBanner: View {
     var body: some View {
         if let error = store.error {
             HStack(alignment: .top, spacing: 4) {
-                Text(error).font(.footnote).foregroundStyle(TotPalette.destructive)
+                Text(error).font(.tot(.footnote)).foregroundStyle(TotPalette.destructive)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
                     .padding(.vertical, 12)
                 Button("Dismiss error", systemImage: "xmark") { store.error = nil }
-                    .labelStyle(.iconOnly).font(.footnote).foregroundStyle(TotPalette.mutedForeground)
+                    .labelStyle(.iconOnly).font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
                     .frame(width: 44, height: 44)
             }
             .padding(.leading, 14)
             .frame(maxHeight: 128)
-            .background(TotPalette.card, in: .rect(cornerRadius: 14))
-            .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(TotPalette.destructive.opacity(0.35)) }
+            .background(TotPalette.card, in: .rect(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(TotPalette.destructive.opacity(0.35)) }
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.updatesFrequently)
         }

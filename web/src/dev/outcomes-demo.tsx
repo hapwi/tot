@@ -241,7 +241,7 @@ function Demo() {
       <LocalNavigationContext.Provider value={navigation}>
         <main className="mx-auto flex max-w-[46rem] flex-col gap-8 p-6 text-sm">
           <header className="flex flex-col gap-1">
-            <h1 className="text-base font-semibold">Outcomes, catch-up and companion (fixture)</h1>
+            <h1 className="text-base font-medium">Outcomes, catch-up and companion (fixture)</h1>
             <p className="text-muted-foreground">
               Development only. Data below is fixture data run through the real derivation.
             </p>

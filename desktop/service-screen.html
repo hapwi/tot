@@ -5,24 +5,36 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'"
+      content="default-src 'none'; img-src 'self'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; form-action 'none'; base-uri 'none'"
     />
     <title>Connecting to Tot</title>
     <style>
+      @font-face {
+        font-family: Inter;
+        src: url("assets/inter-latin.woff2") format("woff2");
+        font-weight: 400 500;
+        font-display: swap;
+      }
+      h1,
+      h2,
+      h3,
+      strong,
+      b {
+        font-weight: 500;
+      }
       :root {
         color-scheme: dark;
+        letter-spacing: -0.15px;
         font:
-          14px/1.55 -apple-system,
-          BlinkMacSystemFont,
-          "Segoe UI",
+          400 14px/1.55 Inter,
           system-ui,
           sans-serif;
-        color: #f5f5f5;
-        background: #141414;
-        --muted: #8e8e8e;
-        --soft: #c8c8c8;
-        --line: #2a2a2a;
-        --accent: #346bf1;
+        color: #e5e5e5;
+        background: #1c1c1c;
+        --muted: #a1a1a1;
+        --soft: #d4d4d4;
+        --line: #404040;
+        --accent: #e5e5e5;
       }
       * {
         box-sizing: border-box;
@@ -33,7 +45,7 @@
         display: grid;
         place-items: center;
         padding: 64px 24px 40px;
-        background: #141414;
+        background: #1c1c1c;
       }
       header {
         position: fixed;
@@ -78,8 +90,8 @@
       h1 {
         font-size: 22px;
         line-height: 1.25;
-        font-weight: 600;
-        letter-spacing: -0.01em;
+        font-weight: 500;
+        letter-spacing: -0.15px;
         margin: 0 0 8px;
       }
       #hint {
@@ -114,7 +126,7 @@
           90deg,
           transparent,
           var(--accent) 35%,
-          #6f97f7 65%,
+          #a1a1a1 65%,
           transparent
         );
         animation: sweep 1.6s cubic-bezier(0.45, 0, 0.55, 1) infinite;
@@ -129,7 +141,7 @@
         font-size: 12px;
       }
       #step {
-        color: #6a6a6a;
+        color: #a1a1a1;
         font-variant-numeric: tabular-nums;
       }
       .recovery {
@@ -158,11 +170,11 @@
         border-radius: 8px;
         border: 1px solid var(--line);
         color: inherit;
-        background: #1b1b1b;
+        background: #262626;
         cursor: pointer;
       }
       button:hover {
-        background: #242424;
+        background: #404040;
       }
       button:disabled {
         opacity: 0.55;
@@ -170,11 +182,11 @@
       }
       button.primary {
         background: var(--accent);
-        color: #ffffff;
+        color: #1c1c1c;
         border-color: transparent;
       }
       button.primary:hover:not(:disabled) {
-        background: #2c5fe0;
+        background: #d4d4d4;
       }
       button:focus-visible,
       summary:focus-visible {
@@ -189,7 +201,7 @@
         background: transparent;
       }
       #change:hover {
-        color: #f5f5f5;
+        color: #e5e5e5;
         background: transparent;
       }
       details {
@@ -210,7 +222,7 @@
         padding: 10px 12px;
         border: 1px solid var(--line);
         border-radius: 8px;
-        background: #181818;
+        background: #262626;
         white-space: pre-wrap;
         overflow-wrap: anywhere;
         max-height: 140px;

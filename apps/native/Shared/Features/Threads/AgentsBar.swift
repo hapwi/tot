@@ -17,11 +17,11 @@ struct AgentsBar: View {
                             HStack(spacing: 8) {
                                 CompanionView(appearance: store.appearance, accent: store.accent, working: true)
                                     .frame(width: 24, height: 24).accessibilityHidden(true)
-                                Text(label).font(.footnote).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                Text(label).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : nil)
                             }
                             .padding(.horizontal, 12).frame(minHeight: 44)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                            .glassEffect(.regular, in: .rect(cornerRadius: 12))
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("tot.coordinator-working")
                         }
@@ -31,10 +31,10 @@ struct AgentsBar: View {
                                     HStack(spacing: 8) {
                                         ProjectIconView(projectId: group.projectId)
                                         Text(group.label(connected: store.phase == "Connected"))
-                                            .font(.footnote.weight(.medium)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                            .font(.tot(.footnote, weight: .medium)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                             .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 200 : nil)
                                         if group.agents.count > 1 {
-                                            Text("\(group.agents.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                                            Text("\(group.agents.count)").font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
                                         }
                                         if group.needsAnswer {
                                             Image(systemName: "questionmark.circle.fill").foregroundStyle(TotPalette.waiting)
@@ -57,7 +57,7 @@ struct AgentsBar: View {
                                 }
                             }
                             .foregroundStyle(TotPalette.foreground)
-                            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
                         }
                     }.padding(.horizontal, 4).padding(.vertical, 4)
                 }
@@ -110,7 +110,7 @@ struct TaskStateMark: View {
             default: Image(systemName: "circle.dashed")
             }
         }
-        .font(.caption).foregroundStyle(Self.tone(state)).tint(Self.tone(state))
+        .font(.tot(.caption)).foregroundStyle(Self.tone(state)).tint(Self.tone(state))
         .accessibilityHidden(true)
     }
 }

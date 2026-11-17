@@ -54,7 +54,7 @@ function Section({
         tone === "attention" && "border-(--tot-waiting)/40 bg-(--tot-waiting)/5",
       )}
     >
-      <h3 className="flex items-baseline gap-1.5 text-ui-xs font-medium tracking-wide text-muted-foreground uppercase">
+      <h3 className="flex items-baseline gap-1.5 text-ui-xs font-medium tracking-[-0.15px] text-muted-foreground uppercase">
         {title}
         {count !== undefined && <span className="font-normal tabular-nums">{count}</span>}
       </h3>
@@ -247,7 +247,7 @@ function TaskThreads({ task }: { task: WorkSummaryItem }) {
                 </span>
                 <span
                   className={cn(
-                    "rounded-full px-2 py-0.5 text-ui-2xs font-medium capitalize",
+                    "rounded-lg px-2 py-0.5 text-ui-2xs font-medium capitalize",
                     ["running", "starting", "preparing"].includes(thread.status)
                       ? "bg-(--tot-settled)/15 text-(--tot-settled)"
                       : "bg-muted text-muted-foreground",
@@ -380,20 +380,20 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
               <StateMark state={status.state} working={taskWorking(task)} className="size-4" />
             </span>
             <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <h1 className="text-lg leading-snug font-semibold text-balance [overflow-wrap:anywhere]">
+              <h1 className="text-lg leading-snug font-medium text-balance [overflow-wrap:anywhere]">
                 {task.title}
               </h1>
               <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-ui-xs text-muted-foreground">
                 <span
                   className={cn(
-                    "rounded-full bg-muted px-2 py-0.5 font-medium",
+                    "rounded-lg bg-muted px-2 py-0.5 font-medium",
                     stateTone[status.state],
                   )}
                 >
                   {status.label}
                 </span>
                 {taskWorking(task) && !["working", "checking"].includes(status.state) && (
-                  <span className="rounded-full bg-muted px-2 py-0.5 font-medium">Working</span>
+                  <span className="rounded-lg bg-muted px-2 py-0.5 font-medium">Working</span>
                 )}
                 <span className="flex min-w-0 items-center gap-1.5">
                   <ProjectFavicon project={project} className="size-3.5" />

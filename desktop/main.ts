@@ -548,7 +548,7 @@ async function createTab(
     },
   };
   tabs.set(id, tab);
-  view.setBackgroundColor("#141414");
+  view.setBackgroundColor("#1c1c1c");
   // Retain the guest's native surface while hidden; reparenting it on each pane
   // switch can leave a blank Wayland surface when the same guest returns.
   if (!window || window.isDestroyed()) {

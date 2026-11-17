@@ -11,12 +11,12 @@ struct MarkdownView: View {
     var body: some View {
         EnrichedMarkdownText(text)
             .markdownTheme {
-                Paragraph().lineHeight(paragraphLineHeight).font(.subheadline).foregroundStyle(TotPalette.foreground).marginBottom(resultDetails ? 8 : 12)
-                Heading(1).font(.title3).foregroundStyle(TotPalette.foreground)
-                Heading(2).font(.headline).foregroundStyle(TotPalette.foreground)
-                Heading(3).font(.subheadline).foregroundStyle(TotPalette.foreground)
+                Paragraph().lineHeight(paragraphLineHeight).font(.tot(.subheadline)).foregroundStyle(TotPalette.foreground).marginBottom(resultDetails ? 8 : 12)
+                Heading(1).font(.tot(.title3)).foregroundStyle(TotPalette.foreground)
+                Heading(2).font(.tot(.headline)).foregroundStyle(TotPalette.foreground)
+                Heading(3).font(.tot(.subheadline, weight: .medium)).foregroundStyle(TotPalette.foreground)
                 EnrichedMarkdown.Table().lineHeight(tableLineHeight)
-                Blockquote().font(.subheadline).lineHeight(paragraphLineHeight)
+                Blockquote().font(.tot(.subheadline)).lineHeight(paragraphLineHeight)
                     .foregroundStyle(TotPalette.foreground).background(TotPalette.muted)
                     .border(TotPalette.border, width: 3).gapWidth(12).marginBottom(resultDetails ? 8 : 12)
                 if resultDetails {

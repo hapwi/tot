@@ -47,7 +47,7 @@ export function ConversationStart({ name, onSuggest }: Pick<WelcomeProps, "name"
       <Companion className="size-16 self-center" shadow label={name} />
       <h2
         id="conversation-start-title"
-        className="text-center text-2xl font-semibold tracking-tight"
+        className="text-center text-2xl font-medium tracking-[-0.15px]"
       >
         What are we working on?
       </h2>
@@ -546,7 +546,7 @@ function WelcomeContentDetails2({
   const { step, projectImport } = sectionState;
   return (
     <div className="flex flex-col gap-2">
-      <h1 id="welcome-title" className="text-3xl font-semibold tracking-tight">
+      <h1 id="welcome-title" className="text-3xl font-medium tracking-[-0.15px]">
         {step === 1 && projectImport
           ? "Import from T3 Code"
           : ["Welcome to Tot", "Bring your projects", "Take Tot with you"][step]}

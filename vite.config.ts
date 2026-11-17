@@ -162,7 +162,7 @@ function companionAssets(): Plugin {
       writeFileSync(
         `${output}/manifest-light.webmanifest`,
         JSON.stringify(
-          { ...manifest, background_color: "#fcfcfc", theme_color: "#fcfcfc" },
+          { ...manifest, background_color: "#fafafa", theme_color: "#fafafa" },
           null,
           2,
         ) + "\n",

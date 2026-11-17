@@ -27,7 +27,7 @@ struct UserMessageView: View {
                     if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
                         Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
-                            .font(.subheadline)
+                            .font(.tot(.subheadline))
                             .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxHeight: collapsible && !expanded ? 176 : nil, alignment: .top)
@@ -40,12 +40,12 @@ struct UserMessageView: View {
                     }
                     if collapsible {
                         Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                            .font(.caption).foregroundStyle(TotPalette.mutedForeground).buttonStyle(.plain)
+                            .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground).buttonStyle(.plain)
                             .frame(minHeight: 28)
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(TotPalette.muted, in: .rect(cornerRadius: 22))
+                .background(TotPalette.muted, in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
@@ -112,7 +112,7 @@ struct ResponseView: View {
                         } else if !text.isEmpty {
                             if let persona = message.personaReply {
                                 Text("Response from \(store.personaName(persona.id))")
-                                    .font(.caption).foregroundStyle(TotPalette.mutedForeground)
+                                    .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
                                     .accessibilityIdentifier("tot.persona.\(persona.id)")
                             }
                             MarkdownView(text: text).foregroundStyle(TotPalette.foreground.opacity(0.9))
@@ -185,11 +185,11 @@ struct WorkLogView: View {
                     HStack(spacing: 8) {
                         if let live { ProgressView().controlSize(.mini); Text(live.label).lineLimit(1) }
                         else { Image(systemName: "wrench").imageScale(.small); Text("\(items.count) activity steps") }
-                        if failed > 0 { Text("\(failed) failed").font(.caption).foregroundStyle(TotPalette.destructive) }
+                        if failed > 0 { Text("\(failed) failed").font(.tot(.caption)).foregroundStyle(TotPalette.destructive) }
                         Image(systemName: "chevron.right").imageScale(.small).rotationEffect(.degrees(expanded ? 90 : 0))
                         Spacer(minLength: 0)
                     }
-                    .font(.footnote).foregroundStyle(TotPalette.mutedForeground)
+                    .font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -228,10 +228,10 @@ private struct ActivityEntryRow: View {
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                     Spacer(minLength: 0)
-                    if item.failed { Text("Failed").font(.caption).foregroundStyle(TotPalette.destructive) }
-                    else if running { Text("Running").font(.caption).foregroundStyle(TotPalette.mutedForeground) }
+                    if item.failed { Text("Failed").font(.tot(.caption)).foregroundStyle(TotPalette.destructive) }
+                    else if running { Text("Running").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground) }
                 }
-                .font(.footnote).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(.rect)
+                .font(.tot(.footnote)).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .disabled(detail == nil)
@@ -256,7 +256,7 @@ private struct TurnErrorRow: View {
     let text: String
     var body: some View {
         Label { Text(text).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.circle") }
-            .font(.footnote).foregroundStyle(TotPalette.destructive)
+            .font(.tot(.footnote)).foregroundStyle(TotPalette.destructive)
     }
 }
 
@@ -291,7 +291,7 @@ private struct MessageMeta: View {
                 Text(date, format: .dateTime.hour().minute()).monospacedDigit().foregroundStyle(TotPalette.mutedForeground)
             }
         }
-        .font(.caption)
+        .font(.tot(.caption))
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(2))
@@ -313,7 +313,7 @@ private struct ReplyQuote: View {
                 Image(systemName: "arrowshape.turn.up.left").imageScale(.small)
                 Text(excerpt.map { "\(store.nickname): \($0)" } ?? "Replying to an earlier message").lineLimit(1)
             }
-            .font(.caption).foregroundStyle(TotPalette.mutedForeground)
+            .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
             .padding(.horizontal, 10).frame(minHeight: 28)
             .overlay(alignment: .trailing) { Rectangle().fill(TotPalette.border).frame(width: 2) }
             .contentShape(.rect)
@@ -330,7 +330,7 @@ private struct TaskReferenceLabel: View {
 
     var body: some View {
         Label(task.title, systemImage: "checklist").lineLimit(1)
-            .font(.caption.weight(.medium)).foregroundStyle(TotPalette.foreground.opacity(0.8))
+            .font(.tot(.caption, weight: .medium)).foregroundStyle(TotPalette.foreground.opacity(0.8))
             .accessibilityLabel("About task: \(task.title)")
     }
 }
@@ -346,7 +346,7 @@ struct MessageAttachments: View {
                 ForEach(photos) { photo in
                     Button { preview = photo } label: {
                         if photo.type == "file" {
-                            Label(photo.name, systemImage: "paperclip").font(.caption).lineLimit(1)
+                            Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
                                 .padding(.horizontal, 10).frame(minHeight: 36)
                                 .background(TotPalette.card, in: .rect(cornerRadius: 10))
                                 .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(TotPalette.border) }

@@ -89,7 +89,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
         <StatusIcon state={state} step={step} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold">{updateTitle(state, step)}</span>
+            <span className="text-sm font-medium">{updateTitle(state, step)}</span>
             <span className="shrink-0 text-xs text-muted-foreground">
               {state.track === "alpha" ? "Alpha" : "Stable"}
             </span>
@@ -678,7 +678,7 @@ function UpToDate({ at }: { at: number }) {
   return (
     <span
       role="status"
-      className="inline-flex h-8 items-center gap-1.5 rounded-full px-2.5 text-xs text-muted-foreground motion-safe:animate-in motion-safe:fade-in"
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs text-muted-foreground motion-safe:animate-in motion-safe:fade-in"
     >
       <CircleCheckIcon aria-hidden className="size-3.5 text-(--tot-settled)" />
       Tot is up to date

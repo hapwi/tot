@@ -349,6 +349,9 @@ export const make = Effect.gen(function* PreviewManagerMake() {
           const snapshot: PreviewSessionSnapshot = {
             ...session.snapshot,
             ...(input.colorScheme === undefined ? {} : { colorScheme: input.colorScheme }),
+            ...(input.systemColorScheme === undefined
+              ? {}
+              : { systemColorScheme: input.systemColorScheme }),
             ...(input.zoomFactor === undefined ? {} : { zoomFactor: input.zoomFactor }),
             updatedAt,
           };

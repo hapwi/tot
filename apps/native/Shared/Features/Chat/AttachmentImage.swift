@@ -11,7 +11,7 @@ struct AttachmentImage: View {
     var body: some View {
         Group {
             if let image { Image(decorative: image, scale: 1).resizable().scaledToFit() }
-            else if let error { ContentUnavailableView(error, systemImage: "photo.badge.exclamationmark").font(.caption) }
+            else if let error { ContentUnavailableView(error, systemImage: "photo.badge.exclamationmark").font(.tot(.caption)) }
             else { ProgressView().accessibilityLabel("Loading image") }
         }
         .task(id: photo.id) {

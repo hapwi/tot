@@ -43,7 +43,7 @@ type AttachmentProps = {
 
 // The 20px chip has a 44px pointer target.
 const overlayButton =
-  "relative size-5 rounded-full border border-border/70 bg-background/90 p-0 text-foreground shadow-xs backdrop-blur-sm hover:bg-background after:absolute after:-inset-3 [&_svg:not([class*=size-])]:size-3";
+  "relative size-5 rounded-lg border border-border/70 bg-background/90 p-0 text-foreground shadow-xs backdrop-blur-sm hover:bg-background after:absolute after:-inset-3 [&_svg:not([class*=size-])]:size-3";
 
 function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`;
@@ -184,7 +184,7 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }
           type="button"
           size="icon-xs"
           variant="ghost"
-          className="rounded-full text-muted-foreground"
+          className="rounded-lg text-muted-foreground"
           disabled={removeDisabled}
           aria-label={`Remove ${item.name}`}
           onClick={onRemove}
@@ -196,7 +196,7 @@ export function ComposerFile({ item, removeDisabled, onRemove, onRetry, onOpen }
             type="button"
             size="icon-xs"
             variant="ghost"
-            className="rounded-full text-destructive"
+            className="rounded-lg text-destructive"
             aria-label={`Retry ${item.name}`}
             onClick={onRetry}
           >

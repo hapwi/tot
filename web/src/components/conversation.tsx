@@ -485,7 +485,7 @@ export function Conversation({
           tabIndex={showJump ? 0 : -1}
           aria-hidden={!showJump}
           className={cn(
-            "absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border shadow-sm transition-[opacity,translate] duration-200",
+            "absolute bottom-3 left-1/2 -translate-x-1/2 rounded-lg border shadow-sm transition-[opacity,translate] duration-200",
             showJump ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-2 opacity-0",
           )}
         >

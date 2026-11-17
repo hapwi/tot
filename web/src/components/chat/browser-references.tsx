@@ -165,7 +165,7 @@ function BrowserReferenceCard({
           type="button"
           size="icon-xs"
           variant="ghost"
-          className="shrink-0 rounded-full text-destructive"
+          className="shrink-0 rounded-lg text-destructive"
           aria-label={`Retry screenshot for ${title}`}
           onClick={() => onRetry(failed.id)}
         >
@@ -176,7 +176,7 @@ function BrowserReferenceCard({
         type="button"
         size="icon-xs"
         variant="ghost"
-        className="shrink-0 rounded-full text-muted-foreground"
+        className="shrink-0 rounded-lg text-muted-foreground"
         disabled={sending}
         aria-label={`Remove browser reference: ${title}`}
         onClick={onRemove}

@@ -77,7 +77,7 @@ export function IntegrationList({ state }: { state: Meta }) {
         return (
           <Item key={driver} size="sm" variant="outline">
             <ItemMedia variant="icon">
-              <span className="text-xs font-semibold">{label[0]}</span>
+              <span className="text-xs font-medium">{label[0]}</span>
             </ItemMedia>
             <ItemContent>
               <ItemTitle>{label}</ItemTitle>

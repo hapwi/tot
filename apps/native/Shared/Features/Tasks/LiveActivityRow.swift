@@ -6,12 +6,12 @@ struct LiveActivityRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(item.title).font(.subheadline)
+                Text(item.title).font(.tot(.subheadline))
                 Spacer(minLength: 0)
-                if let status = item.status { Text(status).font(.caption).foregroundStyle(.secondary) }
+                if let status = item.status { Text(status).font(.tot(.caption)).foregroundStyle(.secondary) }
             }
             if let text = item.text, !text.isEmpty {
-                Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                Text(text).font(.tot(.caption)).foregroundStyle(.secondary).lineLimit(3)
             }
         }
         .accessibilityElement(children: .combine)

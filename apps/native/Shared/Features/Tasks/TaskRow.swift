@@ -5,14 +5,14 @@ struct TaskRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(task.title).font(.headline).lineLimit(2)
+            Text(task.title).font(.tot(.headline)).lineLimit(2)
             HStack(spacing: 6) {
                 Image(systemName: symbol).accessibilityHidden(true)
                 Text(task.label)
                 if let project = task.project { Text("· \(project)").lineLimit(1) }
-            }.font(.caption).foregroundStyle(.secondary)
+            }.font(.tot(.caption)).foregroundStyle(.secondary)
             if let detail = task.reason ?? task.progress ?? task.activity {
-                Text(detail).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                Text(detail).font(.tot(.subheadline)).foregroundStyle(.secondary).lineLimit(2)
             }
         }
         .padding(.vertical, 4)

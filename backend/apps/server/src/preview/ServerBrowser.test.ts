@@ -530,6 +530,7 @@ it.live("applies any client's viewport, appearance, and zoom to a headless tab",
       const session = contexts[0]!.sessions[0]!;
       const target = { threadId: scope.thread.threadId, tabId };
       yield* manager.resize({ ...target, viewport: { _tag: "freeform", width: 390, height: 844 } });
+      expect(page.emulateMedia).toHaveBeenCalledWith({ colorScheme: null });
       yield* manager.adjust({ ...target, colorScheme: "dark", zoomFactor: 1.25 });
       const reloaded = Promise.withResolvers<void>();
       const send = session.send.getMockImplementation()!;
@@ -542,6 +543,18 @@ it.live("applies any client's viewport, appearance, and zoom to a headless tab",
       expect(session.send).toHaveBeenCalledWith("Page.reload", { ignoreCache: true });
       expect(page.setViewportSize).toHaveBeenCalledWith({ width: 390, height: 844 });
       expect(page.emulateMedia).toHaveBeenCalledWith({ colorScheme: "dark" });
+      yield* manager.adjust({ ...target, colorScheme: "system" });
+      yield* Effect.yieldNow;
+      expect(page.emulateMedia).toHaveBeenLastCalledWith({ colorScheme: null });
+      yield* manager.adjust({ ...target, systemColorScheme: "dark" });
+      yield* Effect.yieldNow;
+      expect(page.emulateMedia).toHaveBeenLastCalledWith({ colorScheme: "dark" });
+      yield* manager.adjust({ ...target, systemColorScheme: "light" });
+      yield* Effect.yieldNow;
+      expect(page.emulateMedia).toHaveBeenLastCalledWith({ colorScheme: "light" });
+      yield* manager.adjust({ ...target, colorScheme: "dark", systemColorScheme: "light" });
+      yield* Effect.yieldNow;
+      expect(page.emulateMedia).toHaveBeenLastCalledWith({ colorScheme: "dark" });
       expect(session.send).toHaveBeenCalledWith("Emulation.setDeviceMetricsOverride", {
         width: 312,
         height: 675,

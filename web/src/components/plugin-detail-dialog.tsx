@@ -412,7 +412,7 @@ function PluginDetailDialogContentDetails({
         className="size-14 rounded-2xl"
       />
       <div className="min-w-0 flex-1">
-        <DialogTitle className="text-xl font-semibold">{name}</DialogTitle>
+        <DialogTitle className="text-xl font-medium">{name}</DialogTitle>
         <DialogDescription className="mt-1 text-sm">
           {[developer && `By ${developer}`, summary].filter(Boolean).join(" · ")}
         </DialogDescription>

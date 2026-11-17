@@ -5,6 +5,8 @@ struct TotApp: App {
     @UIApplicationDelegateAdaptor(NotificationsDelegate.self) private var notificationsDelegate
     @State private var store = TotStore()
 
+    init() { TotTypography.configureNavigation() }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -21,6 +23,9 @@ struct TotApp: App {
                 #endif
             }
 
+                .font(.tot(.body))
+                .tracking(-0.15)
+                .foregroundStyle(TotPalette.foreground)
                 .environment(store)
                 .preferredColorScheme(preferredScheme)
                 .tint(store.tintColor)

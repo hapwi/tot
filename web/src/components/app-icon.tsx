@@ -62,7 +62,7 @@ export function AppIcon({
           ))}
         </svg>
       ) : (
-        <span className="text-sm font-semibold text-muted-foreground uppercase">
+        <span className="text-sm font-medium text-muted-foreground uppercase">
           {name.trim().slice(0, 1) || "?"}
         </span>
       )}

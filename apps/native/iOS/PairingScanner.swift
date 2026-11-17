@@ -77,7 +77,7 @@ private struct PairingScannerSheet: View {
                     VStack(spacing: 8) {
                         if let problem {
                             Label(problem, systemImage: "exclamationmark.circle.fill")
-                                .font(.callout)
+                                .font(.tot(.callout))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
@@ -85,12 +85,12 @@ private struct PairingScannerSheet: View {
                                 .transition(.opacity)
                         }
                         Text("On your Tot host, open Settings → Host & devices → Pair device, then point the camera at its code.")
-                            .font(.callout)
+                            .font(.tot(.callout))
                             .foregroundStyle(.white.opacity(0.9))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 18))
+                            .glassEffect(.regular, in: .rect(cornerRadius: 12))
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 12)

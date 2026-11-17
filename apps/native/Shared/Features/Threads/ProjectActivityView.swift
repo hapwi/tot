@@ -17,9 +17,9 @@ struct ProjectActivityView: View {
                 Section {
                     NavigationLink(value: agent.reference) {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(agent.title).font(.headline)
+                            Text(agent.title).font(.tot(.headline))
                             Text([agent.driverKind, agent.model].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.tot(.caption)).foregroundStyle(.secondary)
                         }.padding(.vertical, 4)
                     }
                     if current != nil {

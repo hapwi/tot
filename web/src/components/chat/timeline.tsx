@@ -548,7 +548,7 @@ export function DirectTimeline({
             <TriangleAlertIcon className="size-4" />
           </span>
           <span className="flex min-w-0 flex-1 flex-col gap-1">
-            <strong className="text-ui font-semibold text-foreground">
+            <strong className="text-ui font-medium text-foreground">
               {connectionRecovery(state.error).title}
             </strong>
             <span className="leading-relaxed">{connectionRecovery(state.error).detail}</span>
@@ -615,7 +615,7 @@ export function DirectTimeline({
           variant="outline"
           size="icon-sm"
           aria-label="Scroll to end"
-          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-full bg-card shadow-sm transition-colors dark:bg-card hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_6%)] dark:hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_8%)] after:absolute after:-inset-1.5"
+          className="absolute left-1/2 z-20 size-8 -translate-x-1/2 rounded-lg bg-card shadow-sm transition-colors dark:bg-card hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_6%)] dark:hover:bg-[color-mix(in_oklab,var(--card),var(--foreground)_8%)] after:absolute after:-inset-1.5"
           style={{ bottom: composerInset + 24 }}
           onClick={() => scrollToEnd(true)}
         >

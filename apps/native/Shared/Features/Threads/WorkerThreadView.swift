@@ -103,7 +103,7 @@ struct WorkerThreadView: View {
                         showJump = false
                         withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(edge: .bottom) }
                     } label: {
-                        Label("Jump to latest", systemImage: "arrow.down").font(.footnote.weight(.medium))
+                        Label("Jump to latest", systemImage: "arrow.down").font(.tot(.footnote, weight: .medium))
                             .padding(.horizontal, 14).frame(height: 36)
                     }
                     .buttonStyle(.plain)
@@ -122,9 +122,9 @@ struct WorkerThreadView: View {
             // Web header: the project, then the thread title.
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
                     if let project = agent?.projectTitle {
-                        Text(project).font(.caption2).foregroundStyle(TotPalette.mutedForeground).lineLimit(1)
+                        Text(project).font(.tot(.caption2)).foregroundStyle(TotPalette.mutedForeground).lineLimit(1)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -149,7 +149,7 @@ struct WorkerThreadView: View {
     private var historyHeader: some View {
         VStack(spacing: 10) {
             if page?.thread?.relationshipToParent == "subagent" {
-                Text("Subagent · read-only").font(.caption).foregroundStyle(TotPalette.mutedForeground)
+                Text("Subagent · read-only").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
             }
             if let before, before > 0 {
                 Button {
@@ -159,15 +159,15 @@ struct WorkerThreadView: View {
                     HStack(spacing: 6) {
                         if readingOlder { ProgressView().controlSize(.mini) }
                         Text("Load earlier activity")
-                    }.font(.footnote).frame(minHeight: 44)
+                    }.font(.tot(.footnote)).frame(minHeight: 44)
                 }
                 .buttonStyle(.plain).foregroundStyle(TotPalette.mutedForeground).disabled(readingOlder)
             }
             if !loaded {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading recent activity…") }
-                    .font(.subheadline).foregroundStyle(TotPalette.mutedForeground).padding(.vertical, 24)
+                    .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground).padding(.vertical, 24)
             } else if items.isEmpty && error == nil {
-                Text("No messages in this thread yet.").font(.subheadline).foregroundStyle(TotPalette.mutedForeground)
+                Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
                     .padding(.vertical, 24)
             }
         }
@@ -183,7 +183,7 @@ struct WorkerThreadView: View {
                     Spacer(minLength: 4)
                     Button("Retry") { Task { await read() } }.fontWeight(.medium).frame(minHeight: 32)
                 }
-                .font(.footnote).padding(.horizontal, 12).padding(.vertical, 6)
+                .font(.tot(.footnote)).padding(.horizontal, 12).padding(.vertical, 6)
                 .background(TotPalette.card, in: .rect(cornerRadius: 12))
                 .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(TotPalette.destructive.opacity(0.35)) }
                 .padding(.horizontal, 16).padding(.bottom, 8)
@@ -201,7 +201,7 @@ struct WorkerThreadView: View {
             Text(status.capitalized).lineLimit(1)
             Text("Read-only")
         }
-        .font(.caption).foregroundStyle(TotPalette.mutedForeground)
+        .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
         .padding(.horizontal, 20).frame(minHeight: 40)
         .background(alignment: .top) { Rectangle().fill(TotPalette.border).frame(height: 1) }
         .background(TotPalette.background)
@@ -225,7 +225,7 @@ struct WorkerThreadView: View {
                             .rotationEffect(.degrees(expanded.contains(key) ? 90 : 0))
                         Spacer(minLength: 0)
                     }
-                    .font(.subheadline).foregroundStyle(TotPalette.mutedForeground)
+                    .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -248,16 +248,16 @@ struct WorkerThreadView: View {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
             VStack(alignment: .trailing, spacing: 4) {
                 if item.isTaskUpdate {
-                    Text("Sent by another agent").font(.caption).foregroundStyle(TotPalette.mutedForeground)
+                    Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
                 }
                 HStack(spacing: 0) {
                     Spacer(minLength: 32)
                     VStack(alignment: .trailing, spacing: 10) {
-                        Text(verbatim: text).font(.subheadline).lineSpacing(4).textSelection(.enabled)
+                        Text(verbatim: text).font(.tot(.subheadline)).lineSpacing(4).textSelection(.enabled)
                             .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
                         if item.isTaskUpdate && (text.count > 300 || text.split(separator: "\n").count > 6) {
                             Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
-                                .font(.caption).foregroundStyle(TotPalette.mutedForeground).buttonStyle(.plain)
+                                .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground).buttonStyle(.plain)
                         }
                         moreText(item)
                     }
@@ -298,10 +298,10 @@ struct WorkerThreadView: View {
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                     Spacer(minLength: 0)
-                    if item.failed { Text("Failed").font(.caption).foregroundStyle(TotPalette.destructive) }
-                    else if item.running { Text("Running").font(.caption).foregroundStyle(TotPalette.mutedForeground) }
+                    if item.failed { Text("Failed").font(.tot(.caption)).foregroundStyle(TotPalette.destructive) }
+                    else if item.running { Text("Running").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground) }
                 }
-                .font(.footnote).foregroundStyle(TotPalette.mutedForeground)
+                .font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -321,7 +321,7 @@ struct WorkerThreadView: View {
     @ViewBuilder
     private func moreText(_ item: WorkerTranscript.Item) -> some View {
         if item.nextTextOffset != nil {
-            Button("Show more") { Task { await expandText(item) } }.font(.caption.weight(.medium)).disabled(reading)
+            Button("Show more") { Task { await expandText(item) } }.font(.tot(.caption, weight: .medium)).disabled(reading)
         }
     }
 

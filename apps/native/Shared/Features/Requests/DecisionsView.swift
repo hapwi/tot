@@ -41,7 +41,7 @@ struct DecisionsView: View {
             NavigationLink(value: Route(key: request.key, worker: worker)) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(request.heading).lineLimit(3)
-                    Text(subtitle(request)).font(.caption).foregroundStyle(.secondary)
+                    Text(subtitle(request)).font(.tot(.caption)).foregroundStyle(.secondary)
                 }.accessibilityElement(children: .combine)
             }
         }

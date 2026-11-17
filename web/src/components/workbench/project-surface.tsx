@@ -119,7 +119,7 @@ export function ProjectSurfaceView({
               <TabsTrigger
                 key={view.id}
                 value={view.id}
-                className="h-8 rounded-none border-0 px-1 group-data-horizontal/tabs:after:bottom-0 data-[state=active]:text-foreground data-[state=active]:font-semibold"
+                className="h-8 rounded-none border-0 px-1 group-data-horizontal/tabs:after:bottom-0 data-[state=active]:text-foreground data-[state=active]:font-medium"
               >
                 {view.label}
               </TabsTrigger>
