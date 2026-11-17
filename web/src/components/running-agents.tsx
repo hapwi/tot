@@ -13,6 +13,7 @@ import {
 } from "@/components/icons";
 
 import { PendingInputPanel } from "@/components/pending-input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { LocalNavigationContext } from "@/lib/local-navigation";
 import { useTotStore } from "@/state/tot-store";
@@ -428,20 +429,36 @@ export function AgentsPopover() {
   if (!summary.count && !requests.length && !error) return null;
   return (
     <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button
-          variant="floating"
-          size="floating"
-          className="w-auto min-w-7 gap-1.5 px-1.5"
-          aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
-        >
-          <ProviderMarks providers={summary.providers.split(",").filter(Boolean)} compact={false} />
-          <span className="tabular-nums">{summary.live}</span>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <Button
+              variant="floating"
+              size="floating"
+              className="w-auto min-w-7 gap-1.5 px-1.5"
+              aria-label={`${summary.live} running agents${requests.length ? `, ${requests.length} need input` : ""}`}
+            >
+              <ProviderMarks
+                providers={summary.providers.split(",").filter(Boolean)}
+                compact={false}
+              />
+              <span className="tabular-nums">{summary.live}</span>
+              {requests.length > 0 && (
+                <MessageCircleQuestionIcon className="size-3.5 text-(--tot-waiting)" />
+              )}
+            </Button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent>
+          {summary.live === 1 ? "1 agent running" : `${summary.live} agents running`}
           {requests.length > 0 && (
-            <MessageCircleQuestionIcon className="size-3.5 text-(--tot-waiting)" />
+            <span className="text-(--tot-waiting)">
+              {" "}
+              · {requests.length} {requests.length === 1 ? "needs" : "need"} you
+            </span>
           )}
-        </Button>
-      </PopoverTrigger>
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent
         align="end"
         sideOffset={8}
