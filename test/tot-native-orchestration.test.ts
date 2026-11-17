@@ -634,6 +634,10 @@ test("child gateways expose native tools only and enforce exact descendant/sessi
         !tool.name.startsWith("worker_"),
     ),
   );
+  assert.match(
+    (await f.invoke("tot_usage", {}, claims)).result.content[0].text,
+    /Only Tot or a saved persona can read account usage/,
+  );
   assert.ok((await f.invoke("task_status", { taskId: "nested-task" }, claims)).result);
   const before = f.nativeCalls.length;
   assert.match(

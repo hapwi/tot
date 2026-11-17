@@ -8,7 +8,7 @@ Usage and provider limits join Tot, with steadier background browsing and better
 
 - Open **Usage and provider limits** from the conversation header to see recorded tokens, estimated cost, cache savings, sessions and breakdowns by provider, model or time. Filter by provider or date, check which sources could be read, refresh prices, and set custom model rates or mappings.
 - Provider limits show remaining quota, when it was checked and when it resets, including accounts from connected limit sources. Using a reset credit asks for confirmation. Missing limits stay unknown, and records without a price are not counted as free usage.
-- Tot, personas and Tot's project threads can check reported provider limits and recorded usage before planning work near a limit. These reports never change providers or override stops and approvals.
+- Tot and personas can check reported provider limits and recorded usage before planning work near a limit. These reports never change providers or override stops and approvals.
 - Browser clicks and scrolling now line up with controls in a scaled responsive view. Watching an agent no longer repeatedly resets an unchanged viewport or scrolls a visible control just to place the cursor.
 - Background browser tabs stay hidden during captures. The agent cursor follows its mouse events without expanding the page's scroll area.
 - Browser actions cope with a row being replaced before a click, and explain when a target matches several controls instead of calling it an invalid locator.

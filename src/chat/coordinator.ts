@@ -3377,7 +3377,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         result = {
           tools: [
-            usageTool,
+            ...(!child || registeredPersona() ? [usageTool] : []),
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
@@ -3409,6 +3409,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
         if (params.name === usageTool.name) {
+          if (child && !registeredPersona())
+            throw new Error("Only Tot or a saved persona can read account usage.");
           result = await readUsage(
             this,
             (params.arguments ?? {}) as Record<string, unknown>,

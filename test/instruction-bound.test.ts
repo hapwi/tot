@@ -152,6 +152,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     assert.equal(guidance.match(once)?.length, 1, String(once));
   assert.ok(Buffer.byteLength(text) <= 8650, `${Buffer.byteLength(text)} bytes`);
   assert.ok(policy.workflow.enabled);
+  assert.match(policy.guides.workers ?? "", /tot_usage limit\/reset snapshots/);
   store.set("hapstack-effective", {
     ...policy.workflow.bundle,
     source: "app-managed",
