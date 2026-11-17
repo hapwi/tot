@@ -36,6 +36,25 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.match(brief, /Tot's native tot_browser_\*/);
   assert.match(brief, /connected apps, plugins and native web\/search tools first/);
   assert.match(brief, /default to native web\/search\/fetch/);
+  assert.match(brief, /A crawler failure is not proof that the browser is blocked/);
+  assert.match(
+    brief,
+    /try its normal page in the managed Tot browser before declaring the source unavailable/,
+  );
+  assert.match(brief, /Close tabs you created with tot_browser_close tabId/);
+  assert.match(brief, /coverage checklist before researching/);
+  assert.match(brief, /each requested category and each entity or side being compared/);
+  assert.match(brief, /team records, team statistics and player statistics/);
+  assert.match(brief, /source\/category evidence matrix/);
+  assert.match(brief, /instead of calling partial research complete/);
+  assert.match(
+    brief,
+    /Do not shorten the required workflow for a test, preview or untracked analysis/,
+  );
+  assert.match(
+    brief,
+    /answer simple follow-ups directly without unnecessarily rerunning a full analysis/,
+  );
   assert.match(brief, /do not open a managed tab for routine research/);
   assert.match(brief, /A provider app connection and a website login are separate/);
   assert.doesNotMatch(brief, /browser tools whenever/);

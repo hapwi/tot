@@ -218,10 +218,19 @@ function syncComposerOverlay() {
   const visible = composerRequested && !annotationPicking && !connectionScreen?.visible;
   if (visible) {
     const size = window.getContentSize();
-    composerView.setBounds(previewBounds(composerRect, size, window.webContents.getZoomFactor()));
-    window.contentView.addChildView(composerView);
+    const next = previewBounds(composerRect, size, window.webContents.getZoomFactor());
+    const previous = composerView.getBounds();
+    if (
+      next.x !== previous.x ||
+      next.y !== previous.y ||
+      next.width !== previous.width ||
+      next.height !== previous.height
+    )
+      composerView.setBounds(next);
+    if (window.contentView.children.at(-1) !== composerView)
+      window.contentView.addChildView(composerView);
   }
-  composerView.setVisible(visible);
+  if (composerView.getVisible() !== visible) composerView.setVisible(visible);
   connectionScreen?.front();
 }
 async function setComposerOverlay(input: {
@@ -345,10 +354,11 @@ const emit = () => {
     composerView.webContents.send("tot:desktop-state", snapshot());
 };
 const hide = (tab: NativePreview) => {
+  if (!tab.attached) return;
   tab.view.setVisible(false);
   tab.attached = false;
-  tab.view.setBounds({ x: 0, y: 0, ...(tab.state.viewport ?? AUTOMATION_VIEWPORT) });
-  applyViewport(tab);
+  // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
+  // as displayed so a second overlay cannot capture a resized or reflowed page.
   tab.view.webContents.setAudioMuted(true);
 };
 function current(id: string) {
@@ -357,6 +367,7 @@ function current(id: string) {
   return tab;
 }
 function activate(id: string) {
+  if (activeTabId === id) return;
   for (const tab of tabs.values()) hide(tab);
   activeTabId = id;
   emit();
@@ -520,9 +531,9 @@ async function createTab(
     view.webContents.close();
     throw new Error("The Tot window has closed.");
   }
-  window.contentView.addChildView(view);
   view.setVisible(false);
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
+  window.contentView.addChildView(view);
   const wc = view.webContents;
   wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
     if (
@@ -788,7 +799,6 @@ async function bounds(input: PreviewBounds) {
     tab.view.setBounds(rectangle);
   const resuming = !tab.attached;
   if (!tab.attached) {
-    window.contentView.addChildView(tab.view);
     tab.view.setVisible(true);
     tab.attached = true;
     tab.view.webContents.invalidate();

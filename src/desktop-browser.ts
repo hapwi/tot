@@ -22,6 +22,7 @@ type Tab = DesktopBrowserKey & {
   closed?: boolean;
   failure?: string;
   claimed?: boolean;
+  agentCreated?: boolean;
   claimPending?: boolean;
 };
 type Client = { id: string; device: string; response?: BrowserSink; label: string };
@@ -511,6 +512,7 @@ export class DesktopBrowsers {
       tabId: snapshot.tabId,
       clientId,
       claimed,
+      agentCreated: claimed && !identity(input.localTabId),
       ...(identity(input.localTabId) ? { localTabId: input.localTabId } : {}),
     };
     this.tabs.set(desktopBrowserKey(tab), tab);
@@ -780,6 +782,46 @@ export class DesktopBrowsers {
       }
     }
     if (operation !== "preview_close") throw new Error("Unsupported tab operation.");
+    // Routine cleanup is limited to pages this exact thread created. A claim of
+    // the user's existing page never grants permission to close it.
+    if (identity(args.tabId) && args.tabRef === undefined) {
+      if (Object.keys(args).some((key) => key !== "tabId"))
+        throw new Error("Pass only the owned tabId for routine cleanup.");
+      const tab = [...this.tabs.values()].find(
+        (item) =>
+          item.clientId === clientId &&
+          item.threadId === threadId &&
+          item.tabId === args.tabId &&
+          !item.closed,
+      );
+      if (!tab?.agentCreated || !tab.claimed || !tab.localTabId)
+        throw new Error(
+          "Only a tab created and still owned by this thread can be closed without a user-authorized tabRef.",
+        );
+      const inventory = await request({ operation: "list" });
+      if (inventory.ownedTabCleanup !== true)
+        throw new Error(
+          "This desktop does not support owned-tab cleanup yet. Keep the tab until it can verify ownership at close time.",
+        );
+      if (!Array.isArray(inventory.tabs)) throw new Error("Invalid desktop tab listing.");
+      const page = inventory.tabs.find(
+        (item: { localTabId: string; binding?: DesktopBrowserKey }) =>
+          item.localTabId === tab.localTabId &&
+          item.binding?.threadId === threadId &&
+          item.binding?.tabId === tab.tabId,
+      );
+      if (!page || this.tabs.get(desktopBrowserKey(tab)) !== tab || !tab.claimed || tab.closed)
+        throw new Error("The owned tab changed before cleanup. Inspect it again before closing.");
+      const reply = await request({
+        operation: "close",
+        localTabId: tab.localTabId,
+        expectedUrl: page.url,
+        expectedOwner: { threadId, tabId: tab.tabId },
+      });
+      if (!["closed", "already-closed"].includes(String(reply.status)))
+        throw new Error("The desktop did not confirm closing. Inspect it again before acting.");
+      return result({ status: reply.status, device: client.label });
+    }
     if (
       args.userAuthorized !== true ||
       !identity(args.tabRef) ||

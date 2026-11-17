@@ -64,7 +64,7 @@ test("automation tabs register without revealing or switching the work area", ()
   assert.equal(state.activeId, "browser:user-popup");
 });
 
-test("closing a panel retains a full desktop viewport without selecting or showing the tab", () => {
+test("covering a page preserves its bounds and emulation without selecting or showing it", () => {
   const calls: unknown[] = [];
   const window = {
     isDestroyed: () => false,
@@ -88,14 +88,19 @@ test("closing a panel retains a full desktop viewport without selecting or showi
     assert.equal(tab.attached, false);
     assert.deepEqual(calls, [
       ["visible", false],
-      ["bounds", { x: 0, y: 0, ...(viewport ?? AUTOMATION_VIEWPORT) }],
-      ["emulation"],
       ["muted", true],
     ]);
     calls.length = 0;
     hide({ ...tab, painting: true });
-    assert.deepEqual(calls[0], ["visible", false], "capture must not reveal the hidden guest");
-    assert.equal(calls.some(call => Array.isArray(call) && call[0] === "layer"), false);
+    assert.deepEqual(
+      calls,
+      [],
+      "an already hidden guest must not be resized, reordered or reset by another overlay",
+    );
+    assert.equal(
+      calls.some((call) => Array.isArray(call) && call[0] === "layer"),
+      false,
+    );
   }
 });
 
@@ -173,4 +178,100 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
   tab.attached = true;
   apply(tab);
   assert.equal(calls[1], "disable");
+});
+
+test("repeated menu cover/reveal keeps a scaled page stable without reparenting", async () => {
+  const calls: unknown[] = [];
+  const rectangle = { x: 40, y: 100, width: 640, height: 400 };
+  const wc = {
+    setAudioMuted() {},
+    invalidate() {},
+    executeJavaScriptInIsolatedWorld: async () => {},
+    enableDeviceEmulation: (value: unknown) => calls.push(["emulation", value]),
+    disableDeviceEmulation: () => calls.push(["native"]),
+  };
+  const tab = {
+    attached: true,
+    state: { id: "tab", viewport: AUTOMATION_VIEWPORT },
+    view: {
+      webContents: wc,
+      getBounds: () => rectangle,
+      setBounds: (value: unknown) => calls.push(["bounds", value]),
+      setVisible: (value: boolean) => calls.push(["visible", value]),
+    },
+  };
+  const hide = new Function(`${code}; return hide`)();
+  const start = source.indexOf("async function bounds(");
+  const fn = source.slice(start, source.indexOf("async function start()", start));
+  const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
+  applyViewport();
+  calls.length = 0;
+  const update = new Function(
+    "current",
+    "tabs",
+    "window",
+    "activeTabId",
+    "previewBounds",
+    "hide",
+    "applyViewport",
+    "syncComposerOverlay",
+    `${fn}; return bounds`,
+  )(
+    () => tab,
+    new Map([["tab", tab]]),
+    {
+      isDestroyed: () => false,
+      getContentSize: () => [1000, 800],
+      webContents: { getZoomFactor: () => 1 },
+      contentView: { addChildView: () => calls.push(["reparent"]) },
+    },
+    "tab",
+    () => rectangle,
+    hide,
+    applyViewport,
+    () => {},
+  );
+  for (let i = 0; i < 3; i++) {
+    await update({ tabId: "tab", visible: false, bounds: rectangle });
+    await update({ tabId: "tab", visible: true, bounds: rectangle });
+  }
+  assert.deepEqual(
+    calls,
+    Array.from({ length: 3 }, () => [
+      ["visible", false],
+      ["visible", true],
+    ]).flat(),
+  );
+});
+
+test("unchanged composer overlays do not rebuild native layers on browser updates", () => {
+  const calls: unknown[] = [];
+  const rect = { x: 10, y: 20, width: 400, height: 200 };
+  const composer = {
+    webContents: { isDestroyed: () => false },
+    getBounds: () => rect,
+    getVisible: () => true,
+    setBounds: () => calls.push("bounds"),
+    setVisible: () => calls.push("visible"),
+  };
+  const window = {
+    isDestroyed: () => false,
+    getContentSize: () => [1000, 800],
+    webContents: { getZoomFactor: () => 1 },
+    contentView: { children: [composer], addChildView: () => calls.push("reparent") },
+  };
+  const start = source.indexOf("function syncComposerOverlay()");
+  const fn = source.slice(start, source.indexOf("async function setComposerOverlay", start));
+  const sync = new Function(
+    "window",
+    "composerView",
+    "composerRequested",
+    "annotationPicking",
+    "connectionScreen",
+    "composerRect",
+    "previewBounds",
+    `${fn};return syncComposerOverlay`,
+  )(window, composer, true, false, null, rect, () => rect);
+  for (let i = 0; i < 10; i++) sync();
+  assert.deepEqual(calls, []);
 });

@@ -530,6 +530,7 @@ export class DeviceBrowser {
       const pages = this.pages().filter((page) => !page.wc.isDestroyed());
       if (pages.length > 128) return { error: "failed" };
       return {
+        ownedTabCleanup: true,
         tabs: pages.map((page) => ({
           localTabId: page.id,
           url: page.wc.getURL(),
@@ -542,12 +543,20 @@ export class DeviceBrowser {
     const page = this.pages().find((page) => page.id === command.localTabId);
     if (!page || page.wc.isDestroyed()) return { status: "already-closed" };
     const tab = this.attached.get(page.id);
+    const ownedCleanup =
+      command.operation === "close" &&
+      command.expectedOwner &&
+      tab &&
+      command.expectedOwner.threadId === tab.key.threadId &&
+      command.expectedOwner.tabId === tab.key.tabId;
+    if (command.operation === "close" && command.expectedOwner && !ownedCleanup)
+      return { error: "changed" };
     if (
       !tab ||
       tab.closing ||
       tab.pendingCommands > 0 ||
       Date.now() - tab.humanAt < 1500 ||
-      Date.now() - tab.agentAt < 1500
+      (!ownedCleanup && Date.now() - tab.agentAt < 1500)
     )
       return { error: "busy" };
     if (page.wc.getURL() !== command.expectedUrl) return { error: "changed" };
