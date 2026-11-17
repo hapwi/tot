@@ -33,6 +33,54 @@ const counts = (): CookieImportCounts => ({
   warnings: [],
 });
 
+// Chromium rejects these outright; the source browser may still hold them.
+const INVALID_COOKIE_TEXT = /[\x00-\x08\x0a-\x1f\x7f;]/;
+
+/**
+ * Fit a cookie read from any browser to the rules Chromium enforces on write, or return null when
+ * Chromium would reject it. Firefox-family browsers (Firefox, Zen) keep SameSite=None cookies
+ * without Secure, which Chromium refuses; those fall back to the browser default, as Chromium
+ * itself treats a cookie without a valid SameSite. Prefixed cookies keep their guarantees.
+ */
+export function prepareImportedCookie(cookie: ImportedCookie): ImportedCookie | null {
+  if (INVALID_COOKIE_TEXT.test(cookie.name) || INVALID_COOKIE_TEXT.test(cookie.value)) return null;
+  if (!cookie.name && cookie.value.includes("=")) return null;
+  const name = cookie.name.toLowerCase();
+  if (name.startsWith("__secure-") && !cookie.secure) return null;
+  if (name.startsWith("__host-") && (!cookie.secure || cookie.domain || cookie.path !== "/"))
+    return null;
+  return cookie.sameSite === "no_restriction" && !cookie.secure
+    ? { ...cookie, sameSite: "unspecified" }
+    : cookie;
+}
+
+const cookieHost = (cookie: ImportedCookie) =>
+  (cookie.domain ?? new URL(cookie.url).hostname).replace(/^\./, "").toLowerCase();
+const overlaps = (a: string, b: string) => a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
+
+/**
+ * Prepare a whole source jar. Firefox-family browsers can hold a Secure cookie and a non-Secure
+ * cookie with the same name on overlapping domains; Chromium refuses to let the non-Secure one
+ * shadow the Secure one, so only the Secure copy is imported.
+ */
+export function prepareImportedCookies(cookies: readonly ImportedCookie[]) {
+  const secure = new Map<string, string[]>();
+  for (const cookie of cookies)
+    if (cookie.secure) secure.set(cookie.name, [...(secure.get(cookie.name) ?? []), cookieHost(cookie)]);
+  const prepared: ImportedCookie[] = [];
+  let skipped = 0;
+  for (const cookie of cookies) {
+    const fitted = prepareImportedCookie(cookie);
+    const shadowed =
+      fitted &&
+      !fitted.secure &&
+      secure.get(fitted.name)?.some((host) => overlaps(host, cookieHost(fitted)));
+    if (!fitted || shadowed) skipped++;
+    else prepared.push(fitted);
+  }
+  return { cookies: prepared, skipped };
+}
+
 /** Only counts and fixed reason tokens cross the desktop bridge. */
 export class BrowserCookieImport {
   state: CookieImportState = { status: "idle" };
@@ -91,22 +139,29 @@ export class BrowserCookieImport {
       if (await this.dependencies.running(source)) throw new CookieReadError("browserRunning");
       if (this.dependencies.storage().status !== "protected")
         throw new CookieReadError("storageUnavailable");
-      result.skipped = read.skipped;
+      const prepared = prepareImportedCookies(read.cookies);
+      result.skipped = read.skipped + prepared.skipped;
       result.warnings = read.warnings ?? [];
-      if (!read.cookies.length && result.warnings.length)
+      if (!prepared.cookies.length && result.warnings.length)
         throw new CookieReadError(result.warnings[0]);
       target = this.dependencies.target();
-      for (let i = 0; i < read.cookies.length; i++) {
+      for (let i = 0; i < prepared.cookies.length; i++) {
         if (signal.aborted) {
-          result.skipped += read.cookies.length - i;
+          result.skipped += prepared.cookies.length - i;
           break;
         }
-        this.state = { status: "writing", operationId, processed: i, total: read.cookies.length };
+        this.state = {
+          status: "writing",
+          operationId,
+          processed: i,
+          total: prepared.cookies.length,
+        };
         try {
-          await target.set(read.cookies[i]);
+          await target.set(prepared.cookies[i]!);
           result.imported++;
           result.persisted = false;
         } catch {
+          // As in T3, one cookie the store refuses never fails the cookies around it.
           result.failed++;
         }
         if (i % 100 === 0) await setImmediate();
@@ -115,7 +170,9 @@ export class BrowserCookieImport {
         await target.flushStore();
         result.persisted = true;
       }
-      this.state = result.failed
+      // The import succeeds when cookies were saved; a few refused ones are reported, not fatal.
+      this.state =
+        result.failed && !result.imported
         ? { status: "failed", operationId, reason: "writeFailed", result }
         : { status: signal.aborted ? "cancelled" : "complete", operationId, result };
     } catch (e) {

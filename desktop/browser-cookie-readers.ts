@@ -74,7 +74,7 @@ export async function chromiumKeys(
   source: DiscoveredSource,
   platform: NodeJS.Platform,
   signal: AbortSignal,
-): Promise<{ v10: Buffer; v11?: Buffer; empty?: Buffer }> {
+): Promise<{ v10: Buffer; v11?: Buffer; empty?: Buffer; keyMissing?: boolean }> {
   if (platform === "darwin") {
     try {
       const { stdout } = await run(
@@ -103,7 +103,33 @@ export async function chromiumKeys(
   } catch {
     signal.throwIfAborted();
   }
-  return { v10: derive("peanuts", false), empty: derive("", false), v11 };
+  // An unlocked keyring holding other Chromium keys but not this one means the browser's key is
+  // gone, not that the keyring is locked; the user needs different advice. SearchItems returns
+  // item paths only, never another application's secret.
+  let keyMissing = false;
+  if (!v11)
+    try {
+      const { stdout } = await run(
+        "busctl",
+        [
+          "--user",
+          "call",
+          "org.freedesktop.secrets",
+          "/org/freedesktop/secrets",
+          "org.freedesktop.Secret.Service",
+          "SearchItems",
+          "a{ss}",
+          "1",
+          "xdg:schema",
+          "chrome_libsecret_os_crypt_password_v2",
+        ],
+        { signal, timeout: 10000, maxBuffer: 65536 },
+      );
+      keyMissing = Number(/^aoao (\d+)/.exec(stdout)?.[1] ?? 0) > 0;
+    } catch {
+      signal.throwIfAborted();
+    }
+  return { v10: derive("peanuts", false), empty: derive("", false), v11, keyMissing };
 }
 
 export function decryptChromiumCookie(
@@ -198,7 +224,13 @@ export async function readSqliteCookies(
         row.encrypted_value instanceof Uint8Array
           ? Buffer.from(row.encrypted_value.subarray(0, 3)).toString()
           : "";
-      warnings.add(prefix === "v11" && !keys?.v11 ? "keyringUnavailable" : "unsupportedEncryption");
+      warnings.add(
+        prefix === "v11" && !keys?.v11
+          ? keys?.keyMissing
+            ? "browserKeyMissing"
+            : "keyringUnavailable"
+          : "unsupportedEncryption",
+      );
       continue;
     }
     const expiry = Number(row.expiry);

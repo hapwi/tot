@@ -289,13 +289,20 @@ function BrowserLoginSettingsDetails({
       {progress?.status === "writing" &&
         `Importing ${progress.processed} of ${progress.total} cookies…`}
       {progress?.status === "failed" && importFailureMessage[progress.reason]}
-      {progress?.status === "complete" && "Import complete. "}
       {progress?.status === "cancelled" &&
         "Import cancelled. Cookies already copied remain in Tot. "}
       {result && (
         <p>
-          {result.imported} copied, {result.skipped} skipped, {result.failed} rejected.
+          {progress?.status === "complete"
+            ? `Imported ${result.imported} ${result.imported === 1 ? "cookie" : "cookies"}. Sites you were signed in to should now be signed in here too.`
+            : `${result.imported} copied.`}
           {!result.persisted && " Copies have not been confirmed saved to disk."}
+        </p>
+      )}
+      {result && result.skipped + result.failed > 0 && (
+        <p className="text-xs text-muted-foreground">
+          {result.skipped + result.failed} left out: expired, from containers or private windows, or
+          in a form Tot's browser can't store.
         </p>
       )}
       {result?.warnings.map((reason) => (
