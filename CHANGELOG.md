@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.21.1
+
 - Tot briefs its project workers, personas and helper agents the way good agent prompts are written: as direct instructions with the goal, why it matters, the context they lack, constraints and what done looks like. A change you make mid-task reaches the worker as the updated instruction instead of "The user says…" or "The user interrupted to add…", and your request to a persona arrives as the request itself.
 
 ## 0.21.0 - 2026-11-16
