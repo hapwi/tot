@@ -238,7 +238,7 @@ test("isolated bridge reconstructs real response buffers and JSON without leakin
   assert.equal(await f.PublicKeyCredential.isConditionalMediationAvailable(), false);
 });
 
-test("conditional and non-passkey requests stay native; aborted requests never dispatch", async () => {
+test("silent, conditional and non-passkey requests stay native without opening a sheet", async () => {
   let calls = 0;
   const f = bridgeFixture(async () => {
     calls++;
@@ -248,6 +248,13 @@ test("conditional and non-passkey requests stay native; aborted requests never d
     await f.credentials.get({
       publicKey: { challenge: new Uint8Array([1]) },
       mediation: "conditional",
+    }),
+    "native",
+  );
+  assert.equal(
+    await f.credentials.get({
+      publicKey: { challenge: new Uint8Array([1]) },
+      mediation: "silent",
     }),
     "native",
   );

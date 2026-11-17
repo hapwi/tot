@@ -625,9 +625,35 @@ it.effect.each([{ canRestart: false }, { canRestart: true }])(
               },
             ],
           });
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("preserve-active-model"),
+            threadId,
+            messageId: MessageId.make("message:preserve-active-model"),
+            text: "preserve the active model",
+            attachments: [],
+            modelSelection: otherSelection,
+            preserveActiveModel: true,
+            deliveryIntent: "auto",
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "server",
+          });
+          yield* worker.drain();
+          const preserved = yield* orchestrator.getThreadProjection(threadId);
+          assert.equal(steered.at(-1), "preserve the active model");
+          assert.lengthOf(preserved.attempts, 1);
+          assert.deepEqual(preserved.runs[0]?.modelSelection, runSelection);
+          assert.deepEqual(preserved.thread.modelSelection, otherSelection);
+
           yield* steer("steer-back", runSelection);
           const back = yield* orchestrator.getThreadProjection(threadId);
-          assert.deepEqual(steered, ["steer-changed", "steer-reverted", "steer-back"]);
+          assert.deepEqual(steered, [
+            "steer-changed",
+            "steer-reverted",
+            "preserve the active model",
+            "steer-back",
+          ]);
           assert.equal(back.thread.providerInstanceId, instanceId);
           assert.deepEqual(back.thread.modelSelection, runSelection);
         }).pipe(Effect.provide(layer));

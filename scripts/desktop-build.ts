@@ -198,6 +198,9 @@ await withBuildLock(root, target, async () => {
         appVersion: version,
         appBundleId: bundleId,
         appCategoryType: "public.app-category.developer-tools",
+        ...(webAuthn.browserPasskeys && {
+          protocols: [{ name: "Web URL", schemes: ["http", "https"] }],
+        }),
         // macOS refuses camera access without a usage string; Tot uses it only to scan pairing QR codes.
         ...(platform === "darwin" && {
           extendInfo: {

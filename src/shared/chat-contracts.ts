@@ -3539,6 +3539,7 @@ type ChatRecord209 = {
   attachments: Array<ChatRecord207 | ChatRecord126 | ChatRecord127>;
   titleSeed?: string | null;
   modelSelection?: ChatRecord31 | null;
+  preserveActiveModel?: boolean | null;
   sourcePlanRef?: { [key: string]: unknown; threadId: string; planId: string } | null;
   restartContinuationOfRunId?: string | null;
   usageLimitContinuationOfRunId?: string | null;

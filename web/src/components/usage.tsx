@@ -74,7 +74,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 type FeedState = {
   readonly snapshot: LimitsSnapshot | null;
-  readonly error: string | null;
+  readonly connectionError: string | null;
+  readonly refreshError: string | null;
   readonly refreshing: boolean;
 };
 
@@ -82,11 +83,19 @@ type Feed = {
   state: FeedState;
   readonly listeners: Set<() => void>;
   users: number;
+  refreshAfter: number;
   rpc: ChatRpc | null;
   stop: (() => void) | null;
 };
 
-const IDLE: FeedState = { snapshot: null, error: null, refreshing: false };
+const IDLE: FeedState = {
+  snapshot: null,
+  connectionError: null,
+  refreshError: null,
+  refreshing: false,
+};
+// Match the checker: show the live cache on open, then refresh at most every five minutes.
+const AUTO_REFRESH_MS = 5 * 60_000;
 const feeds = new Map<string, Feed>();
 
 function feedFor(key: string): Feed {
@@ -96,6 +105,7 @@ function feedFor(key: string): Feed {
       state: IDLE,
       listeners: new Set(),
       users: 0,
+      refreshAfter: 0,
       rpc: null,
       stop: null,
     };
@@ -119,7 +129,7 @@ function startFeed(feed: Feed, rpc: ChatRpc) {
   const publish = () =>
     setFeed(feed, {
       snapshot: limitsSnapshot(providers, sources),
-      error: null,
+      connectionError: null,
     });
   const connect = () => {
     const stream = rpc.subscribe("subscribeServerConfig", { usageLimitSources: true }, (event) => {
@@ -141,7 +151,9 @@ function startFeed(feed: Feed, rpc: ChatRpc) {
     const again = (error?: unknown) => {
       if (disposed) return;
       // Keep the last snapshot on screen; say only that it may be out of date.
-      if (error) setFeed(feed, { error: message(error) });
+      setFeed(feed, {
+        connectionError: error ? message(error) : "The limits stream ended.",
+      });
       retry = setTimeout(connect, Math.min(30_000, 2_000 * 2 ** attempt++));
     };
     void stream.done.then(() => again(), again);
@@ -187,19 +199,23 @@ export function useLimitsFeed(key: string | null, rpc: ChatRpc | null) {
     () => feed?.state ?? IDLE,
     () => feed?.state ?? IDLE,
   );
-  const refresh = useCallback(async () => {
-    if (!feed || !rpc || feed.state.refreshing) return;
-    setFeed(feed, { refreshing: true });
-    try {
-      // Fresh probes publish through the subscription; the reply only says they finished.
-      await rpc.request("server.refreshProviders", { fresh: true });
-      setFeed(feed, { error: null });
-    } catch (error) {
-      setFeed(feed, { error: message(error) });
-    } finally {
-      setFeed(feed, { refreshing: false });
-    }
-  }, [feed, rpc]);
+  const refresh = useCallback(
+    async (automatic = false) => {
+      if (!feed || !rpc || feed.state.refreshing) return;
+      if (automatic && Date.now() < feed.refreshAfter) return;
+      setFeed(feed, { refreshing: true, refreshError: null });
+      try {
+        // Fresh probes publish through the subscription; the reply only says they finished.
+        await rpc.request("server.refreshProviders", { fresh: true });
+      } catch (error) {
+        setFeed(feed, { refreshError: message(error) });
+      } finally {
+        feed.refreshAfter = Date.now() + AUTO_REFRESH_MS;
+        setFeed(feed, { refreshing: false });
+      }
+    },
+    [feed, rpc],
+  );
   return { ...state, refresh };
 }
 
@@ -367,7 +383,11 @@ function SegmentDetails({
           The latest check failed. These are the last reported limits.
         </p>
       ) : null}
-      {redeem && account.redeem && credits && credits.availableCount > 0 ? (
+      {redeem &&
+      account.redeem &&
+      credits &&
+      credits.availableCount > 0 &&
+      (!credits.nextExpiresAt || Date.parse(credits.nextExpiresAt) > now) ? (
         <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
           <span className="text-muted-foreground tabular-nums">
             {credits.availableCount}{" "}
@@ -501,7 +521,11 @@ function PoolSegment({
                   )}
                   style={{ width: `${remaining}%`, backgroundColor: color }}
                 />
-                {remaining < 100 && refillPercent > 0 && resets ? (
+                {remaining < 100 &&
+                refillPercent > 0 &&
+                resets &&
+                !resetPassed(window, now) &&
+                !account.stale ? (
                   <span
                     className="absolute inset-y-0 right-0 opacity-20"
                     style={{
@@ -756,6 +780,11 @@ export function UsageView({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const snapshot = feed.snapshot;
+  const { refresh } = feed;
+  const canAutoRefresh = snapshot !== null && feed.connectionError === null;
+  useEffect(() => {
+    if (canAutoRefresh) void refresh(true);
+  }, [canAutoRefresh, refresh]);
 
   const view = useMemo(() => {
     if (!snapshot) return null;
@@ -766,6 +795,7 @@ export function UsageView({
       ...new Set([
         ...pools.map((pool) => pool.driver),
         ...notices.flatMap((notice) => (notice.driver ? [notice.driver] : [])),
+        ...links.map((link) => link.driver),
       ]),
     ];
     return { pools, notices, links, drivers };
@@ -793,7 +823,7 @@ export function UsageView({
           ? providerLabel(shown[0])
           : `${shown.length} of ${drivers.length} providers`;
 
-  const redeem: Redeem | null = rpc
+  const redeem: Redeem | null = rpc && !feed.connectionError
     ? async (account, input) => {
         setBusyKey(account.key);
         setStatus(null);
@@ -818,6 +848,7 @@ export function UsageView({
   const pools = view?.pools.filter((pool) => !hidden.has(pool.driver)) ?? [];
   const notices =
     view?.notices.filter((notice) => !notice.driver || !hidden.has(notice.driver)) ?? [];
+  const links = view?.links.filter((link) => !hidden.has(link.driver)) ?? [];
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -894,21 +925,26 @@ export function UsageView({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
         <div className="mx-auto flex max-w-4xl flex-col gap-8" aria-busy={feed.refreshing}>
+          {feed.refreshError ? (
+            <p role="status" className="text-xs text-muted-foreground">
+              Could not refresh limits: {feed.refreshError}
+            </p>
+          ) : null}
           {!rpc ? (
             <p className="text-sm text-muted-foreground">
               Connect to Tot to see your providers’ subscription limits.
             </p>
           ) : !view ? (
-            feed.error ? (
+            feed.connectionError ? (
               <p role="alert" className="text-sm text-muted-foreground">
-                Could not read limits from the Tot host: {feed.error}
+                Could not read limits from the Tot host: {feed.connectionError}
               </p>
             ) : (
               <LimitsSkeleton />
             )
           ) : (
             <>
-              {feed.error ? (
+              {feed.connectionError ? (
                 <p role="status" className="text-xs text-muted-foreground">
                   Lost the live connection. Showing the last limits received; reconnecting…
                 </p>
@@ -918,7 +954,7 @@ export function UsageView({
                   {status}
                 </p>
               ) : null}
-              {pools.length === 0 && notices.length === 0 && view.links.length === 0 ? (
+              {pools.length === 0 && notices.length === 0 && links.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
                   {drivers.length > 0 && shown.length === 0
                     ? "Every provider is filtered out."
@@ -934,9 +970,9 @@ export function UsageView({
                   busyKey={busyKey}
                 />
               ))}
-              {view.links.map((link) => (
+              {links.map((link) => (
                 <section
-                  key={link.url}
+                  key={`${link.driver}:${link.url}`}
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 p-4"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
