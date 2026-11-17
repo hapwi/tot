@@ -139,11 +139,6 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   /* Include the dock's safe-area padding in its limit when the visual viewport shrinks. */
   max-height: calc(100% - var(--tot-header-reserve) - var(--tot-safe-top));
 }
-/* iOS can draw its floating input controls inside the reported visual viewport. Reserve
-   room in the measured dock, so the conversation clears the composer as it moves up. */
-:root[data-keyboard-accessory] .tot-composer-dock {
-  --tot-safe-bottom: 3rem;
-}
 .tot-composer-shell {
   --tot-composer-surface: var(--card);
   --tot-composer-edge: var(--input);
@@ -550,6 +545,8 @@ html[data-tot-hidden] .tot-image-generation-sweep {
       )
     );
     --tot-safe-bottom: env(safe-area-inset-bottom, 0px);
+    --tot-safe-left: env(safe-area-inset-left, 0px);
+    --tot-safe-right: env(safe-area-inset-right, 0px);
     /* Safe-area padding stays inside the dynamic frame. Only an open keyboard overrides its
        height; standalone Safari's resting visual height can already exclude the safe areas. */
     --tot-viewport-height: 100dvh;
@@ -558,6 +555,10 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   }
   :root[data-keyboard] {
     --tot-safe-bottom: 0px;
+  }
+  /* iOS can draw floating input controls inside the reported visual viewport. */
+  :root[data-keyboard-accessory] {
+    --tot-safe-bottom: 3rem;
   }
 }
 
@@ -619,7 +620,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
     inset-inline: 0;
     top: var(--tot-viewport-top, 0px);
     height: var(--tot-viewport-height);
-    padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+    padding: 0 var(--tot-safe-right) 0 var(--tot-safe-left);
   }
   /* The standalone document extends into the status-bar area. Its absolute shell follows
      document coordinates during native focus scrolling; fixed dialogs use layout coordinates.
@@ -1130,7 +1131,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 .tot-add-picker {
   width: min(
     22rem,
-    calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem)
+    calc(100vw - var(--tot-safe-left) - var(--tot-safe-right) - 1rem)
   );
   max-width: var(--radix-popover-content-available-width);
   max-height: min(
@@ -1388,8 +1389,9 @@ html[data-tot-overlay-pending]
 @media (max-width: 767px), (pointer: coarse) {
   .tot-dialog {
     top: calc(var(--tot-viewport-top, 0px) + var(--tot-safe-top) + 0.5rem);
+    left: calc(50% + (var(--tot-safe-left) - var(--tot-safe-right)) / 2);
     translate: -50% 0;
-    width: calc(100% - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem);
+    width: calc(100% - var(--tot-safe-left) - var(--tot-safe-right) - 1rem);
     max-height: calc(
       var(--tot-viewport-height, 100dvh) - var(--tot-safe-top) - var(--tot-safe-bottom) - 1rem
     );
