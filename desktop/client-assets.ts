@@ -175,7 +175,9 @@ export async function bundledClient(directory: string, selectedOrigin: string) {
       headers: {
         "content-type": types[extname(path)] ?? "application/octet-stream",
         "content-security-policy": shellPolicy,
-        "cache-control": "no-store",
+        "cache-control": /^\/static\/[^/]+-[\w-]{8}\.(?:js|css|woff2|wasm)$/.test(path)
+          ? "private, max-age=31536000, immutable"
+          : "no-store",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
         "x-tot-client-source": "bundled",

@@ -130,6 +130,23 @@ test("Linux updates pin the selected release and require download before explici
     "ready",
   ]);
 });
+test("download progress broadcasts visible changes and ignores events after completion", async () => {
+  const { updater, updates, states } = fixture();
+  updater.downloadUpdate = async () => {
+    const count = states.length;
+    for (const percent of [55, 55.1, 55.4, NaN, 99.8, 100, 100])
+      updater.emit("download-progress", { percent });
+    assert.equal(states.length - count, 3, "55%, rounded 100%, then verifying");
+    assert.equal(updates.state.downloadStage, "verifying");
+    updater.emit("update-downloaded");
+    const ready = updates.state;
+    updater.emit("download-progress", { percent: 12 });
+    assert.equal(updates.state, ready);
+  };
+  await updates.check();
+  assert.equal((await updates.download()).phase, "ready");
+});
+
 test("local host waiting state survives independent app-update checks", async () => {
   const { updates } = fixture();
   const hostUpdate = {

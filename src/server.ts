@@ -2170,6 +2170,8 @@ const server = createServer(async (req, res) => {
       return json(res, 200, projector.work(work, undefined, true));
     }
     if (url.pathname === "/api/workbench/capabilities") {
+      if (url.searchParams.get("view") === "readiness")
+        return json(res, 200, { service: "tot-workbench", ready: true });
       const discovery = store.get("discovery"),
         environmentId = t3.connection()?.environmentId ?? null;
       return json(res, 200, {

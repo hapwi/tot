@@ -1019,19 +1019,6 @@ async function start() {
     if (state.mode === "automatic") await updates.download();
     else if (state.releaseUrl) await shell.openExternal(state.releaseUrl);
   };
-  // The UI ships with this app. Only data, authorization and execution go to the existing host.
-  let bundledClientReady = developmentOrigin
-    ? true
-    : await installBundledClient(
-        session.defaultSession,
-        join(directory, "client"),
-        origin,
-        hostFetch,
-      );
-  if (!bundledClientReady)
-    console.info(
-      "The installed Tot interface differs from the host. Using the host's matching interface; update this desktop app to use its bundled client.",
-    );
   let cancelHostUpdate = () => {};
   let updatingHost = false;
   let hostInstallerRunning = false;
@@ -1093,13 +1080,6 @@ async function start() {
       };
       const finish = async () => {
         const intent = await readUpdateIntent(updateIntentFile);
-        if (!bundledClientReady)
-          bundledClientReady = await installBundledClient(
-            session.defaultSession,
-            join(directory, "client"),
-            origin,
-            hostFetch,
-          );
         if (window && !window.isDestroyed()) await page.reload();
         if (intent) await clearUpdateIntent(updateIntentFile, intent);
       };
@@ -1443,7 +1423,20 @@ async function start() {
   });
   const page = servicePage({
     connect: () => service.connect(),
-    load: () => desktopWindow.loadURL(origin),
+    load: async () => {
+      // The connection screen can paint while the host starts. Compare the UI only once
+      // service.connect() has reached that host, including after a coordinated host update.
+      if (!developmentOrigin) {
+        const matches = await installBundledClient(
+          session.defaultSession,
+          join(directory, "client"),
+          origin,
+          hostFetch,
+        );
+        if (!matches) console.info("Using the connected host’s matching Tot interface.");
+      }
+      if (!desktopWindow.isDestroyed()) await desktopWindow.loadURL(origin);
+    },
     closed: () => desktopWindow.isDestroyed(),
   });
   const updateChecks = backgroundUpdateChecks(async () => {
@@ -1583,9 +1576,8 @@ async function start() {
   }
   await loadService();
   if (hostingHere && !desktopWindow.isDestroyed()) {
-    let installed = await installedLocalHost().catch(() => null);
-    // The saved authorization can already have upgraded the host. Do not offer the old receipt again.
-    installed = await installedLocalHost().catch(() => null);
+    // Read the receipt after any authorized host update.
+    const installed = await installedLocalHost().catch(() => null);
     if (
       !updates.state.hostUpdate &&
       installed &&

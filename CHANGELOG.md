@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Chat opens with less JavaScript. Tot loads work-area panels, Settings pages and companion choices as you use them. Desktop can show its connection screen while the host starts. Connection checks avoid reading the project inventory, versioned interface assets can stay cached, and update downloads skip duplicate progress events.
+
 - Follow-ups preserve active project and persona work. Tot answers quick questions more briefly and carries the original request through background work.
 - Reply to a persona in the same chat to reach the exact thread. Tot recovers accepted persona replies after a lost acknowledgement and can answer a persona's questions in its originating thread.
 - Project workers and private helpers get Tot's exact Hapstack pin for engineering work without a separate plugin install. Fixed-time routines explain missed runs and can catch up once when requested.

@@ -1,10 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { getJson } from "@/lib/api";
-import { companionArt } from "@/lib/companion";
+import { machineEpoch, subscribeMachines } from "@/lib/machines";
 
 /**
- * Settings reads that are not part of the live state feed. They load once when the app starts and
- * stay cached, so opening Settings or switching its pages renders final content, as in T3.
+ * Settings pages share reads and keep their last values for the selected host.
  */
 export const settingsSources = {
   projects: "/api/projects",
@@ -16,6 +15,12 @@ export const settingsSources = {
 const cache = new Map<string, unknown>();
 const inFlight = new Map<string, Promise<unknown>>();
 const listeners = new Set<() => void>();
+
+subscribeMachines(() => {
+  cache.clear();
+  inFlight.clear();
+  for (const listener of listeners) listener();
+});
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -39,13 +44,17 @@ const loaders: Record<string, () => Promise<unknown>> = {
 export function loadSetting<T>(key: string): Promise<T> {
   const running = inFlight.get(key);
   if (running) return running as Promise<T>;
+  const epoch = machineEpoch();
   const request = (loaders[key]?.() ?? getJson<T>(key))
     .then((value) => {
+      if (epoch !== machineEpoch()) return value as T;
       cache.set(key, value);
       for (const listener of listeners) listener();
       return value as T;
     })
-    .finally(() => inFlight.delete(key));
+    .finally(() => {
+      if (epoch === machineEpoch()) inFlight.delete(key);
+    });
   inFlight.set(key, request);
   return request;
 }
@@ -59,16 +68,4 @@ export function useSetting<T>(key: string, onError?: (error: Error) => void) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return value;
-}
-
-/** Warm every Settings source and decode the companion art before the dialog is first opened. */
-export function prefetchSettings() {
-  for (const key of [...Object.values(settingsSources), PUSH_SUBSCRIPTION])
-    void loadSetting(key).catch(() => {});
-  for (const { src } of Object.values(companionArt)) {
-    const image = new Image();
-    image.decoding = "async";
-    image.src = src;
-    void image.decode().catch(() => {});
-  }
 }
