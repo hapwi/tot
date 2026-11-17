@@ -363,12 +363,14 @@ export class PersonaThreads {
         (threadId === this.actAs.threadOf(id)
           ? this.main.store.get<string>(`act-as-skill:${id}`)
           : undefined);
-      const skill = this.actAs.brief(persona);
-      const skillVersion = createHash("sha256").update(skill).digest("hex");
+      // The thread reads its skill and Tot's rules by path; a change sends a re-read notice.
+      const skillVersion = this.actAs.briefVersion(persona);
       const brief =
         briefed === skillVersion
           ? ""
-          : `${briefed ? "Your skill was updated. Follow this version from now on.\n\n" : ""}${skill}`;
+          : briefed
+            ? this.actAs.briefUpdate(persona)
+            : this.actAs.brief(persona);
       const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
         threadId,
       });

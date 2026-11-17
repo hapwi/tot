@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Store } from "../src/store.ts";
@@ -20,7 +20,19 @@ test("persona briefs name native Tot browser tools and retain account-action bou
     rmSync(directory, { recursive: true, force: true });
   });
   const saved = actAs.save(persona);
-  const brief = actAs.brief(saved);
+  // The thread receives a pointer; Tot's rules live in their own file it reads by path.
+  const pointer = actAs.brief(saved);
+  assert.ok(pointer.includes(join(directory, "act-as", "fantasy", "SKILL.md")));
+  assert.ok(pointer.includes(actAs.rulesPath("fantasy")));
+  assert.match(pointer, /Read both files before your first reply/);
+  assert.ok(pointer.length < 800, "the skill and rules are not pasted inline");
+  assert.doesNotMatch(pointer, /Review the team\./);
+  const brief = actAs.rules(saved);
+  assert.equal(readFileSync(actAs.rulesPath("fantasy"), "utf8"), `${brief}\n`);
+  assert.match(
+    actAs.briefUpdate(saved),
+    /^Your skill or Tot's rules for personas changed\. Re-read /,
+  );
   assert.match(brief, /Tot's native tot_browser_\*/);
   assert.match(brief, /connected apps, plugins and native web\/search tools first/);
   assert.match(brief, /A provider app connection and a website login are separate/);
@@ -32,8 +44,14 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.match(brief, /Work with the others without being asked/);
   assert.match(brief, /consult it again when its answer raises a follow-up/);
   assert.match(brief, /message Tot with tot_message_tot; Tot answers in this thread/);
-  assert.match(brief, /Editing your skill or notes records how you will work; it is not the work itself/);
-  assert.match(brief, /write, run and test scripts, programs or data pipelines in your notes folder/);
+  assert.match(
+    brief,
+    /Editing your skill or notes records how you will work; it is not the work itself/,
+  );
+  assert.match(
+    brief,
+    /write, run and test scripts, programs or data pipelines in your notes folder/,
+  );
   assert.match(brief, /your own managed Tot browser tab in the background/);
   assert.match(brief, /reuseExistingTab:false and open:false/);
   assert.match(brief, /Do not navigate another persona's or the user's tab/);
@@ -789,7 +807,8 @@ test("persona dispatch retries keep the same identity and image attachments afte
   assert.equal(commands[0]!.messageId, commands[1]!.messageId);
   assert.deepEqual(commands[1]!.attachments, [image]);
   assert.equal(duplicate.messageId, accepted.messageId);
-  assert.match(commands[1]!.text, /For a confirmed sign-in page/);
+  // The retry still points the thread at Tot's rules (which cover sign-in recovery) by path.
+  assert.ok(commands[1]!.text.includes(actAs.rulesPath("fantasy")));
   await threads.send("fantasy", "Continue", "next-source", "device-request");
   assert.equal(commands[2]!.text, "Continue", "unchanged recovery instructions are not repeated");
 });
@@ -848,7 +867,7 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
     true,
   );
   for (const command of commands.filter((item) => item.type === "message.dispatch"))
-    assert.match(String(command.text), /Review the team/);
+    assert.ok(String(command.text).includes(join("fantasy", "SKILL.md")));
   await actAs.command({
     action: "send",
     id: "fantasy",
@@ -856,9 +875,8 @@ test("independent persona jobs retain registered roots, exact follow-ups and per
     threadId: second.threadId,
   });
   assert.equal(commands.at(-1)?.threadId, second.threadId);
-  assert.doesNotMatch(
-    String(commands.at(-1)?.text),
-    /Review the team/,
+  assert.ok(
+    !String(commands.at(-1)?.text).includes("SKILL.md"),
     "the same thread is already briefed",
   );
   await assert.rejects(
