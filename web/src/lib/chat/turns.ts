@@ -4,6 +4,7 @@ import { isActivityItem } from "./activity.ts";
 import { internalBackgroundItem } from "./background-visibility.ts";
 import { taskMessage } from "../task-context.ts";
 import { stripReplyLink } from "./reply-context.ts";
+import { actAsReply } from "../persona-routing.ts";
 
 /** What Tot did across the runs of one turn, read from the projection rather than its replies. */
 export type TurnWork = {
@@ -23,6 +24,8 @@ export type TurnMark = {
   lead: boolean;
   /** Rows of the same turn share one key, so the header can describe all of them. */
   turn: string;
+  /** The persona speaking in this turn, or null when it is Tot. */
+  persona: string | null;
 };
 
 const UNFINISHED = new Set(["pending", "running", "waiting", "queued", "preparing", "starting"]);
@@ -36,12 +39,19 @@ function rowRunId(row: Row): string | null {
   return null;
 }
 
+/** Who wrote a reply: a persona's id, null for Tot, undefined for rows that are not replies. */
+function rowSpeaker(row: Row): string | null | undefined {
+  if (row.kind !== "message" || row.row.item.type !== "assistant_message") return undefined;
+  return actAsReply(stripReplyLink(taskMessage(row.row.item.text).text))?.id ?? null;
+}
+
 const totRow = (row: Row) =>
   row.kind !== "optimistic" && !(row.kind === "message" && row.row.item.type === "user_message");
 
 /**
  * Groups Tot's rows between two of your messages into one turn. Work that arrives later on its
- * own, such as a project reporting back, starts a new turn.
+ * own, such as a project reporting back, starts a new turn, and so does a reply from a different
+ * speaker, so each persona answers under its own header.
  */
 export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["runs"] = []) {
   const byId = new Map(projectionRuns.map((run) => [String(run.id), run]));
@@ -49,11 +59,17 @@ export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["
   const runs = new Map<string, Set<string>>();
   let turn: string | null = null;
   let lastRun: string | null = null;
+  let speaker: string | null = null;
   for (const [index, row] of rows.entries()) {
     if (!totRow(row)) {
       turn = null;
       lastRun = null;
       continue;
+    }
+    const said = rowSpeaker(row);
+    if (said !== undefined && said !== speaker) {
+      turn = null;
+      speaker = said;
     }
     const runId = rowRunId(row);
     if (turn && runId && lastRun && runId !== lastRun) {
@@ -63,7 +79,10 @@ export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["
     }
     if (runId) lastRun = runId;
     const head = turn === null;
-    if (head) turn = row.key;
+    if (head) {
+      turn = row.key;
+      if (said === undefined) speaker = null;
+    }
     if (runId) {
       const set = runs.get(turn!) ?? new Set<string>();
       set.add(runId);
@@ -77,8 +96,9 @@ export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["
       next?.kind === "message" &&
       next.row.item.type === "assistant_message" &&
       next.row.item.runId === runId &&
+      rowSpeaker(next) === speaker &&
       leadText(stripReplyLink(taskMessage(row.row.item.text).text));
-    marks.set(row.key, { head, lead: Boolean(lead), turn: turn! });
+    marks.set(row.key, { head, lead: Boolean(lead), turn: turn!, persona: speaker });
   }
   return { marks, runs };
 }

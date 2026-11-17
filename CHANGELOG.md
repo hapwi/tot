@@ -5,6 +5,7 @@
 - Fantasy matchup cards accept fractional points, and malformed result-card payloads stay out of chat instead of exposing formatting errors or raw JSON.
 - Personas carry out authorized account work in their own managed browser tabs, prepare any action needing approval, and execute it themselves once approved instead of giving the user website instructions.
 - Worker replies show the complete saved answer, preserving tables and result cards without character-count notices or an extra display cutoff.
+- Persona replies read like Tot's own turns: each starts with the persona's picture and name in the same header Tot uses, with consecutive messages under one header, instead of an indented block that repeated the name above every message.
 
 ## 0.20.0 - 2026-11-16
 

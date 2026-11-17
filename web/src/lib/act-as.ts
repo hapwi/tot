@@ -4,6 +4,7 @@ import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
 import { addressesTot, personaInvocation } from "./persona-routing";
+export { actAsReply } from "./persona-routing";
 import type { ActiveImageGeneration } from "./chat/image-generation";
 
 export type PersonaThreadSummary = {
@@ -114,7 +115,3 @@ export function withActAs(
 export { actAsNote } from "./persona-setup";
 
 /** Tot opens a relayed persona reply with `[[act-as:<id>]]`. */
-export function actAsReply(text: string) {
-  const match = /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/.exec(text);
-  return match ? { id: match[1]!, text: text.slice(match[0].length) } : null;
-}

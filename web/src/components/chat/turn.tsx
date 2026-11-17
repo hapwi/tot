@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { Companion } from "@/components/companion";
+import { PersonaIcon } from "@/components/act-as";
 import { usePreferences } from "@/components/preferences";
+import { usePersonas } from "@/lib/act-as";
 import { turnWorkSummary, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 
 function duration(ms: number) {
@@ -36,7 +38,8 @@ function TurnWorkLine({ work }: { work: TurnWork }) {
 
 /**
  * Tot's rows sit in one column under a single header per turn: Tot's companion and name, the task
- * the turn is about, and what it did. Narrow screens keep the header but drop the indent.
+ * the turn is about, and what it did. A persona's turn carries its own picture and name in the
+ * same place. Narrow screens keep the header but drop the indent.
  */
 export function TotTurn({
   mark,
@@ -50,18 +53,26 @@ export function TotTurn({
   children: ReactNode;
 }) {
   const { prefs } = usePreferences();
-  const name = prefs.nickname || "Tot";
+  const persona = usePersonas().find((item) => item.id === mark.persona);
+  const name = mark.persona ? (persona?.name ?? mark.persona) : prefs.nickname || "Tot";
   const at = work && time(work.at);
   return (
     <div className="sm:pl-9" data-tot-turn={mark.head ? "head" : "continued"}>
       {mark.head && (
         <>
           <div className="flex min-h-7 items-center gap-2 pt-3 pb-1 sm:-ml-9">
-            <Companion
-              className="size-7 shrink-0"
-              mood={work?.running ? "working" : "idle"}
-              label={name}
-            />
+            {mark.persona ? (
+              <PersonaIcon
+                persona={persona ?? { id: mark.persona, icon: null, updatedAt: "" }}
+                className="size-7 rounded-lg text-xs"
+              />
+            ) : (
+              <Companion
+                className="size-7 shrink-0"
+                mood={work?.running ? "working" : "idle"}
+                label={name}
+              />
+            )}
             <span className="text-ui font-semibold">{name}</span>
             {task}
             {at && <span className="text-xs text-muted-foreground">{at}</span>}
