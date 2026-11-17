@@ -1,3 +1,5 @@
+import { macPasskeyConfiguration, macPasskeyEntitlements } from "./mac-passkey-signing.ts";
+import type { PasskeyConfiguration } from "../desktop/browser-passkeys.ts";
 import { withBuildDirectory, withBuildLock } from "./build-cleanup.ts";
 import { stageDesktopSource } from "./source-build.ts";
 import { stageDesktopClient } from "./desktop-client.ts";
@@ -127,11 +129,62 @@ await withBuildLock(root, target, async () => {
     );
   if (macIdentity && !/^Developer ID Application: .+ \([A-Z0-9]{10}\)$/.test(macIdentity))
     throw new Error("TOT_MAC_SIGN_IDENTITY must be a full Developer ID Application identity name.");
+  const provisioningProfile =
+    platform === "darwin" ? process.env.TOT_MAC_PROVISIONING_PROFILE : undefined;
+  let webAuthn: PasskeyConfiguration = {};
+  let macEntitlements = join(root, "desktop/entitlements.mac.plist");
+  if (provisioningProfile) {
+    if (!macIdentity)
+      throw new Error("A Mac passkey provisioning profile requires TOT_MAC_SIGN_IDENTITY.");
+    const team = macIdentity.match(/\(([A-Z0-9]{10})\)$/)![1]!;
+    const decoded = execFileSync("/usr/bin/security", ["cms", "-D", "-i", provisioningProfile]);
+    const extract = (key: string, format: "raw" | "json") =>
+      execFileSync("/usr/bin/plutil", ["-extract", key, format, "-o", "-", "-"], {
+        input: decoded,
+        encoding: "utf8",
+      }).trim();
+    const profile = {
+      ExpirationDate: extract("ExpirationDate", "raw"),
+      TeamIdentifier: JSON.parse(extract("TeamIdentifier", "json")),
+      Entitlements: JSON.parse(extract("Entitlements", "json")),
+    };
+    webAuthn = macPasskeyConfiguration(profile, team, bundleId!);
+    macEntitlements = join(artifacts, "tot-passkey-entitlements.plist");
+    await writeFile(
+      macEntitlements,
+      macPasskeyEntitlements(
+        await readFile(join(root, "desktop/entitlements.mac.plist"), "utf8"),
+        webAuthn,
+        team,
+        bundleId!,
+      ),
+    );
+  }
   const directory = await withBuildDirectory(
     join(root, "out/desktop-source"),
     `${target}-`,
     async (desktopSource) => {
       await stageDesktopSource(join(root, "desktop"), desktopSource);
+      if (platform === "darwin") {
+        const packagePath = join(desktopSource, "package.json");
+        const metadata = JSON.parse(await readFile(packagePath, "utf8"));
+        await writeFile(
+          packagePath,
+          JSON.stringify({ ...metadata, totWebAuthn: webAuthn }, null, 2) + "\n",
+        );
+        if (webAuthn.browserPasskeys) {
+          // The optional macOS module must actually load in the shipped Electron runtime.
+          execFileSync(
+            join(root, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
+            ["--input-type=module", "-e", 'await import("@electron-webauthn/macos")'],
+            {
+              cwd: desktopSource,
+              env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+              stdio: "pipe",
+            },
+          );
+        }
+      }
       await stageDesktopClient(root, desktopSource);
       await stageHostBundle(root, join(desktopSource, "host"));
       const [directory] = await packager({
@@ -222,9 +275,11 @@ await withBuildLock(root, target, async () => {
     await sign({
       app: bundle,
       identity: macIdentity,
-      optionsForFile: () => ({
+      ...(provisioningProfile ? { provisioningProfile } : {}),
+      optionsForFile: (file) => ({
         hardenedRuntime: true,
-        entitlements: join(root, "desktop/entitlements.mac.plist"),
+        entitlements:
+          file === bundle ? macEntitlements : join(root, "desktop/entitlements.mac.plist"),
       }),
     });
     if (notary) {
@@ -271,6 +326,7 @@ await withBuildLock(root, target, async () => {
           archiveSize: differential.size,
         }
       : {}),
+    webAuthn,
     signing: macIdentity ?? "No application signing performed",
     notarization: notary ? "Notarized and stapled" : "Not performed",
     execution: "Not validated on target platform by packaging",

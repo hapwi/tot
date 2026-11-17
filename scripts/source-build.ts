@@ -22,18 +22,26 @@ export async function stageDesktopSource(source: string, output: string): Promis
     const target = name.replace(/\.(ts|cts)$/, (extension) =>
       extension === ".cts" ? ".cjs" : ".js",
     );
+    const passkeyInstaller =
+      name === "browser-input-preload.cts"
+        ? runtimeSource(await readFile(join(source, "browser-passkey-bridge.ts"), "utf8")).replace(
+            "export function installPasskeyBridge",
+            "function installPasskeyBridge",
+          ) + "\n"
+        : "";
     await writeFile(
       join(output, target),
-      runtimeSource(
-        (await readFile(join(source, name), "utf8"))
-          .replaceAll("../src/shared/browser-transport.ts", "./browser-transport.ts")
-          .replaceAll("../src/shared/browser-duplex.ts", "./browser-duplex.ts")
-          .replaceAll("../src/shared/host-update.ts", "./host-update.ts")
-          .replaceAll("../src/update-download.ts", "./update-download.ts")
-          .replaceAll("../src/update-timing.ts", "./update-timing.ts")
-          .replaceAll("../src/host-service.ts", "./host-service.ts")
-          .replaceAll("../src/shared/json.ts", "./json.ts"),
-      ),
+      passkeyInstaller +
+        runtimeSource(
+          (await readFile(join(source, name), "utf8"))
+            .replaceAll("../src/shared/browser-transport.ts", "./browser-transport.ts")
+            .replaceAll("../src/shared/browser-duplex.ts", "./browser-duplex.ts")
+            .replaceAll("../src/shared/host-update.ts", "./host-update.ts")
+            .replaceAll("../src/update-download.ts", "./update-download.ts")
+            .replaceAll("../src/update-timing.ts", "./update-timing.ts")
+            .replaceAll("../src/host-service.ts", "./host-service.ts")
+            .replaceAll("../src/shared/json.ts", "./json.ts"),
+        ),
     );
   }
   if ((await readdir(source)).includes("device-browser.ts")) {
@@ -82,7 +90,7 @@ export async function stageDesktopSource(source: string, output: string): Promis
   if (metadata.dependencies)
     execFileSync(
       process.platform === "win32" ? "npm.cmd" : "npm",
-      ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+      ["ci", "--omit=dev", "--omit=peer", "--ignore-scripts", "--no-audit", "--no-fund"],
       { cwd: output, stdio: "inherit" },
     );
 }

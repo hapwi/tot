@@ -66,6 +66,7 @@ export type BrowserLoginStatus = {
   profile: "Tot on this device";
   partition: "persist:tot-project-preview";
   storage: StorageCapability;
+  passkeys?: import("./browser-passkeys.ts").PasskeyStatus;
   import: CookieImportState;
 };
 export type BrowserLoginRequest =

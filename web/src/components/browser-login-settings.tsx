@@ -143,6 +143,12 @@ export function BrowserLoginSettings({ active }: { active: boolean }) {
             title="Tot on this device"
             description="Every Tot browser tab on this computer shares one sign-in profile. Other computers keep their own."
           />
+          {status?.passkeys && (
+            <SettingsRow
+              title="Passkeys & password managers"
+              description={status.passkeys.message}
+            />
+          )}
           {status?.storage.status === "unavailable" && (
             <p role="status" className="px-4 py-3 text-sm text-destructive">
               {status.storage.message}

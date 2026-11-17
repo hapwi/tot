@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser passkey requests can use the native macOS credential-provider sheet in signed builds provisioned for browser passkeys, including Apple Passwords and enabled third-party providers such as 1Password. Adds account selection, focused-tab and navigation safeguards, and profile-gated packaging. Browser settings explain the available support and external-browser/cookie-import fallback. Apple provisioning and real-device sign-in verification remain required; this does not enable password-manager extensions on Linux.
+
 ## 0.22.3 - 2026-11-17
 
 Published as [`v0.22.3`](https://github.com/hapwi/tot/releases/tag/v0.22.3) from `9a81fbc8c532ed715647c82bfaa069c70f29cb68`. GitHub release `448544866` is Latest stable with twelve verified assets.

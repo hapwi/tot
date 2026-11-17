@@ -29,8 +29,32 @@ This implementation does not install, unlock, reconfigure or restart a system ke
 
 ## Source and verification
 
-Adapted under MIT from T3 Code at `3d0049993`, primarily `apps/desktop/src/preview/BrowserImport` and `linuxSecretStorage.ts`. See [the retained T3 license](../desktop/T3-LICENSE.txt). Native passkeys are excluded from this integration. Cookie import does not copy passkeys.
+Adapted under MIT from T3 Code at `3d0049993`, primarily `apps/desktop/src/preview/BrowserImport` and `linuxSecretStorage.ts`. See [the retained T3 license](../desktop/T3-LICENSE.txt). Cookie import does not copy passkeys. Native passkey support is described below.
 
 Run the bounded synthetic behavior checks with `node --test test/browser-login-support.test.ts`. They create temporary browser metadata, SQLite stores and cookie records. They do not inspect personal browsers, keyrings, vaults or accounts. The live Settings surface and real OS prompts require separate device verification.
 
 Electron's [safeStorage documentation](https://www.electronjs.org/docs/latest/api/safe-storage) describes protected backend detection and the `basic_text` limitation.
+
+## Passkeys and password managers
+
+In a **signed Mac build provisioned for browser passkeys**, open the website in Tot's Browser and choose its explicit **Sign in with a passkey** or **Create a passkey** action. The native macOS sheet handles account selection, unlocking and approval. Enable your provider in **System Settings → AutoFill & Passwords**. Apple Passwords and compatible providers such as 1Password remain the credential owners; Tot does not read their vaults or export private keys. 1Password's [native macOS credential-provider support](https://1password.com/blog/1password-product-enhancements-smarter-autofill-phishing-prevention) supplies passkeys to compatible desktop apps.
+
+**Settings → Browser → Passkeys & password managers** reports this device's configuration. A Mac connected to a Linux host authenticates locally on the Mac. A phone using a desktop's browser still needs the person at that desktop to approve its native prompt. Background tabs cannot trigger Tot's native bridge. Opening another page or closing a tab discards a pending result, including same-origin navigation.
+
+The bridge supports explicit top-level registration and sign-in. Conditional autofill suggestions and cross-origin iframe passkeys are not supported; open the sign-in page itself. Cancelling the macOS sheet rejects the website request. If the website aborts first, its promise rejects immediately, but the native sheet may still need to be cancelled before another request can run. Only one native sheet runs at a time. Unsupported registration algorithms are rejected; the current native adapter negotiates ES256.
+
+A **Touch ID only** build uses credentials created in Tot's local partition; it does not unlock existing Apple Passwords or 1Password vault passkeys. An **unconfigured Mac build** or **Linux build** cannot offer those vaults inside Tot. Chromium security-key behavior is retained where available, without a claim of hardware acceptance. Use **Open externally** in the Browser toolbar to sign in with your normal browser/password manager. If needed, quit that browser and import its cookies into Tot. The website decides whether that copied session is reusable; this is not a passkey transfer or a guaranteed login handoff. Tot does not install browser extensions.
+
+### Mac signing configuration
+
+Apple's [browser-passkey entitlement](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.web-browser.public-key-credential) is a managed capability. A provisioning profile for **com.hapwi.tot**, issued to the signing team and authorizing `com.apple.developer.web-browser.public-key-credential`, is required for arbitrary websites. Merely adding an entitlement to a plist or enabling Electron Touch ID does not grant access to existing synced passkeys.
+
+For an authorized Mac build, set `TOT_MAC_PROVISIONING_PROFILE` to the profile file alongside the existing `TOT_MAC_SIGN_IDENTITY`. Release CI accepts the profile as the base64-encoded repository secret `TOT_MAC_PROVISIONING_PROFILE_BASE64`. The build decodes the signed profile, validates its expiry, team and exact application identifier, adds only authorized browser/keychain entitlements to the main app, embeds the profile through the signer, and records the capabilities in package and artifact metadata. The native module must load in Electron before packaging can advertise browser passkeys. Helpers keep their existing entitlements. Builds without a profile keep working with the documented fallback. An invalid supplied profile fails packaging.
+
+No profile has been created, uploaded or approved by this source change. Provisioning, signed Mac packaging and live Apple Passwords/1Password registration, sign-in and cancellation must be verified before describing this feature as working on a particular Mac installation. Merge does not install or activate a new client.
+
+### Implementation and bounded checks
+
+Adapted under the retained MIT license from T3 Code `9830b857dea6aa402af0bcbaa77601e2284300d5`: `Passkeys`, `PasskeyBridge`, `PasskeyBackendMac`, `PasskeyAttestation` and the profile-gated signing design. Tot retains `contextIsolation: true`, sandboxing, its existing device-local partition and its native `WebContentsView` ownership. The bridge is installed in the page world through Electron's context bridge; only its two credential operations cross to per-tab IPC. Origin comes from the committed main frame, never from page-supplied data. The existing Electron version stays pinned; the native passkey module and public-suffix validator are desktop-only dependencies.
+
+Install the locked desktop dependencies with `npm ci --prefix desktop --ignore-scripts --omit=peer` before these checks. `node --test test/browser-passkeys.test.ts` checks request ownership, navigation, native failures, account selection, credential conversion, RP/allow-list handling and signing gates with synthetic data. `node test/fixtures/browser-passkey-electron.ts` checks the actual staged sandboxed preload in an isolated Electron profile using a local synthetic page; Linux needs an X display. Neither test accesses real accounts or validates a Mac authentication sheet.
