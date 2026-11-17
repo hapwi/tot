@@ -90,14 +90,12 @@ const GATES: Record<string, string> = {
   stopped: "stopped",
   deferred: "on hold",
 };
-const VISIBLE_TERMINAL_CHARS = 8000;
 function terminalLines(terminal: TerminalReport) {
-  const text = terminal.text.trimEnd(),
-    shown = text.slice(0, VISIBLE_TERMINAL_CHARS).trimEnd();
-  const notes = terminalNotes(terminal, shown.length);
+  const text = terminal.text.trimEnd();
+  const notes = terminalNotes(terminal);
   return [
     "**Worker's final report**",
-    ...shown.split(/\r?\n/).map((line) => (line ? `> ${line}` : ">")),
+    ...text.split(/\r?\n/).map((line) => (line ? `> ${line}` : ">")),
     ...(notes.length ? ["", `_${notes.join(" ")}_`] : []),
   ];
 }

@@ -133,3 +133,16 @@ test("a completed run that only announced its next step is shown as unreported",
   assert.equal(update.unreported, true);
   assert.equal(workerUpdate(id, text)!.unreported, false);
 });
+
+test("older worker excerpts keep their limitation without exposing character counters", () => {
+  for (const notes of [
+    "Showing the first 1500 of 1874 saved characters.",
+    "Showing the first 1500 of 40000 saved characters. The saved copy stops at 40000 characters. The worker thread holds the rest.",
+  ]) {
+    const saved = text.replace("worker._", `worker. ${notes}_`);
+    const result = workerUpdate(id, saved)!;
+    assert.doesNotMatch(result.result + result.body, /Showing the first|saved characters|40000/);
+    assert.match(result.result, /This saved report is incomplete/);
+    assert.equal(workerUpdate("ordinary-message", saved), null);
+  }
+});

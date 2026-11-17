@@ -73,12 +73,17 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
   if (!match) return null;
   const failed = match[1] === "failed";
   const subject = match[2]?.trim();
-  // Remove the generated attribution, retaining any truncation or scan limitations beside it.
-  const body = match[3]!
-    .replace(/_Reported by the worker\.\s*([^\n]*?)_\s*$/, (_, notes: string) =>
-      notes ? `_${notes}_` : "",
+  // Older signed facts contain an excerpt footer. Keep its limitation without internal counts.
+  const footer = /_Reported by the worker\.\s*([^\n]*?)_\s*$/;
+  const savedNotes = footer.exec(match[3]!)?.[1]?.trim();
+  const notes =
+    savedNotes &&
+    /Showing the first \d+ of \d+ saved characters\.|The saved copy stops at \d+ characters\./.test(
+      savedNotes,
     )
-    .trim();
+      ? "This saved report is incomplete. The worker thread contains the full reply."
+      : savedNotes;
+  const body = match[3]!.replace(footer, notes ? `_${notes}_` : "").trim();
   // The typed handoff is coordination evidence, not the result the user asked for. Prefer the
   // final answer and retain its links and limitations; exact handoffs stay in the worker record.
   const handoff = body.lastIndexOf("\n\n**Handoff**\n");
@@ -87,7 +92,6 @@ export function workerUpdate(messageId: string, text: string): WorkerUpdate | nu
     .replace(/^>[ \t]?/gm, "")
     .replace(/^\s*\*\*Handoff\*\*\n/, "")
     .trim();
-  const notes = /_Reported by the worker\.\s*([^\n]*?)_\s*$/.exec(match[3]!)?.[1]?.trim();
   const visible = handoff >= 0 && notes ? `${result}\n\n_${notes}_` : result;
   const unreported =
     !failed &&

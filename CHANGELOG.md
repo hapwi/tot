@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fantasy matchup cards accept fractional points, and malformed result-card payloads stay out of chat instead of exposing formatting errors or raw JSON.
+- Personas carry out authorized account work in their own managed browser tabs, prepare any action needing approval, and execute it themselves once approved instead of giving the user website instructions.
+- Worker replies show the complete saved answer, preserving tables and result cards without character-count notices or an extra display cutoff.
+
 ## 0.20.0 - 2026-11-16
 
 Published as [`v0.20.0`](https://github.com/hapwi/tot/releases/tag/v0.20.0) from `576774ac06cc93b854cfa390d1498e80c81f859a`. GitHub release `447496381` is Latest stable with twelve verified assets.

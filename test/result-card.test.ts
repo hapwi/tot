@@ -27,11 +27,29 @@ test("score cards retain sourced results and distinguish unknown scores from zer
     null,
   );
   assert.equal(
-    parse({ ...score, teams: [{ ...score.teams[0], score: 1.5 }, score.teams[1]] }),
+    parse({ ...score, teams: [{ ...score.teams[0], score: "1.5" }, score.teams[1]] }),
     null,
   );
   assert.equal(parse({ ...score, teams: [score.teams[0]] }), null);
   assert.equal(parse({ ...score, source: { label: "Unlinked" } }), null);
+});
+
+test("fantasy matchup cards preserve fractional points without rounding", () => {
+  const fantasy = {
+    ...score,
+    league: "Fantasy NFL",
+    teams: [
+      { name: "My team", score: 116.6 },
+      { name: "Opponent", score: 193.62 },
+    ],
+    source: { label: "Sleeper", url: "https://sleeper.com/" },
+  };
+  assert.deepEqual(parse(fantasy), fantasy);
+  for (const invalid of [-0.1, 10001, "116.60", {}, []])
+    assert.equal(
+      parse({ ...fantasy, teams: [{ ...fantasy.teams[0], score: invalid }, fantasy.teams[1]] }),
+      null,
+    );
 });
 
 test("native result data rejects executable URLs, malformed data and unbounded rows", () => {
