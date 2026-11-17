@@ -105,7 +105,7 @@ export function ProjectChangesMenu({ onOpen }: { onOpen: (projectId: string) => 
             {[0, 1, 2].map((row) => (
               <div
                 key={row}
-                className="h-9 animate-pulse rounded-md bg-muted motion-reduce:animate-none"
+                className="h-9 animate-pulse rounded-md bg-foreground/8 motion-reduce:animate-none"
               />
             ))}
           </div>

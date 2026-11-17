@@ -320,7 +320,7 @@ export function SettingsDialog({
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
           <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
-            <DialogTitle className="px-5 pt-4 pb-3 text-base font-medium sm:px-5 sm:pt-5 sm:pb-4">
+            <DialogTitle className="px-5 pt-4 pb-3 text-base font-medium pointer-coarse:pt-6 sm:pb-4">
               Settings
             </DialogTitle>
             {wide && (

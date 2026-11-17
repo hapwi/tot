@@ -63,18 +63,21 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   }
 }
 
-/* Quiet controls share the same surface as selected workbench tabs. */
+/* Header and panel chrome: quiet ghost controls. They rest without a surface so a row of them reads
+   as one toolbar, and take the neutral hover fill only when pointed at, open or pressed. */
 .tot-floating-button {
-  background-color: var(--tot-floating-surface);
-  border-color: var(--tot-floating-border);
-  box-shadow: var(--tot-floating-shadow);
-  color: color-mix(in oklab, var(--foreground) 78%, transparent);
+  background-color: transparent;
+  border-color: transparent;
+  color: var(--muted-foreground);
 }
-.tot-floating-button:hover,
+.tot-floating-button:hover {
+  background-color: color-mix(in oklab, var(--foreground) 7%, transparent);
+  color: var(--foreground);
+}
 .tot-floating-button[aria-expanded="true"],
-.tot-floating-button[aria-pressed="true"] {
-  background-color: var(--tot-floating-hover);
-  border-color: var(--tot-floating-border-hover);
+.tot-floating-button[aria-pressed="true"],
+.tot-floating-button[data-state="open"] {
+  background-color: color-mix(in oklab, var(--foreground) 10%, transparent);
   color: var(--foreground);
 }
 

@@ -486,7 +486,9 @@ function WelcomeContentFieldSet({
         <p className="text-sm leading-relaxed text-muted-foreground">
           {snapshot.phase === "loading"
             ? "Checking your provider sign-ins…"
-            : "Connect a provider below. If you have already signed in, check again to detect it."}
+            : rows.length === 0
+              ? "No providers found on this host yet. Install a supported CLI such as Codex or Claude Code there, sign in, then check again."
+              : "Connect a provider below. If you have already signed in, check again to detect it."}
         </p>
       )}
     </FieldSet>

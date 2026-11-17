@@ -229,9 +229,9 @@ function PluginDetailDialogContent({
         {!detail && !error && (
           <div className="flex flex-col gap-3 px-6 pb-6" role="status">
             <p className="text-sm text-muted-foreground">Loading setup and plugin details…</p>
-            <div className="h-40 animate-pulse rounded-2xl bg-muted/50 motion-reduce:animate-none" />
-            <div className="h-3 w-4/5 animate-pulse rounded bg-muted/50 motion-reduce:animate-none" />
-            <div className="h-3 w-3/5 animate-pulse rounded bg-muted/50 motion-reduce:animate-none" />
+            <div className="h-40 animate-pulse rounded-xl bg-foreground/8 motion-reduce:animate-none" />
+            <div className="h-3 w-4/5 animate-pulse rounded-md bg-foreground/8 motion-reduce:animate-none" />
+            <div className="h-3 w-3/5 animate-pulse rounded-md bg-foreground/8 motion-reduce:animate-none" />
           </div>
         )}
         {error && (
