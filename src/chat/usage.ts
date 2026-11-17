@@ -3,6 +3,7 @@ import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import { compatibleUsage, summarizeUsage, usageLimits, usageWindow } from "../shared/usage.ts";
 export const usageTool: McpTool = {
   name: "tot_usage",
+  annotations: { readOnlyHint: true, destructiveHint: false },
   description:
     "Read this Tot host's provider limits, checked times and reset windows before planning work near an account limit. Defaults to current limit snapshots only. Set days (1,7,30,90) for recorded token use, estimated cost, sessions and per-model totals, using the user's IANA timeZone. Limits and transcript usage are different: token/cost totals do not establish remaining account quota, and missing or stale limits are unknown. Unpriced records are not free usage. This is read-only, never switches providers, grants retries, redeems credits, or overrides a stop or budget wait. Fresh native limit/reset evidence remains authoritative.",
   inputSchema: {
