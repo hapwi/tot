@@ -47,6 +47,8 @@ export type DesktopSnapshot = {
   /** Absent on a version-1 shell, which supports only activate, back, forward, reload, close, navigate, capture and open externally. */
   version?: 1 | 2;
   revision?: number;
+  /** Changes when closing the desktop window clears its work area. */
+  workAreaSessionId?: string;
   platform: string;
   nativePreview: true;
   automation?: "manual" | "device";

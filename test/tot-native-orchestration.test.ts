@@ -2280,3 +2280,107 @@ test("app reference discovery uses the signed live provider binding without muta
   );
   assert.equal(reads, 1, "a replaced provider session cannot discover the old profile");
 });
+
+test("resolved native async answers preserve the live tool source and original browser request", async (t) => {
+  const f = fixture(t);
+  const id = "async-answer:question";
+  const request = {
+    id: "question",
+    nodeId: "question-node",
+    providerTurnId: null,
+    nativeRequestRef: null,
+    kind: "user_input",
+    status: "resolved",
+    responseCapability: { type: "message" },
+    createdAt: "2026-10-20T00:00:00Z",
+    resolvedAt: "2026-10-20T00:00:01Z",
+    answers: { detail: "The requested detail" },
+  } as ChatProjection["runtimeRequests"][number];
+  f.store.set("work-client:input", {
+    clientId: "web",
+    bootId: "boot",
+    browserClientId: "desktop",
+    nativePreview: true,
+  });
+  f.store.set("chat-retained-request:input", {
+    workId: "input",
+    sessionId: "session",
+    epoch: "epoch",
+    threadId: "thread",
+    runId: "run",
+    retained: true,
+    status: "pending",
+    reason: "Waiting for the requested detail.",
+    revision: 1,
+  });
+  f.parent.runs[0] = { ...f.parent.runs[0]!, status: "completed" };
+  f.parent.runs.push(
+    nativeRun("answer-run", "thread", "running", {
+      ordinal: 2,
+      userMessageId: id,
+      providerThreadId: "provider-thread",
+    }),
+  );
+  f.parent.runtimeRequests.push(request);
+  f.parent.turnItems.push({
+    type: "user_input_request",
+    requestId: "question",
+    runId: "run",
+    nodeId: "question-node",
+    threadId: "thread",
+    questions: [{ id: "detail", question: "What detail?" }],
+  } as unknown as ChatProjection["turnItems"][number]);
+  f.parent.messages.push(
+    nativeMessage(id, {
+      id,
+      text: "What detail?\nThe requested detail",
+      role: "user",
+      createdBy: "user",
+      creationSource: "server",
+      threadId: "thread",
+      runId: "answer-run",
+      createdAt: "2026-10-20T00:00:02Z",
+    }),
+  );
+  const result = await f.invoke("tot_requests", { action: "read" });
+  assert.equal(result.result.isError, undefined, JSON.stringify(result));
+  assert.equal(f.chat.requireSession().activeRunId, "answer-run");
+  assert.equal(f.store.get(`provider-input:${id}`)?.nativeClient, true);
+  assert.deepEqual(f.store.get(`work-client:${id}`), {
+    clientId: "web",
+    bootId: "boot",
+    browserClientId: "desktop",
+    nativePreview: true,
+  });
+  assert.equal(f.store.get(`chat-request-focus:${id}`)?.workId, "input");
+  assert.equal(
+    (f.chat as any).nativeAnswerRequest(
+      nativeMessage("Other instructions", {
+        id,
+        role: "user",
+        createdBy: "user",
+        creationSource: "server",
+        threadId: "thread",
+        createdAt: "2026-10-20T00:00:02Z",
+      }),
+    ),
+    null,
+  );
+});
+
+test("arbitrary server messages cannot impersonate a resolved native answer", (t) => {
+  const f = fixture(t);
+  for (const creationSource of ["server", "provider"] as const) {
+    f.chat.adoptNativeMessage(
+      nativeMessage("Continue", {
+        id: "async-answer:missing",
+        role: "user",
+        createdBy: "user",
+        creationSource,
+        threadId: "thread",
+        runId: "unexpected",
+      }),
+    );
+    assert.equal(f.store.get("provider-input:async-answer:missing"), null);
+  }
+});

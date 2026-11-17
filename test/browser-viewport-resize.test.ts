@@ -52,18 +52,23 @@ test("unchanged responsive viewports keep the live page's emulation and scroll s
   const { applyBrowserViewport } = await import("../desktop/browser-viewport.ts");
   const calls: unknown[] = [];
   const wc = {
-    enableDeviceEmulation: (value: unknown) => calls.push(value),
-    disableDeviceEmulation: () => calls.push("native"),
+    debugger: {
+      on() {},
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async (method: string, value?: unknown) =>
+        calls.push(method === "Emulation.clearDeviceMetricsOverride" ? "native" : value),
+    },
   };
   const viewport = { width: 1280, height: 800 };
   const bounds = { width: 800, height: 500 };
-  applyBrowserViewport(wc, viewport, bounds);
-  applyBrowserViewport(wc, { ...viewport }, { ...bounds });
+  await applyBrowserViewport(wc, viewport, bounds);
+  await applyBrowserViewport(wc, { ...viewport }, { ...bounds });
   assert.equal(calls.length, 1);
-  applyBrowserViewport(wc, viewport, { width: 1000, height: 625 });
+  await applyBrowserViewport(wc, viewport, { width: 1000, height: 625 });
   assert.equal(calls.length, 2);
-  applyBrowserViewport(wc, null, bounds);
-  applyBrowserViewport(wc, null, bounds);
+  await applyBrowserViewport(wc, null, bounds);
+  await applyBrowserViewport(wc, null, bounds);
   assert.deepEqual(calls.at(-1), "native");
   assert.equal(calls.length, 3);
 });
@@ -71,9 +76,11 @@ test("unchanged responsive viewports keep the live page's emulation and scroll s
 test("agent input is converted from CSS coordinates to the scaled native surface", async () => {
   const { applyBrowserViewport, browserInputParams } =
     await import("../desktop/browser-viewport.ts");
-  const wc = { enableDeviceEmulation() {}, disableDeviceEmulation() {} };
+  const wc = {
+    debugger: { on() {}, isAttached: () => true, attach() {}, sendCommand: async () => ({}) },
+  };
   const mouse = { type: "mouseWheel", x: 800, y: 600, deltaX: 20, deltaY: 120 };
-  applyBrowserViewport(wc, { width: 1280, height: 800 }, { width: 640, height: 400 });
+  await applyBrowserViewport(wc, { width: 1280, height: 800 }, { width: 640, height: 400 });
   assert.deepEqual(browserInputParams(wc, "Input.dispatchMouseEvent", mouse), {
     type: "mouseWheel",
     x: 400,
@@ -83,6 +90,33 @@ test("agent input is converted from CSS coordinates to the scaled native surface
   });
   assert.deepEqual(mouse, { type: "mouseWheel", x: 800, y: 600, deltaX: 20, deltaY: 120 });
   assert.equal(browserInputParams(wc, "Runtime.evaluate", mouse), mouse);
-  applyBrowserViewport(wc, null, { width: 640, height: 400 });
+  await applyBrowserViewport(wc, null, { width: 640, height: 400 });
   assert.equal(browserInputParams(wc, "Input.dispatchMouseEvent", mouse), mouse);
+});
+
+test("concurrent viewport changes coalesce before input observes the final scale", async () => {
+  const { applyBrowserViewport, waitForBrowserViewport, browserInputParams } =
+    await import("../desktop/browser-viewport.ts");
+  const calls: Record<string, unknown>[] = [];
+  const wc = {
+    debugger: {
+      on() {},
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async (_method: string, params?: Record<string, unknown>) => {
+        if (params) calls.push(params);
+      },
+    },
+  };
+  const pending = [640, 800, 960].map((width) =>
+    applyBrowserViewport(wc, { width: 1280, height: 800 }, { width, height: (width * 800) / 1280 }),
+  );
+  await waitForBrowserViewport(wc);
+  await Promise.all(pending);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].scale, 0.75);
+  assert.deepEqual(browserInputParams(wc, "Input.dispatchMouseEvent", { x: 800, y: 400 }), {
+    x: 600,
+    y: 300,
+  });
 });

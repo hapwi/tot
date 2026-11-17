@@ -993,3 +993,38 @@ test("routine cleanup closes only an agent-created page still owned by this exac
     true,
   );
 });
+
+test("independent jobs in Tot's same conversation never borrow or implicitly navigate each other's tabs", async (t) => {
+  const { browsers, connect } = fixture(t);
+  const device = connect("desktop");
+  const open = browsers.open.bind(browsers);
+  t.mock.method(browsers, "open", async (...args: Parameters<typeof browsers.open>) => {
+    const tab = await open(...args);
+    tab.attached = true;
+    tab.localTabId = `local-${tab.tabId}`;
+    return tab;
+  });
+  const invoke = async (_name: string, args: Record<string, unknown>) => ({
+    structuredContent: {
+      tabId: args.tabId,
+      tabs: [...browsers.tabs.values()].map(({ tabId }) => ({ tabId })),
+    },
+  });
+  const call = (owner: string, name: string, args: Record<string, unknown> = {}) =>
+    browsers.call(device.clientId, "tot", name, args, invoke, owner);
+  const a = (await call("job-a", "preview_open", { url: "https://example.com/a" }))
+    .structuredContent as any;
+  const b = (await call("job-b", "preview_open", { url: "https://example.com/b" }))
+    .structuredContent as any;
+  assert.notEqual(a.tabId, b.tabId);
+  assert.deepEqual((await call("job-a", "preview_status")).structuredContent, a);
+  assert.equal(((await call("job-c", "preview_status")).structuredContent as any).tabId, null);
+  await assert.rejects(
+    call("job-a", "preview_navigate", { tabId: b.tabId, url: "https://example.com/other" }),
+    /requesting computer/,
+  );
+  await assert.rejects(browsers.pin(device.clientId, "tot", b.tabId, "job-a"), /No matching/);
+  const lease = await browsers.pin(device.clientId, "tot", a.tabId, "job-a");
+  [...browsers.tabs.values()].find((tab) => tab.tabId === a.tabId)!.ownerId = "job-b";
+  await assert.rejects(lease.run("preview_click", {}, invoke), /changed/);
+});

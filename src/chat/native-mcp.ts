@@ -947,7 +947,7 @@ export class NativeMcp {
       const plan = prepareBrowserAction(await this.tools(claims), forwarded);
       return runBrowserAction(
         plan,
-        () => this.browsers!.pin(browserId, sessionThread, plan.tabId),
+        () => this.browsers!.pin(browserId, sessionThread, plan.tabId, binding.workId),
         assertCurrent,
         (tool, input) => invoke(tool, input).then(totBrowserResult),
       );
@@ -962,13 +962,27 @@ export class NativeMcp {
         forwarded,
         assertCurrent,
         JSON.stringify([binding.workId, binding.coordinatorRunId]),
+        binding.workId,
       );
     const result = !browserOperation(operation)
       ? await invoke(operation, forwarded)
       : totBrowserResult(
           browserId
-            ? await this.browsers!.call(browserId, sessionThread, operation, forwarded, invoke)
-            : await this.browsers!.callHost(sessionThread, operation, forwarded, invoke),
+            ? await this.browsers!.call(
+                browserId,
+                sessionThread,
+                operation,
+                forwarded,
+                invoke,
+                binding.workId,
+              )
+            : await this.browsers!.callHost(
+                sessionThread,
+                operation,
+                forwarded,
+                invoke,
+                binding.workId,
+              ),
         );
     if (name === "delegate_task" && !result.isError && isRecord(result.structuredContent)) {
       const value = result.structuredContent;

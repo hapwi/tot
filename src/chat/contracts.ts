@@ -72,6 +72,7 @@ export type SavedChatRequest = ChatRuntimeRequest & {
   sessionId: string;
   threadId: string;
   publicPrompt?: string;
+  sourceWorkId?: string;
   questions?: Extract<ChatTurnItem, { type: "user_input_request" }>["questions"];
 };
 

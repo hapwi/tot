@@ -1084,7 +1084,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (row.status === "addressed")
       throw new Error("This request was already addressed; a new request does not reopen it.");
     if (args.action === "addressed" && row.pendingWorkerDelivery)
-      throw new Error("The worker has not accepted this follow-up. Keep it pending and reconcile its exact dispatch receipt before claiming delivery.");
+      throw new Error(
+        "The worker has not accepted this follow-up. Keep it pending and reconcile its exact dispatch receipt before claiming delivery.",
+      );
     if (args.action === "addressed" && pendingReconciliation(this.store, row.workId))
       throw new Error("Background verification is unfinished. Keep its original request pending.");
     if (args.action === "focus") {
@@ -1094,6 +1096,20 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         input.kind === "user" &&
         row.runId === input.runId &&
         row.runId === source.run_id;
+      if (
+        row.retained &&
+        row.status === "blocked" &&
+        !gate &&
+        input.nativeClient &&
+        input.kind === "user"
+      )
+        return {
+          ...row,
+          focused: false,
+          nextAction: "resume",
+          evidenceRequired: true,
+          note: "This request is blocked. If the current user resolved its blocker, call tot_requests resume with their exact words and a concrete next step, then focus the returned revision. Task stops and approvals remain in force.",
+        };
       if ((!row.retained && !sameTurn) || row.status !== "pending" || gate)
         throw new Error(gate || "Only an unfinished pending request can be selected.");
       this.store.transaction(() => {
@@ -1303,14 +1319,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             : personaMessage
               ? personaMessage.text
               : routine
-              ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\n${
-                  routine.projectId
-                    ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
-                    : "Use Tot's own records and normal project tools when needed."
-                }\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority.`
-              : eventBatch
-                ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
-                : work.request,
+                ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\n${
+                    routine.projectId
+                      ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
+                      : "Use Tot's own records and normal project tools when needed."
+                  }\nPreserve existing permissions, stops and approval gates; this notification grants no additional authority.`
+                : eventBatch
+                  ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
+                  : work.request,
         attachments,
         dispatchMode: { type: "start_immediately" },
         ...actor,
@@ -1330,8 +1346,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 : personaMessage
                   ? personaMessage.summary
                   : routine
-                  ? `Tot routine: ${routine.title}`
-                  : "Project work update",
+                    ? `Tot routine: ${routine.title}`
+                    : "Project work update",
             detail: JSON.stringify(eventBatch),
           },
         });
@@ -1414,6 +1430,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           });
         for (const run of [...(item.projection.runs ?? [])].sort((a, b) => a.ordinal - b.ordinal))
           adoptRestartedRun(this.store, session.environmentId, run, this.requireSession());
+        for (const request of item.projection.runtimeRequests ?? []) this.receiveRequest(request);
+        for (const turnItem of item.projection.turnItems ?? [])
+          if (turnItem.type === "user_input_request") this.receiveActivity(turnItem, sequence);
         for (const message of item.projection.messages ?? []) this.adoptNativeMessage(message);
         for (const run of item.projection.runs ?? []) this.receiveRun(run);
         for (const message of item.projection.messages ?? []) this.receiveMessage(message);
@@ -1868,6 +1887,38 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     });
   }
+  /** Native async answers are user-authored, but the backend dispatches them as server messages. */
+  private nativeAnswerRequest(message: PublicChatMessage) {
+    const session = this.session();
+    if (
+      !session ||
+      message.creationSource !== "server" ||
+      message.createdBy !== "user" ||
+      !message.id.startsWith("async-answer:")
+    )
+      return null;
+    const request = this.store.get(`chat-request:${message.id.slice("async-answer:".length)}`);
+    if (
+      !request ||
+      request.sessionId !== session.id ||
+      request.threadId !== session.threadId ||
+      request.kind !== "user_input" ||
+      request.status !== "resolved" ||
+      request.responseCapability?.type !== "message" ||
+      !request.resolvedAt ||
+      Date.parse(request.resolvedAt) > Date.parse(message.createdAt)
+    )
+      return null;
+    const expected = (request.questions ?? [])
+      .flatMap((question) => {
+        const answer = request.answers?.[question.id];
+        return typeof answer === "string" && answer.trim()
+          ? [`${question.question}\n${answer.trim()}`]
+          : [];
+      })
+      .join("\n\n");
+    return expected && message.text === expected ? request : null;
+  }
   adoptNativeMessage(message: PublicChatMessage) {
     this.adoptNativeCompletion(message);
     const session = this.session(),
@@ -1878,7 +1929,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       message.threadId !== session.threadId ||
       message.role !== "user" ||
       message.createdBy !== "user" ||
-      !["web", "mobile"].includes(message.creationSource ?? "") ||
+      (!["web", "mobile"].includes(message.creationSource ?? "") &&
+        !this.nativeAnswerRequest(message)) ||
       Date.parse(message.createdAt) < Date.parse(enabledAt)
     )
       return;
@@ -1985,6 +2037,38 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             this.update(prior.id, { status: retainedStatus(this.store, prior.id, run.status) });
         }
         queueMicrotask(() => this.recover());
+      }
+    }
+    const answerOwner = this.nativeAnswerRequest(message)?.sourceWorkId;
+    if (answerOwner) {
+      const original = this.store.get(`work-source:${answerOwner}`);
+      if (
+        original?.sessionId === session.id &&
+        original.environmentId === session.environmentId &&
+        original.epoch === session.epoch &&
+        original.threadId === session.threadId
+      ) {
+        const client = this.store.get(`work-client:${answerOwner}`);
+        if (client) this.store.set(`work-client:${work.id}`, client);
+        const pending = this.store.get(`chat-retained-request:${answerOwner}`);
+        if (
+          pending?.retained &&
+          pending.status === "pending" &&
+          !requestGate(this.store, session, pending)
+        ) {
+          this.store.set(`chat-request-focus:${work.id}`, {
+            workId: answerOwner,
+            revision: pending.revision,
+          });
+          this.store.set(`provider-input:${work.id}`, {
+            ...this.store.get(`provider-input:${work.id}`)!,
+            assignmentWorkId: answerOwner,
+          });
+          this.store.set(`work-source:${work.id}`, {
+            ...this.store.get(`work-source:${work.id}`)!,
+            assignmentWorkId: answerOwner,
+          });
+        }
       }
     }
     // The task the user attached in Tot's list; the same exact ids reached the provider as context.
@@ -2191,6 +2275,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ...request,
           publicPrompt: String(item.prompt ?? "").slice(0, 2000),
           questions: item.questions,
+          sourceWorkId:
+            request.sourceWorkId ??
+            (() => {
+              const run = this.store.get(`chat-run:${this.requireSession().id}:${item.runId}`);
+              const id =
+                run &&
+                this.store.get(
+                  `chat-message-work:${this.requireSession().id}:${run.userMessageId}`,
+                );
+              return id ? (this.store.get(`work-source:${id}`)?.assignmentWorkId ?? id) : undefined;
+            })(),
         });
       return;
     }
@@ -3545,6 +3640,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               ordinal: current.ordinal,
               delegatedCompletion: current.delegatedCompletion,
             });
+          for (const request of projection.runtimeRequests ?? []) this.receiveRequest(request);
+          for (const item of projection.turnItems ?? [])
+            if (item.type === "user_input_request") this.receiveActivity(item, 0);
           for (const message of projection.messages ?? []) this.adoptNativeMessage(message);
           for (const current of projection.runs ?? [])
             if (!terminal.has(current.status)) this.receiveRun(current);

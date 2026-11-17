@@ -6,8 +6,18 @@ import { surfaces, type WorkbenchAction } from "@/lib/workbench";
 export function useOpenedPreviews(dispatch: Dispatch<WorkbenchAction>) {
   const { snapshot } = useDesktop();
   const seen = useRef(new Set<string>());
+  const workAreaSession = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!snapshot) return;
+    if (
+      snapshot.workAreaSessionId &&
+      workAreaSession.current &&
+      snapshot.workAreaSessionId !== workAreaSession.current
+    ) {
+      dispatch({ type: "reset" });
+      seen.current.clear();
+    }
+    workAreaSession.current = snapshot.workAreaSessionId;
     const alive = new Set(snapshot.tabs.map((tab) => tab.id));
     for (const id of seen.current)
       if (!alive.has(id)) dispatch({ type: "close", id: `browser:${id}` });

@@ -314,6 +314,7 @@ async function setComposerOverlay(input: {
 
 const tabs = new Map<string, NativePreview>();
 let activeTabId: string | null = null;
+let workAreaSessionId = randomUUID();
 let browserAutomation: DeviceBrowser | undefined;
 let revision = 1;
 let previewHost: DesktopSnapshot["previewHost"] = null;
@@ -345,6 +346,7 @@ const snapshot = (): DesktopSnapshot => ({
   browserError: browserAutomation?.error,
   tabs: [...tabs.values()].map((tab) => ({ ...tab.state })),
   activeTabId,
+  workAreaSessionId,
 });
 const emit = () => {
   connectionScreen?.front();
@@ -361,6 +363,17 @@ const hide = (tab: NativePreview) => {
   // as displayed so a second overlay cannot capture a resized or reflowed page.
   tab.view.webContents.setAudioMuted(true);
 };
+function closeWorkArea() {
+  for (const tab of tabs.values()) {
+    hide(tab);
+    window?.contentView.removeChildView(tab.view);
+    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+  }
+  tabs.clear();
+  activeTabId = null;
+  workAreaSessionId = randomUUID();
+  emit();
+}
 function current(id: string) {
   const tab = tabs.get(id);
   if (!tab) throw new Error("This preview tab has closed.");
@@ -535,6 +548,12 @@ async function createTab(
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   window.contentView.addChildView(view);
   const wc = view.webContents;
+  // Initialize an inert renderer, then configure metrics before the first site's scripts
+  // choose a responsive layout. Applying renderer-local emulation after load is too late.
+  await wc.loadURL("about:blank");
+  if (wc.isDestroyed() || tabs.get(id) !== tab) throw new Error("This browser tab has closed.");
+  tab.viewportReady = true;
+  await applyViewport(tab);
   wc.ipc.on("tot:browser-mouse-navigate", (event, input: unknown) => {
     if (
       wc.isDestroyed() ||
@@ -585,7 +604,11 @@ async function createTab(
   wc.on("did-stop-loading", () => sync(tab));
   wc.on("did-finish-load", () => {
     tab.viewportReady = true;
-    applyViewport(tab);
+    void applyViewport(tab).catch((error) => {
+      tab.state.error =
+        error instanceof Error ? error.message : "The browser dimensions could not be applied.";
+      emit();
+    });
   });
   wc.on("did-navigate", () => sync(tab));
   wc.on("did-navigate-in-page", () => sync(tab));
@@ -651,8 +674,7 @@ async function command(input: DesktopCommand) {
   switch (input?.type) {
     case "viewport":
       tab.state.viewport = browserViewport(input.value);
-      if (tab.state.viewport) applyViewport(tab);
-      else wc.disableDeviceEmulation();
+      await applyViewport(tab);
       break;
     case "activate":
       activate(tab.state.id);
@@ -763,11 +785,11 @@ async function command(input: DesktopCommand) {
   emit();
   return snapshot();
 }
-function applyViewport(tab: NativePreview) {
+async function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed() || !tab.viewportReady) return;
   const viewport = tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null);
-  applyBrowserViewport(wc, viewport, tab.view.getBounds());
+  await applyBrowserViewport(wc, viewport, tab.view.getBounds());
 }
 async function bounds(input: PreviewBounds) {
   // React cleanup can arrive after the close command has already removed its native tab.
@@ -803,7 +825,8 @@ async function bounds(input: PreviewBounds) {
     tab.attached = true;
     tab.view.webContents.invalidate();
   }
-  applyViewport(tab);
+  await applyViewport(tab);
+  if (!tab.attached || tab.state.id !== activeTabId) return;
   tab.view.webContents.setAudioMuted(false);
   syncComposerOverlay();
   if (resuming) {
@@ -1353,8 +1376,10 @@ async function start() {
   window.on("resize", () => {
     if (!window) return;
     for (const tab of tabs.values())
-      if (tab.attached)
+      if (tab.attached) {
         tab.view.setBounds(previewBounds(tab.view.getBounds(), window.getContentSize()));
+        void applyViewport(tab).catch(() => {});
+      }
     syncComposerOverlay();
     emit();
   });
@@ -1362,6 +1387,7 @@ async function start() {
     if (hostingHere && !lifecycle.canCloseMainWindow()) {
       // Hosting keeps running in the tray, so other devices stay connected and work continues.
       event.preventDefault();
+      closeWorkArea();
       window?.hide();
       showHostingTray();
     }

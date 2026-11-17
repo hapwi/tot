@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createCdpRelayConnection, type CdpRelayConnection } from "./cdp-relay.ts";
 import { automationPageUrl } from "./browser-address.ts";
 import { captureBrowserSnapshot } from "./capture.ts";
-import { browserInputParams } from "./browser-viewport.ts";
+import { browserInputParams, waitForBrowserViewport } from "./browser-viewport.ts";
 import { BrowserAutomationFocus } from "./browser-automation-focus.ts";
 import {
   readBrowserLines,
@@ -325,10 +325,24 @@ export class DeviceBrowser {
             method,
           );
           if (interactive) {
-            if (Date.now() - tab.humanAt < 1500)
-              throw new Error(
-                "The user is interacting with this local browser. Wait for them to finish.",
-              );
+            if (Date.now() - tab.humanAt < 1500) {
+              if (!method.startsWith("Runtime."))
+                throw new Error(
+                  "The user is interacting with this page. Let their input finish, then take a fresh snapshot and continue; do not reopen or reconnect the browser.",
+                );
+              const deadline = Date.now() + 5000;
+              while (Date.now() - tab.humanAt < 1500) {
+                if (Date.now() >= deadline)
+                  throw new Error(
+                    "The user is still interacting with this page. Observe it again once they finish; the browser session is still connected.",
+                  );
+                await new Promise((resolve) =>
+                  setTimeout(resolve, Math.min(1500, 1500 - (Date.now() - tab.humanAt))),
+                );
+                if (tab.closing || this.attached.get(tab.id) !== tab)
+                  throw new Error("The browser tab changed while waiting for user input.");
+              }
+            }
             if (method.startsWith("Input.")) tab.agentAt = Date.now();
           }
           // Show the agent's cursor where its own mouse events land, so a watcher can follow it.
@@ -390,8 +404,17 @@ export class DeviceBrowser {
                 );
                 return { data: png.toString("base64") };
               }
+              // A queued viewport or focus update must finish before mapping CSS input.
+              await waitForBrowserViewport(tab.wc);
+              if (interactive && humanRevision !== tab.humanRevision)
+                throw new Error(
+                  "The user updated this page. Take a fresh snapshot and continue from their changes; the browser session is still connected.",
+                );
               let value;
               try {
+                // Mark dispatch time, not queue-entry time: delayed synthetic input must
+                // not be mistaken for human intervention by the native/preload listeners.
+                if (method.startsWith("Input.")) tab.agentAt = Date.now();
                 value = await tab.wc.debugger.sendCommand(
                   method,
                   sessionId ? params : browserInputParams(tab.wc, method, params),

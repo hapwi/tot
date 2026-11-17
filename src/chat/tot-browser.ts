@@ -88,7 +88,7 @@ export const totBrowserText = (text: string) =>
     .replace(/\bbrowser preview\b/g, "Tot browser");
 
 const routing =
-  "Close your own agent-created tabs with tot_browser_close tabId once no longer needed; reopen the URL next time. Preserve user tabs, active work, pending approvals and requests to leave a page open. Runs in Tot's own browser, never the user's regular T3 app. Desktop requests use that desktop's native browser and local logins, even when another computer hosts Tot's backend. Phone/PWA/web requests use a connected desktop browser in the background, preferring the main workstation's hosting app, then another connected desktop. Standalone hosts without desktop registration use their host browser profile. Localhost means the selected browser's computer. Personas and private children keep the selected machine for the request. An explicit desktop binding or an already-selected background browser never changes machines after disconnection. Use the tools to observe the selected browser and sign-in state; do not tell phone/PWA users to resend from a desktop just because they sent from a phone.";
+  "Independent jobs use separate owned tabs; never reuse or navigate another active job's page. Related follow-ups retain their original task and tab. Close your own agent-created tabs with tot_browser_close tabId once no longer needed; reopen the URL next time. Preserve user tabs, active work, pending approvals and requests to leave a page open. Runs in Tot's own browser, never the user's regular T3 app. Desktop requests use that desktop's native browser and local logins, even when another computer hosts Tot's backend. Phone/PWA/web requests use a connected desktop browser in the background, preferring the main workstation's hosting app, then another connected desktop. Standalone hosts without desktop registration use their host browser profile. Localhost means the selected browser's computer. Personas and private children keep the selected machine for the request. An explicit desktop binding or an already-selected background browser never changes machines after disconnection. Use the tools to observe the selected browser and sign-in state; do not tell phone/PWA users to resend from a desktop just because they sent from a phone.";
 
 const descriptions: Record<string, string> = {
   preview_status:
@@ -126,6 +126,12 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
           isRecord(inputSchema.properties.open)
         )
           inputSchema.properties.open.default = false;
+        if (
+          tool.name === "preview_open" &&
+          isRecord(inputSchema.properties) &&
+          isRecord(inputSchema.properties.reuseExistingTab)
+        )
+          inputSchema.properties.reuseExistingTab.default = false;
         return {
           ...definition,
           name: totName(tool.name),
