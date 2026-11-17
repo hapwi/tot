@@ -920,7 +920,7 @@ export class DesktopBrowsers {
       tab =
         args.tabId !== undefined
           ? owned.find((item) => item.tabId === args.tabId)
-          : (!ownerId ? args.reuseExistingTab !== false : args.reuseExistingTab === true)
+          : args.reuseExistingTab === true
             ? (owned.filter((item) => item.attached).at(-1) ?? owned.at(-1))
             : undefined;
       if (args.tabId !== undefined && !tab)
@@ -1057,7 +1057,7 @@ export class DesktopBrowsers {
         // Autonomous Tot/persona browsing must not reveal the work area by default.
         open: args.open ?? args.show ?? false,
         profileId: args.profileId ?? "default",
-        ...(tab && (!ownerId ? args.reuseExistingTab !== false : args.reuseExistingTab === true)
+        ...(tab && args.reuseExistingTab === true
           ? { tabId: tab.tabId }
           : { reuseExistingTab: false }),
       });
