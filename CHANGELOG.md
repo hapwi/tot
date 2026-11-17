@@ -4,7 +4,9 @@
 
 - Tot briefs its project workers, personas and helper agents the way good agent prompts are written: as direct instructions with the goal, why it matters, the context they lack, constraints and what done looks like. A change you make mid-task reaches the worker as the updated instruction instead of "The user says…" or "The user interrupted to add…", and your request to a persona arrives as the request itself.
 
-Candidate: 0.21.0
+## 0.21.0 - 2026-11-16
+
+Published as [`v0.21.0`](https://github.com/hapwi/tot/releases/tag/v0.21.0) from `7de5b87541a86e21a9579cffc98608b2712cb544`. GitHub release `448183052` is Latest stable with twelve verified assets.
 
 - Hover tips no longer linger after a dialog or menu closes. Closing Settings by clicking outside it, or with Escape, returns focus to its button without popping up the button's "Settings" tip; tips still appear on hover and when you Tab to a button.
 - Updates show what's happening at every step. An update found in Settings on the hosting computer now appears in the top-right update button right away. Installing shows its steps (saving your work, preparing the update, restarting Tot) instead of appearing to do nothing. Updating the hosting computer, from it or from another device, shows a real download bar and a Starting, Downloading, Installing timeline that refreshes every second while the update runs. The restart reads as "Restarting Tot on the hosting computer" instead of a warning, and the header ring fills on remote devices too.
