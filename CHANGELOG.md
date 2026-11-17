@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.22.3 - pending publication
+## 0.22.3 - 2026-11-17
+
+Published as [`v0.22.3`](https://github.com/hapwi/tot/releases/tag/v0.22.3) from `9a81fbc8c532ed715647c82bfaa069c70f29cb68`. GitHub release `448544866` is Latest stable with twelve verified assets.
 
 - Closing Tot clears the work area, including when the hosting window moves to the tray. Reopening starts with an empty work area while keeping the preferred panel width.
 - Browser pages receive their selected desktop dimensions before the first site's scripts run. Dimensions survive navigation, and agent input waits for resizing to finish before mapping a click to the page.
