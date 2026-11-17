@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Follow-ups preserve active project and persona work. Tot answers quick questions more briefly and carries the original request through background work.
+- Reply to a persona in the same chat to reach the exact thread. Tot recovers accepted persona replies after a lost acknowledgement and can answer a persona's questions in its originating thread.
+- Project workers and private helpers get Tot's exact Hapstack pin for engineering work without a separate plugin install. Fixed-time routines explain missed runs and can catch up once when requested.
 - iPhone web app dialogs stay above the keyboard toolbar and clear the notch in landscape. Notification taps open their work once Tot reconnects.
 - The iPhone web app keeps the chat composer controls above the keyboard’s floating toolbar.
 - Usage opens with cached subscription limits and refreshes in the background, like T3 Code. Provider filters cover external usage links, failed account checks stay visible, and Claude pool totals and upcoming refills use the right limits. Reset credit confirmation uses the same account report as the displayed balance.

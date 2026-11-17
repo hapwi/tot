@@ -84,7 +84,9 @@ export function chatMessageCommand(input: {
     creationSource: "web",
     modelSelection: input.thread.modelSelection,
     // T3's native auto intent resolves the current run even while the client history lags.
-    ...(!queue && !compactCommand(input) ? { deliveryIntent: "auto" as const } : {}),
+    ...(!queue && !compactCommand(input)
+      ? { deliveryIntent: "auto" as const, preserveActiveModel: true }
+      : {}),
     dispatchMode: queue
       ? { type: "queue_after_active" }
       : active

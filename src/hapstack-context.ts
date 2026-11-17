@@ -56,7 +56,18 @@ export function withWorkflowContext(message: string, workflow: WorkflowPin) {
  */
 export function pinnedBundleRule(bundle: HapstackBundle) {
   const skills = dirname(dirname(bundle.entryPath));
-  return `Use only Tot's pinned Hapstack ${bundle.version}: every skill, playbook or principle it names is a file under ${skills} (skills/<name>/SKILL.md); read those files directly. Never invoke an installed Hapstack plugin or skill (such as hapstack:* entries in your skill list) or any other local copy, even when the name matches; it can be a different version. If the pinned files cannot be read here, say so and continue without Hapstack rather than using another copy.`;
+  const upstream =
+    bundle.repository === "https://github.com/hapwi/hapstack" &&
+    /^[a-f0-9]{40}$/.test(bundle.commit)
+      ? ` If this worker runs on another machine and cannot read the app's files, fetch only the needed files from https://raw.githubusercontent.com/hapwi/hapstack/${bundle.commit}/skills/ with their paths relative to skills/. Start with hap-mode/SKILL.md and hap-mode/references/runtime.md, then read the selected playbook and any references it actually needs. These are read-only workflow files. Do not install anything or use a branch or version tag.`
+      : "";
+  return `Use only Tot's pinned Hapstack ${bundle.version}: every skill, playbook or principle it names is a file under ${skills} (skills/<name>/SKILL.md); read those files directly.${upstream} Never invoke an installed Hapstack plugin or skill (such as hapstack:* entries in your skill list) or any other local copy, even when the name matches; it can be a different version. If the pinned files cannot be read here, say so and continue without Hapstack rather than using another copy.`;
+}
+
+export function privateWorkflowGuidance(workflow: WorkflowPin) {
+  return [workflowGuidance(workflow), workflow.enabled ? pinnedBundleRule(workflow.bundle) : ""]
+    .filter(Boolean)
+    .join("\n");
 }
 
 /** Accepted receipts establish initialization. The native worker retains its

@@ -143,6 +143,7 @@ test("native dispatch steers available active work and preserves the exact custo
   assert.deepEqual(steer.dispatchMode, { type: "steer_active", targetRunId: "active" });
   assert.deepEqual(idle.dispatchMode, { type: "start_immediately" });
   assert.equal(steer.deliveryIntent, "auto");
+  assert.equal(steer.preserveActiveModel, true);
   assert.equal(
     idle.deliveryIntent,
     "auto",

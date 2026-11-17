@@ -13,7 +13,7 @@ import {
 export type RoutineSchedule =
   | { type: "once"; runAt: string }
   | { type: "interval"; everyMs: number }
-  | { type: "fixed_time"; timeOfDay: string; weekdays?: number[] }
+  | { type: "fixed_time"; timeOfDay: string; weekdays?: number[]; missed?: "run_once" }
   | {
       type: "event";
       event: RoutineEventKind;
@@ -85,6 +85,12 @@ export type RoutineRunner = {
 export const isT3RoutineTool = (name: string) => /scheduled_tasks?|^schedule_task$/.test(name);
 const terminal = (status: string) =>
   ["succeeded", "failed", "cancelled", "skipped"].includes(status);
+const missedFixedTime = (schedule: RoutineSchedule, scheduledFor: string, now: number) =>
+  schedule.type === "fixed_time" &&
+  schedule.missed !== "run_once" &&
+  now - Date.parse(scheduledFor) > 10 * 60000;
+const missedReason =
+  "Tot was unavailable for this routine's scheduled time and ten-minute grace period.";
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 40);
 const text = (value: unknown, field: string, limit: number) => {
@@ -137,6 +143,8 @@ function scheduleOf(value: unknown): RoutineSchedule {
     /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value.timeOfDay)
   ) {
     const days = value.weekdays;
+    if (value.missed !== undefined && value.missed !== "run_once" && value.missed !== "skip")
+      throw new Error("Choose skip or run_once for missed fixed-time routines.");
     if (
       days !== undefined &&
       (!Array.isArray(days) ||
@@ -149,6 +157,7 @@ function scheduleOf(value: unknown): RoutineSchedule {
       type: "fixed_time",
       timeOfDay: value.timeOfDay,
       ...(Array.isArray(days) ? { weekdays: [...new Set(days as number[])].sort() } : {}),
+      ...(value.missed === "run_once" ? { missed: "run_once" as const } : {}),
     };
   }
   throw new Error(
@@ -275,6 +284,11 @@ export const routineTools = [
                 type: { const: "fixed_time" },
                 timeOfDay: { type: "string" },
                 weekdays: { type: "array", items: { type: "integer", minimum: 0, maximum: 6 } },
+                missed: {
+                  enum: ["skip", "run_once"],
+                  description:
+                    "Use run_once only when the user wants one catch-up run after downtime. Default skip after ten minutes.",
+                },
               },
               required: ["type", "timeOfDay"],
               additionalProperties: false,
@@ -720,6 +734,7 @@ export class RoutineScheduler {
           Date.parse(routine.nextRunAt) <= this.clock()
         ) {
           const scheduledFor = routine.nextRunAt;
+          const missed = missedFixedTime(routine.schedule, scheduledFor, this.clock());
           routine = {
             ...this.get(routine.id),
             nextRunAt: nextRoutineAt(
@@ -747,13 +762,8 @@ export class RoutineScheduler {
             ...(routine.apps !== undefined ? { apps: routine.apps } : {}),
             timeZone: routine.timeZone,
             scheduledFor,
-            // T3 skips fixed-time deliveries over ten minutes late; avoid stale morning reports.
-            status:
-              routine.schedule.type === "fixed_time" &&
-              this.clock() - Date.parse(scheduledFor) > 10 * 60000
-                ? "skipped"
-                : "pending",
-            error: null,
+            status: missed ? "skipped" : "pending",
+            error: missed ? missedReason : null,
           };
           this.store.transaction(() => {
             this.save(routine);
@@ -762,10 +772,9 @@ export class RoutineScheduler {
         }
         if (
           run?.status === "pending" &&
-          routine.schedule.type === "fixed_time" &&
-          this.clock() - Date.parse(run.scheduledFor) > 10 * 60000
+          missedFixedTime(routine.schedule, run.scheduledFor, this.clock())
         ) {
-          this.saveRun({ ...run, status: "skipped" });
+          this.saveRun({ ...run, status: "skipped", error: missedReason });
           continue;
         }
         if (run?.status !== "pending" || !this.runnerOf(run).ready()) continue;

@@ -1,6 +1,6 @@
 # Hosting belongs to the Tot app
 
-The hosting desktop owns Tot's local intake and bundled Orchestrator V2 engine. Opening an installed Host connection starts that instance. Quitting the hosting app stops intake first, then the engine. Closing a connecting client does not stop its remote host. Development services remain explicitly managed development processes.
+The hosting desktop owns Tot's local intake and bundled Orchestrator V2 engine. Opening an installed Host connection starts that instance. Closing the hosting window hides it in the tray and keeps the conversation, workers and routines available. Explicitly quitting Tot stops intake first, then the engine. Closing a connecting client leaves its remote host running. A fixed-time routine that misses its ten-minute grace period records why it was missed. Ask Tot to run a specific routine once after downtime if you want it to catch up. Development services remain explicitly managed development processes.
 
 The desktop owns a private IPC helper for local startup and in-app installation. An unexpected desktop exit disconnects that channel and triggers the same cleanup. If an installation was already accepted, the helper finishes it before stopping; it does not leave an installer that can start an unowned host after cleanup. Quit waits for cleanup and reports a failure instead of claiming shutdown succeeded. Repeated Quit events share the same operation.
 

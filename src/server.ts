@@ -1041,6 +1041,17 @@ const server = createServer(async (req, res) => {
             : null;
         if (!text || text.length > 20000 || !messageId)
           return json(res, 400, { error: "Write a message for the persona." });
+        if (
+          input.replyTo !== undefined &&
+          (typeof input.replyTo !== "string" || !input.replyTo || input.replyTo.length > 512)
+        )
+          return json(res, 400, {
+            error: "The original reply is unreadable. Your draft is retained.",
+          });
+        const threadId =
+          typeof input.replyTo === "string"
+            ? await personaThreads.replyThread(persona.id, input.replyTo)
+            : undefined;
         const attachments = (
           Array.isArray(input.attachments) ? input.attachments : []
         ) as ChatMessage["attachments"];
@@ -1077,6 +1088,7 @@ const server = createServer(async (req, res) => {
           200,
           await personaThreads.send(persona.id, text, messageId, messageId, attachments, {
             context,
+            threadId,
           }),
         );
       }

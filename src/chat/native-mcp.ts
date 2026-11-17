@@ -29,6 +29,7 @@ import {
   runBrowserAction,
 } from "./browser-actions.ts";
 import { browserTiming } from "./browser-performance.ts";
+import { privateWorkflowGuidance, requestWorkflow } from "../hapstack-context.ts";
 
 type Invocation = {
   claims: unknown;
@@ -918,6 +919,8 @@ export class NativeMcp {
     if (operation === "t3_project_create") return this.registerProject(claims, args, assertCurrent);
     const forwarded = { ...args };
     applySpecialist(this.chat.store, name, forwarded);
+    if (name === "delegate_task" && typeof forwarded.task === "string")
+      forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const route = this.browserRoute(sourceWorkId);

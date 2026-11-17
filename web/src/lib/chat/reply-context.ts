@@ -23,6 +23,7 @@ export type ReplyRecord = {
     threadId: string;
     messageId: string;
     runId: string | null;
+    personaId?: string;
     quote: string;
   };
 };
@@ -34,6 +35,7 @@ export function replyRecord(input: {
   threadId: string;
   messageId: string;
   runId: string | null;
+  personaId?: string;
   text: string;
 }): ReplyRecord {
   const quote = input.text.trim();
@@ -48,6 +50,7 @@ export function replyRecord(input: {
       threadId: input.threadId,
       messageId: input.messageId,
       runId: input.runId,
+      ...(input.personaId ? { personaId: input.personaId } : {}),
       quote: quote.length <= EXCERPT_MAX ? quote : `${quote.slice(0, EXCERPT_MAX - 1)}…`,
     },
   };
@@ -64,6 +67,7 @@ export function asReplyRecord(value: unknown): ReplyRecord | null {
     typeof payload.threadId === "string" &&
     typeof payload.messageId === "string" &&
     (payload.runId === null || typeof payload.runId === "string") &&
+    (payload.personaId === undefined || typeof payload.personaId === "string") &&
     typeof payload.quote === "string"
     ? (value as ReplyRecord)
     : null;

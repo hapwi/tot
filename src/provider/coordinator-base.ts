@@ -1,4 +1,5 @@
 import { controlMember } from "../chat/control-scope.ts";
+import { personaTotReplyTarget } from "../chat/persona-tot-messages.ts";
 import { uiThemeCommand } from "../ui-theme.ts";
 import { usageSummary } from "../run-usage.ts";
 import { specialistCommand } from "../specialists.ts";
@@ -330,6 +331,14 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (rawName === "tot_act_as") {
       if (!this.actAs) throw new Error("Act As is unavailable on this host.");
+      const continuation = personaTotReplyTarget(this.store, work.id, rawArgs);
+      if (continuation) {
+        const authority = this.source(binding);
+        await authority.verify();
+        authority.assertCurrent();
+        personaTotReplyTarget(this.store, work.id, rawArgs);
+        return this.actAs.command(rawArgs, continuation.sourceWorkId, continuation.id);
+      }
       if (!["list", "get", "read"].includes(String(rawArgs.action))) {
         if (
           this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||

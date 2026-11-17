@@ -182,12 +182,7 @@ function resolveDeliveryIntent(
   if (capabilities?.supportsActiveSteering === true) {
     return { type: "steer_active", targetRunId: activeRun.id };
   }
-  if (capabilities?.supportsQueuedMessages === true) {
-    return { type: "queue_after_active" };
-  }
-  if (capabilities?.supportsSteeringByInterruptRestart === true) {
-    return { type: "restart_active", targetRunId: activeRun.id };
-  }
+  // Automatic input must never turn into an implicit restart of accepted work.
   return { type: "queue_after_active" };
 }
 

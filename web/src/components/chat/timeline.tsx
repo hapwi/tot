@@ -194,6 +194,7 @@ const MessageItem = memo(function MessageItem({
           threadId: session.thread.threadId,
           messageId: item.messageId,
           runId: item.runId,
+          ...(personaId ? { personaId } : {}),
           text: narrative ?? update?.result ?? visibleText,
         }),
       }),

@@ -754,7 +754,6 @@ const make = Effect.gen(function* () {
           threadId: input.threadId,
         });
       }
-      const steerableRun = latestSteerableRun(target);
       let dispatchMode: Extract<
         OrchestrationV2Command,
         { readonly type: "message.dispatch" }
@@ -762,6 +761,7 @@ const make = Effect.gen(function* () {
       if (input.resumeRunId !== undefined) {
         dispatchMode = { type: "start_immediately" };
       } else if (input.mode === "steer" || input.mode === "restart") {
+        const steerableRun = latestSteerableRun(target);
         if (steerableRun === undefined) {
           return yield* new ThreadManagementNoSteerableRunError({
             threadId: input.threadId,
@@ -772,8 +772,6 @@ const make = Effect.gen(function* () {
           type: input.mode === "steer" ? "steer_active" : "restart_active",
           targetRunId: steerableRun.id,
         };
-      } else if (input.mode === "auto" && steerableRun !== undefined) {
-        dispatchMode = { type: "steer_active", targetRunId: steerableRun.id };
       } else {
         dispatchMode = {
           type: input.mode === "queue" ? "queue_after_active" : "start_immediately",
@@ -791,6 +789,9 @@ const make = Effect.gen(function* () {
         text: input.text,
         attachments: input.attachments,
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+        ...(input.mode === "auto" && input.resumeRunId === undefined
+          ? { deliveryIntent: "auto" as const, preserveActiveModel: true }
+          : {}),
         dispatchMode,
         createdBy: input.createdBy,
         creationSource: input.creationSource,

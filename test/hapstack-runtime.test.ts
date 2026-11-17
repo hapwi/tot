@@ -13,9 +13,41 @@ import { HapstackUpdates, HAPSTACK_REPOSITORY } from "../src/hapstack-updates.ts
 import { Engine } from "../src/engine.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { WorkerMcp } from "../src/chat/worker-mcp.ts";
-import { workerWorkflowContext } from "../src/hapstack-context.ts";
+import {
+  effectiveWorkflow,
+  privateWorkflowGuidance,
+  workerWorkflowContext,
+} from "../src/hapstack-context.ts";
 import { prepareDeveloperBrief } from "../src/chat/developer-brief.ts";
 import { providerInstructions } from "../src/provider/instructions.ts";
+
+test("the bundled pin gives workers readable skills and a commit-specific remote fallback", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-hapstack-pin-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const pin = effectiveWorkflow(store);
+  assert.ok(pin.enabled);
+  assert.match(readFileSync(pin.bundle.entryPath, "utf8"), /^---/);
+  assert.match(
+    readFileSync(join(pin.bundle.root!, "skills/hap-mode/references/runtime.md"), "utf8"),
+    /runtime/i,
+  );
+  const prompt = workerWorkflowContext("Inspect this change", pin);
+  assert.ok(prompt.includes(pin.bundle.entryPath));
+  assert.ok(
+    prompt.includes(
+      `https://raw.githubusercontent.com/hapwi/hapstack/${pin.bundle.commit}/skills/`,
+    ),
+  );
+  assert.match(privateWorkflowGuidance(pin), /For engineering|ON for engineering/);
+  assert.doesNotMatch(
+    privateWorkflowGuidance({ enabled: false }),
+    /raw.githubusercontent|SKILL\.md/,
+  );
+});
 
 function files(version: string) {
   return new Map(

@@ -101,7 +101,7 @@ it("resolves automatic message delivery from authoritative provider capabilities
       { type: "start_immediately" },
       "auto",
     ),
-    { type: "restart_active", targetRunId: activeRunId },
+    { type: "queue_after_active" },
   );
 });
 

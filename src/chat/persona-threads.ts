@@ -15,6 +15,11 @@ const RELISTEN_MS = 3_000;
 import { personaConsultationResults } from "./persona-collaboration.ts";
 import { activeImageGenerations, type ActiveImageGeneration } from "../shared/image-generation.ts";
 import type { FactAttachment } from "../worker-facts.ts";
+import {
+  effectiveWorkflow,
+  privateWorkflowGuidance,
+  requestWorkflow,
+} from "../hapstack-context.ts";
 
 type PersonaSendResult = {
   delivered: boolean;
@@ -31,13 +36,23 @@ type ThreadOptions = {
   threadId?: string;
   newThread?: boolean;
   jobKey?: string;
+  continuation?: boolean;
   context?: NonNullable<ChatMessage["context"]>;
 };
 type Pending = {
   threadId: string;
   messageId: string;
+  personaName?: string;
+  awaitingAcceptance?: boolean;
+  dispatch?: {
+    command: ChatCommand;
+    skillVersion: string;
+    workflowVersion: string;
+  };
   runId?: string;
   sourceMessageId?: string;
+  sourceWorkId?: string;
+  continuation?: boolean;
   at: string;
   startedAt?: string | null;
   progressIds?: string[];
@@ -146,13 +161,17 @@ export class PersonaThreads {
     return Array.isArray(value) ? value : value ? [value] : [];
   }
   private pendingIds() {
-    return this.actAs
-      .list()
-      .map((persona) => persona.id)
-      .filter((id) => this.pending(id).length);
+    return this.main.store
+      .statement(
+        "SELECT key FROM settings WHERE key GLOB 'act-as-pending:*' AND value NOT IN ('[]', 'null')",
+      )
+      .all()
+      .map((row) => String(row.key).slice("act-as-pending:".length));
   }
   working(id: string) {
-    return Boolean(this.starting.get(id)) || this.pending(id).length > 0;
+    return (
+      Boolean(this.starting.get(id)) || this.pending(id).some((item) => !item.awaitingAcceptance)
+    );
   }
 
   private remember(threadId: string, projection: unknown) {
@@ -180,7 +199,7 @@ export class PersonaThreads {
         this.threadTitle(threadId) ??
         pending.find((item) => item.threadId === threadId)?.title ??
         (threadId === this.actAs.threadOf(id) ? "Main conversation" : "Side conversation"),
-      working: pending.some((item) => item.threadId === threadId),
+      working: pending.some((item) => item.threadId === threadId && !item.awaitingAcceptance),
       startedAt:
         pending.find((item) => item.threadId === threadId && item.startedAt)?.startedAt ?? null,
       ...(this.attention.get(`${id}:${threadId}`)
@@ -314,6 +333,68 @@ export class PersonaThreads {
     };
   }
 
+  private confirm(id: string, pending: Pending) {
+    if (pending.dispatch) {
+      this.main.store.set(
+        `act-as-thread-skill:${id}:${pending.threadId}`,
+        pending.dispatch.skillVersion,
+      );
+      this.main.store.set(
+        `act-as-thread-workflow:${pending.threadId}`,
+        pending.dispatch.workflowVersion,
+      );
+    }
+    if (pending.sourceMessageId)
+      this.main.store.set(`act-as-delivered:${pending.sourceMessageId}`, {
+        messageId: pending.messageId,
+        threadId: pending.threadId,
+        persona: pending.personaName,
+      });
+    this.main.store.set(
+      `act-as-pending:${id}`,
+      this.pending(id).map((saved) => {
+        if (saved.messageId !== pending.messageId) return saved;
+        const { dispatch: _dispatch, ...accepted } = saved;
+        return { ...accepted, awaitingAcceptance: false };
+      }),
+    );
+  }
+
+  private rememberRelay(id: string, threadId: string, messageId: string) {
+    this.main.store.set(`act-as-relay:${messageId}`, { id, threadId });
+  }
+
+  async replyThread(id: string, replyId: string) {
+    const threads = this.actAs.threadIdsOf(id);
+    const relay = this.main.store.get<{ id: string; threadId: string }>(`act-as-relay:${replyId}`);
+    if (relay?.id === id && threads.includes(relay.threadId)) return relay.threadId;
+    if (!relay && /^act-as-(?:reply|progress):/.test(replyId)) {
+      if (threads.length === 1) return threads[0];
+      // Messages published before relay metadata was stored still contain the native run ID.
+      const candidates = await Promise.allSettled(
+        threads.map(async (threadId) => {
+          const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
+            threadId,
+          });
+          return runsOf(projection).some(
+            (run) =>
+              replyId === `act-as-reply:${run.id}` ||
+              replyId.startsWith(`act-as-progress:${run.id}:`),
+          )
+            ? threadId
+            : undefined;
+        }),
+      );
+      const matches = candidates.flatMap((result) =>
+        result.status === "fulfilled" && result.value ? [result.value] : [],
+      );
+      if (matches.length === 1) return matches[0];
+    }
+    throw new Error(
+      "Tot could not find the original persona thread for that reply. Your message was retained.",
+    );
+  }
+
   /** Deliver one message to the persona's thread. Its skill goes first when new or changed. */
   async send(
     id: string,
@@ -357,7 +438,13 @@ export class PersonaThreads {
     this.starting.set(id, (this.starting.get(id) ?? 0) + 1);
     this.actAs.changed();
     try {
-      const threadId = await this.thread(id, options, sourceMessageId);
+      const messageId = sourceMessageId
+        ? `persona:${createHash("sha256")
+            .update(JSON.stringify([id, sourceMessageId]))
+            .digest("hex")}`
+        : randomUUID();
+      const previous = this.pending(id).find((item) => item.messageId === messageId);
+      const threadId = previous?.threadId ?? (await this.thread(id, options, sourceMessageId));
       const skillKey = `act-as-thread-skill:${id}:${threadId}`;
       const briefed =
         this.main.store.get<string>(skillKey) ??
@@ -366,65 +453,68 @@ export class PersonaThreads {
           : undefined);
       // The thread reads its skill and Tot's rules by path; a change sends a re-read notice.
       const skillVersion = this.actAs.briefVersion(persona);
+      const workflow = sourceWorkId
+        ? requestWorkflow(this.main.store, sourceWorkId)
+        : effectiveWorkflow(this.main.store);
+      const workflowVersion = workflow.enabled ? workflow.bundle.commit : "off";
+      const workflowKey = `act-as-thread-workflow:${threadId}`;
+      const workflowChanged = this.main.store.get(workflowKey) !== workflowVersion;
       const brief =
         briefed === skillVersion
           ? ""
           : briefed
             ? this.actAs.briefUpdate(persona)
             : this.actAs.brief(persona);
-      const projection = await this.main.rpc.request("orchestration.getThreadProjection", {
-        threadId,
-      });
-      this.remember(threadId, projection);
-      const messageId = sourceMessageId
-        ? `persona:${createHash("sha256")
-            .update(JSON.stringify([id, sourceMessageId]))
-            .digest("hex")}`
-        : randomUUID();
-      this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
-      this.main.store.set(
-        `persona-request-kind:${threadId}:${messageId}`,
-        options.jobKey ? "routine" : "user",
-      );
-      await this.main.command({
-        type: "message.dispatch",
-        commandId: `act-as:${messageId}`,
-        messageId,
-        threadId,
-        text: brief + text,
-        ...(options.context ? { context: options.context } : {}),
-        attachments,
-        createdBy: "user",
-        creationSource: "server",
-        modelSelection: this.main.modelSelection(session.selection),
-        // The backend resolves the run and model together under the thread lock.
-        ...(!options.jobKey ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
-        dispatchMode: { type: options.jobKey ? "queue_after_active" : "start_immediately" },
-      } as unknown as ChatCommand);
-      this.main.store.set(skillKey, skillVersion);
-      const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
-      this.main.store.set(`act-as-pending:${id}`, [
-        ...this.pending(id).filter((item) => item.messageId !== messageId),
-        ...(!result?.delivered
-          ? [
-              {
-                threadId,
-                messageId,
-                ...(sourceMessageId ? { sourceMessageId } : {}),
-                at: new Date().toISOString(),
-                title: text.replace(/\s+/g, " ").slice(0, 120),
-              } satisfies Pending,
-            ]
-          : []),
-      ]);
-      if (sourceMessageId)
-        this.main.store.set(`act-as-delivered:${sourceMessageId}`, {
+      const command =
+        previous?.dispatch?.command ??
+        ({
+          type: "message.dispatch",
+          commandId: `act-as:${messageId}`,
           messageId,
           threadId,
-          persona: persona.name,
+          text: brief + (workflowChanged ? `${privateWorkflowGuidance(workflow)}\n\n` : "") + text,
+          ...(options.context ? { context: options.context } : {}),
+          attachments,
+          createdBy: "user",
+          creationSource: "server",
+          modelSelection: this.main.modelSelection(session.selection),
+          // The backend resolves the run and model together under the thread lock.
+          ...(!options.jobKey ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
+          dispatchMode: { type: options.jobKey ? "queue_after_active" : "start_immediately" },
+        } as unknown as ChatCommand);
+      const pending: Pending = previous ?? {
+        threadId,
+        messageId,
+        personaName: persona.name,
+        awaitingAcceptance: true,
+        dispatch: { command, skillVersion, workflowVersion },
+        ...(sourceMessageId ? { sourceMessageId } : {}),
+        ...(sourceWorkId ? { sourceWorkId } : {}),
+        ...(options.continuation ? { continuation: true } : {}),
+        at: new Date().toISOString(),
+        title: text.replace(/\s+/g, " ").slice(0, 120),
+      };
+      if (!previous)
+        this.main.store.transaction(() => {
+          this.main.nativeMcp.bindPersonaBrowser(threadId, messageId, sourceWorkId);
+          this.main.store.set(
+            `persona-request-kind:${threadId}:${messageId}`,
+            options.jobKey ? "routine" : options.continuation ? "continuation" : "user",
+          );
+          this.main.store.set(`act-as-pending:${id}`, [...this.pending(id), pending]);
         });
-      this.actAs.changed();
       this.watch();
+      await this.main.command(command);
+      const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
+      this.main.store.transaction(() => {
+        this.confirm(id, pending);
+        if (result?.delivered)
+          this.main.store.set(
+            `act-as-pending:${id}`,
+            this.pending(id).filter((item) => item.messageId !== messageId),
+          );
+      });
+      this.actAs.changed();
       return this.receipt({ delivered: true, persona: persona.name, threadId, messageId });
     } finally {
       const remaining = (this.starting.get(id) ?? 1) - 1;
@@ -539,9 +629,10 @@ export class PersonaThreads {
         this.timer = null;
         this.stopListening();
       }
+      const names = new Map(this.actAs.list().map((persona) => [persona.id, persona.name]));
       for (const id of ids) {
-        const name = this.actAs.list().find((persona) => persona.id === id)?.name ?? id;
         for (const pending of this.pending(id)) {
+          const name = names.get(id) ?? pending.personaName ?? id;
           let reading = projections.get(pending.threadId);
           if (!reading) {
             reading = this.main.rpc
@@ -559,6 +650,10 @@ export class PersonaThreads {
             runs.find((item) => item.userMessageId === pending.messageId) ??
             runs.find((item) => item.id === (messageRunId ?? pending.runId));
           if (!run) continue;
+          if (pending.awaitingAcceptance) {
+            this.main.store.transaction(() => this.confirm(id, pending));
+            this.actAs.changed();
+          }
           if (pending.runId !== run.id) {
             pending.runId = run.id;
             this.main.store.set(
@@ -652,9 +747,11 @@ export class PersonaThreads {
                     .digest("hex")
                     .slice(0, 16)}`
                 : "";
+              const messageId = `act-as-progress:${run.id}:${item.id}${attachmentSuffix}`;
+              this.rememberRelay(id, pending.threadId, messageId);
               const relayed = await this.main
                 .recordFact({
-                  messageId: `act-as-progress:${run.id}:${item.id}${attachmentSuffix}`,
+                  messageId,
                   text: `[[act-as:${id}]]\n\n${alreadyRelayed ? "" : item.text.trim()}`,
                   attempt: 1,
                   ...(attachments.length ? { attachments } : {}),
@@ -722,6 +819,7 @@ export class PersonaThreads {
             delivered: false,
           };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
+          this.rememberRelay(id, pending.threadId, result.messageId);
           const relayed =
             alreadyPublished && !attachments.length
               ? true
@@ -753,6 +851,7 @@ export class PersonaThreads {
           // A reply that stops at a plan or promise gets Tot's follow-through check, so the user
           // does not have to push the persona to do the work it described.
           if (
+            names.has(id) &&
             run.status === "completed" &&
             this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
               "routine"
@@ -763,7 +862,8 @@ export class PersonaThreads {
               threadId: pending.threadId,
               runId: run.id,
               reply,
-              userRequest: Boolean(pending.sourceMessageId),
+              userRequest: Boolean(pending.sourceMessageId) && !pending.continuation,
+              sourceWorkId: pending.sourceWorkId,
             });
           this.actAs.changed();
         }

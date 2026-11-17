@@ -52,6 +52,7 @@ export function personaInvocation(
   text: string,
   list: readonly NamedPersona[],
   selected: string | null = null,
+  replyingTo?: string | null,
 ): Invocation {
   const slash = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text);
   const command = slash?.[1]?.toLowerCase();
@@ -69,6 +70,8 @@ export function personaInvocation(
     return exact.length === 1 ? { type: "invoke", id: exact[0].id } : { type: "ordinary" };
   }
   if (addressesTot(text)) return { type: "ordinary" };
+  if (replyingTo !== undefined)
+    return replyingTo ? { type: "invoke", id: replyingTo } : { type: "ordinary" };
   // A question mentioning a persona belongs to Tot's context-aware routing, not an old chip.
   if (
     list.some(
