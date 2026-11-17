@@ -2,11 +2,16 @@
 
 ## Unreleased
 
-- Unifies web, desktop startup and native iPhone typography and surfaces around Inter, regular/medium weights, neutral dark colors and 8–12px container corners. Keeps the existing free Hugeicons set.
-- Tot is instructed to treat follow-ups identifying missed active work as corrections, acknowledge the gap and perform the already-authorized step in the same turn while preserving the full request and existing approval/stop boundaries.
-- Browser System appearance clears Playwright’s default light emulation and follows the controlling remote viewer’s OS appearance, including changes between dark and light. Explicit per-tab appearance choices remain authoritative.
+- Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-- Browser passkey requests can use the native macOS credential-provider sheet in signed builds provisioned for browser passkeys, including Apple Passwords and enabled third-party providers such as 1Password. Adds account selection, focused-tab and navigation safeguards, and profile-gated packaging. Browser settings explain the available support and external-browser/cookie-import fallback. Apple provisioning and real-device sign-in verification remain required; this does not enable password-manager extensions on Linux.
+## 0.23.0 - pending publication
+
+A consistent neutral interface, better browser appearance and more direct follow-through on missed work.
+
+- The web app, desktop and startup screens use Inter, regular and medium text weights, clearer neutral dark colors and consistent 8–12px corners. Existing Hugeicons remain in use.
+- Tot’s guidance now treats a follow-up pointing out missed work as a correction: acknowledge the gap and continue the authorized task in the same reply, keeping the full original request and existing pauses or approvals.
+- Fixed websites appearing light when Browser appearance is set to System. Shared browser pages follow the controlling device’s dark or light preference, while explicit per-tab choices stay in effect.
+- Browser settings explain passkey availability and how to use an external browser when needed. Mac builds with an Apple-approved browser-passkey profile can offer Apple Passwords and enabled third-party providers such as 1Password, with account selection and safeguards when tabs or pages change. This release does not enable the native sheet without that profile or add password-manager extensions on Linux.
 
 ## 0.22.3 - 2026-11-17
 
