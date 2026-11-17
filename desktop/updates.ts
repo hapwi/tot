@@ -21,6 +21,11 @@ export type UpdateState = {
   releaseUrl?: string;
   progress?: number;
   downloadStage?: DownloadStage;
+  /**
+   * Set from the moment Install is pressed until Tot quits, so the update control shows what is
+   * happening instead of waiting silently: saving work, finishing the unpack, then restarting.
+   */
+  installStage?: "saving" | "preparing" | "restarting";
   /** Why this install cannot update itself and opens the release page instead. */
   manualReason?: string;
   /** Bullets from the matching GitHub release, already reduced to bounded plain text. */
@@ -186,6 +191,7 @@ export class DesktopUpdates {
   private fail(error: unknown, errorContext: NonNullable<UpdateState["errorContext"]>) {
     return this.set({
       phase: "error",
+      installStage: undefined,
       errorContext,
       error:
         error instanceof Error
@@ -222,6 +228,7 @@ export class DesktopUpdates {
     this.downloaded = false;
     this.set({
       phase: "checking",
+      installStage: undefined,
       error: undefined,
       errorContext: undefined,
       version: undefined,
@@ -361,6 +368,7 @@ export class DesktopUpdates {
     if (this.options.beforeInstall || this.options.afterInstallFailure) {
       if (this.installing) return this.installing;
       const version = this.state.version!;
+      this.set({ installStage: this.options.beforeInstall ? "saving" : "preparing" });
       this.installing = (async () => {
         try {
           await this.options.beforeInstall?.(version);
@@ -383,6 +391,7 @@ export class DesktopUpdates {
       });
       return this.installing;
     }
+    this.set({ installStage: "preparing" });
     return this.applyInstall();
   }
   private installing: Promise<UpdateState> | null = null;
@@ -409,12 +418,15 @@ export class DesktopUpdates {
     return this.recovering;
   }
   private applyInstall(): UpdateState | Promise<UpdateState> {
-    if (this.installer)
+    if (this.installer) {
+      this.set({ installStage: "restarting" });
       return this.installer.install().then(
         () => this.state,
         (error) => this.fail(error, "install"),
       );
+    }
     const restart = () => {
+      this.set({ installStage: "restarting" });
       try {
         this.updater!.quitAndInstall(false, true);
       } catch (error) {
@@ -423,6 +435,8 @@ export class DesktopUpdates {
       return this.state;
     };
     // An update being unpacked ahead of the restart finishes first, so the restart is instant.
-    return this.prepared ? this.prepared.then(restart) : restart();
+    if (!this.prepared) return restart();
+    this.set({ installStage: "preparing" });
+    return this.prepared.then(restart);
   }
 }

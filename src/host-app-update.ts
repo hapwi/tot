@@ -12,6 +12,8 @@ export type HostAppUpdateState = {
     phase: "queued" | "downloading" | "installing" | "completed" | "error";
     error?: string;
     detail?: string;
+    /** Download percent reported by the hosting app, so every device can show a real bar. */
+    progress?: number;
   };
 };
 const active = (state: HostAppUpdateState) =>
@@ -127,6 +129,8 @@ export class HostAppUpdates {
       !["completed", "error"].includes(request.phase)
     ) {
       if (typeof input.detail === "string") request.detail = input.detail.slice(0, 300);
+      if (typeof input.progress === "number" && Number.isFinite(input.progress))
+        request.progress = Math.round(Math.max(0, Math.min(100, input.progress)));
       if (input.phase === "error") {
         request.phase = "error";
         request.error =
@@ -138,6 +142,7 @@ export class HostAppUpdates {
       else if (input.phase === "installing" && request.phase === "downloading") {
         request.phase = "installing";
         delete request.detail;
+        delete request.progress;
       }
     }
     if (
@@ -149,6 +154,7 @@ export class HostAppUpdates {
       request.phase = "completed";
       delete request.error;
       delete request.detail;
+      delete request.progress;
     }
     const saved: HostAppUpdateState = this.store.get("host-app-update") ?? {};
     this.seen = { id: input.id, at: this.now() };

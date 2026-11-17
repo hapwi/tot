@@ -12,6 +12,7 @@ import {
 } from "@/components/icons";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import {
+  installStageLabels,
   updateControl,
   updateLabels as labels,
   updateStep,
@@ -34,6 +35,7 @@ import {
 function updateTitle(state: UpdateState, step: UpdateStep) {
   if (state.phase === "error" && step === "check") return "Check for updates";
   if (state.phase === "error") return step === "install" ? "Restart failed" : "Download failed";
+  if (step === "installing") return installStageLabels[state.installStage ?? "preparing"];
   if (step === "downloading")
     return {
       authorizing: "Preparing download",
@@ -59,7 +61,7 @@ function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
     <span aria-hidden className={cn("tot-card-tile size-8", tones[tone])}>
       {state.phase === "error" ? (
         <TriangleAlertIcon className="size-4" />
-      ) : step === "downloading" ? (
+      ) : step === "downloading" || step === "installing" ? (
         <Spinner role="presentation" className="size-4 motion-reduce:animate-none" />
       ) : step === "install" ? (
         <PackageCheckIcon className="size-4" />
@@ -74,12 +76,12 @@ function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
 export function UpdateDetails({ state, step }: { state: UpdateState; step: UpdateStep }) {
   const progress = Math.round(state.progress ?? 0);
   const releases = deriveUpdateDetailsReleases(state);
-  const transferring = ["downloading", "downloading-changes"].includes(
-    state.downloadStage ?? "downloading",
-  );
+  const transferring =
+    step === "downloading" &&
+    ["downloading", "downloading-changes"].includes(state.downloadStage ?? "downloading");
   return (
     <section
-      aria-busy={step === "downloading" || undefined}
+      aria-busy={step === "downloading" || step === "installing" || undefined}
       aria-label="Tot update"
       className="flex min-w-0 flex-col gap-3 text-left"
     >
@@ -103,7 +105,7 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
           </div>
         </div>
       </div>
-      {step === "downloading" && (
+      {(step === "downloading" || step === "installing") && (
         <UpdateDetailsDetails sectionState={{ state, step, transferring, progress }} />
       )}
       {state.phase === "error" && state.error && (
@@ -259,7 +261,7 @@ export function DesktopUpdateButton({
   const act = () => {
     if (!step && hostUpdate) return setOpen(true);
     if (!step) return onOpenProviderSettings();
-    if (step === "downloading") return;
+    if (step === "downloading" || step === "installing") return;
     void run(step === "release" ? "release" : step);
   };
   const show = () => {
@@ -333,7 +335,7 @@ function deriveDesktopUpdateButtonWorking(
   providersBusy: boolean,
   hostBusy: boolean,
 ): boolean {
-  return step === "downloading" || (!step && providersBusy) || hostBusy;
+  return step === "downloading" || step === "installing" || (!step && providersBusy) || hostBusy;
 }
 
 function deriveDesktopUpdateButtonLabel(
@@ -374,7 +376,7 @@ function deriveDesktopUpdateButtonAppLabel(
   state: UpdateState | null,
 ): string {
   return step && state
-    ? `${step === "downloading" ? updateTitle(state, step) : labels[step]}${state.version ? ` ${state.version}` : ""}`
+    ? `${step === "downloading" || step === "installing" ? updateTitle(state, step) : labels[step]}${state.version ? ` ${state.version}` : ""}`
     : "";
 }
 
@@ -436,6 +438,9 @@ function DesktopUpdateButtonSection({
     >
       <span className="text-sm font-medium">{hostLabel}</span>
       <span className="text-xs text-muted-foreground">v{hostUpdate.version}</span>
+      {hostUpdate.phase === "waiting" && (
+        <UpdateBar percent={hostUpdate.progress} label={`${hostLabel} v${hostUpdate.version}`} />
+      )}
       <p
         className={cn(
           "text-xs break-words",
@@ -451,6 +456,29 @@ function DesktopUpdateButtonSection({
         </Button>
       )}
     </section>
+  );
+}
+
+/** A measured bar when there is a percent, otherwise a calm indeterminate one. */
+function UpdateBar({ percent, label }: { percent?: number; label: string }) {
+  const measured = typeof percent === "number";
+  return (
+    <div
+      role={measured ? "progressbar" : undefined}
+      aria-label={measured ? label : undefined}
+      aria-valuemin={measured ? 0 : undefined}
+      aria-valuemax={measured ? 100 : undefined}
+      aria-valuenow={measured ? percent : undefined}
+      className="my-1 h-1.5 overflow-hidden rounded-full bg-muted"
+    >
+      <div
+        className={cn(
+          "h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
+          !measured && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
+        )}
+        style={measured ? { width: `${percent}%` } : undefined}
+      />
+    </div>
   );
 }
 
@@ -536,7 +564,7 @@ function DesktopUpdateButtonDetails({
         <div className="flex min-w-0 flex-col gap-3">
           <UpdateDetails state={state} step={step} />
           {error && <p className="text-xs break-words text-destructive">{error}</p>}
-          {step !== "downloading" && (
+          {step !== "downloading" && step !== "installing" && (
             <Button
               size="sm"
               variant={state.phase === "error" ? "outline" : "default"}
@@ -594,7 +622,7 @@ function DesktopUpdateButtonAnchor({
         size="floating"
         aria-label={label}
         aria-busy={working || undefined}
-        aria-disabled={step === "downloading" || undefined}
+        aria-disabled={step === "downloading" || step === "installing" || undefined}
         onPointerDown={(event) => {
           touched.current = event.pointerType === "touch";
         }}
@@ -624,7 +652,9 @@ function DesktopUpdateButtonAnchor({
           ) : (
             <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
           )
-        ) : hostBusy || (!step && providersBusy) ? (
+        ) : hostBusy && typeof state?.hostUpdate?.progress === "number" ? (
+          <ProgressRing percent={state.hostUpdate.progress} />
+        ) : step === "installing" || hostBusy || (!step && providersBusy) ? (
           <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
         ) : step === "install" ? (
           <RotateCwIcon className="text-primary" />

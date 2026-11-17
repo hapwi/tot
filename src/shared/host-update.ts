@@ -11,6 +11,8 @@ export type HostUpdateStatus = {
   phase: "available" | "waiting" | "error";
   version: string;
   reason: string;
+  /** Download percent from the host, when it is downloading. */
+  progress?: number;
 };
 
 export const hostInstallStages = {

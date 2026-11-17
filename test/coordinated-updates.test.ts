@@ -85,7 +85,10 @@ test("update authorization survives app replacement but cannot follow a differen
   await clearUpdateIntent(file, intent);
   assert.equal(await readUpdateIntent(file), null);
 });
-const view = (phase: "queued" | "completed", version = target): HostUpdateView => ({
+const view = (
+  phase: "queued" | "installing" | "completed",
+  version = target,
+): HostUpdateView => ({
   instanceId: "same-host",
   backendVersion: version,
   appVersion: version,
@@ -180,7 +183,10 @@ test("waiting for active work and download progress reach remote clients without
   } as const;
   v = f.controller(hostUpdateFeedback(v.request, state));
   assert.equal(v.request?.detail, "Downloading Tot: 42%.");
-  f.controller({ requestId: id, phase: "installing" });
+  // Every device can draw a real bar, not just read the percent in the text.
+  assert.equal(v.request?.progress, 42);
+  v = f.controller({ requestId: id, phase: "installing" });
+  assert.equal(v.request?.progress, undefined);
   v = f.host.controller({ id: "new", version: target });
   v = f.host.controller({
     id: "new",
@@ -204,7 +210,12 @@ test("PWA status distinguishes a failed or disconnected update and reloads only 
     await import("../web/src/lib/host-update-status.ts");
   assert.match(
     hostUpdateMessage({ ...view("queued"), available: false }, null),
-    /not reporting progress/,
+    /Waiting for Tot on the hosting computer/,
+  );
+  // An installing host that stops answering is restarting, not broken.
+  assert.match(
+    hostUpdateMessage({ ...view("installing"), available: false }, null),
+    /Restarting Tot on the hosting computer/,
   );
   assert.equal(hostUpdateMessage(view("queued"), "Reconnecting"), "Reconnecting");
   assert.match(

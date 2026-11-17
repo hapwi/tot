@@ -2,8 +2,14 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { UpdateState } from "../../../desktop/updates.ts";
 import { desktopBridge } from "@/lib/workbench-bridge";
 
-export type UpdateStep = "check" | "download" | "release" | "install" | "downloading";
-export type UpdateAction = Exclude<UpdateStep, "downloading"> | "host";
+export type UpdateStep =
+  | "check"
+  | "download"
+  | "release"
+  | "install"
+  | "downloading"
+  | "installing";
+export type UpdateAction = Exclude<UpdateStep, "downloading" | "installing"> | "host";
 
 export const updateLabels: Record<UpdateStep, string> = {
   check: "Check for updates",
@@ -11,7 +17,15 @@ export const updateLabels: Record<UpdateStep, string> = {
   release: "Open download",
   install: "Install and restart",
   downloading: "Downloading…",
+  installing: "Installing…",
 };
+
+/** What an install in progress is doing, in the user's terms. */
+export const installStageLabels = {
+  saving: "Saving your work",
+  preparing: "Preparing the update",
+  restarting: "Restarting Tot",
+} as const;
 
 /** The one action the header offers, or null when nothing is waiting on the user. */
 export function updateStep(state: UpdateState | null): UpdateStep | null {
@@ -19,7 +33,7 @@ export function updateStep(state: UpdateState | null): UpdateStep | null {
   const automatic = state.mode === "automatic";
   if (state.phase === "available") return automatic ? "download" : "release";
   if (state.phase === "downloading") return "downloading";
-  if (state.phase === "ready") return "install";
+  if (state.phase === "ready") return state.installStage ? "installing" : "install";
   if (state.phase === "error" && automatic) {
     if (state.errorContext === "check") return "check";
     if (state.errorContext === "download") return "download";
@@ -44,6 +58,8 @@ export function updateControl(state: UpdateState): {
   if (state.phase === "checking") return { action: null, label: "Checking…" };
   const step = updateStep(state);
   if (step === "downloading") return { action: null, label: updateLabels.downloading };
+  if (step === "installing")
+    return { action: null, label: `${installStageLabels[state.installStage!]}…` };
   const label = state.phase === "error" ? "Try again" : updateLabels[step ?? "check"];
   return { action: step ?? "check", label };
 }

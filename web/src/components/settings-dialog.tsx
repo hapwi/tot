@@ -1232,7 +1232,9 @@ function deriveAppUpdateSectionStatus(
       ? "Checking for updates…"
       : step === "downloading"
         ? `Downloading v${state.version} · ${state.progress ?? 0}%`
-        : step === "install"
+        : step === "installing"
+          ? `Installing v${state.version} · ${updateControl(state).label}`
+          : step === "install"
           ? `v${state.version} is downloaded and ready to install.`
           : step
             ? `Outdated · v${state.version} is available.`
