@@ -7,6 +7,7 @@ import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { personaInvocation, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
+import type { ChatRun } from "../src/chat/contracts.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false) {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-receipt-"));
@@ -20,9 +21,12 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     context?: unknown;
     deliveryIntent?: string;
     dispatchMode?: unknown;
+    modelSelection?: unknown;
   }[] = [];
   const projection: {
-    runs: { id: string; userMessageId: string; status: string }[];
+    runs: (Pick<ChatRun, "id" | "userMessageId" | "status"> & {
+      modelSelection?: ChatRun["modelSelection"];
+    })[];
     turnItems: object[];
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
@@ -30,7 +34,7 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   const main = {
     store,
     requireSession: () => ({ projectId: "scratch", selection: {} }),
-    modelSelection: () => ({}),
+    modelSelection: () => ({ instanceId: "codex", model: "main-chat-model" }),
     nativeMcp: { bindPersonaBrowser() {} },
     rpc: { request: async () => projection },
     recordFact: async (fact: { messageId: string; text: string }) => {
@@ -61,17 +65,31 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   return { threads, store, messages, projection, replies, dispatches: () => dispatches };
 }
 
-test("a new persona message queues without interrupting the active run", async (t) => {
+test("interactive persona messages steer with the active run's provider and model", async (t) => {
   const f = fixture(t);
   const first = await f.threads.send("reviewer", "Review this", "original");
-  f.projection.runs.push({ id: "active", userMessageId: first.messageId!, status: "running" });
+  assert.deepEqual(f.messages[0]?.modelSelection, {
+    instanceId: "codex",
+    model: "main-chat-model",
+  });
+  const activeSelection = {
+    instanceId: "claudeAgent",
+    model: "active-persona-model",
+    options: [{ id: "effort", value: "medium" }],
+  };
+  f.projection.runs.push({
+    id: "active",
+    userMessageId: first.messageId!,
+    status: "running",
+    modelSelection: activeSelection,
+  });
   const next = await f.threads.send("reviewer", "Also check the other project", "separate");
   assert.equal(next.threadId, first.threadId);
-  assert.equal(f.messages[1]?.deliveryIntent, undefined);
-  assert.deepEqual(f.messages[1]?.dispatchMode, { type: "queue_after_active" });
+  assert.equal(f.messages[1]?.deliveryIntent, "auto");
+  assert.deepEqual(f.messages[1]?.modelSelection, activeSelection);
 });
 
-test("previously steered persona inputs still settle with their shared run", async (t) => {
+test("steered persona inputs settle with their shared run", async (t) => {
   const f = fixture(t);
   const first = await f.threads.send("reviewer", "Review this", "original");
   f.projection.runs.push({ id: "active", userMessageId: first.messageId!, status: "running" });

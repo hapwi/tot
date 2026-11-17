@@ -376,6 +376,11 @@ export class PersonaThreads {
         threadId,
       });
       this.remember(threadId, projection);
+      const activeRun = options.jobKey
+        ? undefined
+        : projection.runs?.findLast(
+            (run) => run.status !== "queued" && ACTIVE.includes(run.status),
+          );
       const messageId = sourceMessageId
         ? `persona:${createHash("sha256")
             .update(JSON.stringify([id, sourceMessageId]))
@@ -396,10 +401,11 @@ export class PersonaThreads {
         attachments,
         createdBy: "user",
         creationSource: "server",
-        modelSelection: this.main.modelSelection(session.selection),
-        // Start if idle or queue under the thread lock. Auto steering can interrupt the
-        // persona's tools or restart its turn when the main conversation uses another model.
-        dispatchMode: { type: "queue_after_active" },
+        // Keep the active run's selection so a main-chat model change does not turn a steer
+        // into a provider restart. The backend resolves delivery under the thread lock.
+        modelSelection: activeRun?.modelSelection ?? this.main.modelSelection(session.selection),
+        ...(!options.jobKey ? { deliveryIntent: "auto" } : {}),
+        dispatchMode: { type: options.jobKey ? "queue_after_active" : "start_immediately" },
       } as unknown as ChatCommand);
       this.main.store.set(skillKey, skillVersion);
       const result = this.main.store.get<{ delivered: boolean }>(`act-as-result:${messageId}`);
