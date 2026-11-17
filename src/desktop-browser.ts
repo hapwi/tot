@@ -1057,8 +1057,8 @@ export class DesktopBrowsers {
         // Autonomous Tot/persona browsing must not reveal the work area by default.
         open: args.open ?? args.show ?? false,
         profileId: args.profileId ?? "default",
-        ...(tab && args.reuseExistingTab === true
-          ? { tabId: tab.tabId }
+        ...(tab && (args.tabId !== undefined || args.reuseExistingTab === true)
+          ? { tabId: tab.tabId, reuseExistingTab: true }
           : { reuseExistingTab: false }),
       });
       const next = await this.chat.rpc.request("preview.list", { threadId });

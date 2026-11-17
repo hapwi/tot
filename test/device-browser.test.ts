@@ -1074,3 +1074,19 @@ test("persona and worker browser opens are fresh unless their own tab reuse is e
     assert.equal(reused.tabId, second.tabId);
   }
 });
+
+test("host fallback opens fresh by default and honors an explicit owned tab", async (t) => {
+  const { browsers } = fixture(t);
+  t.mock.method(browsers.chat.rpc, "request", async () => ({ sessions: [{ tabId: "existing" }] }));
+  const received: Record<string, unknown>[] = [];
+  const invoke = async (_name: string, args: Record<string, unknown>) => {
+    received.push(args);
+    return { content: [] };
+  };
+  await browsers.callHost("persona", "preview_open", {}, invoke);
+  assert.equal(received.at(-1)!.reuseExistingTab, false);
+  assert.equal(received.at(-1)!.tabId, undefined);
+  await browsers.callHost("persona", "preview_open", { tabId: "existing" }, invoke);
+  assert.equal(received.at(-1)!.reuseExistingTab, true);
+  assert.equal(received.at(-1)!.tabId, "existing");
+});
