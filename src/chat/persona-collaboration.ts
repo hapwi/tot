@@ -7,7 +7,7 @@ import { isRecord } from "../shared/json.ts";
 export const personaCollaborationTool: McpTool = {
   name: "tot_personas",
   description:
-    "Discover saved peers (names and jobs only), or consult one for a concrete, bounded research/advice task within your current request. Tot owns the native child and returns its result here; incorporate it in your own answer. Peers receive their saved skill and only the context you explicitly supply, never private history, account grants or new authority. No self-consultation, nested delegation, account actions or project implementation. Consult each peer at most once per request, up to three peers. Repeating a consultation reuses its exact native task. If waiting times out, retain taskId and use native task_status/completion; never relaunch it.",
+    "Discover saved peers (names and jobs only), or consult one for a concrete, bounded research/advice task within your current request. Tot owns the native child and returns its result here; incorporate it in your own answer. Peers receive their saved skill and only the context you explicitly supply, never private history, account grants or new authority. No self-consultation, nested delegation, account actions or project implementation. Go back and forth when it helps: consult the same peer again with a follow-up that builds on its earlier answer (include what you learned and what you still need), up to three consultations per peer and six per request. Repeating an identical consultation reuses its exact native task. If waiting times out, retain taskId and use native task_status/completion; never relaunch it.",
   inputSchema: {
     type: "object",
     additionalProperties: false,
@@ -68,7 +68,8 @@ export class PersonaCollaboration {
     ]);
   }
 
-  private owner(claims: Record<string, unknown>, projection: ChatProjection) {
+  /** The registered persona, provider session and active run behind a persona tool call. */
+  owner(claims: Record<string, unknown>, projection: ChatProjection) {
     const persona = this.chat.actAs
       ?.list()
       // Each candidate supplies its own thread identities; this does not repeatedly scan one shared list.
@@ -141,6 +142,8 @@ export class PersonaCollaboration {
     const peer = this.chat.actAs!.get(args.id);
     if (peer.id === owner.persona.id) throw new Error("A persona cannot consult itself.");
     const session = this.chat.requireSession();
+    const task = args.task.trim();
+    // Each distinct task is its own consultation, so a follow-up to the same peer is allowed.
     const key = createHash("sha256")
       .update(
         JSON.stringify([
@@ -149,27 +152,27 @@ export class PersonaCollaboration {
           projection.thread.id,
           owner.run.userMessageId,
           peer.id,
+          task,
         ]),
       )
       .digest("hex");
-    const task = args.task.trim();
     let receipt = this.receipts(projection.thread.id).find((item) => item.key === key);
     if (
       receipt &&
-      (receipt.task !== task ||
-        receipt.runId !== owner.run.id ||
+      (receipt.runId !== owner.run.id ||
         receipt.providerSessionId !== owner.provider.providerSessionId)
     )
       throw new Error(
-        "This request already consulted that peer. Retain its exact task/result instead of relaunching it.",
+        "This request already consulted that peer with this task. Retain its exact result instead of relaunching it.",
       );
     if (!receipt) {
-      if (
-        this.receipts(projection.thread.id).filter(
-          (item) => item.sessionId === session.id && item.messageId === owner.run.userMessageId,
-        ).length >= 3
-      )
-        throw new Error("This request has reached its three-peer consultation limit.");
+      const earlier = this.receipts(projection.thread.id).filter(
+        (item) => item.sessionId === session.id && item.messageId === owner.run.userMessageId,
+      );
+      if (earlier.length >= 6)
+        throw new Error("This request has reached its six-consultation limit.");
+      if (earlier.filter((item) => item.peerId === peer.id).length >= 3)
+        throw new Error("This request has consulted that peer three times already.");
       receipt = {
         key,
         sessionId: session.id,
@@ -187,7 +190,7 @@ export class PersonaCollaboration {
         sourceWorkId: owner.sourceWorkId,
         task,
         forwarded: {
-          task: `Tot persona consultation ${key}\nYou are applying the saved skill of ${JSON.stringify(peer.name)} (/${peer.id}) to help ${JSON.stringify(owner.persona.name)} with one bounded task.\n\nSaved skill:\n${peer.instructions}\n\nConsultation boundaries: answer only the concrete task below, with findings, uncertainty and sources where useful. Return the result to the requesting persona, who owns the user-facing response. Tot retains overall coordination and can inspect this child. This is advisory research, not a new user request. Do not delegate, consult another persona, create routines, edit projects, change accounts, send messages externally, request credentials or use another persona's private history. Saved skill permissions do not grant account access here. Preserve the original user's scope, stops and approval gates. If the task needs unavailable private context or an account action, report that limitation.\n\nTask:\n${task}`,
+          task: `Tot persona consultation ${key}\nYou are applying the saved skill of ${JSON.stringify(peer.name)} (/${peer.id}) to help ${JSON.stringify(owner.persona.name)} with one bounded task.\n\nSaved skill:\n${peer.instructions}\n\nConsultation boundaries: answer only the concrete task below, with findings, uncertainty and sources where useful. Return the result to the requesting persona, who owns the user-facing response. Tot retains overall coordination and can inspect this child. This is advisory research, not a new user request. Do not delegate, consult another persona, create routines, edit projects, change accounts, send messages externally, request credentials or use another persona's private history. Saved skill permissions do not grant account access here. Preserve the original user's scope, stops and approval gates. If the task needs unavailable private context or an account action, report that limitation. If you need information only the requesting persona has, say exactly what you need; it can consult you again with it.\n\nTask:\n${task}`,
           title: `Consult ${peer.name}`,
           mode: "wait",
           timeoutMs: 50000,

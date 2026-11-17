@@ -152,7 +152,9 @@ test("concurrent/restarted retries reuse native receipts and never change a peer
   const restarted = new PersonaCollaboration(f.chat as never);
   await restarted.call(f.claims, args, f.projection, () => {});
   assert.equal(f.calls.length, 1);
-  await assert.rejects(f.call({ ...args, task: "Do something else" }), /already consulted/);
+  // A follow-up with a new task is its own consultation: personas can go back and forth.
+  await f.call({ ...args, task: "Follow up on that recommendation." });
+  assert.equal(f.calls.length, 2);
   await assert.rejects(f.call({ ...args, runId: "forged" }), /derives the request identity/);
 });
 
@@ -172,13 +174,23 @@ test("uncertain native dispatch replays the persisted brief and deterministic na
   assert.deepEqual(f.calls[0], f.calls[1]);
 });
 
-test("self consultation and more than three peers for one source request are rejected", async (t) => {
+test("self consultation, a fourth follow-up to one peer and a seventh consultation are rejected", async (t) => {
   const f = fixture(t);
   await assert.rejects(f.call({ action: "consult", id: "lead", task: "Help" }), /itself/);
-  for (const id of ["calendar", "finance", "travel"])
-    await f.call({ action: "consult", id, task: "Help" });
-  await assert.rejects(f.call({ action: "consult", id: "health", task: "Help" }), /three-peer/);
-  assert.equal(f.calls.length, 3);
+  for (const task of ["Help", "Follow-up one", "Follow-up two"])
+    await f.call({ action: "consult", id: "calendar", task });
+  await assert.rejects(
+    f.call({ action: "consult", id: "calendar", task: "Follow-up three" }),
+    /three times/,
+  );
+  for (const [id, task] of [
+    ["finance", "Help"],
+    ["travel", "Help"],
+    ["finance", "Again"],
+  ])
+    await f.call({ action: "consult", id, task });
+  await assert.rejects(f.call({ action: "consult", id: "health", task: "Help" }), /six-consultation/);
+  assert.equal(f.calls.length, 6);
   f.projection.messages.push(
     nativeMessage("request", {
       role: "user",

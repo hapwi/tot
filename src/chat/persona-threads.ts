@@ -728,6 +728,21 @@ export class PersonaThreads {
               this.pending(id).filter((item) => item.messageId !== pending.messageId),
             );
           });
+          // A reply that stops at a plan or promise gets Tot's follow-through check, so the user
+          // does not have to push the persona to do the work it described.
+          if (
+            run.status === "completed" &&
+            this.main.store.get(`persona-request-kind:${pending.threadId}:${pending.messageId}`) !==
+              "routine"
+          )
+            this.main.personaTot?.followThrough({
+              personaId: id,
+              personaName: name,
+              threadId: pending.threadId,
+              runId: run.id,
+              reply,
+              userRequest: Boolean(pending.sourceMessageId),
+            });
           this.actAs.changed();
         }
       }

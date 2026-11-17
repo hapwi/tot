@@ -53,6 +53,7 @@ import {
   personaCollaborationTool,
   consultationToolAllowed,
 } from "./persona-collaboration.ts";
+import { PersonaTotMessages, personaTotTool } from "./persona-tot-messages.ts";
 import { providerInstructions } from "../provider/instructions.ts";
 import { pendingPhotos } from "../photos.ts";
 import { normalizeReplyTarget, replyReference } from "../replies.ts";
@@ -166,6 +167,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   instructionUnsubscribe;
   nativeMcp;
   personaCollaboration;
+  personaTot;
   appConnections?: AppConnections;
   hostLinks?: TotHostLinks;
   hostFleet?: TotHostFleet;
@@ -210,6 +212,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     this.nativeMcp = new NativeMcp(this);
     this.personaCollaboration = new PersonaCollaboration(this);
+    this.personaTot = new PersonaTotMessages(this);
   }
   active() {
     return this.store.get("coordinator-backend") === "tot-t3";
@@ -854,7 +857,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !this.store.get(`stop:${work.id}`),
       );
     if (work) void this.dispatch(work).catch(() => {});
-    else this.recoverRequests();
+    else if (!this.recoverRequests()) this.personaTot.deliverNext();
   }
   // One durable check per overlapped user turn, never a self-rearming background loop.
   recoverRequests() {
@@ -1270,6 +1273,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const threadReport = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-thread-report",
       ) as { text: string } | undefined;
+      const personaMessage = eventBatch?.find(
+        (event) => isRecord(event) && event.kind === "tot-persona-message",
+      ) as { text: string; summary: string } | undefined;
       const routine = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-routine",
       ) as
@@ -1291,7 +1297,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           ? requestReview.text
           : threadReport
             ? threadReport.text
-            : routine
+            : personaMessage
+              ? personaMessage.text
+              : routine
               ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\n${
                   routine.projectId
                     ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
@@ -1316,7 +1324,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               ? "Unfinished request check"
               : threadReport
                 ? "Watched thread update"
-                : routine
+                : personaMessage
+                  ? personaMessage.summary
+                  : routine
                   ? `Tot routine: ${routine.title}`
                   : "Project work update",
             detail: JSON.stringify(eventBatch),
@@ -3372,7 +3382,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                   (tool) => !consultation || consultationToolAllowed(tool.name),
                 )
               : await this.nativeMcp.advertised(claims)),
-            ...(registeredPersona() ? [personaCollaborationTool] : []),
+            ...(registeredPersona() ? [personaCollaborationTool, personaTotTool] : []),
             ...(registeredPersona() && this.routines ? [personaRoutineTool] : []),
             ...(child
               ? []
@@ -3401,6 +3411,17 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             throw new Error("Only a registered active persona can manage its own routines.");
           result = await personaRoutine(
             this,
+            claims,
+            (params.arguments ?? {}) as Record<string, unknown>,
+            childProjection,
+            assertInvocation,
+          );
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (params.name === personaTotTool.name) {
+          if (!registeredPersona() || !childProjection)
+            throw new Error("Only a registered active persona can message Tot.");
+          result = await this.personaTot.call(
             claims,
             (params.arguments ?? {}) as Record<string, unknown>,
             childProjection,
