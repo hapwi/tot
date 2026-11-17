@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+Candidate: 0.21.0
+
 - Hover tips no longer linger after a dialog or menu closes. Closing Settings by clicking outside it, or with Escape, returns focus to its button without popping up the button's "Settings" tip; tips still appear on hover and when you Tab to a button.
 - Updates show what's happening at every step. An update found in Settings on the hosting computer now appears in the top-right update button right away. Installing shows its steps (saving your work, preparing the update, restarting Tot) instead of appearing to do nothing. Updating the hosting computer, from it or from another device, shows a real download bar and a Starting, Downloading, Installing timeline that refreshes every second while the update runs. The restart reads as "Restarting Tot on the hosting computer" instead of a warning, and the header ring fills on remote devices too.
 - Personas and Tot talk both ways. A persona can message Tot when it needs something only Tot can do or know: a question about your wider context, work to hand off (such as a software project), a blocker, or an update. Tot answers in the persona's thread, and the persona carries on. Personas also consult each other on their own when a request touches another persona's job, and can follow up with the same persona when its answer raises more questions (up to three times per persona and six per request).
