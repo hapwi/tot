@@ -2,12 +2,19 @@
 
 ## Unreleased
 
-- Background browser tabs stay hidden during captures, and watching an agent no longer reapplies an unchanged responsive viewport. Agent mouse clicks and scrolling use the correct coordinates inside a scaled responsive page. Mouse events show their cursor without expanding the page's scroll area. Clicks avoid an extra scroll for visible controls, share one action deadline, and tolerate a row being replaced before the click; ambiguous targets are reported as such.
-- Persona follow-through catches unfinished actions such as “I still need to fix the roster conflict,” including replies with a result card, so Tot can continue the authorized work without another prompt from you.
+## 0.22.0 - pending
 
-- Personas read their skill the way agents read skills: by file. A persona's thread starts with a short note pointing to its SKILL.md and Tot's rules for personas, instead of a 10,000-character paste of both shown as your message. When either changes, the persona gets a one-line notice to re-read them instead of another full paste.
+Usage and provider limits join Tot, with steadier background browsing and better persona follow-through.
 
-- Project workers can manage their project's routines when your request asks for it. A worker can list them, create one for its project, change an existing routine's title, prompt, schedule or time zone, and pause, resume or delete it. Each change has to quote your words from the task. Routines owned by Tot or a persona stay with Tot and that persona, which could already edit theirs.
+- Open **Usage and provider limits** from the conversation header to see recorded tokens, estimated cost, cache savings, sessions and breakdowns by provider, model or time. Filter by provider or date, check which sources could be read, refresh prices, and set custom model rates or mappings.
+- Provider limits show remaining quota, when it was checked and when it resets, including accounts from connected limit sources. Using a reset credit asks for confirmation. Missing limits stay unknown, and records without a price are not counted as free usage.
+- Tot, personas and Tot's project threads can check reported provider limits and recorded usage before planning work near a limit. These reports never change providers or override stops and approvals.
+- Browser clicks and scrolling now line up with controls in a scaled responsive view. Watching an agent no longer repeatedly resets an unchanged viewport or scrolls a visible control just to place the cursor.
+- Background browser tabs stay hidden during captures. The agent cursor follows its mouse events without expanding the page's scroll area.
+- Browser actions cope with a row being replaced before a click, and explain when a target matches several controls instead of calling it an invalid locator.
+- Tot catches more unfinished persona replies, such as “I still need to fix the roster conflict,” even when they include a result card, and follows up within the existing permission and retry limits.
+- Personas read their skill and Tot's rules from files, instead of putting a long copy of both into the conversation as your message. Changes send a short notice to re-read them.
+- Project workers can manage their project's routines when your request asks for it: list them, create one, change its title, prompt, schedule or time zone, and pause, resume or delete it. Each change must quote your words from the task. Routines owned by Tot or a persona stay with Tot and that persona.
 
 ## 0.21.2 - 2026-11-16
 

@@ -1,3 +1,5 @@
+import { UsageDialog } from "@/components/usage";
+import { ChartLineIcon } from "@/components/icons";
 import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary, useTaskDetail } from "@/components/work-summary";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
@@ -725,6 +727,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   }, [browsers, sharedBrowserState.tabs, dispatch]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [usageOpen, setUsageOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("instructions");
   const openProviderSettings = () => {
     setSettingsTab("providers");
@@ -924,6 +927,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
                 working={working}
                 bench={bench}
                 onOpenSettings={() => setSettingsOpen(true)}
+                onOpenUsage={() => setUsageOpen(true)}
                 onOpenProviderSettings={openProviderSettings}
                 onShowWorkArea={() =>
                   bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
@@ -977,6 +981,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
           )}
         </main>
         {!onboarding && <ProviderUpdateNotice onOpenSettings={openProviderSettings} />}
+        <UsageDialog open={usageOpen} onOpenChange={setUsageOpen} />
         <SettingsDialog
           open={settingsOpen}
           onOpenChange={setSettingsOpen}
@@ -1059,6 +1064,7 @@ function ShellHeader({
   onShowWorkArea,
   onOpenChanges,
   onOpenSettings,
+  onOpenUsage,
   onOpenProviderSettings,
 }: {
   name: string;
@@ -1066,6 +1072,7 @@ function ShellHeader({
   bench: WorkbenchState;
   onShowWorkArea: () => void;
   onOpenSettings: () => void;
+  onOpenUsage: () => void;
   onOpenProviderSettings: () => void;
   onOpenChanges: (projectId: string) => void;
 }) {
@@ -1112,6 +1119,21 @@ function ShellHeader({
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
         {!disconnected && <TasksMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
+        {!disconnected && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="floating"
+                size="floating"
+                aria-label="Usage and provider limits"
+                onClick={onOpenUsage}
+              >
+                <ChartLineIcon className="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Usage and provider limits</TooltipContent>
+          </Tooltip>
+        )}
         <SettingsButton onOpen={onOpenSettings} />
         {!disconnected && !bench.open && (
           <Tooltip>

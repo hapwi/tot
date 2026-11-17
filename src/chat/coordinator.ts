@@ -1,3 +1,4 @@
+import { usageTool, readUsage } from "./usage.ts";
 import { controlScope } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
 import { totFactProof, type FactAttachment } from "../worker-facts.ts";
@@ -3376,6 +3377,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         }
         result = {
           tools: [
+            usageTool,
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
@@ -3406,6 +3408,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         )
           throw new Error("Invalid Tot Chat tool request.");
         const params = body.params;
+        if (params.name === usageTool.name) {
+          result = await readUsage(
+            this,
+            (params.arguments ?? {}) as Record<string, unknown>,
+            assertInvocation,
+          );
+          return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
         if (child && params.name === personaRoutineTool.name) {
           if (!registeredPersona() || !childProjection)
             throw new Error("Only a registered active persona can manage its own routines.");
