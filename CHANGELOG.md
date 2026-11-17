@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Full persona research uses a source and category coverage checklist, with dated evidence and explicit gaps. Concise answers and test or untracked analyses retain the requested research scope, including both sides of comparisons and requested team and player statistics.
+## 0.22.2 - pending publication
+
+- Personas are instructed to check each requested research source and category, save dated evidence and identify gaps before calling an analysis complete. Short answers and test runs keep the requested research scope, including both teams’ records and requested team and player statistics.
 - When search or fetch cannot read a public source, Tot and personas try its normal browser page before calling it unavailable, while respecting the access gates the page actually presents.
-- Opening menus over a responsive browser page preserves its viewport instead of resizing it behind the menu. Browser and composer layers avoid repeated native reordering during updates.
-- Tot, personas and workers are instructed to close their own unused browser tabs and reopen the URL when needed. Their close tool now permits routine cleanup of tabs created by the current owner while preserving user-created or claimed tabs, recent human input, active automation and unsaved-page protection.
+- Opening a menu over a responsive browser page no longer resets its size behind the menu. Browser and chat updates avoid repeatedly rearranging the page, reducing unnecessary flashing.
+- Tot, personas and workers can close tabs they created when their work is done and reopen them when needed. Their instructions call for this cleanup while keeping user tabs, ongoing work, pending approvals and pages with unsaved changes protected.
 
 ## 0.22.1 - 2026-11-17
 
