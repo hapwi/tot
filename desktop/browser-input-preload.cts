@@ -58,6 +58,7 @@ const MOUSE_NAVIGATE_CHANNEL = "tot:browser-mouse-navigate";
 // Agent cursor presentation follows T3 Code's AgentBrowserCursor (MIT).
 // It stays in the isolated preload, above the local page, with no input interception.
 let agentCursor: HTMLDivElement | null = null;
+let agentCursorPoint: HTMLDivElement | null = null;
 let agentCursorRing: HTMLSpanElement | null = null;
 let agentCursorTimer: ReturnType<typeof setTimeout> | undefined;
 ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
@@ -86,17 +87,20 @@ ipcRenderer.on("tot:browser-agent-pointer", (_event, point: unknown) => {
     agentCursor.dataset.totAgentBrowserCursor = "";
     agentCursor.setAttribute("aria-hidden", "true");
     agentCursor.style.cssText =
-      "all:initial;color:#6198ff;position:fixed;left:0;top:0;width:24px;height:24px;z-index:2147483647;pointer-events:none;transition:transform 150ms ease-out,opacity 150ms ease-out";
+      "all:initial;color:#6198ff;position:fixed;inset:0;width:100%;height:100%;contain:strict;overflow:hidden;z-index:2147483647;pointer-events:none;transition:opacity 150ms ease-out";
     const shadow = agentCursor.attachShadow({ mode: "closed" });
     shadow.innerHTML = `<style>
+      div{position:absolute;left:0;top:0;width:24px;height:24px;pointer-events:none;transition:transform 150ms ease-out}
       svg{position:relative;width:22px;height:22px;filter:drop-shadow(0 1px 2px #0007)}
       span{position:absolute;left:-6px;top:-6px;width:20px;height:20px;border-radius:50%;background:#6198ff55;opacity:0}
-      @media(prefers-reduced-motion:reduce){:host{transition:none!important}}
-      </style><span></span><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg>`;
+      @media(prefers-reduced-motion:reduce){:host,div{transition:none!important}}
+      </style><div><span></span><svg viewBox="0 0 24 24" fill="#111" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 2l7 19 3-8 8-3z"/></svg></div>`;
+    agentCursorPoint = shadow.querySelector("div");
     agentCursorRing = shadow.querySelector("span");
     document.documentElement.appendChild(agentCursor);
   }
-  agentCursor.style.transform = `translate3d(${point.x}px,${point.y}px,0)`;
+  if (agentCursorPoint)
+    agentCursorPoint.style.transform = `translate3d(${point.x}px,${point.y}px,0)`;
   agentCursor.style.opacity = "1";
   if (point.phase === "click" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     agentCursorRing?.getAnimations().forEach((animation) => animation.cancel());

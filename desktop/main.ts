@@ -1,7 +1,7 @@
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
-import { AUTOMATION_VIEWPORT, browserViewport } from "./browser-viewport.ts";
+import { AUTOMATION_VIEWPORT, browserViewport, applyBrowserViewport } from "./browser-viewport.ts";
 import { repairAppImageLauncher } from "./appimage-launcher.ts";
 import { prepareAppImageUpdate } from "./appimage-prepare.ts";
 import { homedir } from "node:os";
@@ -345,8 +345,7 @@ const emit = () => {
     composerView.webContents.send("tot:desktop-state", snapshot());
 };
 const hide = (tab: NativePreview) => {
-  tab.view.setVisible(Boolean(tab.painting));
-  if (tab.painting && window && !window.isDestroyed()) window.contentView.addChildView(tab.view, 0);
+  tab.view.setVisible(false);
   tab.attached = false;
   tab.view.setBounds({ x: 0, y: 0, ...(tab.state.viewport ?? AUTOMATION_VIEWPORT) });
   applyViewport(tab);
@@ -757,20 +756,7 @@ function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
   if (wc.isDestroyed() || !tab.viewportReady) return;
   const viewport = tab.state.viewport ?? (!tab.attached ? AUTOMATION_VIEWPORT : null);
-  if (!viewport) {
-    wc.disableDeviceEmulation();
-    return;
-  }
-  const bounds = tab.view.getBounds();
-  if (bounds.width < 1 || bounds.height < 1) return;
-  wc.enableDeviceEmulation({
-    screenPosition: "desktop",
-    screenSize: { width: viewport.width, height: viewport.height },
-    viewPosition: { x: 0, y: 0 },
-    deviceScaleFactor: 0,
-    viewSize: { width: viewport.width, height: viewport.height },
-    scale: Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height),
-  });
+  applyBrowserViewport(wc, viewport, tab.view.getBounds());
 }
 async function bounds(input: PreviewBounds) {
   // React cleanup can arrive after the close command has already removed its native tab.
@@ -792,7 +778,14 @@ async function bounds(input: PreviewBounds) {
     hide(tab);
     return;
   }
-  tab.view.setBounds(rectangle);
+  const previousBounds = tab.view.getBounds();
+  if (
+    Object.keys(rectangle).some(
+      (key) =>
+        rectangle[key as keyof typeof rectangle] !== previousBounds[key as keyof typeof rectangle],
+    )
+  )
+    tab.view.setBounds(rectangle);
   const resuming = !tab.attached;
   if (!tab.attached) {
     window.contentView.addChildView(tab.view);
@@ -1504,15 +1497,6 @@ async function start() {
       return { id: tab.state.id, wc: tab.view.webContents };
     },
     closePage: (tabId) => command({ type: "close", tabId }),
-    painting: (tabId, enabled) => {
-      const tab = tabs.get(tabId);
-      if (!tab || tab.view.webContents.isDestroyed()) return;
-      tab.painting = enabled;
-      if (tab.attached || !window || window.isDestroyed()) return;
-      // Capture behind the opaque app without activating a tab, panel or OS window.
-      if (enabled) window.contentView.addChildView(tab.view, 0);
-      tab.view.setVisible(enabled);
-    },
     changed: emit,
   });
   void browserAutomation.start().catch((error) => {

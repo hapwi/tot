@@ -64,9 +64,11 @@ export function looksUnfinished(reply: string) {
     /\b(?:I['’]ll|I will|I['’]m going to|I plan to|next,? I['’]ll|I can (?:build|set up|create|run|write|start|add|make)|I['’]d (?:build|start|create|set up|write|use|add))\b/i;
   const notDone =
     /\b(?:(?:is|are|was|were)n['’]t (?:yet )?(?:built|done|implemented|run|started|tested|created|written)|not (?:yet )?(?:built|implemented|tested|started|written|created)|haven['’]t (?:yet )?(?:built|done|run|started|written|created|tested|implemented)|nothing (?:has been|was) (?:built|run|done))\b/i;
+  const remainingWork =
+    /\b(?:I|we) (?:(?:still|also) )?(?:need|have) to (?:fix|resolve|check|verify|finish|complete|set|find|compare|research|submit|add|remove|change|update|pick|claim|fill|review|run|build|write|test)\b/i;
   const offer =
     /\b(?:want me to|should I|shall I|would you like me to|do you want me to)\b[^.?!]*\?\s*$/i;
-  return promise.test(tail) || notDone.test(text) || offer.test(tail);
+  return promise.test(tail) || notDone.test(text) || remainingWork.test(text) || offer.test(tail);
 }
 
 export class PersonaTotMessages {

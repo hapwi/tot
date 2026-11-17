@@ -39,7 +39,7 @@ const { BrowserControlInterrupted, SessionControl } = compile(
   source("apps/server/src/preview/SessionControl.ts"),
   "BrowserControlInterrupted, SessionControl",
 );
-const pageApi = compile(pageSource, "snapshot, click, invalidateRefs", {
+const pageApi = compile(pageSource, "snapshot, click, invalidateRefs, toOperationError", {
   NodeCrypto: crypto,
   constVoid: () => {},
   BrowserControlInterrupted,
@@ -513,5 +513,62 @@ test("failed actions retain history and reject; serialized work and human takeov
   assert.equal(await control.agent("agent", async () => "resumed"), "resumed");
   // This is the actual unchanged controller used by the patched server.
   assert.match(browserSource, /tab\.control\.agent\(/);
-  assert.match(pageSource, /locator\.click\(\{ \.\.\.options, timeout \}\)/);
+  assert.match(pageSource, /locator\.click\(\{ \.\.\.options, timeout: timeout\(\) \}\)/);
+});
+
+test("a visible target does not scroll the page just to position the agent pointer", async () => {
+  let scrolls = 0,
+    clicks = 0;
+  const locator = {
+    boundingBox: async () => ({ x: 15, y: 20, width: 40, height: 30 }),
+    scrollIntoViewIfNeeded: async () => {
+      scrolls++;
+    },
+    click: async () => {
+      clicks++;
+    },
+  };
+  const page = {
+    locator: () => locator,
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    once() {},
+    off() {},
+  };
+  await pageApi.click(page, { locator: "button" });
+  assert.equal(scrolls, 0);
+  assert.equal(clicks, 1);
+});
+
+test("ambiguous controls are actionable targeting errors, not invalid CSS locators", () => {
+  const error = pageApi.toOperationError(
+    new Error(
+      "locator.boundingBox: strict mode violation: locator('button') resolved to 2 elements",
+    ),
+  );
+  assert.equal(error.tag, "PreviewAutomationExecutionError");
+  assert.match(error.message, /matches more than one element/);
+});
+
+test("a row replaced during scrolling is located again without repeating the click", async () => {
+  let scrolls = 0,
+    clicks = 0;
+  const locator = {
+    boundingBox: async () => ({ x: 0, y: scrolls < 2 ? 1200 : 20, width: 40, height: 30 }),
+    scrollIntoViewIfNeeded: async () => {
+      if (++scrolls === 1)
+        throw new Error("locator.scrollIntoViewIfNeeded: Element is not attached to the DOM");
+    },
+    click: async () => {
+      clicks++;
+    },
+  };
+  const page = {
+    locator: () => locator,
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    once() {},
+    off() {},
+  };
+  await pageApi.click(page, { locator: "button", timeoutMs: 50 });
+  assert.equal(scrolls, 2);
+  assert.equal(clicks, 1);
 });

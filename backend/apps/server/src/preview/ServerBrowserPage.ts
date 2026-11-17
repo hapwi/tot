@@ -57,9 +57,9 @@ export const toOperationError = (cause: unknown): ServerBrowserOperationError =>
       withActionabilityReason(firstLine, cause),
     );
   }
-  if (
-    /while parsing selector|Unknown engine|Unexpected token|strict mode violation/i.test(message)
-  ) {
+  if (/strict mode violation/i.test(message))
+    return new ServerBrowserOperationError("PreviewAutomationExecutionError", "The locator matches more than one element. Take a fresh snapshot and choose the exact control or row before retrying.");
+  if (/while parsing selector|while parsing css selector|Unknown engine|Unexpected token/i.test(message)) {
     return new ServerBrowserOperationError("PreviewAutomationInvalidSelectorError", firstLine);
   }
   if (/not an <input>|not editable|not an editable/i.test(message)) {
@@ -80,7 +80,8 @@ const withActionabilityReason = (message: string, cause: Error) => {
   return reason ? `${message} Playwright last saw: ${reason}.` : message;
 };
 
-const DEFAULT_TIMEOUT_MS = 15_000;
+// Return actionability errors before the broker's 15-second transport deadline.
+const DEFAULT_TIMEOUT_MS = 10_000;
 
 const pageRefs = new WeakMap<Page, { generation: string; refs: Map<string, string> }>();
 // A compact runtime namespace prevents old refs from aliasing after a server restart.
@@ -141,17 +142,33 @@ export type PointerReporter = (
 ) => Promise<void>;
 const noPointer: PointerReporter = async () => {};
 
+// Adapted from T3 Code's current ServerBrowserPage (MIT, backend/LICENSE).
+// A dynamic page may replace a row while it scrolls; retry locating, never the click.
+const scrollIntoView = async (locator: Locator, timeout: () => number) => {
+  for (;;) {
+    try { return await locator.scrollIntoViewIfNeeded({ timeout: timeout() }); }
+    catch (cause) {
+      if (!(cause instanceof Error) || !/^locator\.scrollIntoViewIfNeeded: Element is not attached to the DOM(?:\n|$)/.test(cause.message) || timeout() <= 1) throw cause;
+    }
+  }
+};
+
 const targetPoint = async (
   page: Page,
   locator: Locator | null,
   input: { readonly x?: number | undefined; readonly y?: number | undefined },
-  timeout: number,
+  timeout: () => number,
 ) => {
   if (locator === null) return { x: input.x ?? 0, y: input.y ?? 0 };
-  await locator.scrollIntoViewIfNeeded({ timeout });
-  const box = await locator.boundingBox({ timeout });
-  if (box) return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  let box = await locator.boundingBox({ timeout: timeout() });
   const viewport = page.viewportSize();
+  // Playwright's click/hover already scroll clipped targets. Avoid a preliminary scroll
+  // for on-screen controls, which moves nested horizontal panes just to draw a pointer.
+  if (!box || !viewport || box.x < 0 || box.y < 0 || box.x + box.width > viewport.width || box.y + box.height > viewport.height) {
+    await scrollIntoView(locator, timeout);
+    box = await locator.boundingBox({ timeout: timeout() });
+  }
+  if (box) return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   return { x: (viewport?.width ?? 0) / 2, y: (viewport?.height ?? 0) / 2 };
 };
 
@@ -666,7 +683,8 @@ export const click = async (
   input: PreviewAutomationClickInput,
   pointer: PointerReporter = noPointer,
 ): Promise<{ readonly x: number; readonly y: number }> => {
-  const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeout = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   const point = await targetPoint(page, locator, input, timeout);
   await pointer(point, "click");
@@ -674,7 +692,7 @@ export const click = async (
   const clicked =
     locator === null
       ? page.mouse.click(point.x, point.y, options)
-      : locator.click({ ...options, timeout });
+      : locator.click({ ...options, timeout: timeout() });
   let onDialog = constVoid;
   const dialogOpened = new Promise<"dialog">((resolve) => {
     onDialog = () => resolve("dialog");
@@ -755,14 +773,15 @@ export const hover = async (
   input: PreviewAutomationHoverInput,
   pointer: PointerReporter = noPointer,
 ) => {
-  const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + (input.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const timeout = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
   await pointer(await targetPoint(page, locator, input, timeout), "move");
   if (locator === null) {
     await page.mouse.move(input.x ?? 0, input.y ?? 0);
     return;
   }
-  await locator.hover({ timeout });
+  await locator.hover({ timeout: timeout() });
 };
 
 export const select = async (

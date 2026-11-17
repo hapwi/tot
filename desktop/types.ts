@@ -42,7 +42,6 @@ export type DesktopRequest =
   | { action: "external"; input: { url: string } };
 export type NativePreview = {
   viewportReady?: boolean;
-  painting?: boolean;
   view: WebContentsView;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
   attached: boolean;

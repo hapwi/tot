@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Background browser tabs stay hidden during captures, and watching an agent no longer reapplies an unchanged responsive viewport. Agent mouse clicks and scrolling use the correct coordinates inside a scaled responsive page. Mouse events show their cursor without expanding the page's scroll area. Clicks avoid an extra scroll for visible controls, share one action deadline, and tolerate a row being replaced before the click; ambiguous targets are reported as such.
+- Persona follow-through catches unfinished actions such as “I still need to fix the roster conflict,” including replies with a result card, so Tot can continue the authorized work without another prompt from you.
+
 - Personas read their skill the way agents read skills: by file. A persona's thread starts with a short note pointing to its SKILL.md and Tot's rules for personas, instead of a 10,000-character paste of both shown as your message. When either changes, the persona gets a one-line notice to re-read them instead of another full paste.
 
 - Project workers can manage their project's routines when your request asks for it. A worker can list them, create one for its project, change an existing routine's title, prompt, schedule or time zone, and pause, resume or delete it. Each change has to quote your words from the task. Routines owned by Tot or a persona stay with Tot and that persona, which could already edit theirs.

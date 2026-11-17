@@ -1,3 +1,4 @@
+import type { WebContents } from "electron";
 // Device catalog and limits adapted from T3 Code previewViewport.ts (MIT, T3-LICENSE.txt).
 export const DEVICE_PRESETS = [
   { id: "iphone-se", label: "iPhone SE", width: 375, height: 667 },
@@ -54,4 +55,54 @@ export function fitViewport(viewport: BrowserViewport, width: number, height: nu
     height: Math.max(1, Math.floor(viewport.height * scale)),
     scale,
   };
+}
+
+// Reapplying identical native device emulation can reset a live page's layout and scroll state.
+const appliedViewports = new WeakMap<object, { key: string; scale: number }>();
+export function applyBrowserViewport(
+  wc: Pick<WebContents, "enableDeviceEmulation" | "disableDeviceEmulation">,
+  viewport: BrowserViewport | null,
+  bounds: { width: number; height: number },
+) {
+  if (bounds.width < 1 || bounds.height < 1) return;
+  const scale = viewport
+    ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height)
+    : 1;
+  const key = viewport ? `${viewport.width}:${viewport.height}:${scale}` : "native";
+  if (appliedViewports.get(wc)?.key === key) return;
+  if (viewport)
+    wc.enableDeviceEmulation({
+      screenPosition: "desktop",
+      screenSize: { width: viewport.width, height: viewport.height },
+      viewPosition: { x: 0, y: 0 },
+      deviceScaleFactor: 0,
+      viewSize: { width: viewport.width, height: viewport.height },
+      scale,
+    });
+  else wc.disableDeviceEmulation();
+  appliedViewports.set(wc, { key, scale });
+}
+
+/** Electron dispatches CDP input in the scaled native surface, while locators use page CSS pixels. */
+export function browserInputParams(wc: object, method: string, params: Record<string, unknown>) {
+  const scale = appliedViewports.get(wc)?.scale ?? 1;
+  if (scale === 1) return params;
+  const scaled = (point: Record<string, unknown>, keys: string[]) =>
+    Object.fromEntries(
+      Object.entries(point).map(([key, value]) => [
+        key,
+        keys.includes(key) && typeof value === "number" && Number.isFinite(value)
+          ? value * scale
+          : value,
+      ]),
+    );
+  if (method === "Input.dispatchMouseEvent") return scaled(params, ["x", "y", "deltaX", "deltaY"]);
+  if (method === "Input.dispatchTouchEvent" && Array.isArray(params.touchPoints))
+    return {
+      ...params,
+      touchPoints: params.touchPoints.map((point) =>
+        scaled(point, ["x", "y", "radiusX", "radiusY"]),
+      ),
+    };
+  return params;
 }
