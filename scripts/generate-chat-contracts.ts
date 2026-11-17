@@ -43,6 +43,9 @@ const methods = [
   "provider.refreshPlugins",
   "orchestration.launchThread",
   "orchestration.sendToThread",
+  "server.getUsageSummary",
+  "server.refreshUsageRates",
+  "provider.consumeResetCredit",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

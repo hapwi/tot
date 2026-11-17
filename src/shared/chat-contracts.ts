@@ -5734,6 +5734,93 @@ type ChatRecord336 = {
   delivery: "started" | "queued" | "steered" | "restarted";
   taskId?: string | null;
 };
+type ChatRecord337 = {
+  [key: string]: unknown;
+  sinceDay: string;
+  untilDay: string;
+  timeZone: string;
+  resolution?: "day" | "hour" | null;
+  sinceTime?: string | null;
+  untilTime?: string | null;
+  awaitRefresh?: boolean | null;
+};
+type ChatRecord338 = {
+  [key: string]: unknown;
+  uncachedInputTokens: number;
+  cachedInputTokens: number;
+  cacheCreationTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+};
+type ChatRecord339 = {
+  [key: string]: unknown;
+  input: number | "Infinity" | "-Infinity" | "NaN";
+  cacheRead: number | "Infinity" | "-Infinity" | "NaN";
+  cacheWrite: number | "Infinity" | "-Infinity" | "NaN";
+  output: number | "Infinity" | "-Infinity" | "NaN";
+};
+type ChatRecord340 = {
+  [key: string]: unknown;
+  day: string;
+  hourStart?: string | null;
+  provider: "claude" | "codex" | "grok" | "cursor" | "opencode" | "antigravity" | "pi";
+  model: string;
+  sourcePath?: string | null;
+  totals: ChatRecord338;
+  costUsd: number | "Infinity" | "-Infinity" | "NaN";
+  cacheSavingsUsd: number | "Infinity" | "-Infinity" | "NaN";
+  categoryCostUsd?: ChatRecord339 | null;
+  fastCostUsd?: (number | "Infinity" | "-Infinity" | "NaN") | null;
+  ultrafastCostUsd?: (number | "Infinity" | "-Infinity" | "NaN") | null;
+  speedPremiumUsd?: (number | "Infinity" | "-Infinity" | "NaN") | null;
+  costSource: "providerReported" | "modelPriced" | "unpriced";
+  records: number;
+  unpricedRecords: number;
+  sessions: number;
+};
+type ChatRecord341 = {
+  [key: string]: unknown;
+  hostId: string;
+  provider: "claude" | "codex" | "grok" | "cursor" | "opencode" | "antigravity" | "pi";
+  resolvedHomePath: string;
+  volumeId: string;
+};
+type ChatRecord342 = {
+  [key: string]: unknown;
+  fingerprint: ChatRecord341;
+  status: "ok" | "missing" | "partial" | "failed";
+  scannedFiles: number;
+  skippedFiles: number;
+  malformedRecords: number;
+  distinctSessions: number;
+  message: string | null;
+  action?: "enableCursorKeychain";
+  refreshing?: true;
+};
+type ChatRecord343 = {
+  [key: string]: unknown;
+  status: "fresh" | "cached" | "unavailable";
+  source: string;
+  fetchedAt: string | null;
+  knownModels: number;
+};
+type ChatRecord344 = {
+  [key: string]: unknown;
+  contractVersion: number | "Infinity" | "-Infinity" | "NaN";
+  readAt: string;
+  timeZone: string;
+  sinceDay: string;
+  untilDay: string;
+  buckets: Array<ChatRecord340 | null>;
+  sources: Array<ChatRecord342 | null>;
+  pricing: ChatRecord343;
+  scanDurationMs: number;
+};
+type ChatRecord345 = {
+  [key: string]: unknown;
+  outcome: "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed";
+  warning?: string | null;
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -5906,6 +5993,14 @@ export type ChatOutput24 = {
 };
 export type ChatInput25 = ChatRecord335;
 export type ChatOutput25 = ChatRecord336;
+export type ChatInput26 = ChatRecord337;
+export type ChatOutput26 = ChatRecord344;
+export type ChatInput27 = Exclude<JsonValue, null>;
+export type ChatOutput27 = ChatRecord343;
+export type ChatInput28 =
+  | { [key: string]: unknown; instanceId: string }
+  | { [key: string]: unknown; sourceId: string; accountId: string; creditId: string };
+export type ChatOutput28 = ChatRecord345;
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -5933,4 +6028,7 @@ export type ChatMethods = {
   "provider.refreshPlugins": { input: ChatInput23; output: ChatOutput23; event: never };
   "orchestration.launchThread": { input: ChatInput24; output: ChatOutput24; event: never };
   "orchestration.sendToThread": { input: ChatInput25; output: ChatOutput25; event: never };
+  "server.getUsageSummary": { input: ChatInput26; output: ChatOutput26; event: never };
+  "server.refreshUsageRates": { input: ChatInput27; output: ChatOutput27; event: never };
+  "provider.consumeResetCredit": { input: ChatInput28; output: ChatOutput28; event: never };
 };

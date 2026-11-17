@@ -128,5 +128,6 @@
   "test/task-settlement.test.ts",
   "test/runtime-bundled-install.test.ts",
   "test/sqlite-snapshot.test.ts",
-  "test/task-activity.test.ts"
+  "test/task-activity.test.ts",
+  "test/usage.test.ts"
 ]
