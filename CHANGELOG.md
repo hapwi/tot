@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Personas act on what you mean instead of only answering the literal question. "Can you run simulations?" or "we need this to be really good" now means doing that work in the same turn: building and running the scripts or tools it needs and applying the result to the current task. A persona no longer ends a reply with only a plan or a promise, and no longer treats editing its own instructions as the work. Tot follows the same rule for goals and quality requests in the main conversation.
 - Tables in replies read as part of the answer: open rows with hairline separators, cells that wrap instead of being cut off with an ellipsis, short values kept on one line, aligned numbers, and a copy button that appears over the corner on hover instead of leaving a gap under every table. Only tables wider than the reply scroll sideways, with a thin scrollbar and a soft fade at the edge that has more to see.
 - Reply headings have clearer levels, and links use a quiet underline instead of the accent color.
 - Fantasy matchup cards accept fractional points, and malformed result-card payloads stay out of chat instead of exposing formatting errors or raw JSON.
