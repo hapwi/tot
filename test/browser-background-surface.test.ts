@@ -31,8 +31,12 @@ test("automation tabs register without revealing or switching the work area", ()
     .replace("export function", "function");
   let state = initialWorkbench;
   const actions: WorkbenchAction[] = [];
-  const snapshot = { tabs: [{ id: "automation", origin: "tot", projectId: null }] };
+  const snapshot = {
+    workAreaSessionId: "first-session",
+    tabs: [{ id: "automation", origin: "tot", projectId: null }],
+  };
   const seen = { current: new Set<string>() };
+  const areaSession = { current: undefined };
   const apply = new Function(
     "useEffect",
     "useRef",
@@ -41,7 +45,7 @@ test("automation tabs register without revealing or switching the work area", ()
     `${functionCode}; return useOpenedPreviews`,
   )(
     (effect: () => void) => effect(),
-    () => seen,
+    (initial: unknown) => (initial instanceof Set ? seen : areaSession),
     () => ({ snapshot }),
     surfaces,
   );
@@ -62,6 +66,15 @@ test("automation tabs register without revealing or switching the work area", ()
   snapshot.tabs.push({ id: "user-popup", origin: "popup", projectId: null });
   apply(dispatch);
   assert.equal(state.activeId, "browser:user-popup");
+  snapshot.tabs = [];
+  snapshot.workAreaSessionId = "next-session";
+  apply(dispatch);
+  assert.equal(state.open, false);
+  assert.deepEqual(
+    state.surfaces,
+    [],
+    "closing the desktop work area also removes project and agent surfaces",
+  );
 });
 
 test("covering a page preserves its bounds and emulation without selecting or showing it", () => {
@@ -145,8 +158,8 @@ test("popups follow their originating tab's visible state instead of opening a b
   assert.equal(opens[1].activate, true);
 });
 
-test("hidden manual tabs emulate the default canvas, while visible manual tabs regain normal sizing", () => {
-  const start = source.indexOf("function applyViewport(");
+test("hidden manual tabs emulate the default canvas, while visible manual tabs regain normal sizing", async () => {
+  const start = source.indexOf("async function applyViewport(");
   const end = source.indexOf("async function bounds(", start);
   assert.ok(start >= 0 && end > start);
   const apply = new Function(
@@ -157,8 +170,13 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
   const calls: unknown[] = [];
   const wc = {
     isDestroyed: () => false,
-    disableDeviceEmulation: () => calls.push("disable"),
-    enableDeviceEmulation: (value: unknown) => calls.push(value),
+    debugger: {
+      on() {},
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async (method: string, value?: unknown) =>
+        calls.push(method === "Emulation.clearDeviceMetricsOverride" ? "disable" : value),
+    },
   };
   const tab = {
     viewportReady: true,
@@ -166,17 +184,18 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
     state: { viewport: null },
     view: { webContents: wc, getBounds: () => AUTOMATION_VIEWPORT },
   };
-  apply(tab);
+  await apply(tab);
   assert.deepEqual(calls[0], {
-    screenPosition: "desktop",
-    screenSize: AUTOMATION_VIEWPORT,
-    viewPosition: { x: 0, y: 0 },
+    width: 1280,
+    height: 800,
+    screenWidth: 1280,
+    screenHeight: 800,
     deviceScaleFactor: 0,
-    viewSize: AUTOMATION_VIEWPORT,
+    mobile: false,
     scale: 1,
   });
   tab.attached = true;
-  apply(tab);
+  await apply(tab);
   assert.equal(calls[1], "disable");
 });
 
@@ -187,8 +206,12 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     setAudioMuted() {},
     invalidate() {},
     executeJavaScriptInIsolatedWorld: async () => {},
-    enableDeviceEmulation: (value: unknown) => calls.push(["emulation", value]),
-    disableDeviceEmulation: () => calls.push(["native"]),
+    debugger: {
+      on() {},
+      isAttached: () => true,
+      attach() {},
+      sendCommand: async (method: string, value?: unknown) => calls.push([method, value]),
+    },
   };
   const tab = {
     attached: true,
@@ -204,7 +227,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
   const start = source.indexOf("async function bounds(");
   const fn = source.slice(start, source.indexOf("async function start()", start));
   const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
-  applyViewport();
+  await applyViewport();
   calls.length = 0;
   const update = new Function(
     "current",
@@ -274,4 +297,36 @@ test("unchanged composer overlays do not rebuild native layers on browser update
   )(window, composer, true, false, null, rect, () => rect);
   for (let i = 0; i < 10; i++) sync();
   assert.deepEqual(calls, []);
+});
+
+test("closing the hosting window closes native pages and starts a new work-area session", () => {
+  const closed: string[] = [],
+    removed: unknown[] = [];
+  const tabs = new Map(
+    ["first", "second"].map((id) => [
+      id,
+      { view: { webContents: { isDestroyed: () => false, close: () => closed.push(id) } } },
+    ]),
+  );
+  const start = source.indexOf("function closeWorkArea()");
+  const fn = source.slice(start, source.indexOf("function current(", start));
+  const run = new Function(
+    "tabs",
+    "window",
+    "hide",
+    "randomUUID",
+    "emit",
+    `let activeTabId = "first";let workAreaSessionId = "old";${fn};closeWorkArea();return {activeTabId,workAreaSessionId}`,
+  );
+  const state = run(
+    tabs,
+    { contentView: { removeChildView: (view: unknown) => removed.push(view) } },
+    () => {},
+    () => "new",
+    () => {},
+  );
+  assert.deepEqual(closed, ["first", "second"]);
+  assert.equal(removed.length, 2);
+  assert.equal(tabs.size, 0);
+  assert.deepEqual(state, { activeTabId: null, workAreaSessionId: "new" });
 });

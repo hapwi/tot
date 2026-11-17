@@ -111,7 +111,7 @@ export async function verifyBackgroundBrowser() {
       await view.webContents.loadURL(
         `data:text/html,<body style='margin:32px;background:white;color:black'><h1>${id}</h1><input style='width:200px;height:40px'><button onclick='this.textContent="Clicked"'>Fixture button</button></body>`,
       );
-      applyBrowserViewport(view.webContents, AUTOMATION_VIEWPORT, view.getBounds());
+      await applyBrowserViewport(view.webContents, AUTOMATION_VIEWPORT, view.getBounds());
       bridge.attach({ id, wc: view.webContents }, { threadId: `persona-${id}`, tabId: id });
       assert.deepEqual(
         await evaluate(id, "({width:innerWidth,height:innerHeight})"),

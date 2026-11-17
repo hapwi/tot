@@ -75,6 +75,7 @@ export type WorkbenchAction =
   | { type: "close"; id: Surface["id"] }
   /** Swaps one surface for another in place, keeping its tab position and active state. */
   | { type: "rebind"; id: Surface["id"]; surface: Surface }
+  | { type: "reset" }
   | { type: "hide" }
   | { type: "show" }
   | { type: "maximize"; value: boolean }
@@ -194,6 +195,8 @@ const touch = (recent: Surface["id"][], id: Surface["id"], surfacesNow: Surface[
 
 export function workbenchReducer(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
+    case "reset":
+      return { ...initialWorkbench, width: state.width };
     case "register":
       return state.surfaces.some((item) => item.id === action.surface.id) ||
         state.surfaces.length >= MAX_TABS
@@ -305,122 +308,20 @@ export function mountedSurfaces(state: WorkbenchState) {
   return state.surfaces.filter((surface) => keep.has(surface.id));
 }
 
-// Stored layout is parsed at the boundary; anything unrecognized is dropped rather than trusted.
-const parseTarget = (value: unknown): ChangeTarget => {
-  const item = value as Record<string, unknown> | null;
-  return item && item.kind === "thread" && typeof item.threadId === "string" && item.threadId
-    ? { kind: "thread", threadId: item.threadId }
-    : CHECKOUT;
-};
-
-function parseSurface(value: unknown): Surface | null {
-  if (!value || typeof value !== "object") return null;
-  const item = value as Record<string, unknown>;
-  const text = (key: string) => (typeof item[key] === "string" ? (item[key] as string) : null);
-  switch (item.kind) {
-    case "coordinator":
-      return text("workId") ? surfaces.coordinator(text("workId")!) : null;
-    // Changelog tabs of earlier versions are now a view of the project tab.
-    case "changelog":
-      return text("projectId")
-        ? surfaces.project(text("projectId")!, "changelog", "", null, parseTarget(item.target))
-        : null;
-    case "routines":
-      return surfaces.routines();
-    // The single Preview tab of earlier versions becomes the empty launcher.
-    case "preview":
-    case "launcher":
-      return surfaces.launcher();
-    case "browser":
-      return text("tabId")
-        ? surfaces.browser(text("tabId")!, Boolean(item.pending), text("projectId"))
-        : null;
-    case "work":
-      return text("workId") ? surfaces.work(text("workId")!) : null;
-    case "agent": {
-      const agent = item.agent as Agent | undefined;
-      return agent && typeof agent.threadId === "string" && typeof agent.title === "string"
-        ? surfaces.agent(agent)
-        : null;
-    }
-    case "project": {
-      // A saved Notes view of earlier versions opens on Files.
-      const view = ["files", "changes", "changelog"].includes(item.view as string)
-        ? (item.view as ProjectView)
-        : "files";
-      const scope: ChangeScope = item.scope === "branch" ? "branch" : "working-tree";
-      return text("projectId")
-        ? surfaces.project(
-            text("projectId")!,
-            view,
-            text("path") ?? "",
-            text("file"),
-            parseTarget(item.target),
-            scope,
-          )
-        : null;
-    }
-    case "file": {
-      const line =
-        typeof item.revealLine === "number" && Number.isFinite(item.revealLine)
-          ? item.revealLine
-          : null;
-      return text("projectId") && text("path")
-        ? surfaces.file(text("projectId")!, text("path")!, parseTarget(item.target), line)
-        : null;
-    }
-    default:
-      return null;
-  }
-}
-
+/** Open surfaces belong to this app session; only the preferred panel width survives. */
 export function loadWorkbench(key: string): WorkbenchState {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? "null");
-    if (!saved || typeof saved !== "object") return initialWorkbench;
-    const parsed: Surface[] = Array.isArray(saved.surfaces)
-      ? saved.surfaces
-          .map(parseSurface)
-          .filter((surface: Surface | null): surface is Surface => Boolean(surface))
-      : [];
-    // A saved layout may hold several old preview/launcher tabs; one launcher is enough.
-    const list = parsed
-      .filter((surface, index) => parsed.findIndex((other) => other.id === surface.id) === index)
-      .slice(-MAX_TABS);
-    const storedActive = Array.isArray(saved.surfaces)
-      ? saved.surfaces.find((surface: { id?: unknown } | null) => surface?.id === saved.activeId)
-      : null;
-    const savedActive =
-      saved.activeId === "preview"
-        ? "launcher"
-        : (parseSurface(storedActive)?.id ?? saved.activeId);
-    const activeId = list.some((surface) => surface.id === savedActive)
-      ? savedActive
-      : (list.at(-1)?.id ?? null);
     return {
-      open: Boolean(saved.open && activeId),
-      activeId,
-      surfaces: list,
-      recent: activeId ? [activeId] : [],
-      maximized: Boolean(saved.maximized && activeId),
-      width: typeof saved.width === "number" ? clampWidth(saved.width) : WIDTH.initial,
+      ...initialWorkbench,
+      width: typeof saved?.width === "number" ? clampWidth(saved.width) : WIDTH.initial,
     };
   } catch {
     return initialWorkbench;
   }
 }
-
 export function saveWorkbench(key: string, state: WorkbenchState) {
-  localStorage.setItem(
-    key,
-    JSON.stringify({
-      open: state.open,
-      activeId: state.activeId,
-      surfaces: state.surfaces,
-      maximized: state.maximized,
-      width: state.width,
-    }),
-  );
+  localStorage.setItem(key, JSON.stringify({ width: state.width }));
 }
 
 export type AddContext = {

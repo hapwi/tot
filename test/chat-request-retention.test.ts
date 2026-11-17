@@ -1019,3 +1019,34 @@ test("a failed worker follow-up survives turn completion until its exact worker 
   acceptWorkerDelivery(store, "delivery", "worker");
   assert.equal(store.get("chat-retained-request:delivery")?.pendingWorkerDelivery, undefined);
 });
+
+test("a genuine follow-up receives a blocked-owner recovery step without reopening it", async (t) => {
+  const { store, chat, start, message } = fixture(t);
+  start();
+  await chat.requestToolCall("session", { action: "blocked", reason: "Waiting for sign-in." });
+  chat.receiveMessage(message("signed-in", "I signed in, check the account."));
+  const row = store.get("chat-retained-request:first")!;
+  const recovery = (await chat.requestToolCall("session", {
+    action: "focus",
+    workId: "first",
+    revision: row.revision,
+  })) as { focused: boolean; nextAction: string };
+  assert.equal(recovery.focused, false);
+  assert.equal(recovery.nextAction, "resume");
+  assert.equal(store.get("chat-retained-request:first")!.status, "blocked");
+  assert.equal(store.get("chat-request-focus:signed-in"), null);
+  await chat.requestToolCall("session", {
+    action: "resume",
+    workId: "first",
+    revision: row.revision,
+    reason: "Verify the signed-in account.",
+    evidence: "I signed in",
+  });
+  const next = store.get("chat-retained-request:first")!;
+  await chat.requestToolCall("session", {
+    action: "focus",
+    workId: "first",
+    revision: next.revision,
+  });
+  assert.equal(store.get("chat-request-focus:signed-in")?.workId, "first");
+});

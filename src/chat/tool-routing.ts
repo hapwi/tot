@@ -28,11 +28,16 @@ export function coordinatorTool(tool: McpTool): McpTool {
       description:
         "Start a private Tot child for authorized research, browser investigation or host/SSH checks. It has native execution tools; no project needed. Use mode:'async' and stable clientRequestId, then end the turn; completion wakes Tot. Omit target/runtimeMode to inherit; no catalog lookup needed for inherited settings. Do not substitute spawn_agent or worker_delegate_task. Pass only the bounded task and missing context. Project changes use worker_*.",
     };
+  if (tool.name === "task_cancel")
+    return {
+      ...tool,
+      description: `${tool.description ?? ""} Cancel the whole child only when the user stops its whole assigned outcome. A narrower instruction such as "do not contact support yet" removes that action, not authorized account reading or other unfinished work. Send the constraint to the exact child with t3_thread_send. If cancellation is necessary to stop the restricted action safely, confirm it stopped and continue the remaining authorized scope yourself or in a bounded replacement; do not abandon the rest or claim it completed.`,
+    };
   if (tool.name === "t3_thread_send")
     return {
       ...tool,
       description:
-        "Continue this request's accepted private research child by exact threadId. If a new message is a related correction, first select the child's original retained owner with tot_requests read/focus; do not launch a replacement. A rejected follow-up does not stop the existing child: report the send outcome separately from its running state. New review rounds use delegate_task. Project follow-ups use worker_t3_thread_send.",
+        "Continue this request's accepted private research child by exact threadId. If a new message is a related correction, select the child's original retained owner with tot_requests read/focus; if blocked and the user resolved it, use resume with exact user evidence before focus; do not launch a replacement. A rejected follow-up does not stop the existing child: report the send outcome separately from its running state. New review rounds use delegate_task. Project follow-ups use worker_t3_thread_send.",
     };
   return tool;
 }

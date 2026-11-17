@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.22.3 - pending publication
+
+- Closing Tot clears the work area, including when the hosting window moves to the tray. Reopening starts with an empty work area while keeping the preferred panel width.
+- Browser pages receive their selected desktop dimensions before the first site's scripts run. Dimensions survive navigation, and agent input waits for resizing to finish before mapping a click to the page.
+- Independent jobs in Tot's conversation keep separate browser tabs. A related follow-up can continue its original job; another unfinished job's page is protected from reuse.
+- Browser observations wait briefly for your typing to finish, then continue from the updated page. Delayed agent input is marked when it actually runs so it is not mistaken for your input.
+- Answering an in-app question keeps Tot's tools connected to the live request and its original browser. A sign-in-blocked request gives a concrete resume step, and narrower stops are instructed to preserve other authorized work.
+
 ## 0.22.2 - 2026-11-17
 
 Published as [`v0.22.2`](https://github.com/hapwi/tot/releases/tag/v0.22.2) from `4020fe74b08dcc7e9588ae426f2eb2f48457f981`. GitHub release `448488670` is Latest stable with twelve verified assets.

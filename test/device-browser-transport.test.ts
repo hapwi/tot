@@ -228,7 +228,7 @@ test("a page creation rejection reports its real error without resetting the bro
 });
 
 test("human input stays immediate during automation, interrupts its result and delays fresh actions without takeover", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
   const bridge = fixture();
   bridge.connection = new AbortController();
   let finish!: (value: unknown) => void;
@@ -280,16 +280,19 @@ test("human input stays immediate during automation, interrupts its result and d
   assert.match(replies.find((reply) => reply.id === 1)?.error?.message ?? "", /user interacted/);
   call(2);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.match(
-    replies.find((reply) => reply.id === 2)?.error?.message ?? "",
-    /user is interacting/,
+  assert.equal(
+    replies.find((reply) => reply.id === 2),
+    undefined,
+    "fresh observation yields while the human is still typing",
   );
   assert.equal(nativeCalls.length, 1, "interrupted actions are not replayed");
   t.mock.timers.tick(1501);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(replies.find((reply) => reply.id === 2)!.error, undefined);
   call(3);
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(replies.find((reply) => reply.id === 3)!.error, undefined);
-  assert.equal(nativeCalls.length, 2);
+  assert.equal(nativeCalls.length, 3);
   bridge.stop();
 });
 
@@ -357,5 +360,54 @@ test("local close honors beforeunload, changed pages and current human input", a
     "the owning agent can finish cleanup after its own completed input, retaining beforeunload protection",
   );
   assert.equal(closes, 2);
+  bridge.stop();
+});
+
+test("queued agent input is marked at native dispatch and is not mistaken for human input", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+  const bridge = fixture();
+  bridge.connection = new AbortController();
+  const debug = Object.assign(new EventEmitter(), {
+    isAttached: () => true,
+    attach() {},
+    sendCommand: async (method: string) => {
+      if (method.startsWith("Input.")) wc.emit("before-input-event", {});
+      return {};
+    },
+  });
+  const wc = Object.assign(new EventEmitter(), {
+    debugger: debug,
+    ipc: new EventEmitter(),
+    isDestroyed: () => false,
+    send() {},
+  });
+  bridge.attach({ id: "page", wc: wc as never }, { threadId: "thread", tabId: "tab" });
+  const tab = bridge.attached.get("page")!;
+  t.mock.method(tab.focus, "run", async (task: () => Promise<unknown>) => {
+    t.mock.timers.tick(300);
+    return task();
+  });
+  let reply!: (value: any) => void;
+  const done = new Promise<any>((resolve) => {
+    reply = resolve;
+  });
+  t.mock.method(bridge, "send", (event: any) => {
+    if (event.type === "cdp") reply(JSON.parse(event.message));
+  });
+  bridge
+    .relay(tab)
+    .receive(
+      JSON.stringify({
+        id: 1,
+        sessionId: "t3-preview-page",
+        method: "Input.dispatchMouseEvent",
+        params: { type: "mousePressed", button: "left", x: 20, y: 20 },
+      }),
+    );
+  assert.equal((await done).error, undefined);
+  assert.equal(tab.humanRevision, 0);
+  t.mock.timers.tick(500);
+  wc.emit("before-input-event", {});
+  assert.equal(tab.humanRevision, 1, "subsequent real user input immediately retains priority");
   bridge.stop();
 });

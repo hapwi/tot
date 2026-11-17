@@ -1,4 +1,3 @@
-import type { WebContents } from "electron";
 // Device catalog and limits adapted from T3 Code previewViewport.ts (MIT, T3-LICENSE.txt).
 export const DEVICE_PRESETS = [
   { id: "iphone-se", label: "iPhone SE", width: 375, height: 667 },
@@ -57,30 +56,65 @@ export function fitViewport(viewport: BrowserViewport, width: number, height: nu
   };
 }
 
-// Reapplying identical native device emulation can reset a live page's layout and scroll state.
+// Device metrics belong to the debugger session and survive renderer navigation, unlike
+// Electron's renderer-local device emulation. The logical desktop size stays independent
+// of the scaled native surface. See T3 Code ServerBrowser.applyZoom (MIT, T3-LICENSE.txt).
 const appliedViewports = new WeakMap<object, { key: string; scale: number }>();
+const viewportUpdates = new WeakMap<object, Promise<void>>();
+const requestedViewports = new WeakMap<object, string>();
+const observedDebuggers = new WeakSet<object>();
 export function applyBrowserViewport(
-  wc: Pick<WebContents, "enableDeviceEmulation" | "disableDeviceEmulation">,
+  wc: {
+    debugger: {
+      on(event: "detach", listener: () => void): unknown;
+      isAttached(): boolean;
+      attach(version: string): unknown;
+      sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown>;
+    };
+  },
   viewport: BrowserViewport | null,
   bounds: { width: number; height: number },
-) {
-  if (bounds.width < 1 || bounds.height < 1) return;
+): Promise<void> {
+  if (bounds.width < 1 || bounds.height < 1) return Promise.resolve();
   const scale = viewport
     ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height)
     : 1;
   const key = viewport ? `${viewport.width}:${viewport.height}:${scale}` : "native";
-  if (appliedViewports.get(wc)?.key === key) return;
-  if (viewport)
-    wc.enableDeviceEmulation({
-      screenPosition: "desktop",
-      screenSize: { width: viewport.width, height: viewport.height },
-      viewPosition: { x: 0, y: 0 },
-      deviceScaleFactor: 0,
-      viewSize: { width: viewport.width, height: viewport.height },
-      scale,
+  requestedViewports.set(wc, key);
+  if (!observedDebuggers.has(wc)) {
+    observedDebuggers.add(wc);
+    wc.debugger.on("detach", () => appliedViewports.delete(wc));
+  }
+  const update = (viewportUpdates.get(wc) ?? Promise.resolve())
+    .catch(() => {})
+    .then(async () => {
+      if (requestedViewports.get(wc) !== key) return;
+      if (appliedViewports.get(wc)?.key === key && wc.debugger.isAttached()) return;
+      if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
+      if (viewport)
+        await wc.debugger.sendCommand("Emulation.setDeviceMetricsOverride", {
+          width: viewport.width,
+          height: viewport.height,
+          screenWidth: viewport.width,
+          screenHeight: viewport.height,
+          deviceScaleFactor: 0,
+          mobile: false,
+          scale,
+        });
+      else await wc.debugger.sendCommand("Emulation.clearDeviceMetricsOverride");
+      appliedViewports.set(wc, { key, scale });
     });
-  else wc.disableDeviceEmulation();
-  appliedViewports.set(wc, { key, scale });
+  viewportUpdates.set(wc, update);
+  return update;
+}
+
+/** Input and snapshots observe the most recent coalesced native layout update. */
+export async function waitForBrowserViewport(wc: object) {
+  let previous: Promise<void> | undefined;
+  while (viewportUpdates.get(wc) !== previous) {
+    previous = viewportUpdates.get(wc);
+    await previous;
+  }
 }
 
 /** Electron dispatches CDP input in the scaled native surface, while locators use page CSS pixels. */
