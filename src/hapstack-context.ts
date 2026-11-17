@@ -79,7 +79,8 @@ export function workerWorkflowContext(
         initialized.bundle.entryPath === workflow.bundle.entryPath));
   if (same) {
     if (!workflow.enabled) return message;
-    const reminder = `For engineering work, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Apply the relevant hap-mode playbook under the existing project/user rules; ordinary chat/status needs no workflow. ${pinnedBundleRule(workflow.bundle)} State the workflow actually applied in progress or the result, never unperformed steps.`;
+    // Follow-ups stay short; the full pinned-only rule with its exact path went out on first contact.
+    const reminder = `For engineering work, Hapstack remains ON at pinned commit ${workflow.bundle.commit}. Apply the relevant hap-mode playbook from Tot's pinned files only, never hapstack:* or local copies, under project/user rules; ordinary chat/status needs no workflow. State the workflow applied, never unperformed steps.`;
     return message.includes(reminder) ? message : `${message}\n\n${reminder}`;
   }
   return (
