@@ -109,6 +109,24 @@ test("installed clients use their own UI and leave authenticated host traffic un
   }
 });
 
+test("only manifest-listed, fingerprinted desktop chunks get long-lived caching", async (t) => {
+  const { root, output, put, stampShell } = await fixture(t);
+  const hashed = "static/index-aB7_9-xK.js";
+  await put(`dist/${hashed}`, "bundled javascript");
+  stampShell([hashed]);
+  await stageDesktopClient(root, output);
+  const origin = "https://linux.example.test";
+  const client = await bundledClient(join(output, "client"), origin);
+  const read = (path: string) => client(new Request(origin + path));
+  assert.equal(
+    (await read("/" + hashed))?.headers.get("cache-control"),
+    "private, max-age=31536000, immutable",
+  );
+  for (const path of ["/", "/code/bookmark", "/static/app.js", "/assets/tot.png"])
+    assert.equal((await read(path))?.headers.get("cache-control"), "no-store", path);
+  assert.equal((await read("/static/missing-aB7_9-xK.js"))?.status, 404);
+});
+
 test("client packaging rejects file links without requiring another web build", async (t) => {
   const { root, output, stampShell } = await fixture(t);
   await symlink(join(root, ".env.local"), join(root, "dist/static/linked.js"));

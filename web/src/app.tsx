@@ -1,3 +1,4 @@
+import { PanelLoadBoundary } from "@/components/panel-load-boundary";
 import { UsageDialog } from "@/components/usage";
 import { ChartLineIcon, CircleAlertIcon, RefreshCwIcon } from "@/components/icons";
 import { TaskDetail } from "@/components/task-detail";
@@ -17,6 +18,7 @@ import { TasksMenu, WorkSummary } from "@/components/work-summary";
 import { BackgroundActivity } from "@/components/chat/background-activity";
 import { canUseNativeClient, machineStorageKey } from "@/lib/machines";
 import {
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -71,7 +73,6 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { AgentThreadView } from "@/components/agent-thread";
 import { Companion } from "@/components/companion";
 import { SettingsButton } from "@/components/settings-menu";
-import { prefetchSettings } from "@/lib/settings-data";
 import { Composer, type ReplyTarget } from "@/components/composer";
 import { Conversation } from "@/components/conversation";
 import { excerpt } from "@/lib/excerpt";
@@ -83,7 +84,6 @@ import { SettingsDialog, type SettingsTab } from "@/components/settings-dialog";
 import { ProviderUpdateNotice } from "@/components/provider-updates";
 import { DesktopUpdateButton } from "@/components/desktop-updates";
 import { ConversationStart, Welcome } from "@/components/welcome";
-import { BrowserSurfaceView } from "@/components/workbench/browser-surface";
 import { closePendingBrowsers } from "@/components/workbench/browser-opening";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { Launcher } from "@/components/workbench/launcher";
@@ -97,8 +97,6 @@ import { useOpenedPreviews } from "@/components/workbench/use-opened-previews";
 import type { AddContext } from "@/lib/workbench";
 import { desktopAvailable, runDesktop } from "@/state/desktop-store";
 import { requestAddMenu } from "@/state/ui-store";
-import { ProjectSurfaceView } from "@/components/workbench/project-surface";
-import { FileSurfaceView } from "@/components/workbench/project-files";
 import { WorkAssignment } from "@/components/workbench/work-assignment";
 import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { cn } from "@/lib/utils";
@@ -110,6 +108,24 @@ import {
   OVERLAY_OPEN_EVENT,
   type OverlayOpenRequest,
 } from "@/lib/composer-overlay";
+
+const BrowserSurfaceView = lazy(() =>
+  import("@/components/workbench/browser-surface").then((module) => ({
+    default: module.BrowserSurfaceView,
+  })),
+);
+
+const FileSurfaceView = lazy(() =>
+  import("@/components/workbench/project-files").then((module) => ({
+    default: module.FileSurfaceView,
+  })),
+);
+
+const ProjectSurfaceView = lazy(() =>
+  import("@/components/workbench/project-surface").then((module) => ({
+    default: module.ProjectSurfaceView,
+  })),
+);
 
 /** This document is the native composer overlay above a browser page, not the main window. */
 const composerOverlayMode = isComposerOverlay();
@@ -790,10 +806,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
 
   const connected = useConnected();
-  // Settings opens with its data already loaded, never fetching in front of the user.
-  useEffect(() => {
-    if (connected) prefetchSettings();
-  }, [connected]);
   const workSignature = useWorkSignature();
   const topicFeed = useStoreSelector((state) => state.topicFeed);
   const harnessPending = useStoreSelector((state) => state.meta?.harnessPending === true);
@@ -938,7 +950,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     ],
   );
   const surfaceBody = useCallback(
-    (surface: Surface) => <ShellSurface surface={surface} context={surfaceContext} />,
+    (surface: Surface) => (
+      <PanelLoadBoundary key={surface.id}>
+        <ShellSurface surface={surface} context={surfaceContext} />
+      </PanelLoadBoundary>
+    ),
     [surfaceContext],
   );
 

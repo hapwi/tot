@@ -180,6 +180,12 @@ export class DesktopUpdates {
     this.options.emit(this.state);
     return this.state;
   }
+  private downloadProgress(percent: number, downloadStage: DownloadStage) {
+    if (this.state.phase !== "downloading" || !Number.isFinite(percent)) return;
+    const progress = Math.max(0, Math.min(100, Math.round(percent)));
+    if (progress !== this.state.progress || downloadStage !== this.state.downloadStage)
+      this.set({ progress, downloadStage });
+  }
   /** Shows a message in the update control instead of a dialog; checking again clears it. */
   report(error: string) {
     if (["checking", "downloading", "ready"].includes(this.state.phase)) return this.state;
@@ -270,10 +276,7 @@ export class DesktopUpdates {
         updater.disableDifferentialDownload = this.options.differential === false;
         updater.on("download-progress", (info) => {
           if (this.updater === updater)
-            this.set({
-              progress: Math.max(0, Math.min(100, Math.round(info.percent))),
-              downloadStage: info.percent >= 100 ? "verifying" : "downloading",
-            });
+            this.downloadProgress(info.percent, info.percent >= 100 ? "verifying" : "downloading");
         });
         updater.on("update-downloaded", (info) => {
           if (this.updater !== updater) return;
@@ -342,8 +345,7 @@ export class DesktopUpdates {
       if (this.installer) {
         const installer = this.installer;
         await installer.download((progress, downloadStage = "downloading") => {
-          if (this.installer === installer && this.state.phase === "downloading")
-            this.set({ progress, downloadStage });
+          if (this.installer === installer) this.downloadProgress(progress, downloadStage);
         });
         if (this.installer !== installer) return this.state;
         this.downloaded = true;

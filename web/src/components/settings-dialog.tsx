@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BlocksIcon,
   CalendarClockIcon,
@@ -58,9 +58,6 @@ import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-s
 import { PushSettings } from "@/components/push-settings";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { TotChatSettings } from "@/components/tot-chat-settings";
-import { AppsConnections } from "@/components/apps-connections";
-import { ProviderSettings } from "@/components/provider-settings";
-import { BrowserLoginSettings } from "@/components/browser-login-settings";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -74,11 +71,26 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { PanelLoadBoundary } from "@/components/panel-load-boundary";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+
+const ProviderSettings = lazy(() =>
+  import("@/components/provider-settings").then((module) => ({ default: module.ProviderSettings })),
+);
+
+const AppsConnections = lazy(() =>
+  import("@/components/apps-connections").then((module) => ({ default: module.AppsConnections })),
+);
+
+const BrowserLoginSettings = lazy(() =>
+  import("@/components/browser-login-settings").then((module) => ({
+    default: module.BrowserLoginSettings,
+  })),
+);
 
 export type SettingsTab =
   | "instructions"
@@ -249,6 +261,15 @@ function usePreferenceSaver(onError: (message: string) => void, refresh: () => P
   );
 }
 
+/** Keep an opened page mounted for draft edits across tab switches. */
+function SettingsPageBody({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(false);
+  useEffect(() => {
+    if (active) setVisited(true);
+  }, [active]);
+  return active || visited ? <PanelLoadBoundary>{children}</PanelLoadBoundary> : null;
+}
+
 export function SettingsDialog({
   open,
   onOpenChange,
@@ -269,7 +290,6 @@ export function SettingsDialog({
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visiblePages = deriveSettingsDialogVisiblePages(mobile, terms);
   const visiblePageSet = new Set(visiblePages);
-  // Every page stays mounted while the dialog is open, so switching tabs never refetches or re-lays out.
   const page = (value: SettingsTab, children: ReactNode) => {
     const info = settingsPages.find((entry) => entry.tab === value)!;
     return (
@@ -299,7 +319,7 @@ export function SettingsDialog({
           </div>
         </header>
         <div className="flex w-full max-w-[46rem] flex-col gap-7 px-5 pt-5 pb-10 sm:px-8 sm:pt-3">
-          {children}
+          <SettingsPageBody active={open && tab === value}>{children}</SettingsPageBody>
         </div>
       </TabsContent>
     );

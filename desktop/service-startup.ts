@@ -148,7 +148,7 @@ export function serviceConnection({
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(Math.max(1, timeout))]);
     let response;
     try {
-      response = await fetchService(`${origin}/api/workbench/capabilities`, {
+      response = await fetchService(`${origin}/api/workbench/capabilities?view=readiness`, {
         signal,
         redirect: "error",
       });
@@ -173,11 +173,11 @@ export function serviceConnection({
       lifetime.signal.throwIfAborted();
       if (signal.aborted) return "waiting";
     }
-    if (
-      !response.ok ||
-      capability?.preview !== "desktop-only" ||
-      !Array.isArray(capability.authorizedProjectIds)
-    ) {
+    // Older hosts ignore the view and return the full workbench inventory.
+    const ready =
+      (capability?.service === "tot-workbench" && capability.ready === true) ||
+      (capability?.preview === "desktop-only" && Array.isArray(capability.authorizedProjectIds));
+    if (!response.ok || !ready) {
       throw new Error(`The response at ${origin} is not a ready Tot workbench. ${guidance}`);
     }
     return "ready";

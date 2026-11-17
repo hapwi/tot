@@ -63,12 +63,15 @@ test("an already-running Tot at the exact custom origin needs no service command
     commands: unknown[][] = [];
   const origin = await fixture(t, (req, res: { end: (arg0: string) => void }) => {
     paths.push(req.url);
-    res.end(JSON.stringify(capability));
+    res.end(JSON.stringify({ service: "tot-workbench", ready: true }));
   });
   const service = connection(t, { origin, run: async (...command) => commands.push(command) });
   await service.connect();
   assert.equal(await service.probe(), "ready");
-  assert.deepEqual(paths, ["/api/workbench/capabilities", "/api/workbench/capabilities"]);
+  assert.deepEqual(paths, [
+    "/api/workbench/capabilities?view=readiness",
+    "/api/workbench/capabilities?view=readiness",
+  ]);
   assert.deepEqual(commands, []);
 });
 
@@ -405,6 +408,8 @@ test("an exact HTTPS service connects without starting a local service", async (
     },
   });
   await service.connect();
-  assert.deepEqual(requested, [["https://tot.example/api/workbench/capabilities", "error"]]);
+  assert.deepEqual(requested, [
+    ["https://tot.example/api/workbench/capabilities?view=readiness", "error"],
+  ]);
   assert.equal(starts, 0);
 });
