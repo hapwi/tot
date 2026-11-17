@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Usage now shows only subscription limits, laid out like T3 Code: provider sections with session and weekly cards, percentage left, pacing marker, reset countdown and banked reset credits. Last-known limits appear immediately on reopen and stay visible while refreshing; failed checks, passed reset times and providers not yet checked are labeled instead of shown as current. Cost and token views were removed from this screen.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.23.0 - 2026-11-17

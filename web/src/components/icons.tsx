@@ -125,6 +125,9 @@ import {
   WrenchIcon as WrenchIconData,
   XIcon as XIconData,
   ZapIcon as ZapIconData,
+  Ticket01Icon as TicketIconData,
+  TrendingDownIcon as TrendingDownIconData,
+  TrendingUpIcon as TrendingUpIconData,
 } from "@hugeicons/core-free-icons";
 
 export type IconComponent = ComponentType<
@@ -272,6 +275,9 @@ export const QrCodeIcon = /* @__PURE__ */ icon(QrCodeIconData, "QrCodeIcon");
 export const RefreshCw = /* @__PURE__ */ icon(RefreshCwData, "RefreshCw");
 export const RefreshCwIcon = /* @__PURE__ */ icon(RefreshCwIconData, "RefreshCwIcon");
 export const ReplyIcon = /* @__PURE__ */ icon(ReplyIconData, "ReplyIcon");
+export const TicketIcon = /* @__PURE__ */ icon(TicketIconData, "TicketIcon");
+export const TrendingDownIcon = /* @__PURE__ */ icon(TrendingDownIconData, "TrendingDownIcon");
+export const TrendingUpIcon = /* @__PURE__ */ icon(TrendingUpIconData, "TrendingUpIcon");
 export const RotateCwIcon = /* @__PURE__ */ icon(RotateCwIconData, "RotateCwIcon");
 export const ScrollTextIcon = /* @__PURE__ */ icon(ScrollTextIconData, "ScrollTextIcon");
 export const SearchIcon = /* @__PURE__ */ icon(SearchIconData, "SearchIcon");
