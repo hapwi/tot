@@ -330,7 +330,7 @@ test("retained worker pins remain visible without repeating full setup or adding
   const follow = workerWorkflowContext("Continue with this correction.", pin, pin, true);
   assert.match(follow, /Hapstack remains ON at pinned commit/);
   // Follow-ups keep the pinned-only rule, so a later turn never drifts to an installed copy.
-  assert.match(follow, /Never invoke an installed Hapstack plugin or skill/);
+  assert.match(follow, /from Tot's pinned files only, never hapstack:\* or local copies/);
   assert.match(follow, /ordinary chat\/status needs no workflow/);
   assert.match(follow, /never unperformed steps/);
   assert.ok(!follow.includes("tot-workflow-context"));
