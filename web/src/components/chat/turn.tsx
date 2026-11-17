@@ -13,13 +13,6 @@ function duration(ms: number) {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
-const time = (iso: string) => {
-  const date = new Date(iso);
-  return Number.isNaN(date.getTime())
-    ? null
-    : date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-};
-
 /** One quiet line for what a finished turn did. While Tot works, the card above the composer
  * already shows the live step, so the turn does not repeat it. */
 function TurnWorkLine({ work }: { work: TurnWork }) {
@@ -55,7 +48,6 @@ export function TotTurn({
   const { prefs } = usePreferences();
   const persona = usePersonas().find((item) => item.id === mark.persona);
   const name = mark.persona ? (persona?.name ?? mark.persona) : prefs.nickname || "Tot";
-  const at = work && time(work.at);
   return (
     <div className="sm:pl-9" data-tot-turn={mark.head ? "head" : "continued"}>
       {mark.head && (
@@ -75,7 +67,6 @@ export function TotTurn({
             )}
             <span className="text-ui font-semibold">{name}</span>
             {task}
-            {at && <span className="text-xs text-muted-foreground">{at}</span>}
           </div>
           {work && <TurnWorkLine work={work} />}
         </>

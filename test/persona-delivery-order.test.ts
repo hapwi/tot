@@ -279,3 +279,64 @@ test("slash-selected personas remain attached across follow-ups and one-off Tot 
   );
   assert.equal(retainedPersonaSelection({ type: "create" }, "actas"), null);
 });
+
+test("completion does not repost a persona answer already relayed before its last tool finished", async (t) => {
+  const f = fixture(t);
+  const sent = await f.threads.send("reviewer", "Review this", "source");
+  f.projection.runs.push({ id: "active", userMessageId: sent.messageId!, status: "running" });
+  f.projection.messages.push({ id: sent.messageId, role: "user", runId: "active" });
+  f.projection.turnItems.push({
+    id: "answer",
+    type: "assistant_message",
+    runId: "active",
+    text: "Both claims are pending.",
+  });
+  f.projection.turnItems.push({
+    id: "tool",
+    type: "command_execution",
+    runId: "active",
+    status: "completed",
+  });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.replies.size, 1);
+  f.projection.runs[0]!.status = "completed";
+  await check();
+  assert.equal(f.replies.size, 1, "the same native answer must not become a second final post");
+  assert.equal(f.store.get("act-as-pending:reviewer")?.length, 0);
+  assert.equal(
+    f.store.get<{ messageId: string }>(`act-as-result:${sent.messageId}`)?.messageId,
+    "act-as-progress:active:answer",
+  );
+});
+
+test("a changed final persona answer remains visible after an earlier progress delivery", async (t) => {
+  const f = fixture(t);
+  const sent = await f.threads.send("reviewer", "Review this", "source");
+  f.projection.runs.push({ id: "active", userMessageId: sent.messageId!, status: "running" });
+  f.projection.messages.push({ id: sent.messageId, role: "user", runId: "active" });
+  f.projection.turnItems.push({
+    id: "answer",
+    type: "assistant_message",
+    runId: "active",
+    text: "Both claims are pending.",
+  });
+  f.projection.turnItems.push({
+    id: "tool",
+    type: "command_execution",
+    runId: "active",
+    status: "completed",
+  });
+  const check = () => (f.threads as unknown as { check(): Promise<void> }).check();
+  await check();
+  assert.equal(f.replies.size, 1);
+  f.projection.turnItems[0]!.text = "One claim changed after verification.";
+  f.projection.runs[0]!.status = "completed";
+  await check();
+  assert.equal(f.replies.size, 2, "new content in the final answer must remain visible");
+  assert.equal(f.store.get("act-as-pending:reviewer")?.length, 0);
+  assert.equal(
+    f.store.get<{ messageId: string }>(`act-as-result:${sent.messageId}`)?.messageId,
+    "act-as-reply:active",
+  );
+});

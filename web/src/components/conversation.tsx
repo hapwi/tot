@@ -1,3 +1,4 @@
+import { MessageTimestamp } from "./chat/message-timestamp";
 import { ResourceLink } from "@/hooks/use-resource-url";
 import { probe } from "@/lib/profile-probe";
 import {
@@ -815,16 +816,7 @@ function MessageMeta({ message }: { message: ChatMessage }) {
       >
         {copied ? <CheckIcon className="size-3 text-primary" /> : <CopyIcon className="size-3" />}
       </button>
-      <time
-        className="text-muted-foreground"
-        dateTime={message.created_at}
-        title={new Date(message.created_at).toLocaleString()}
-      >
-        {new Date(message.created_at).toLocaleTimeString([], {
-          hour: "numeric",
-          minute: "2-digit",
-        })}
-      </time>
+      <MessageTimestamp at={message.created_at} />
       {error && <span role="alert">{error}</span>}
     </div>
   );

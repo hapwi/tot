@@ -1,3 +1,4 @@
+import { MessageTimestamp } from "./message-timestamp";
 // Stable optimistic/confirmed user presentation follows T3's TimelineUserMessageRow (MIT).
 import { memo, useSyncExternalStore, type ComponentProps } from "react";
 import { CopyButton } from "@/components/copy-button";
@@ -141,6 +142,7 @@ export const UserMessageRow = memo(function UserMessageRow({
       {visibleText && (
         <div className="mt-2 flex h-6 items-center gap-1 opacity-0 transition-opacity duration-150 [@media(hover:none)]:opacity-100 group-hover/message:opacity-100 group-focus-within/message:opacity-100 motion-reduce:transition-none">
           <CopyButton text={visibleText} className="text-muted-foreground" />
+          <MessageTimestamp at={source?.createdAt ?? item?.startedAt} />
         </div>
       )}
     </div>
