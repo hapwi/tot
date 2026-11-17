@@ -121,6 +121,7 @@ jobs:
           NOTARY_KEY: ${{ secrets.TOT_NOTARY_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.TOT_NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.TOT_NOTARY_ISSUER }}
+          PASSKEY_PROFILE: ${{ secrets.TOT_MAC_PROVISIONING_PROFILE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
@@ -145,6 +146,10 @@ jobs:
           if [[ -z "$identity" ]]; then echo "The signing certificate is not a Developer ID Application identity." >&2; exit 1; fi
           umask 077
           printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/tot-notary.p8"
+          if [[ -n "$PASSKEY_PROFILE" ]]; then
+            printf '%s' "$PASSKEY_PROFILE" | base64 --decode > "$RUNNER_TEMP/tot-passkeys.provisionprofile"
+            echo "TOT_MAC_PROVISIONING_PROFILE=$RUNNER_TEMP/tot-passkeys.provisionprofile" >> "$GITHUB_ENV"
+          fi
           {
             echo "TOT_MAC_SIGN_IDENTITY=$identity"
             echo "TOT_NOTARY_KEY=$RUNNER_TEMP/tot-notary.p8"

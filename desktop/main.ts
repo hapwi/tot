@@ -1,3 +1,11 @@
+import {
+  BrowserPasskeys,
+  configurePasskeys,
+  installPasskeyAccountSelection,
+  passkeyStatus,
+  type PasskeyConfiguration,
+} from "./browser-passkeys.ts";
+import { macPasskeyBackend } from "./browser-passkey-mac.ts";
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
@@ -27,7 +35,7 @@ import {
 } from "electron";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { capturePage } from "./capture.ts";
 import { serviceOrigin, browserUrl, trustedSender, previewBounds } from "./guards.ts";
 import { serviceConnection, servicePage, serviceRecovery } from "./service-startup.ts";
@@ -106,6 +114,8 @@ if (process.platform === "linux") {
     app.commandLine.appendSwitch("password-store", "gnome-libsecret");
   }
 }
+let passkeyConfiguration: PasskeyConfiguration = {};
+const browserPasskeys = new BrowserPasskeys(macPasskeyBackend);
 let browserStorage: StorageCapability = {
   status: "unavailable",
   backend: "unknown",
@@ -135,6 +145,7 @@ const browserLoginStatus = (): BrowserLoginStatus => ({
   profile: "Tot on this device",
   partition: BROWSER_SESSION_PREFERENCES.partition,
   storage: browserStorage,
+  passkeys: passkeyStatus(process.platform, passkeyConfiguration),
   import: cookieImport.state,
 });
 
@@ -504,6 +515,7 @@ async function createTab(
     webPreferences: {
       ...BROWSER_SESSION_PREFERENCES,
       preload: join(directory, "browser-input-preload.cjs"),
+      additionalArguments: passkeyConfiguration.browserPasskeys ? ["--tot-browser-passkeys"] : [],
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
@@ -548,6 +560,7 @@ async function createTab(
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   window.contentView.addChildView(view);
   const wc = view.webContents;
+  if (passkeyConfiguration.browserPasskeys) browserPasskeys.attach(wc, () => window);
   // Initialize an inert renderer, then configure metrics before the first site's scripts
   // choose a responsive layout. Applying renderer-local emulation after load is too late.
   await wc.loadURL("about:blank");
@@ -1160,6 +1173,16 @@ async function start() {
   );
   if (browserStorage.status === "protected") {
     const browserSession = session.fromPartition(BROWSER_SESSION_PREFERENCES.partition);
+    installPasskeyAccountSelection(browserSession, dialog, (frame) => {
+      if (!frame || !window || window.isDestroyed()) return null;
+      const tab = [...tabs.values()].find(
+        (tab) =>
+          !tab.view.webContents.isDestroyed() &&
+          tab.view.webContents.mainFrame === frame &&
+          tab.view.webContents.isFocused(),
+      );
+      return tab ? window : null;
+    });
     browserSession.setPermissionRequestHandler((wc, permission, callback) =>
       callback(browserPermission(permission, wc.isFocused())),
     );
@@ -1698,6 +1721,12 @@ else {
   app
     .whenReady()
     .then(async () => {
+      let metadata: PasskeyConfiguration = {};
+      try {
+        metadata =
+          JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).totWebAuthn ?? {};
+      } catch {}
+      passkeyConfiguration = await configurePasskeys(app, process.platform, metadata);
       try {
         browserStorage = earlyStorageError
           ? { status: "unavailable", backend: "invalid-override", message: earlyStorageError }

@@ -13,7 +13,19 @@ import type {
   PreviewAnnotationPayload,
   PreviewAnnotationSubmission,
 } from "./browser-annotation-types.ts";
-const { ipcRenderer }: typeof import("electron") = require("electron");
+const { ipcRenderer, contextBridge }: typeof import("electron") = require("electron");
+// stageDesktopSource inlines the self-contained installer into this sandboxed preload.
+declare const installPasskeyBridge: typeof import("./browser-passkey-bridge.ts").installPasskeyBridge;
+if (process.isMainFrame && process.argv.includes("--tot-browser-passkeys")) {
+  contextBridge.exposeInMainWorld("__totPasskeys", {
+    invoke: (channel: string, publicKey: unknown) => {
+      if (channel !== "tot:passkey-create" && channel !== "tot:passkey-get")
+        return Promise.resolve({ success: false, error: "NotAllowedError" });
+      return ipcRenderer.invoke(channel, publicKey);
+    },
+  });
+  contextBridge.executeInMainWorld({ func: installPasskeyBridge });
+}
 
 /* Static Hugeicons control glyphs from @hugeicons/core-free-icons 4.3.5.
 MIT License
