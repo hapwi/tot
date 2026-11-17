@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { AUTOMATION_VIEWPORT } from "../desktop/browser-viewport.ts";
+import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "../desktop/browser-viewport.ts";
 import {
   initialWorkbench,
   surfaces,
@@ -94,12 +94,8 @@ test("closing a panel retains a full desktop viewport without selecting or showi
     ]);
     calls.length = 0;
     hide({ ...tab, painting: true });
-    assert.deepEqual(calls[0], ["visible", true]);
-    assert.deepEqual(
-      calls[1],
-      ["layer", view, 0],
-      "capture paints under the app, never in front of it",
-    );
+    assert.deepEqual(calls[0], ["visible", false], "capture must not reveal the hidden guest");
+    assert.equal(calls.some(call => Array.isArray(call) && call[0] === "layer"), false);
   }
 });
 
@@ -150,8 +146,9 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
   assert.ok(start >= 0 && end > start);
   const apply = new Function(
     "AUTOMATION_VIEWPORT",
+    "applyBrowserViewport",
     `${source.slice(start, end)};return applyViewport`,
-  )(AUTOMATION_VIEWPORT);
+  )(AUTOMATION_VIEWPORT, applyBrowserViewport);
   const calls: unknown[] = [];
   const wc = {
     isDestroyed: () => false,
