@@ -340,3 +340,18 @@ test("shutdown cancellation stays recovering while the native continuation is pe
   assert.equal(f.chat.requireSession().activeRunId, "old-run");
   assert.equal(f.store.get("stopped-run:old-run"), null);
 });
+
+test("a live waiting run can deliver tools while genuine pending input still blocks it", async (t) => {
+  const { chat, projection, replay } = fixture(t);
+  projection.runs.find((run) => run.id === "current-run")!.status = "waiting";
+  replay();
+  assert.equal(chat.requireSession().state, "waiting");
+  const binding = { workId: "current", sourceWorkId: "current", coordinatorRunId: "current-run" };
+  const authority = chat.source(binding);
+  await authority.verify(projection);
+  const pending = t.mock.method(chat, "blockingPending", () => [{ blocking: true }] as never);
+  assert.throws(() => chat.source(binding), /exact active/);
+  pending.mock.restore();
+  chat.saveSession({ ...chat.requireSession(), state: "unverified" });
+  assert.throws(() => chat.source(binding), /exact active/);
+});
