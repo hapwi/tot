@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  collectExternalUsageLinks,
   collectLimitAccounts,
   collectLimitNotices,
   collectLimitPools,
@@ -187,4 +188,110 @@ test("a hub account for the same login merges into the native account and keeps 
     accountId: "codex.json",
     creditId: "c1",
   });
+});
+
+test("the displayed reset balance and exact credit stay paired with the newest source", () => {
+  const hub = (id: string, checkedAt: string, count: number, windows = true) => ({
+    id,
+    kind: "cliproxy",
+    label: id,
+    checkedAt,
+    accounts: [
+      {
+        id: "login",
+        driver: "codex",
+        email: "login@example.test",
+        usageLimits: {
+          checkedAt,
+          windows: windows
+            ? [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent: 50 }]
+            : [],
+          resetCredits: {
+            availableCount: count,
+            ...(count ? { nextCreditId: `${id}-credit` } : {}),
+          },
+        },
+      },
+    ],
+  });
+  const sources = [hub("new", iso(0), 1), hub("old", iso(-HOUR), 2)];
+  const [withCredit] = collectLimitAccounts(limitsSnapshot([], sources as never));
+  assert.equal(withCredit?.limits.resetCredits?.availableCount, 1);
+  assert.equal(withCredit?.limits.resetCredits?.nextCreditId, "new-credit");
+  assert.deepEqual(withCredit?.redeem, {
+    sourceId: "new",
+    accountId: "login",
+    creditId: "new-credit",
+  });
+  const [afterUse] = collectLimitAccounts(
+    limitsSnapshot([], [...sources, hub("new", iso(60_000), 0, false)] as never),
+  );
+  assert.equal(afterUse?.limits.resetCredits?.availableCount, 0);
+  assert.equal(afterUse?.redeem, null);
+});
+
+test("Claude pools use reported plan capacity and keep past resets out of forecasts", () => {
+  const claude = (tier: string, usedPercent: number, resetsAt: string) =>
+    provider(
+      "claudeAgent",
+      {
+        checkedAt: iso(-2 * HOUR),
+        windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent, resetsAt }],
+      },
+      {
+        instanceId: tier,
+        auth: {
+          status: "authenticated",
+          email: `${tier}@example.test`,
+          label: `Claude ${tier} Subscription`,
+        },
+      },
+    );
+  const snapshot = limitsSnapshot(
+    [claude("Pro", 10, iso(-HOUR)), claude("Max 20x", 100, iso(HOUR))],
+    [],
+  );
+  const window = collectLimitPools(collectLimitAccounts(snapshot), now)[0]!.windows[0]!;
+  assert.equal(window.remainingPercent, 4);
+  assert.deepEqual(
+    window.resets.map((reset) => reset.at),
+    [now + HOUR],
+  );
+});
+
+test("hub account probe errors and link-only providers retain their provider identity for filtering", () => {
+  const snapshot = limitsSnapshot(
+    [
+      provider("codex", {
+        checkedAt: iso(0),
+        windows: [],
+        unavailable: { reason: "unsupported" },
+        externalUsage: { label: "ChatGPT Usage", url: "https://example.test/usage" },
+      }),
+    ],
+    [
+      {
+        id: "hub",
+        kind: "cliproxy",
+        label: "Test hub",
+        checkedAt: iso(0),
+        accounts: [
+          {
+            id: "login",
+            email: "login@example.test",
+            driver: "codex",
+            usageLimits: {
+              checkedAt: iso(0),
+              windows: [],
+              unavailable: { reason: "probeFailed", message: "Account probe failed." },
+            },
+          },
+        ],
+      },
+    ] as never,
+  );
+  assert.deepEqual(collectLimitNotices(snapshot), [
+    { driver: "codex", subject: "Test hub · login@example.test", message: "Account probe failed." },
+  ]);
+  assert.equal(collectExternalUsageLinks(snapshot)[0]?.driver, "codex");
 });

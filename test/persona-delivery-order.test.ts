@@ -7,7 +7,6 @@ import { Store } from "../src/store.ts";
 import { ActAs } from "../src/act-as.ts";
 import { PersonaThreads } from "../src/chat/persona-threads.ts";
 import { personaInvocation, retainedPersonaSelection } from "../web/src/lib/persona-routing.ts";
-import type { ChatRun } from "../src/chat/contracts.ts";
 
 function fixture(t: test.TestContext, replyBeforeAck = false) {
   const directory = mkdtempSync(join(tmpdir(), "tot-persona-receipt-"));
@@ -20,13 +19,12 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
     messageId?: string;
     context?: unknown;
     deliveryIntent?: string;
+    preserveActiveModel?: boolean;
     dispatchMode?: unknown;
     modelSelection?: unknown;
   }[] = [];
   const projection: {
-    runs: (Pick<ChatRun, "id" | "userMessageId" | "status"> & {
-      modelSelection?: ChatRun["modelSelection"];
-    })[];
+    runs: { id: string; userMessageId: string; status: string }[];
     turnItems: object[];
     messages: object[];
   } = { runs: [], turnItems: [], messages: [] };
@@ -65,28 +63,23 @@ function fixture(t: test.TestContext, replyBeforeAck = false) {
   return { threads, store, messages, projection, replies, dispatches: () => dispatches };
 }
 
-test("interactive persona messages steer with the active run's provider and model", async (t) => {
+test("interactive persona messages let the host preserve the active model at dispatch", async (t) => {
   const f = fixture(t);
   const first = await f.threads.send("reviewer", "Review this", "original");
   assert.deepEqual(f.messages[0]?.modelSelection, {
     instanceId: "codex",
     model: "main-chat-model",
   });
-  const activeSelection = {
-    instanceId: "claudeAgent",
-    model: "active-persona-model",
-    options: [{ id: "effort", value: "medium" }],
-  };
   f.projection.runs.push({
     id: "active",
     userMessageId: first.messageId!,
     status: "running",
-    modelSelection: activeSelection,
   });
   const next = await f.threads.send("reviewer", "Also check the other project", "separate");
   assert.equal(next.threadId, first.threadId);
   assert.equal(f.messages[1]?.deliveryIntent, "auto");
-  assert.deepEqual(f.messages[1]?.modelSelection, activeSelection);
+  assert.equal(f.messages[1]?.preserveActiveModel, true);
+  assert.deepEqual(f.messages[1]?.modelSelection, f.messages[0]?.modelSelection);
 });
 
 test("steered persona inputs settle with their shared run", async (t) => {
@@ -128,6 +121,7 @@ test("scheduled persona jobs retain independent queueing rather than steering th
     jobKey: "daily-check",
   });
   assert.equal(f.messages[0]?.deliveryIntent, undefined);
+  assert.equal(f.messages[0]?.preserveActiveModel, undefined);
   assert.deepEqual(f.messages[0]?.dispatchMode, { type: "queue_after_active" });
 });
 

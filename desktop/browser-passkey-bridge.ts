@@ -211,7 +211,9 @@ export function installPasskeyBridge(
   const abortReason = (signal: AbortSignal) =>
     signal.reason ?? new DOMException("The operation was aborted.", "AbortError");
 
-  /** Keep conditional requests native so autofill and upgrades cannot open a modal sheet unprompted. */
+  // Silent and conditional requests must never open the interactive macOS sheet.
+  const useInteractiveSheet = (options?: { mediation?: CredentialMediationRequirement }) =>
+    options?.mediation !== "silent" && options?.mediation !== "conditional";
 
   if (typeof CredentialsContainer === "undefined" || typeof PublicKeyCredential === "undefined") {
     return;
@@ -254,7 +256,7 @@ export function installPasskeyBridge(
     container,
     "create",
     function create(this: CredentialsContainer, options?: CreationOptions) {
-      return options?.publicKey && options.mediation !== "conditional"
+      return options?.publicKey && useInteractiveSheet(options)
         ? run(PASSKEY_CREATE_CHANNEL, options.publicKey, options.signal)
         : Reflect.apply(nativeCreate, this, [options]);
     },
@@ -263,7 +265,7 @@ export function installPasskeyBridge(
     container,
     "get",
     function get(this: CredentialsContainer, options?: CredentialRequestOptions) {
-      return options?.publicKey && options.mediation !== "conditional"
+      return options?.publicKey && useInteractiveSheet(options)
         ? run(PASSKEY_GET_CHANNEL, options.publicKey, options.signal)
         : Reflect.apply(nativeGet, this, [options]);
     },

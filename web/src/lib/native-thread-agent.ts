@@ -14,15 +14,8 @@ export function nativeThreadModel(
   const providerThread = projection?.providerThreads.find(
     (item) => item.id === providerThreadId && item.providerInstanceId === providerInstanceId,
   );
-  const selection = run?.modelSelection ?? thread?.modelSelection;
-  const reported = providerThread?.nativeMetadata?.modelSelection;
-  const model =
-    run &&
-    providerThread?.lastRunOrdinal === run.ordinal &&
-    reported?.instanceId === providerInstanceId &&
-    typeof reported.model === "string"
-      ? reported.model
-      : selection?.model;
+  // A reused provider thread can carry the previous run's native metadata.
+  const model = (run?.modelSelection ?? thread?.modelSelection)?.model;
   return {
     providerInstanceId,
     driverKind:

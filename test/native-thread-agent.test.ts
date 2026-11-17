@@ -45,7 +45,7 @@ test("settled task metadata opens its exact native thread without needing an act
   assert.equal(knownThreadAgent("unknown", "native", "native", [], [task]), undefined);
 });
 
-test("a persona uses its thread selection on open and its actual provider and model while running", () => {
+test("a persona uses its active run model even when reused provider metadata names an older model", () => {
   const agent = personaThreadAgent({ threadId: "persona", name: "Planner" }, "native")!;
   const thread = nativeThread("persona", {
     providerInstanceId: "codex",
@@ -64,7 +64,7 @@ test("a persona uses its thread selection on open and its actual provider and mo
       nativeProviderThread("claude-thread", {
         driver: "claudeAgent",
         providerInstanceId: "claude-work",
-        nativeMetadata: { modelSelection: { instanceId: "claude-work", model: "claude-opus-5-5" } },
+        nativeMetadata: { modelSelection: { instanceId: "claude-work", model: "previous-model" } },
       }),
     ],
   };
@@ -76,6 +76,6 @@ test("a persona uses its thread selection on open and its actual provider and mo
   assert.deepEqual(nativeThreadModel(projection, run, agent), {
     providerInstanceId: "claude-work",
     driverKind: "claudeAgent",
-    model: "claude-opus-5-5",
+    model: "claude-opus",
   });
 });

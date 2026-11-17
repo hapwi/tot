@@ -1716,6 +1716,26 @@ function showHostingTray() {
 }
 if (!locked) app.quit();
 else {
+  // Launch Services can deliver URLs before the Tot window and connection are ready.
+  const pendingMacUrls: string[] = [];
+  let macUrlsReady = false;
+  let macBrowserLinksEnabled = false;
+  const openMacUrl = (url: string) => {
+    if (!macBrowserLinksEnabled) return;
+    showWindow();
+    // Use the existing foreground browser-tab route, as for a website's new tab.
+    void create({ url, origin: "popup", activate: true }).catch((error: unknown) =>
+      dialog.showErrorBox("Tot could not open the link", String(error)),
+    );
+  };
+  if (process.platform === "darwin" && app.isPackaged) {
+    app.on("open-url", (event, url) => {
+      if (!/^https?:\/\//i.test(url) || url.length > 8192) return;
+      event.preventDefault();
+      if (macUrlsReady) openMacUrl(url);
+      else if (pendingMacUrls.length < 8) pendingMacUrls.push(url);
+    });
+  }
   app.on("second-instance", showWindow);
   app.on("activate", showWindow);
   app
@@ -1726,6 +1746,7 @@ else {
         metadata =
           JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).totWebAuthn ?? {};
       } catch {}
+      macBrowserLinksEnabled = metadata.browserPasskeys === true;
       passkeyConfiguration = await configurePasskeys(app, process.platform, metadata);
       try {
         browserStorage = earlyStorageError
@@ -1756,6 +1777,8 @@ else {
         selected.mode === "host" ||
         Boolean(owned && owned.origin === origin && selected.mode === "local");
       await start();
+      macUrlsReady = true;
+      for (const url of pendingMacUrls.splice(0)) openMacUrl(url);
     })
     .catch((error) => {
       if (!app.isPackaged && process.env.TOT_DESKTOP_VERIFY_DIR) {

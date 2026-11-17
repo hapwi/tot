@@ -175,34 +175,36 @@ function showsBars(limits: Limits) {
 
 export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAccount[] {
   const accounts = new Map<string, LimitAccount>();
+  const creditReports = new Map<string, LimitAccount>();
   const time = (account: LimitAccount) => Date.parse(account.limits.checkedAt);
   const merge = (key: string, next: LimitAccount) => {
+    const currentCredits = creditReports.get(key);
+    if (
+      next.limits.resetCredits &&
+      (!currentCredits ||
+        time(next) > time(currentCredits) ||
+        (time(next) === time(currentCredits) &&
+          next.redeem &&
+          "sourceId" in next.redeem &&
+          !(currentCredits.redeem && "sourceId" in currentCredits.redeem)))
+    ) {
+      creditReports.set(key, next);
+    }
+    if (!showsBars(next.limits)) return;
     const previous = accounts.get(key);
     if (!previous) {
       accounts.set(key, next);
       return;
     }
     const winner = time(next) > time(previous) ? next : previous;
-    const credits = [previous, next]
-      .filter((account) => account.limits.resetCredits)
-      .sort((left, right) => time(right) - time(left))[0];
     accounts.set(key, {
       ...previous,
       displayName: previous.displayName ?? next.displayName,
       plan: winner.plan ?? previous.plan ?? next.plan,
       accentColor: previous.accentColor ?? next.accentColor,
-      sourceLabel: previous.sourceLabel === null ? null : next.sourceLabel,
-      // Prefer hub redemption: it also clears the hub's routing cooldown.
-      redeem:
-        [next, previous].find((account) => account.redeem && "sourceId" in account.redeem)
-          ?.redeem ??
-        credits?.redeem ??
-        winner.redeem,
+      sourceLabel: previous.sourceLabel === null ? null : winner.sourceLabel,
       stale: winner.stale,
-      limits: {
-        ...winner.limits,
-        ...(credits?.limits.resetCredits ? { resetCredits: credits.limits.resetCredits } : {}),
-      },
+      limits: winner.limits,
     });
   };
   const native = providersWithLimits(snapshot.providers);
@@ -225,7 +227,7 @@ export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAc
   ]);
   for (const provider of native) {
     const limits = parseLimits(provider.usageLimits);
-    if (!limits || !showsBars(limits)) continue;
+    if (!limits) continue;
     merge(resolveKey(nativeReport(provider)) ?? provider.instanceId, {
       key: provider.instanceId,
       driver: provider.driver,
@@ -243,7 +245,7 @@ export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAc
     for (const account of source.accounts) {
       if (!account) continue;
       const limits = parseLimits(account.usageLimits);
-      if (!limits || !showsBars(limits)) continue;
+      if (!limits) continue;
       const resolved = resolveKey({
         driver: account.driver,
         email: account.email,
@@ -271,7 +273,19 @@ export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAc
       });
     }
   }
-  return [...accounts.values()];
+  return [...accounts].map(([key, account]) => {
+    const report = creditReports.get(key);
+    const credits = report?.limits.resetCredits;
+    return {
+      ...account,
+      // The balance, credit ID and redemption target must come from the same read.
+      redeem:
+        credits?.availableCount && !report?.stale && !account.stale
+          ? (report?.redeem ?? null)
+          : null,
+      limits: { ...account.limits, ...(credits ? { resetCredits: credits } : {}) },
+    };
+  });
 }
 
 export function limitsNotice(limits: Limits): string | null {
@@ -325,12 +339,23 @@ export function collectLimitNotices(snapshot: LimitsSnapshot): readonly LimitNot
         subject: source.label,
         message: source.error,
       });
-    else if (source.accounts.length === 0)
+    else if (!source.accounts.some(Boolean))
       notices.push({
         driver: null,
         subject: source.label,
         message: "No accounts reported.",
       });
+    for (const account of source.accounts) {
+      if (!account) continue;
+      const limits = parseLimits(account.usageLimits);
+      const notice = limits ? limitsNotice(limits) : "Limits not reported yet.";
+      if (notice)
+        notices.push({
+          driver: account.driver,
+          subject: `${source.label} · ${account.email ?? hubAccountName(account)}`,
+          message: notice,
+        });
+    }
   }
   return notices;
 }
@@ -340,6 +365,7 @@ export function collectExternalUsageLinks(snapshot: LimitsSnapshot) {
     string,
     {
       label: string;
+      driver: string;
       url: string;
       message: string | undefined;
       accounts: string[];
@@ -348,13 +374,15 @@ export function collectExternalUsageLinks(snapshot: LimitsSnapshot) {
   for (const provider of providersWithLimits(snapshot.providers)) {
     const limits = parseLimits(provider.usageLimits);
     if (!limits?.externalUsage || provider.auth.status !== "authenticated") continue;
-    const entry = links.get(limits.externalUsage.url) ?? {
+    const key = `${provider.driver}:${limits.externalUsage.url}`;
+    const entry = links.get(key) ?? {
       ...limits.externalUsage,
+      driver: provider.driver,
       message: limits.unavailable?.message,
       accounts: [],
     };
     entry.accounts.push(provider.displayName ?? provider.instanceId);
-    links.set(limits.externalUsage.url, entry);
+    links.set(key, entry);
   }
   return [...links.values()];
 }
@@ -473,9 +501,10 @@ const CODEX_PLAN_CAPACITY: Record<string, number> = {
 };
 // Claude's published plan multipliers describe the session allowance only.
 const CLAUDE_SESSION_CAPACITY: Record<string, number> = {
-  Pro: 1,
-  Max: 5,
-  Ultra: 20,
+  pro: 1,
+  "max 5x": 5,
+  "max 20x": 20,
+  ultra: 20,
 };
 
 function planCapacity(account: LimitAccount, kind: WindowKind) {
@@ -483,7 +512,13 @@ function planCapacity(account: LimitAccount, kind: WindowKind) {
   if (account.driver === "codex" && (kind === "session" || kind === "weekly"))
     return CODEX_PLAN_CAPACITY[account.plan];
   if (account.driver === "claudeAgent" && kind === "session")
-    return CLAUDE_SESSION_CAPACITY[account.plan];
+    return CLAUDE_SESSION_CAPACITY[
+      account.plan
+        .trim()
+        .toLowerCase()
+        .replace(/^claude\s+/, "")
+        .replace(/\s+subscription$/, "")
+    ];
   return undefined;
 }
 
@@ -594,7 +629,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
     const resets = members
       .flatMap((member) => {
         const at = resetMillis(member.window);
-        return at === null
+        return at === null || at <= now || member.account.stale
           ? []
           : [
               {

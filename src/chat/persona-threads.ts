@@ -376,11 +376,6 @@ export class PersonaThreads {
         threadId,
       });
       this.remember(threadId, projection);
-      const activeRun = options.jobKey
-        ? undefined
-        : projection.runs?.findLast(
-            (run) => run.status !== "queued" && ACTIVE.includes(run.status),
-          );
       const messageId = sourceMessageId
         ? `persona:${createHash("sha256")
             .update(JSON.stringify([id, sourceMessageId]))
@@ -401,10 +396,9 @@ export class PersonaThreads {
         attachments,
         createdBy: "user",
         creationSource: "server",
-        // Keep the active run's selection so a main-chat model change does not turn a steer
-        // into a provider restart. The backend resolves delivery under the thread lock.
-        modelSelection: activeRun?.modelSelection ?? this.main.modelSelection(session.selection),
-        ...(!options.jobKey ? { deliveryIntent: "auto" } : {}),
+        modelSelection: this.main.modelSelection(session.selection),
+        // The backend resolves the run and model together under the thread lock.
+        ...(!options.jobKey ? { deliveryIntent: "auto", preserveActiveModel: true } : {}),
         dispatchMode: { type: options.jobKey ? "queue_after_active" : "start_immediately" },
       } as unknown as ChatCommand);
       this.main.store.set(skillKey, skillVersion);
