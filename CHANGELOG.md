@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-Candidate: 0.20.0
+## 0.20.0 - 2026-11-16
+
+Published as [`v0.20.0`](https://github.com/hapwi/tot/releases/tag/v0.20.0) from `576774ac06cc93b854cfa390d1498e80c81f859a`. GitHub release `447496381` is Latest stable with twelve verified assets.
 
 - Clearing finished tasks (Clear or Clear all) works from other machines paired with full control instead of failing with "This device has not been approved for this action." Read-only machines still can't clear.
 - Tot introduces itself by name and role without the repetitive "your Tot Bot" label, and speaks in the first person in replies and task summaries.
