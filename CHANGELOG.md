@@ -8,7 +8,9 @@
 
 - The desktop apps ship a much smaller built-in host: it now includes only the packages the host actually runs, not the web interface's libraries, which already ship prebuilt. Its node_modules drops from about 39,000 files to under 900, so Mac builds notarize faster (Apple's notary service slows with the number of files it scans) and both apps download and install less.
 
-Candidate: 0.21.1
+## 0.21.1 - 2026-11-16
+
+Published as [`v0.21.1`](https://github.com/hapwi/tot/releases/tag/v0.21.1) from `b192ad86ad66acd276b33079fb2540931211d346`. GitHub release `448193400` is Latest stable with twelve verified assets.
 
 - Tot briefs its project workers, personas and helper agents the way good agent prompts are written: as direct instructions with the goal, why it matters, the context they lack, constraints and what done looks like. A change you make mid-task reaches the worker as the updated instruction instead of "The user says…" or "The user interrupted to add…", and your request to a persona arrives as the request itself.
 
