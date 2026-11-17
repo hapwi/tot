@@ -7,7 +7,7 @@ import { visualViewportBounds } from "../web/src/lib/visual-viewport.ts";
 
 // Exercise the actual hook's event/animation lifecycle without pretending this simulates WebKit's
 // rendering. A phone check is still needed for the installed PWA's native safe-area clipping.
-function mount(mobile = true, standalone = mobile) {
+function mount(mobile = true, standalone = mobile, webkit = true) {
   const events = () => {
     const listeners = new Map<string, Set<() => void>>();
     return {
@@ -40,7 +40,7 @@ function mount(mobile = true, standalone = mobile) {
   const window = {
     ...events(),
     visualViewport: viewport,
-    CSS: { supports: () => true },
+    CSS: { supports: () => webkit },
     scrollY: 0,
     matchMedia: (query: string) => ({
       matches: query === "(display-mode: standalone)" ? standalone : mobile,
@@ -110,6 +110,7 @@ test("mobile returns to the dynamic CSS frame after keyboard dismissal and resum
     assert.equal(app.styles.get("--tot-viewport-height"), "500px");
     assert.equal(app.styles.get("--tot-viewport-top"), "344px");
     assert.ok(app.attributes.has("data-keyboard"));
+    assert.ok(app.attributes.has("data-keyboard-accessory"));
     app.viewport.height = 810;
     app.window.scrollY = 34;
     app.document.activeElement = null;
@@ -120,6 +121,7 @@ test("mobile returns to the dynamic CSS frame after keyboard dismissal and resum
     assert.equal(app.styles.has("--tot-viewport-height"), false);
     assert.equal(app.styles.has("--tot-viewport-top"), false);
     assert.equal(app.attributes.has("data-keyboard"), false);
+    assert.equal(app.attributes.has("data-keyboard-accessory"), false);
     assert.equal(app.window.scrollY, 0);
   }
   app.cleanup();
@@ -206,6 +208,7 @@ test("blur retains visible bounds until the keyboard finishes dismissing", () =>
   app.frame();
   assert.equal(app.styles.get("--tot-viewport-height"), "500px");
   assert.ok(app.attributes.has("data-keyboard"));
+  assert.ok(app.attributes.has("data-keyboard-accessory"));
   app.viewport.height = 844;
   app.viewport.dispatch("resize");
   app.frame();
@@ -214,4 +217,18 @@ test("blur retains visible bounds until the keyboard finishes dismissing", () =>
   assert.equal(app.styles.has("--tot-document-top"), false);
   assert.equal(app.attributes.has("data-keyboard"), false);
   app.cleanup();
+});
+
+test("a resized keyboard viewport only reserves the accessory area for touch WebKit", () => {
+  for (const [mobile, webkit] of [[true, false], [false, true]]) {
+    const app = mount(mobile, false, webkit);
+    app.document.activeElement = { tagName: "TEXTAREA" };
+    app.viewport.height = 500;
+    app.viewport.dispatch("resize");
+    app.frame();
+    app.frame();
+    assert.ok(app.attributes.has("data-keyboard"));
+    assert.equal(app.attributes.has("data-keyboard-accessory"), false);
+    app.cleanup();
+  }
 });

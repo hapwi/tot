@@ -139,6 +139,11 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   /* Include the dock's safe-area padding in its limit when the visual viewport shrinks. */
   max-height: calc(100% - var(--tot-header-reserve) - var(--tot-safe-top));
 }
+/* iOS can draw its floating input controls inside the reported visual viewport. Reserve
+   room in the measured dock, so the conversation clears the composer as it moves up. */
+:root[data-keyboard-accessory] .tot-composer-dock {
+  --tot-safe-bottom: 3rem;
+}
 .tot-composer-shell {
   --tot-composer-surface: var(--card);
   --tot-composer-edge: var(--input);
