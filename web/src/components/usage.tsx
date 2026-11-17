@@ -1,915 +1,1099 @@
-// Adapted to Tot's single-host UI from T3 Code's UsagePage/UsageLimits (MIT, backend/LICENSE).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+// Limits view adapted from T3 Code's usage/UsageLimits.tsx and UsageLimitsPooled.tsx
+// (MIT, backend/LICENSE), narrowed to Tot's single host.
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useDirectChat } from "@/components/chat/chat-context";
 import { Button } from "@/components/ui/button";
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Input } from "@/components/ui/input";
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { ChartLineIcon, RefreshCwIcon } from "@/components/icons";
-import { cn } from "@/lib/utils";
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
-  compatibleUsage,
-  summarizeUsage,
-  usageCount,
-  usageLimits,
-  usageUsd,
-  usageWindow,
-  type UsageSummary,
-} from "../../../src/shared/usage.ts";
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
+import { Skeleton } from "@/components/ui/skeleton";
+import { ProviderIcon } from "@/components/provider-icon";
+import {
+  ArrowUpRightIcon,
+  ChevronDownIcon,
+  GaugeIcon,
+  RefreshCwIcon,
+  RotateCwIcon,
+  TicketIcon,
+  TrendingDownIcon,
+  TrendingUpIcon,
+  TriangleAlertIcon,
+  XIcon,
+} from "@/components/icons";
+import { providerLabel } from "@/lib/provider-label";
+import { cn } from "@/lib/utils";
 import type { ChatRpc } from "@/lib/chat/rpc";
-import type { ChatMethods } from "../../../src/shared/chat-contracts.ts";
+import {
+  collectExternalUsageLinks,
+  collectLimitAccounts,
+  collectLimitNotices,
+  collectLimitPools,
+  cursorUsageWindowDetails,
+  displayLimitWindows,
+  formatDuration,
+  formatResetsIn,
+  limitsSnapshot,
+  paceRemainingPercent,
+  remainingPercent,
+  resetPassed,
+  type LimitAccount,
+  type LimitPace,
+  type LimitPool,
+  type LimitPoolWindow,
+  type LimitWindow,
+  type LimitsSnapshot,
+  type ResetCreditInput,
+} from "../../../src/shared/usage-limits.ts";
 
-type Config = ChatMethods["server.getConfig"]["output"];
-type Model = ReturnType<typeof summarizeUsage>["models"][number];
-const periods = [
-  ["1", "24h"],
-  ["7", "7d"],
-  ["30", "30d"],
-  ["90", "90d"],
-  ["custom", "Custom"],
-] as const;
-const usageCache = new WeakMap<ChatRpc, Map<string, UsageSummary>>();
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const timestamp = (value: string) =>
-  new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+const message = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
-function UsageChart({
-  periods,
-  metric,
-}: {
-  periods: ReturnType<typeof summarizeUsage>["periods"];
-  metric: "cost" | "tokens";
-}) {
-  const maximum = Math.max(1, ...periods.map((p) => p[metric]));
-  const width = 860 / Math.max(1, periods.length);
+// ---------------------------------------------------------------------------------------------
+// Live limits feed. One subscription per host outlives the dialog, so reopening renders the
+// last snapshot at once and a refresh never blanks bars that are already on screen.
+
+type FeedState = {
+  readonly snapshot: LimitsSnapshot | null;
+  readonly error: string | null;
+  readonly refreshing: boolean;
+};
+
+type Feed = {
+  state: FeedState;
+  readonly listeners: Set<() => void>;
+  users: number;
+  rpc: ChatRpc | null;
+  stop: (() => void) | null;
+};
+
+const IDLE: FeedState = { snapshot: null, error: null, refreshing: false };
+const feeds = new Map<string, Feed>();
+
+function feedFor(key: string): Feed {
+  let feed = feeds.get(key);
+  if (!feed) {
+    feed = {
+      state: IDLE,
+      listeners: new Set(),
+      users: 0,
+      rpc: null,
+      stop: null,
+    };
+    feeds.set(key, feed);
+  }
+  return feed;
+}
+
+function setFeed(feed: Feed, patch: Partial<FeedState>) {
+  feed.state = { ...feed.state, ...patch };
+  for (const listener of feed.listeners) listener();
+}
+
+function startFeed(feed: Feed, rpc: ChatRpc) {
+  let disposed = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let attempt = 0;
+  let cancel = () => {};
+  let providers: Parameters<typeof limitsSnapshot>[0];
+  let sources: Parameters<typeof limitsSnapshot>[1];
+  const publish = () =>
+    setFeed(feed, {
+      snapshot: limitsSnapshot(providers, sources),
+      error: null,
+    });
+  const connect = () => {
+    const stream = rpc.subscribe(
+      "subscribeServerConfig",
+      { usageLimitSources: true },
+      (event) => {
+        if (disposed) return;
+        attempt = 0;
+        if (event.type === "snapshot") {
+          providers = event.config.providers;
+          sources = event.config.usageLimitSources ?? sources;
+          publish();
+        } else if (event.type === "providerStatuses") {
+          providers = event.payload.providers;
+          publish();
+        } else if (event.type === "usageLimitSourcesUpdated") {
+          sources = event.payload.sources;
+          if (providers) publish();
+        }
+      },
+    );
+    cancel = stream.cancel;
+    const again = (error?: unknown) => {
+      if (disposed) return;
+      // Keep the last snapshot on screen; say only that it may be out of date.
+      if (error) setFeed(feed, { error: message(error) });
+      retry = setTimeout(connect, Math.min(30_000, 2_000 * 2 ** attempt++));
+    };
+    void stream.done.then(() => again(), again);
+  };
+  connect();
+  return () => {
+    disposed = true;
+    clearTimeout(retry);
+    cancel();
+  };
+}
+
+/** Keeps the host's limits subscribed while any caller is mounted and returns the latest state. */
+export function useLimitsFeed(key: string | null, rpc: ChatRpc | null) {
+  const feed = key ? feedFor(key) : null;
+  useEffect(() => {
+    if (!feed || !rpc) return;
+    feed.users++;
+    if (feed.rpc !== rpc) {
+      feed.stop?.();
+      feed.rpc = rpc;
+      feed.stop = startFeed(feed, rpc);
+    }
+    return () => {
+      feed.users--;
+      if (feed.users === 0) {
+        feed.stop?.();
+        feed.stop = null;
+        feed.rpc = null;
+      }
+    };
+  }, [feed, rpc]);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!feed) return () => {};
+      feed.listeners.add(listener);
+      return () => feed.listeners.delete(listener);
+    },
+    [feed],
+  );
+  const state = useSyncExternalStore(
+    subscribe,
+    () => feed?.state ?? IDLE,
+    () => feed?.state ?? IDLE,
+  );
+  const refresh = useCallback(async () => {
+    if (!feed || !rpc || feed.state.refreshing) return;
+    setFeed(feed, { refreshing: true });
+    try {
+      // Fresh probes publish through the subscription; the reply only says they finished.
+      await rpc.request("server.refreshProviders", { fresh: true });
+      setFeed(feed, { error: null });
+    } catch (error) {
+      setFeed(feed, { error: message(error) });
+    } finally {
+      setFeed(feed, { refreshing: false });
+    }
+  }, [feed, rpc]);
+  return { ...state, refresh };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Presentation
+
+const BAR_COLOR: Record<string, string> = {
+  codex: "var(--foreground)",
+  claudeAgent: "#d97757",
+  grok: "color-mix(in oklab, var(--foreground) 72%, var(--background))",
+  cursor: "#8b8b8b",
+  opencode: "#5b9bbd",
+  antigravity: "#8c7bd1",
+  pi: "#4d9f8a",
+  muse: "#0866ff",
+};
+const barColor = (driver: string, accent?: string) =>
+  (accent && /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(accent)
+    ? accent
+    : undefined) ??
+  BAR_COLOR[driver] ??
+  "var(--foreground)";
+
+const PACE: Record<LimitPace, { label: string; Icon: typeof GaugeIcon }> = {
+  ahead: {
+    label: "Ahead of pace: spending faster than the window elapses",
+    Icon: TrendingUpIcon,
+  },
+  on: { label: "On pace with the window", Icon: GaugeIcon },
+  under: {
+    label: "Under pace: headroom left for the rest of the window",
+    Icon: TrendingDownIcon,
+  },
+};
+
+function PaceIcon({ pace }: { pace: LimitPace }) {
+  const { label, Icon } = PACE[pace];
   return (
-    <svg
-      viewBox="0 0 900 190"
+    <span
       role="img"
-      aria-label={`${metric === "cost" ? "Estimated cost" : "Tokens"} over time`}
-      className="h-48 w-full text-primary"
+      aria-label={label}
+      title={label}
+      className="inline-flex text-muted-foreground"
     >
-      <title>{metric === "cost" ? "Estimated cost" : "Token usage"} over time</title>
-      <line x1="20" y1="160" x2="880" y2="160" stroke="currentColor" opacity=".15" />
-      {periods.map((p, i) => (
-        <g key={p.time}>
-          <rect
-            x={20 + i * width}
-            y={160 - (p[metric] / maximum) * 135}
-            width={Math.max(1, width - 2)}
-            height={(p[metric] / maximum) * 135}
-            rx="2"
-            fill="currentColor"
-            opacity=".8"
-          >
-            <title>
-              {p.time}: {metric === "cost" ? usageUsd(p.cost) : usageCount(p.tokens)}
-            </title>
-          </rect>
-          {(i === 0 ||
-            i === periods.length - 1 ||
-            (periods.length > 4 && i % Math.ceil(periods.length / 5) === 0)) && (
-            <text x={20 + i * width} y="183" fill="currentColor" opacity=".6" fontSize="11">
-              {p.time.length > 10
-                ? new Date(p.time).toLocaleTimeString([], { hour: "numeric" })
-                : p.time.slice(5)}
-            </text>
-          )}
-        </g>
-      ))}
-    </svg>
+      <Icon className="size-3.5" />
+    </span>
   );
 }
 
-function Limits({
-  config,
-  rpc,
-  onSaved,
-}: {
-  config: Config;
-  rpc: ChatRpc | null;
-  onSaved: () => void;
-}) {
-  const limits = usageLimits(config.providers, config.usageLimitSources);
-  const [choice, setChoice] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-  const reset = async (input: ChatMethods["provider.consumeResetCredit"]["input"]) => {
-    if (!rpc) return;
-    setSaving(true);
-    setNotice(null);
-    try {
-      const receipt = await rpc.request("provider.consumeResetCredit", input, { mutation: true });
-      setNotice(
-        {
-          reset: "Reset applied.",
-          nothingToReset: "These windows do not need a reset.",
-          noCredit: "No reset credit is available.",
-          alreadyRedeemed: "This credit was already used.",
-        }[receipt.outcome] + (receipt.warning ? ` ${receipt.warning}` : ""),
-      );
-      setChoice(null);
-      onSaved();
-    } catch (error) {
-      setNotice(message(error));
-    } finally {
-      setSaving(false);
-    }
+const resetsLabel = (window: LimitWindow, now: number) => {
+  const text = formatResetsIn(window, now);
+  return text === null
+    ? null
+    : text === "reset due"
+      ? text
+      : `resets in ${text}`;
+};
+
+const timestamp = (value: string | number) =>
+  new Date(value).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+
+// The tick sits in a transparent gap cut from the track, clamped inside at 0% and 100%.
+function paceMarkStyles(timeLeft: number | null) {
+  if (timeLeft === null) return null;
+  const at = `clamp(3px, ${timeLeft}%, calc(100% - 3px))`;
+  const [left, right] = [`calc(${at} - 3px)`, `calc(${at} + 3px)`];
+  const [near, far] = ["-1px", "calc(100% + 1px)"];
+  return {
+    tick: { left: at } satisfies CSSProperties,
+    gap: {
+      clipPath: `polygon(${near} ${near}, ${left} ${near}, ${left} ${far}, ${right} ${far}, ${right} ${near}, ${far} ${near}, ${far} ${far}, ${near} ${far})`,
+    } satisfies CSSProperties,
+    // The track is painted on the focusable button, which a clip would cut its focus ring from.
+    gappedTrack: {
+      backgroundColor: "transparent",
+      backgroundImage: `linear-gradient(to right, var(--color-muted) ${left}, transparent ${left}, transparent ${right}, var(--color-muted) ${right})`,
+    } satisfies CSSProperties,
   };
+}
+
+/** Below 6px there is no room for the gap and tick, so the segment draws neither. */
+function usePaceMark(timeLeft: number | null) {
+  const [bar, setBar] = useState<HTMLElement | null>(null);
+  const [roomy, setRoomy] = useState(false);
+  useLayoutEffect(() => {
+    if (!bar) return;
+    const measure = () => setRoomy(bar.getBoundingClientRect().width >= 6);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [bar]);
+  return [setBar, roomy ? paceMarkStyles(timeLeft) : null] as const;
+}
+
+function accountName(account: LimitAccount) {
+  return account.displayName ?? account.email ?? providerLabel(account.driver);
+}
+
+function Row({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
   return (
-    <div className="divide-y divide-border">
-      {notice && (
-        <p role="status" className="pb-3 text-sm">
-          {notice}
-        </p>
-      )}
-      {!limits.length && (
-        <p className="py-8 text-sm text-muted-foreground">No enabled providers on this Tot host.</p>
-      )}
-      {limits.map((p) => (
-        <section key={p.instanceId} className="py-5 first:pt-0">
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-            <h3 className="text-sm font-medium">{p.label}</h3>
-            {p.limits && (
-              <span className="text-xs text-muted-foreground">
-                Checked {timestamp(p.limits.checkedAt)}
-              </span>
-            )}
-          </div>
-          {!p.limits || !p.limits.windows.length ? (
-            <p className="text-sm text-muted-foreground">
-              {p.limits?.unavailable?.message ??
-                (p.limits?.unavailable?.reason === "unsupported"
-                  ? "This account does not report usage limits."
-                  : "Limits have not been reported. Refresh to check again.")}
-            </p>
-          ) : (
-            <div className="grid gap-4 sm:grid-cols-2">
-              {p.limits.windows.map((w) => (
-                <div key={w.id}>
-                  <div className="mb-1.5 flex justify-between gap-3 text-sm">
-                    <span>{w.label}</span>
-                    <span className={cn("tabular-nums", w.usedPercent >= 95 && "text-destructive")}>
-                      {Math.max(0, 100 - w.usedPercent).toFixed(0)}% left
-                    </span>
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-label={`${p.label}: ${w.label} used`}
-                    aria-valuenow={w.usedPercent}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    className="h-1.5 overflow-hidden rounded-full bg-muted"
-                  >
-                    <div
-                      className={cn(
-                        "h-full rounded-full bg-primary",
-                        w.usedPercent >= 95 && "bg-destructive",
-                      )}
-                      style={{ width: `${w.usedPercent}%` }}
-                    />
-                  </div>
-                  <p className="mt-1.5 text-xs text-muted-foreground">
-                    {w.resetsAt ? `Resets ${timestamp(w.resetsAt)}` : "Reset time not reported"}
-                  </p>
-                </div>
-              ))}
-            </div>
-          )}
-          {!!p.limits?.resetCredits?.availableCount && p.resetCreditInput && (
-            <div className="mt-3 text-xs">
-              {choice === p.instanceId ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-lg bg-muted p-3">
-                  <span>Use one reset credit for {p.label}?</span>
-                  <Button
-                    size="sm"
-                    disabled={saving}
-                    onClick={() => void reset(p.resetCreditInput!)}
-                  >
-                    Confirm reset
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    disabled={saving}
-                    onClick={() => setChoice(null)}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!rpc}
-                  onClick={() => setChoice(p.instanceId)}
-                >
-                  Use reset credit ({p.limits.resetCredits.availableCount} available)
-                </Button>
-              )}
-            </div>
-          )}
-          {p.limits?.unavailable?.reason === "probeFailed" && p.limits.windows.length > 0 && (
-            <p className="mt-2 text-xs text-destructive">
-              Latest check failed; these are the last reported limits.
-            </p>
-          )}
-        </section>
-      ))}
-      <p className="pt-4 text-xs leading-relaxed text-muted-foreground">
-        Limits are account snapshots, separate from recorded token usage. A passed reset time or an
-        unavailable snapshot does not confirm that quota has refreshed.
-      </p>
+    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-x-3">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-foreground tabular-nums">
+        {children}
+      </span>
     </div>
   );
 }
 
-function ModelDetails({
-  model,
-  config,
-  rpc,
-  onSaved,
+const OUTCOME: Record<string, string> = {
+  reset: "Reset applied. Your windows have cleared.",
+  nothingToReset: "Nothing to reset right now.",
+  noCredit: "No reset credit left.",
+  alreadyRedeemed: "That credit was already redeemed.",
+};
+
+type Redeem = (account: LimitAccount, input: ResetCreditInput) => Promise<void>;
+
+function SegmentDetails({
+  account,
+  window,
+  restores,
+  now,
+  redeem,
+  busy,
+  onDone,
 }: {
-  model: Model;
-  config: Config | null;
-  rpc: ChatRpc;
-  onSaved: () => void;
+  account: LimitAccount;
+  window: LimitWindow;
+  restores: number | undefined;
+  now: number;
+  redeem: Redeem | null;
+  busy: boolean;
+  onDone: () => void;
 }) {
-  const price = config?.settings.usagePriceOverrides?.[model.model];
-  const [input, setInput] = useState(String(price?.inputCostPerMillionTokens ?? ""));
-  const [output, setOutput] = useState(String(price?.outputCostPerMillionTokens ?? ""));
-  const [cacheRead, setCacheRead] = useState(String(price?.cacheReadCostPerMillionTokens ?? ""));
-  const [cacheWrite, setCacheWrite] = useState(String(price?.cacheWriteCostPerMillionTokens ?? ""));
-  const [alias, setAlias] = useState(config?.settings.usageModelAliases?.[model.model] ?? "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const save = async (patch: ChatMethods["server.updateSettings"]["input"]["patch"]) => {
-    setSaving(true);
-    setError(null);
-    try {
-      await rpc.request("server.updateSettings", { patch }, { mutation: true });
-      onSaved();
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-  const valid = (value: string) =>
-    value.trim() !== "" && Number.isFinite(Number(value)) && Number(value) >= 0;
-  const inputTotal = model.input + model.cacheRead + model.cacheWrite;
+  const [confirming, setConfirming] = useState(false);
+  const timeLeft = paceRemainingPercent(window, now);
+  const resets = formatResetsIn(window, now);
+  const credits = account.limits.resetCredits;
+  const expires = credits?.nextExpiresAt
+    ? formatDuration(Date.parse(credits.nextExpiresAt) - now)
+    : null;
   return (
-    <details className="border-b border-border py-3 last:border-0">
-      <summary className="grid cursor-pointer grid-cols-[minmax(0,1fr)_5rem_5.5rem] items-center gap-3 text-sm marker:text-muted-foreground">
-        <span className="truncate">
-          <span className="font-medium">{model.model}</span>
-          <span className="ml-2 text-xs text-muted-foreground">{model.provider}</span>
+    <div className="flex flex-col gap-2.5 p-1 text-xs">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+          <ProviderIcon driverKind={account.driver} className="size-4" />
+          <span className="truncate">{accountName(account)}</span>
         </span>
-        <span className="text-right tabular-nums">{usageCount(model.tokens)}</span>
-        <span className="text-right tabular-nums">
-          {model.unpriced >= model.records
-            ? "Unpriced"
-            : `${usageUsd(model.cost)}${model.unpriced ? "+" : ""}`}
-        </span>
-      </summary>
-      <div className="pt-4 text-sm">
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-2 text-xs sm:grid-cols-3">
-          {[
-            ["Input", model.input],
-            ["Cache read", model.cacheRead],
-            ["Cache creation", model.cacheWrite],
-            ["Output", model.output],
-            ["Reasoning (part of output)", model.reasoning],
-            ["Records", model.records],
-          ].map(([label, value]) => (
-            <div key={String(label)} className="flex justify-between gap-2">
-              <dt className="text-muted-foreground">{label}</dt>
-              <dd className="tabular-nums">{usageCount(Number(value))}</dd>
-            </div>
-          ))}
-        </dl>
-        <p className="mt-3 text-xs text-muted-foreground">
-          {inputTotal
-            ? `${Math.round((model.cacheRead / inputTotal) * 100)}% of input came from cache. `
-            : ""}
-          {model.unpriced
-            ? `${model.unpriced} records have no price; estimated cost excludes those records.`
-            : "Cost is estimated from recorded usage and available rates."}
+        {account.email && account.displayName ? (
+          <span className="truncate text-muted-foreground">
+            {account.email}
+          </span>
+        ) : null}
+      </div>
+      <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
+        {account.plan ? <Row label="Plan">{account.plan}</Row> : null}
+        {account.sourceLabel ? (
+          <Row label="Via">{account.sourceLabel}</Row>
+        ) : null}
+        <Row label="Checked">{timestamp(account.limits.checkedAt)}</Row>
+      </div>
+      <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
+        <Row label="Left">{remainingPercent(window)}%</Row>
+        {window.resetsAt ? (
+          <Row label="Resets">
+            {resetPassed(window, now)
+              ? `${timestamp(window.resetsAt)} · passed, awaiting a new check`
+              : `${timestamp(window.resetsAt)}${resets ? ` · in ${resets}` : ""}`}
+          </Row>
+        ) : null}
+        {timeLeft !== null ? (
+          <Row label="Even pace">{timeLeft}% left by now</Row>
+        ) : null}
+        {restores ? <Row label="Restores">+{restores}% of pool</Row> : null}
+      </div>
+      {account.stale ? (
+        <p className="border-t border-border/60 pt-2.5 text-muted-foreground">
+          The latest check failed. These are the last reported limits.
         </p>
-        {config && (
-          <details className="mt-4">
-            <summary className="cursor-pointer text-xs font-medium">
-              Custom pricing and model mapping
-            </summary>
-            <div className="mt-3 space-y-3 rounded-lg bg-muted/40 p-3">
-              <p className="text-xs text-muted-foreground">
-                USD per million tokens. A custom rate changes estimates on this host, never your
-                provider’s bill. Blank cache rates use the input rate.
-              </p>
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                {[
-                  ["Input", input, setInput],
-                  ["Output", output, setOutput],
-                  ["Cache read", cacheRead, setCacheRead],
-                  ["Cache write", cacheWrite, setCacheWrite],
-                ].map(([label, value, set]) => (
-                  <label key={String(label)} className="space-y-1 text-xs">
-                    <span>{String(label)}</span>
-                    <Input
-                      type="number"
-                      min="0"
-                      step="any"
-                      value={value as string}
-                      onChange={(e) => (set as (value: string) => void)(e.target.value)}
-                    />
-                  </label>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-2">
+      ) : null}
+      {redeem && account.redeem && credits && credits.availableCount > 0 ? (
+        <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
+          <span className="text-muted-foreground tabular-nums">
+            {credits.availableCount}{" "}
+            {credits.availableCount === 1 ? "reset credit" : "reset credits"}{" "}
+            banked{expires ? ` · next expires in ${expires}` : ""}
+          </span>
+          {confirming ? (
+            <div className="flex flex-col gap-2 rounded-lg bg-muted/60 p-2.5">
+              <span className="text-foreground">
+                Redeem one credit and clear this account’s current windows? This
+                cannot be undone.
+              </span>
+              <div className="flex justify-end gap-1.5">
                 <Button
-                  size="sm"
-                  disabled={
-                    saving ||
-                    !valid(input) ||
-                    !valid(output) ||
-                    (!!cacheRead && !valid(cacheRead)) ||
-                    (!!cacheWrite && !valid(cacheWrite))
-                  }
-                  onClick={() =>
-                    void save({
-                      usagePriceOverrides: {
-                        [model.model]: {
-                          inputCostPerMillionTokens: Number(input),
-                          outputCostPerMillionTokens: Number(output),
-                          ...(cacheRead
-                            ? { cacheReadCostPerMillionTokens: Number(cacheRead) }
-                            : {}),
-                          ...(cacheWrite
-                            ? { cacheWriteCostPerMillionTokens: Number(cacheWrite) }
-                            : {}),
-                        },
-                      },
-                    })
-                  }
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setConfirming(false)}
                 >
-                  Save price
+                  Cancel
                 </Button>
-                {price && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={() => void save({ usagePriceOverrides: { [model.model]: null } })}
-                  >
-                    Use automatic price
-                  </Button>
-                )}
-              </div>
-              <label className="block space-y-1 text-xs">
-                <span>Map this model to a known pricing model</span>
-                <Input
-                  value={alias}
-                  onChange={(e) => setAlias(e.target.value)}
-                  placeholder="Exact model identifier"
-                />
-              </label>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={saving}
-                onClick={() =>
-                  void save({ usageModelAliases: { [model.model]: alias.trim() || null } })
-                }
-              >
-                {alias.trim() ? "Save mapping" : "Remove mapping"}
-              </Button>
-            </div>
-          </details>
-        )}
-        {error && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
-            {error}
-          </p>
-        )}
-      </div>
-    </details>
-  );
-}
-
-export function UsageView({ rpc }: { rpc: ChatRpc | null }) {
-  const [tab, setTab] = useState<"usage" | "limits">("usage");
-  const [days, setDays] = useState("7");
-  const [timeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const initialRange = useMemo(() => usageWindow(7, timeZone), [timeZone]);
-  const [since, setSince] = useState(initialRange.sinceDay);
-  const [until, setUntil] = useState(initialRange.untilDay);
-  const [provider, setProvider] = useState("all");
-  const [breakdown, setBreakdown] = useState<"models" | "providers" | "time">("models");
-  const [metric, setMetric] = useState<"cost" | "tokens">("cost");
-  const [summary, setSummary] = useState<UsageSummary | null>(null);
-  const [config, setConfig] = useState<Config | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [limitsError, setLimitsError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [limitsLoading, setLimitsLoading] = useState(false);
-  const [ratesBusy, setRatesBusy] = useState(false);
-  const generation = useRef(0);
-  const range = useMemo(
-    () =>
-      days === "custom"
-        ? { sinceDay: since, untilDay: until, timeZone, resolution: "day" as const }
-        : usageWindow(Number(days), timeZone),
-    [days, since, until, timeZone],
-  );
-  const load = useCallback(
-    async (fresh = false, refreshLimits = false) => {
-      if (!rpc) return;
-      const turn = ++generation.current;
-      setLoading(true);
-      setError(null);
-      setLimitsError(null);
-      setLimitsLoading(true);
-      const key = JSON.stringify(range);
-      setSummary(usageCache.get(rpc)?.get(key) ?? null);
-      const usage = rpc
-        .request("server.getUsageSummary", { ...range, awaitRefresh: fresh })
-        .then((value) => {
-          if (turn !== generation.current) return;
-          if (!compatibleUsage(value.contractVersion)) {
-            setError(
-              "This host uses an incompatible usage format. Update the Tot client and host together.",
-            );
-            return;
-          }
-          const cached = usageCache.get(rpc) ?? new Map<string, UsageSummary>();
-          cached.set(key, value);
-          if (cached.size > 12) cached.delete(cached.keys().next().value!);
-          usageCache.set(rpc, cached);
-          setSummary(value);
-        })
-        .catch((error) => {
-          if (turn === generation.current) setError(message(error));
-        })
-        .finally(() => {
-          if (turn === generation.current) setLoading(false);
-        });
-      // Limits must not hold recorded usage behind provider or account refreshes.
-      void (async () => {
-        try {
-          if (refreshLimits) await rpc.request("server.refreshProviders", { fresh: true });
-          const value = await rpc.request("server.getConfig", {});
-          if (turn !== generation.current) return;
-          setConfig((current) => ({
-            ...value,
-            ...(current?.usageLimitSources ? { usageLimitSources: current.usageLimitSources } : {}),
-          }));
-        } catch (error) {
-          if (turn === generation.current) setLimitsError(message(error));
-        } finally {
-          if (turn === generation.current) setLimitsLoading(false);
-        }
-      })();
-      await usage;
-    },
-    [rpc, range],
-  );
-  useEffect(() => {
-    void load();
-    return () => {
-      generation.current++;
-    };
-  }, [load]);
-  useEffect(() => {
-    if (!rpc) return;
-    let disposed = false;
-    setConfig(null);
-    const stream = rpc.subscribe("subscribeServerConfig", { usageLimitSources: true }, (event) => {
-      if (disposed) return;
-      if (event.type === "snapshot") setConfig(event.config);
-      if (event.type === "providerStatuses")
-        setConfig((current) =>
-          current ? { ...current, providers: event.payload.providers } : current,
-        );
-      if (event.type === "settingsUpdated")
-        setConfig((current) =>
-          current ? { ...current, settings: event.payload.settings } : current,
-        );
-      if (event.type === "usageLimitSourcesUpdated")
-        setConfig((current) =>
-          current ? { ...current, usageLimitSources: event.payload.sources } : current,
-        );
-    });
-    void stream.done.catch((error) => {
-      if (!disposed) setLimitsError(message(error));
-    });
-    return () => {
-      disposed = true;
-      stream.cancel();
-    };
-  }, [rpc]);
-  const totals = useMemo(
-    () => (summary ? summarizeUsage(summary, provider) : null),
-    [summary, provider],
-  );
-  const providers = useMemo(
-    () =>
-      [
-        ...new Set([
-          ...(summary?.buckets.map((b) => b.provider) ?? []),
-          ...(summary?.sources.map((s) => s.fingerprint.provider) ?? []),
-        ]),
-      ].sort(),
-    [summary],
-  );
-  const refreshRates = async () => {
-    if (!rpc) return;
-    setRatesBusy(true);
-    try {
-      await rpc.request("server.refreshUsageRates", {}, { mutation: true });
-      await load(true);
-    } catch (e) {
-      setError(message(e));
-    } finally {
-      setRatesBusy(false);
-    }
-  };
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3">
-        <div className="mr-auto flex min-w-0 items-center gap-2">
-          <span className="hidden text-sm text-muted-foreground sm:inline">Tot host</span>
-          <span className="hidden text-muted-foreground/40 sm:inline">/</span>
-          <Select value={provider} onValueChange={setProvider}>
-            <SelectTrigger size="sm" aria-label="Usage provider">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper" align="start">
-              <SelectGroup>
-                <SelectItem value="all">All providers</SelectItem>
-                {providers.map((p) => (
-                  <SelectItem key={p} value={p}>
-                    {p}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
-        {tab === "usage" && (
-          <>
-            <ToggleGroup
-              type="single"
-              size="sm"
-              aria-label="Usage period"
-              value={days}
-              className="hidden sm:flex"
-              onValueChange={(value) => {
-                if (value) setDays(value);
-              }}
-            >
-              {periods.map(([value, label]) => (
-                <ToggleGroupItem key={value} value={value}>
-                  {label}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-            <div className="sm:hidden">
-              <Select value={days} onValueChange={setDays}>
-                <SelectTrigger size="sm" aria-label="Usage period">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper" align="end">
-                  <SelectGroup>
-                    {periods.map(([value, label]) => (
-                      <SelectItem key={value} value={value}>
-                        {label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-          </>
-        )}
-        <ToggleGroup
-          type="single"
-          size="sm"
-          aria-label="Usage metric"
-          value={tab === "limits" ? "limits" : metric}
-          onValueChange={(value) => {
-            if (value === "limits") setTab("limits");
-            else if (value === "cost" || value === "tokens") {
-              setMetric(value);
-              setTab("usage");
-            }
-          }}
-        >
-          <ToggleGroupItem value="cost">Cost</ToggleGroupItem>
-          <ToggleGroupItem value="tokens">Tokens</ToggleGroupItem>
-          <ToggleGroupItem value="limits">Provider limits</ToggleGroupItem>
-        </ToggleGroup>
-        <Button
-          size="sm"
-          variant="ghost"
-          aria-label={tab === "limits" ? "Refresh limits" : "Refresh usage"}
-          disabled={!rpc || loading}
-          onClick={() => void load(true, true)}
-        >
-          <RefreshCwIcon className={cn("size-3.5", loading && "motion-safe:animate-spin")} />
-          <span className="hidden sm:inline">Refresh</span>
-        </Button>
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7">
-        {!rpc && (
-          <p className="text-sm text-muted-foreground">
-            Connect to Tot to view this host’s usage and provider limits.
-          </p>
-        )}
-        {tab === "limits" ? (
-          <>
-            {limitsError && (
-              <p role="alert" className="mb-4 text-sm text-destructive">
-                {limitsError}
-              </p>
-            )}
-            {config ? (
-              <Limits config={config} rpc={rpc} onSaved={() => void load(false, true)} />
-            ) : (
-              limitsLoading && (
-                <p role="status" className="text-sm text-muted-foreground">
-                  Reading provider limits…
-                </p>
-              )
-            )}
-          </>
-        ) : (
-          <>
-            <div className="mb-5 flex flex-wrap items-center gap-2">
-              <span className="ml-auto text-xs text-muted-foreground">{timeZone}</span>
-              {days === "custom" && (
-                <div className="flex w-full flex-wrap gap-2">
-                  <Input
-                    aria-label="Usage start date"
-                    className="w-auto"
-                    type="date"
-                    value={since}
-                    max={until}
-                    onChange={(e) => setSince(e.target.value)}
-                  />
-                  <Input
-                    aria-label="Usage end date"
-                    className="w-auto"
-                    type="date"
-                    value={until}
-                    min={since}
-                    onChange={(e) => setUntil(e.target.value)}
-                  />
-                </div>
-              )}
-            </div>
-            {error && (
-              <p role="alert" className="mb-4 text-sm text-destructive">
-                {error}
-              </p>
-            )}
-            {loading && !summary && (
-              <div
-                role="status"
-                aria-label="Reading recorded usage"
-                className="flex flex-col gap-6"
-              >
-                <div className="grid gap-8 sm:grid-cols-[18rem_1fr]">
-                  <div className="flex flex-col gap-4">
-                    <Skeleton className="h-10 w-36" />
-                    <Skeleton className="h-4 w-28" />
-                    <Skeleton className="h-20 w-full" />
-                  </div>
-                  <Skeleton className="h-48 w-full" />
-                </div>
-                <Skeleton className="h-40 w-full" />
-              </div>
-            )}
-            {summary && totals && (
-              <>
-                <section
-                  aria-busy={loading}
-                  className={cn(
-                    "grid gap-8 lg:grid-cols-[18rem_minmax(0,1fr)]",
-                    loading && "opacity-50",
-                  )}
-                >
-                  <dl className="grid content-start grid-cols-2 gap-5 [&>div:first-child]:col-span-2 [&>div:first-child>dd]:text-4xl">
-                    {[
-                      [
-                        metric === "tokens" ? "Tokens" : "Estimated cost",
-                        metric === "tokens"
-                          ? totals.readable
-                            ? usageCount(totals.tokens)
-                            : "—"
-                          : !totals.readable
-                            ? "Unavailable"
-                            : totals.records > 0 && totals.unpriced >= totals.records
-                              ? "Unpriced"
-                              : totals.unpriced
-                                ? `${usageUsd(totals.cost)}+`
-                                : usageUsd(totals.cost),
-                      ],
-                      ["Tokens", totals.readable ? usageCount(totals.tokens) : "—"],
-                      ["Sessions", totals.readable ? usageCount(totals.sessions) : "—"],
-                      [
-                        "Cache savings",
-                        !totals.readable ||
-                        (totals.records > 0 && totals.unpriced >= totals.records)
-                          ? "Unavailable"
-                          : usageUsd(totals.savings),
-                      ],
-                    ].map(([label, value]) => (
-                      <div key={label}>
-                        <dt className="text-xs text-muted-foreground">{label}</dt>
-                        <dd className="mt-1 text-xl font-medium tabular-nums">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                  {totals.records > 0 &&
-                  (metric === "tokens" || totals.unpriced < totals.records) ? (
-                    <UsageChart periods={totals.periods} metric={metric} />
-                  ) : (
-                    <p className="py-10 text-center text-sm text-muted-foreground">
-                      {totals.records > 0
-                        ? "These records have no price. Switch to Tokens to see their usage."
-                        : "No recorded usage in this period."}
-                    </p>
-                  )}
-                </section>
-                {totals.unpriced > 0 && (
-                  <p className="mt-3 text-xs text-muted-foreground">
-                    {totals.unpriced} records have no price. Estimated cost includes only priced
-                    records.
-                  </p>
-                )}
-
-                <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs">
-                  {providers.map((p) => {
-                    const found = summary.buckets.filter((b) => b.provider === p);
-                    return (
-                      <button
-                        key={p}
-                        className="rounded text-muted-foreground underline-offset-4 hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-                        onClick={() => setProvider(p)}
-                      >
-                        {p} ·{" "}
-                        {usageCount(
-                          found.reduce(
-                            (n, b) =>
-                              n +
-                              b.totals.uncachedInputTokens +
-                              b.totals.cachedInputTokens +
-                              b.totals.cacheCreationTokens +
-                              b.totals.outputTokens,
-                            0,
-                          ),
-                        )}{" "}
-                        tokens
-                      </button>
-                    );
-                  })}
-                </div>
-                <ToggleGroup
-                  type="single"
-                  size="sm"
-                  className="mt-7"
-                  aria-label="Usage breakdown"
-                  value={breakdown}
-                  onValueChange={(value) => {
-                    if (value === "models" || value === "providers" || value === "time")
-                      setBreakdown(value);
+                <Button
+                  size="xs"
+                  disabled={busy}
+                  onClick={() => {
+                    onDone();
+                    void redeem(account, account.redeem!);
                   }}
                 >
-                  <ToggleGroupItem value="models">Models</ToggleGroupItem>
-                  <ToggleGroupItem value="providers">Providers</ToggleGroupItem>
-                  <ToggleGroupItem value="time">By time</ToggleGroupItem>
-                </ToggleGroup>
-                <div className="mt-7 grid grid-cols-[minmax(0,1fr)_5rem_5.5rem] gap-3 border-b border-border pb-2 text-xs text-muted-foreground">
-                  <span>
-                    {breakdown === "models"
-                      ? "Model"
-                      : breakdown === "providers"
-                        ? "Provider"
-                        : "Time"}
+                  Use credit
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              size="xs"
+              variant="outline"
+              className="self-start"
+              disabled={busy}
+              onClick={() => setConfirming(true)}
+            >
+              {busy ? "Using…" : "Use reset"}
+            </Button>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ResetChip({
+  resets,
+  credits,
+}: {
+  resets: string | null;
+  credits: number;
+}) {
+  if (!resets && !credits) return null;
+  return (
+    <span className="ms-auto flex min-w-0 items-center gap-1.5 overflow-hidden rounded-md bg-background/85 px-1.5 py-0.5 text-ui-2xs whitespace-nowrap text-foreground tabular-nums">
+      {resets ? (
+        <span className="inline-flex items-center gap-1">
+          <RotateCwIcon className="size-3" />
+          {resets}
+        </span>
+      ) : null}
+      {credits ? (
+        <>
+          {resets ? <span className="text-muted-foreground">·</span> : null}
+          <span className="inline-flex items-center gap-0.5 font-medium">
+            <TicketIcon className="size-3" />
+            {credits}
+          </span>
+        </>
+      ) : null}
+    </span>
+  );
+}
+
+function PoolSegment({
+  account,
+  window,
+  restores,
+  refillPercent,
+  color,
+  now,
+  index,
+  showAccountName,
+  redeem,
+  busy,
+}: {
+  account: LimitAccount;
+  window: LimitWindow;
+  restores: number | undefined;
+  refillPercent: number;
+  color: string;
+  now: number;
+  index: number;
+  showAccountName: boolean;
+  redeem: Redeem | null;
+  busy: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const remaining = remainingPercent(window);
+  const timeLeft = paceRemainingPercent(window, now);
+  const [segmentRef, paceMark] = usePaceMark(timeLeft);
+  const resets = formatResetsIn(window, now);
+  const credits = account.limits.resetCredits?.availableCount ?? 0;
+  const name = accountName(account);
+  const label = `${name}: ${remaining}% left${resets ? `, ${resetsLabel(window, now)}` : ""}${
+    timeLeft === null ? "" : `, ${timeLeft}% of the window left`
+  }${credits ? `, ${credits} reset ${credits === 1 ? "credit" : "credits"} banked` : ""}${
+    account.stale ? ", last check failed" : ""
+  }`;
+  const details = (
+    <SegmentDetails
+      account={account}
+      window={window}
+      restores={restores}
+      now={now}
+      redeem={redeem}
+      busy={busy}
+      onDone={() => setOpen(false)}
+    />
+  );
+  return (
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            ref={segmentRef}
+            type="button"
+            aria-label={label}
+            style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
+            className="relative h-5 min-w-0 cursor-pointer rounded-lg bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[state=open]:ring-1 data-[state=open]:ring-border @lg/pool:h-8"
+          >
+            <span
+              aria-hidden
+              className="absolute inset-0 overflow-hidden rounded-lg"
+            >
+              <span className="absolute inset-0" style={paceMark?.gap}>
+                <span
+                  className={cn(
+                    "absolute inset-y-0 left-0 rounded-lg opacity-35",
+                    account.stale && "opacity-20",
+                  )}
+                  style={{ width: `${remaining}%`, backgroundColor: color }}
+                />
+                {remaining < 100 && refillPercent > 0 && resets ? (
+                  <span
+                    className="absolute inset-y-0 right-0 opacity-20"
+                    style={{
+                      width: `${Math.min(100 - remaining, refillPercent)}%`,
+                      backgroundImage: `repeating-linear-gradient(135deg, ${color} 0 1px, transparent 1px 5px)`,
+                    }}
+                  />
+                ) : null}
+              </span>
+            </span>
+            {paceMark ? (
+              <span
+                aria-hidden
+                className="absolute inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
+                style={paceMark.tick}
+              />
+            ) : null}
+            <span
+              aria-hidden
+              className="absolute inset-0 flex items-center justify-center text-[0.625rem] leading-none font-medium text-foreground/80 tabular-nums @lg/pool:hidden"
+            >
+              {index}
+            </span>
+            <span
+              aria-hidden
+              className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden px-2 text-xs @lg/pool:flex"
+            >
+              {showAccountName ? (
+                <>
+                  <span className="min-w-0 truncate font-medium text-foreground">
+                    {name}
                   </span>
-                  <span className="text-right">Tokens</span>
-                  <span className="text-right">Estimated cost</span>
-                </div>
-                {rpc &&
-                  breakdown === "models" &&
-                  totals.models.map((m) => (
-                    <ModelDetails
-                      key={`${m.provider}:${m.model}:${JSON.stringify(config?.settings.usagePriceOverrides?.[m.model])}:${config?.settings.usageModelAliases?.[m.model] ?? ""}`}
-                      model={m}
-                      config={config}
-                      rpc={rpc}
-                      onSaved={() => void load(true)}
-                    />
-                  ))}
-                {breakdown === "providers" &&
-                  providers
-                    .filter((p) => provider === "all" || p === provider)
-                    .map((p) => {
-                      const totals = summarizeUsage(summary, p);
-                      return (
-                        <button
-                          key={p}
-                          className="grid w-full grid-cols-[minmax(0,1fr)_5rem_5.5rem] gap-3 border-b border-border py-3 text-left text-sm hover:bg-muted/40"
-                          onClick={() => {
-                            setProvider(p);
-                            setBreakdown("models");
-                          }}
-                        >
-                          <span>{p}</span>
-                          <span className="text-right tabular-nums">
-                            {usageCount(totals.tokens)}
-                          </span>
-                          <span className="text-right tabular-nums">
-                            {totals.records > 0 && totals.unpriced >= totals.records
-                              ? "Unpriced"
-                              : `${usageUsd(totals.cost)}${totals.unpriced ? "+" : ""}`}
-                          </span>
-                        </button>
-                      );
-                    })}
-                {breakdown === "time" &&
-                  totals.periods.map((p) => (
-                    <div
-                      key={p.time}
-                      className="grid grid-cols-[minmax(0,1fr)_5rem_5.5rem] gap-3 border-b border-border py-3 text-sm"
-                    >
-                      <span>{p.time.length > 10 ? timestamp(p.time) : p.time}</span>
-                      <span className="text-right tabular-nums">{usageCount(p.tokens)}</span>
-                      <span className="text-right tabular-nums">
-                        {p.tokens > 0 && totals.unpriced >= totals.records
-                          ? "Unpriced"
-                          : usageUsd(p.cost)}
-                      </span>
-                    </div>
-                  ))}
-                <details className="mt-6 border-t border-border pt-4 text-xs">
-                  <summary className="cursor-pointer text-muted-foreground">
-                    Sources and pricing
-                  </summary>
-                  <div className="mt-3 space-y-3">
-                    {totals.sources.map((s, i) => (
-                      <div key={i}>
-                        <span className="font-medium">{s.fingerprint.provider}</span>
-                        <span className="ml-2 text-muted-foreground">
-                          {s.status}
-                          {s.refreshing ? " · updating" : ""} · {s.scannedFiles} files
-                        </span>
-                        {s.message && <p className="mt-1 text-muted-foreground">{s.message}</p>}
-                      </div>
-                    ))}
-                    <p className="text-muted-foreground">
-                      Pricing: {summary.pricing.status} · {summary.pricing.knownModels} known models
-                      {summary.pricing.fetchedAt
-                        ? ` · checked ${timestamp(summary.pricing.fetchedAt)}`
-                        : ""}
+                  <span className="shrink-0 font-medium text-foreground tabular-nums">
+                    {remaining}%
+                  </span>
+                </>
+              ) : null}
+              <ResetChip resets={resets} credits={credits} />
+            </span>
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          side="top"
+          sideOffset={6}
+          className="w-72 max-w-[calc(100vw-2rem)]"
+        >
+          {details}
+        </PopoverContent>
+      </Popover>
+      {/* Narrow bars carry an index; this legend names each one with its numbers. */}
+      <span
+        aria-hidden
+        style={{ gridColumn: "1 / -1", gridRow: index + 1 }}
+        className="flex min-w-0 items-center gap-2 px-0.5 text-xs @lg/pool:hidden"
+      >
+        <span className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-md text-[0.625rem] leading-none font-medium text-foreground/80 tabular-nums">
+          <span
+            className="absolute inset-0 rounded-md opacity-35"
+            style={{ backgroundColor: color }}
+          />
+          <span className="relative">{index}</span>
+        </span>
+        <span className="min-w-0 truncate font-medium text-foreground">
+          {name}
+        </span>
+        <span className="shrink-0 font-medium text-foreground tabular-nums">
+          {remaining}%
+        </span>
+        <span className="ms-auto flex shrink-0 items-center gap-1.5 text-ui-2xs text-muted-foreground tabular-nums">
+          {resets ? (
+            <span className="inline-flex items-center gap-1">
+              <RotateCwIcon className="size-3" />
+              {resets}
+            </span>
+          ) : null}
+          {credits ? (
+            <span className="inline-flex items-center gap-0.5 font-medium text-foreground">
+              <TicketIcon className="size-3" />
+              {credits}
+            </span>
+          ) : null}
+        </span>
+      </span>
+    </>
+  );
+}
+
+function PoolWindowCard({
+  pool,
+  color,
+  now,
+  label,
+  description,
+  redeem,
+  busyKey,
+}: {
+  pool: LimitPoolWindow;
+  color: string;
+  now: number;
+  label: string | null | undefined;
+  description: string | undefined;
+  redeem: Redeem | null;
+  busyKey: string | null;
+}) {
+  const nextRefill = pool.resets.find((reset) => reset.restoresPercent > 0);
+  const restores = new Map(
+    pool.resets.map((reset) => [
+      reset.member.account.key,
+      reset.restoresPercent,
+    ]),
+  );
+  return (
+    <div className="grid items-center gap-x-6 gap-y-3 rounded-xl border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+      <div className="flex flex-col gap-1">
+        {label !== null ? (
+          <span className="text-sm font-medium text-foreground">
+            {label ?? pool.label}
+          </span>
+        ) : null}
+        <span className="flex items-baseline gap-2">
+          <span className="text-3xl font-medium text-foreground tabular-nums">
+            {pool.remainingPercent}%
+          </span>
+          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <span>left</span>
+            {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
+          </span>
+        </span>
+        {nextRefill && pool.columns.length > 1 ? (
+          <span className="text-xs font-medium text-foreground tabular-nums">
+            ↻ +{nextRefill.restoresPercent}%
+          </span>
+        ) : null}
+      </div>
+      <div className="@container/pool min-w-0">
+        <div
+          className="grid gap-1"
+          style={{
+            gridTemplateColumns: `repeat(${pool.columns.length}, minmax(0, 1fr))`,
+          }}
+        >
+          {pool.columns.map((member, position) =>
+            member.window ? (
+              <PoolSegment
+                key={member.account.key}
+                account={member.account}
+                window={member.window}
+                restores={restores.get(member.account.key)}
+                refillPercent={member.refillPercent}
+                color={
+                  member.account.accentColor
+                    ? barColor(
+                        member.account.driver,
+                        member.account.accentColor,
+                      )
+                    : color
+                }
+                now={now}
+                index={position + 1}
+                showAccountName={pool.columns.length > 1}
+                redeem={redeem}
+                busy={busyKey === member.account.key}
+              />
+            ) : null,
+          )}
+        </div>
+      </div>
+      {description ? (
+        <p className="text-xs text-muted-foreground md:col-span-2">
+          {description}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function PoolSection({
+  pool,
+  now,
+  redeem,
+  busyKey,
+}: {
+  pool: LimitPool;
+  now: number;
+  redeem: Redeem | null;
+  busyKey: string | null;
+}) {
+  const label = providerLabel(pool.driver);
+  return (
+    <section className="flex flex-col gap-3" aria-label={`${label} limits`}>
+      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <ProviderIcon driverKind={pool.driver} className="size-4" />
+        {label}
+      </h2>
+      {displayLimitWindows(pool).map((window) => {
+        const details =
+          pool.driver === "cursor"
+            ? cursorUsageWindowDetails(window.id, pool)
+            : undefined;
+        return (
+          <PoolWindowCard
+            key={`${window.kind}:${window.id}`}
+            pool={window}
+            color={barColor(pool.driver)}
+            now={now}
+            label={details?.label}
+            description={details?.description}
+            redeem={redeem}
+            busyKey={busyKey}
+          />
+        );
+      })}
+    </section>
+  );
+}
+
+function LimitsSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Reading provider limits"
+      className="flex flex-col gap-8"
+    >
+      {[0, 1].map((key) => (
+        <div key={key} className="flex flex-col gap-3">
+          <Skeleton className="h-5 w-24" />
+          <div className="grid items-center gap-x-6 gap-y-3 rounded-xl border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-4 w-16" />
+              <Skeleton className="h-8 w-24" />
+            </div>
+            <Skeleton className="h-5 w-full rounded-lg md:h-8" />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const HIDDEN_KEY = "tot:usage-limits:hidden-providers";
+function readHidden(): Set<string> {
+  try {
+    const value = JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? "[]");
+    return new Set(
+      Array.isArray(value)
+        ? value.filter((item) => typeof item === "string")
+        : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+function writeHidden(hidden: ReadonlySet<string>) {
+  try {
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify([...hidden]));
+  } catch {
+    // A private window keeps the filter for this session only.
+  }
+}
+
+function useNow() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+  return now;
+}
+
+export function UsageView({
+  rpc,
+  environmentId = null,
+  closable = false,
+}: {
+  rpc: ChatRpc | null;
+  environmentId?: string | null;
+  closable?: boolean;
+}) {
+  const feed = useLimitsFeed(rpc ? (environmentId ?? "default") : null, rpc);
+  const now = useNow();
+  const [hidden, setHidden] = useState<Set<string>>(readHidden);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const snapshot = feed.snapshot;
+
+  const view = useMemo(() => {
+    if (!snapshot) return null;
+    const pools = collectLimitPools(collectLimitAccounts(snapshot), now);
+    const notices = collectLimitNotices(snapshot);
+    const links = collectExternalUsageLinks(snapshot);
+    const drivers = [
+      ...new Set([
+        ...pools.map((pool) => pool.driver),
+        ...notices.flatMap((notice) => (notice.driver ? [notice.driver] : [])),
+      ]),
+    ];
+    return { pools, notices, links, drivers };
+  }, [snapshot, now]);
+
+  const drivers = view?.drivers ?? [];
+  const shown = drivers.filter((driver) => !hidden.has(driver));
+  const toggle = (driver: string, visible: boolean) => {
+    setHidden((current) => {
+      const next = new Set(current);
+      if (visible) next.delete(driver);
+      else next.add(driver);
+      writeHidden(next);
+      return next;
+    });
+  };
+  const filterLabel =
+    drivers.length === 0
+      ? "Providers"
+      : shown.length === drivers.length
+        ? drivers.length === 1
+          ? providerLabel(drivers[0])
+          : `${drivers.length} providers`
+        : shown.length === 1
+          ? providerLabel(shown[0])
+          : `${shown.length} of ${drivers.length} providers`;
+
+  const redeem: Redeem | null = rpc
+    ? async (account, input) => {
+        setBusyKey(account.key);
+        setStatus(null);
+        try {
+          const receipt = await rpc.request(
+            "provider.consumeResetCredit",
+            input,
+            {
+              mutation: true,
+            },
+          );
+          setStatus(
+            `${accountName(account)}: ${receipt.warning ?? OUTCOME[receipt.outcome] ?? "Done."}`,
+          );
+          void feed.refresh();
+        } catch (error) {
+          setStatus(
+            `${accountName(account)}: ${message(error) || "Could not use the reset credit."}`,
+          );
+        } finally {
+          setBusyKey(null);
+        }
+      }
+    : null;
+
+  const pools = view?.pools.filter((pool) => !hidden.has(pool.driver)) ?? [];
+  const notices =
+    view?.notices.filter(
+      (notice) => !notice.driver || !hidden.has(notice.driver),
+    ) ?? [];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-12 items-center gap-1 border-b border-border px-3 py-2 sm:px-4">
+        <nav
+          aria-label="Usage filters"
+          className="mr-auto flex min-w-0 items-center gap-1 text-sm"
+        >
+          <DialogTitleOrSpan closable={closable} />
+          <span aria-hidden className="text-muted-foreground/50">
+            /
+          </span>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={drivers.length === 0}
+                aria-label={`Providers: ${filterLabel}`}
+                className="min-w-0 px-2 font-medium"
+              >
+                <span className="truncate">{filterLabel}</span>
+                <ChevronDownIcon className="text-muted-foreground" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="min-w-48">
+              {drivers.map((driver) => (
+                <DropdownMenuCheckboxItem
+                  key={driver}
+                  checked={!hidden.has(driver)}
+                  onSelect={(event) => event.preventDefault()}
+                  onCheckedChange={(checked) =>
+                    toggle(driver, checked === true)
+                  }
+                >
+                  <ProviderIcon driverKind={driver} className="size-4" />
+                  {providerLabel(driver)}
+                </DropdownMenuCheckboxItem>
+              ))}
+              {hidden.size > 0 ? (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setHidden(new Set());
+                      writeHidden(new Set());
+                    }}
+                  >
+                    Show all providers
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </nav>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={feed.refreshing ? "Refreshing limits" : "Refresh limits"}
+          title="Refresh limits"
+          disabled={!rpc || feed.refreshing}
+          onClick={() => void feed.refresh()}
+          className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+        >
+          <RefreshCwIcon
+            className={cn(feed.refreshing && "motion-safe:animate-spin")}
+          />
+        </Button>
+        {closable ? (
+          <DialogClose asChild>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label="Close"
+              className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
+            >
+              <XIcon />
+            </Button>
+          </DialogClose>
+        ) : null}
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+        <div
+          className="mx-auto flex max-w-4xl flex-col gap-8"
+          aria-busy={feed.refreshing}
+        >
+          {!rpc ? (
+            <p className="text-sm text-muted-foreground">
+              Connect to Tot to see your providers’ subscription limits.
+            </p>
+          ) : !view ? (
+            feed.error ? (
+              <p role="alert" className="text-sm text-muted-foreground">
+                Could not read limits from the Tot host: {feed.error}
+              </p>
+            ) : (
+              <LimitsSkeleton />
+            )
+          ) : (
+            <>
+              {feed.error ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  Lost the live connection. Showing the last limits received;
+                  reconnecting…
+                </p>
+              ) : null}
+              {status ? (
+                <p role="status" className="text-sm text-foreground">
+                  {status}
+                </p>
+              ) : null}
+              {pools.length === 0 &&
+              notices.length === 0 &&
+              view.links.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  {drivers.length > 0 && shown.length === 0
+                    ? "Every provider is filtered out."
+                    : "No provider on this Tot host reports subscription limits."}
+                </p>
+              ) : null}
+              {pools.map((pool) => (
+                <PoolSection
+                  key={pool.driver}
+                  pool={pool}
+                  now={now}
+                  redeem={redeem}
+                  busyKey={busyKey}
+                />
+              ))}
+              {view.links.map((link) => (
+                <section
+                  key={link.url}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 p-4"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <h2 className="text-sm font-medium">{link.label}</h2>
+                    <p className="text-xs break-words text-muted-foreground">
+                      {link.accounts.join(", ")}
                     </p>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={ratesBusy}
-                      onClick={() => void refreshRates()}
-                    >
-                      Refresh pricing
-                    </Button>
-                    <p className="text-muted-foreground">
-                      Read {timestamp(summary.readAt)}. Local transcript estimates can include
-                      activity from other apps using these provider profiles. Partial or unavailable
-                      sources are not evidence of zero use. This is not a provider invoice.
-                    </p>
+                    {link.message ? (
+                      <p className="max-w-xl text-xs text-muted-foreground">
+                        {link.message}
+                      </p>
+                    ) : null}
                   </div>
-                </details>
-                {totals.sources.some(
-                  (s) => s.status === "partial" || s.status === "failed" || s.refreshing,
-                ) && (
-                  <p className="mt-3 text-xs text-destructive">
-                    Some sources are incomplete or updating. Open Sources and pricing for details.
-                  </p>
-                )}
-              </>
-            )}
-          </>
-        )}
+                  <Button asChild variant="ghost" size="xs">
+                    <a href={link.url} target="_blank" rel="noreferrer">
+                      Manage usage
+                      <ArrowUpRightIcon className="size-3.5" />
+                    </a>
+                  </Button>
+                </section>
+              ))}
+              {notices.length > 0 ? (
+                <ul className="flex flex-col gap-2 rounded-xl border border-border/60 p-4 text-xs">
+                  {notices.map((notice) => (
+                    <li
+                      key={`${notice.subject}:${notice.message}`}
+                      className="flex items-start gap-2 text-muted-foreground"
+                    >
+                      {notice.driver ? (
+                        <ProviderIcon
+                          driverKind={notice.driver}
+                          className="mt-px size-3.5"
+                        />
+                      ) : (
+                        <TriangleAlertIcon className="mt-px size-3.5 text-amber-600 dark:text-amber-400" />
+                      )}
+                      <span className="min-w-0 break-words">
+                        <span className="font-medium text-foreground">
+                          {notice.subject}
+                        </span>{" "}
+                        {notice.message}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          )}
+        </div>
       </div>
     </div>
+  );
+}
+
+function DialogTitleOrSpan({ closable }: { closable: boolean }) {
+  const className = "px-1 text-sm font-normal text-muted-foreground";
+  return closable ? (
+    <DialogTitle className={className}>Usage</DialogTitle>
+  ) : (
+    <span className={className}>Usage</span>
   );
 }
 
@@ -921,24 +1105,20 @@ export function UsageDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const session = useDirectChat();
+  const rpc = session?.thread.rpc ?? null;
+  const key = session?.environmentId ?? null;
+  // Prefetch while connected so opening the dialog shows limits immediately.
+  useLimitsFeed(rpc ? (key ?? "default") : null, rpc);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[min(48rem,calc(100dvh-3rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl">
-        <div className="border-b border-border px-5 py-4">
-          <DialogTitle className="flex items-center gap-2 text-base">
-            <ChartLineIcon className="size-4" />
-            Usage
-          </DialogTitle>
-          <DialogDescription className="sr-only">
-            Recorded usage, estimated cost and provider limits on this Tot host.
-          </DialogDescription>
-        </div>
-        {open && (
-          <UsageView
-            key={session?.environmentId ?? "disconnected"}
-            rpc={session?.thread.rpc ?? null}
-          />
-        )}
+      <DialogContent
+        showCloseButton={false}
+        className="flex h-[min(48rem,calc(100dvh-3rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
+      >
+        <DialogDescription className="sr-only">
+          Subscription limits for the providers on this Tot host.
+        </DialogDescription>
+        {open && <UsageView rpc={rpc} environmentId={key} closable />}
       </DialogContent>
     </Dialog>
   );
