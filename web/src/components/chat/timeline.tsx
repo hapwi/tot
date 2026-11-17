@@ -1,3 +1,4 @@
+import { MessageTimestamp } from "./message-timestamp";
 import {
   directTimelineRows,
   messageContent,
@@ -726,6 +727,7 @@ function MessageItemDetails({
           <ReplyIcon />
         </Button>
       )}
+      <MessageTimestamp at={item.updatedAt ?? item.startedAt} />
     </div>
   );
 }

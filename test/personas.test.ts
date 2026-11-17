@@ -43,6 +43,8 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.match(brief, /never replace execution with instructions for the user/);
   assert.match(brief, /a quality bar .* is a request to do that work now/);
   assert.match(brief, /Never end a turn with only a plan, a design or a promise/);
+  assert.match(brief, /do not repeat that answer in your final outcome/);
+  assert.match(brief, /Report only new findings/);
   assert.match(brief, /Work with the others without being asked/);
   assert.match(brief, /consult it again when its answer raises a follow-up/);
   assert.match(brief, /message Tot with tot_message_tot; Tot answers in this thread/);

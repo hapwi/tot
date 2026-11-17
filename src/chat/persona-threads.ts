@@ -41,6 +41,7 @@ type Pending = {
   at: string;
   startedAt?: string | null;
   progressIds?: string[];
+  progressHashes?: Record<string, string>;
   attachmentIds?: string[];
   title?: string;
 };
@@ -663,6 +664,11 @@ export class PersonaThreads {
                 .catch(() => null);
               if (!relayed) break;
               pending.progressIds = [...(pending.progressIds ?? []), item.id];
+              if (!alreadyRelayed)
+                pending.progressHashes = {
+                  ...pending.progressHashes,
+                  [item.id]: createHash("sha256").update(item.text.trim()).digest("hex"),
+                };
               pending.attachmentIds = [
                 ...new Set([
                   ...(pending.attachmentIds ?? []),
@@ -676,6 +682,7 @@ export class PersonaThreads {
                     ? {
                         ...saved,
                         progressIds: pending.progressIds,
+                        progressHashes: pending.progressHashes,
                         attachmentIds: pending.attachmentIds,
                       }
                     : saved,
@@ -685,7 +692,16 @@ export class PersonaThreads {
             continue;
           }
           // Earlier commentary is progress, not part of the completed outcome.
-          const reply = String(replies.at(-1)?.text ?? "").trim();
+          const finalReply = replies.at(-1);
+          const reply = String(finalReply?.text ?? "").trim();
+          const alreadyPublished =
+            run.status === "completed" &&
+            Boolean(
+              finalReply?.id &&
+              pending.progressIds?.includes(finalReply.id) &&
+              pending.progressHashes?.[finalReply.id] ===
+                createHash("sha256").update(reply).digest("hex"),
+            );
           const publicImages = new Map(
             replies.flatMap((item) =>
               item.attachments.map((attachment) => [attachment.id, attachment] as const),
@@ -701,18 +717,24 @@ export class PersonaThreads {
           const result = {
             text,
             runId: run.id,
-            messageId: `act-as-reply:${run.id}`,
+            messageId:
+              alreadyPublished && !attachments.length
+                ? `act-as-progress:${run.id}:${finalReply!.id}`
+                : `act-as-reply:${run.id}`,
             delivered: false,
           };
           this.main.store.set(`act-as-result:${pending.messageId}`, result);
-          const relayed = await this.main
-            .recordFact({
-              messageId: `act-as-reply:${run.id}`,
-              text: `[[act-as:${id}]]\n\n${text}`,
-              attempt: 1,
-              ...(attachments.length ? { attachments } : {}),
-            })
-            .catch(() => null);
+          const relayed =
+            alreadyPublished && !attachments.length
+              ? true
+              : await this.main
+                  .recordFact({
+                    messageId: result.messageId,
+                    text: `[[act-as:${id}]]\n\n${alreadyPublished ? "" : text}`,
+                    attempt: 1,
+                    ...(attachments.length ? { attachments } : {}),
+                  })
+                  .catch(() => null);
           if (!relayed) continue;
           this.main.store.transaction(() => {
             this.main.store.set(`act-as-result:${pending.messageId}`, {

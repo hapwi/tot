@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Message timestamps sit beside Copy and Reply below the answer, appearing on hover or keyboard focus like T3 Code, with the full date in a tooltip.
+- A persona answer relayed before its last tool finishes is not posted again when its run completes. Personas are also instructed to avoid repeating questions already answered during ongoing work; follow-through requests ask for new results rather than a recap.
+
 - Tot can deliver tools from a live run marked waiting when no user decision blocks it, while preserving stopped-run, session and approval checks. Attempted worker follow-ups stay pending until their exact worker accepts them; ending a reply or finishing an earlier task no longer silently drops the instruction.
 - Tot and personas default to search, fetch or connected tools for public information, reserving managed browser tabs for requested browsing, account actions, interactive sites and visual inspection.
 
