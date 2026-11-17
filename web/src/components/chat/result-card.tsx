@@ -19,6 +19,11 @@ const SCORE_STATUS = {
 type ScoreCard = Extract<TotResultCard, { type: "score" }>;
 function ScoreResult({ card }: { card: ScoreCard }) {
   const high = Math.max(...card.teams.map((team) => team.score ?? -1));
+  // Fantasy points arrive as numbers, so 116.6 needs the matchup's precision to read as 116.60.
+  const places = Math.min(
+    2,
+    Math.max(0, ...card.teams.map((team) => String(team.score ?? "").split(".")[1]?.length ?? 0)),
+  );
   return (
     <Frame
       title={`${card.league} score`}
@@ -43,7 +48,7 @@ function ScoreResult({ card }: { card: ScoreCard }) {
                 card.status === "final" && team.score !== high && "text-muted-foreground",
               )}
             >
-              {team.score ?? "–"}
+              {team.score === null ? "–" : team.score.toFixed(places)}
             </span>
           </div>
         ))}

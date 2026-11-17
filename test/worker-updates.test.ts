@@ -1622,7 +1622,27 @@ test("the worker's exact final report is saved once, stays out of the prompt, an
   });
 });
 
-test("without a fact bridge the model report carries the worker's final report, with honest cut notes", async (t) => {
+test("worker facts retain the complete saved table and result card beyond the old display cutoff", async (t) => {
+  const text = [
+    "| Matchup | Pick |",
+    "| --- | --- |",
+    ...Array.from({ length: 80 }, (_, i) => `| Game ${i} | Team +2.5 |`),
+    "| SEA @ LV | SEA −6.5 |",
+    "",
+    "```tot-result",
+    '{"type":"facts","title":"Final result","rows":[{"label":"Pick","value":"SEA −6.5"}],"source":{"label":"Sleeper"}}',
+    "```",
+  ].join("\n");
+  const f = await completedControl(t, [workerMessage(text)]);
+  const saved = f.store.get(f.deliveries[0].events[0].reportKey!)!;
+  assert.equal(saved.terminal?.text, text);
+  const visible = f.facts[0].text;
+  const unquoted = visible.split("\n\n").slice(1, -1).join("\n\n").replace(/^> ?/gm, "");
+  assert.equal(unquoted, text);
+  assert.doesNotMatch(visible, /Showing the first|saved characters/);
+});
+
+test("without a fact bridge the model report carries the whole saved reply with source limitations", async (t) => {
   const text = "x".repeat(9000);
   const f = fixture(t);
   t.mock.method(f.chat, "recordFact", async () => null);
@@ -1652,9 +1672,11 @@ test("without a fact bridge the model report carries the worker's final report, 
       typeof prepared.text === "string",
   );
   assert.ok(prepared.text.includes("**Worker's final report**"));
+  assert.ok(prepared.text.includes(f.store.get(reportKey)!.terminal!.text));
+  assert.doesNotMatch(prepared.text, /Showing the first|saved characters/);
   assert.ok(
     prepared.text.includes(
-      "_Showing the first 8000 of 40000 saved characters. The saved copy stops at 40000 characters. The worker thread holds the rest._",
+      "_This report is incomplete. The worker thread contains the full reply._",
     ),
   );
 });

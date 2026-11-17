@@ -26,6 +26,13 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.match(brief, /A provider app connection and a website login are separate/);
   assert.doesNotMatch(brief, /browser tools whenever/);
   assert.doesNotMatch(brief, /native t3-code/);
+  assert.match(brief, /never replace execution with instructions for the user/);
+  assert.match(brief, /your own managed Tot browser tab in the background/);
+  assert.match(brief, /reuseExistingTab:false and open:false/);
+  assert.match(brief, /Do not navigate another persona's or the user's tab/);
+  assert.match(brief, /Honor authority already granted by the user's request or your saved skill/);
+  assert.match(brief, /perform it yourself in your managed tab after approval/);
+  assert.match(brief, /Verify the resulting site state or tool receipt/);
   assert.match(brief, /Preserve all user permissions, stops and approval gates/);
   assert.match(brief, /Continue the user's conversation naturally/);
   assert.match(brief, /do not introduce yourself again or narrate a handoff back to Tot/);

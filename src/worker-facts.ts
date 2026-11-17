@@ -8,6 +8,7 @@ import type { WorkerReport } from "./shared/task-records.ts";
 import type { TerminalReport } from "./shared/worker-events.ts";
 import type { HandoffReceipt } from "./worker-handoff.ts";
 
+// Retain the conservative acknowledgement gate for legacy facts that were posted as excerpts.
 export const FACT_VISIBLE_CHARS = 1500;
 export const FACT_MAX_AGE_MS = 3 * 24 * 3600 * 1000;
 
@@ -60,16 +61,11 @@ const quote = (text: string) =>
     .map((line) => (line.trim() ? `> ${line}` : ">"))
     .join("\n");
 
-/** What was cut, saying plainly whether the loss is in the visible copy, the saved copy, or both. */
-export function terminalNotes(terminal: TerminalReport, shown: number): string[] {
-  const notes: string[] = [];
-  if (shown < terminal.length)
-    notes.push(`Showing the first ${shown} of ${terminal.length} saved characters.`);
-  if (terminal.truncated)
-    notes.push(
-      `The saved copy stops at ${terminal.length} characters. The worker thread holds the rest.`,
-    );
-  return notes;
+/** A source capture limit is distinct from presentation; never shorten the saved reply again. */
+export function terminalNotes(terminal: TerminalReport): string[] {
+  return terminal.truncated
+    ? ["This report is incomplete. The worker thread contains the full reply."]
+    : [];
 }
 
 /** The project and outcome title a task reads as in chat. */
@@ -120,7 +116,7 @@ function subject(store: Store, report: WorkerReport) {
 }
 
 /**
- * The worker's own result as a short visible message. It states facts the worker reported and says
+ * The worker's own saved result as a complete visible message. It states facts the worker reported and says
  * nothing about Tot's assessment, acceptance or shipment; those follow from the coordinator.
  */
 const some = (items: string[], shown: number) =>
@@ -173,8 +169,6 @@ function workerFactBody(store: Store, report: WorkerReport): string {
         : `The run ${outcome} and left no final report text.`
     }\n\n_Reported by the worker._`;
   }
-  const shown =
-    text.length > FACT_VISIBLE_CHARS ? text.slice(0, FACT_VISIBLE_CHARS).trimEnd() : text;
-  const note = ["Reported by the worker.", ...terminalNotes(terminal, shown.length)];
-  return `${head}\n\n${quote(shown)}\n\n_${note.join(" ")}_`;
+  const note = ["Reported by the worker.", ...terminalNotes(terminal)];
+  return `${head}\n\n${quote(text)}\n\n_${note.join(" ")}_`;
 }

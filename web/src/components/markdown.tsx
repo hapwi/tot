@@ -218,20 +218,9 @@ export const Markdown = memo(function Markdown({
               if (/\blanguage-tot-result\b/.test(className ?? "")) {
                 const card = parseTotResultCard(String(children ?? ""));
                 if (card) return <ResultCard card={card} />;
-                if (streaming)
-                  return (
-                    <p role="status" className="text-sm text-muted-foreground">
-                      Preparing result…
-                    </p>
-                  );
-                return (
-                  <details className="text-xs text-muted-foreground">
-                    <summary className="cursor-pointer">
-                      Result details could not be formatted
-                    </summary>
-                    <HighlightedCode code={String(children ?? "")} language="json" />
-                  </details>
-                );
+                // Invalid or incomplete presentation data is not a chat message.
+                // Keep the surrounding answer without exposing JSON or formatter diagnostics.
+                return null;
               }
               const Code = components.code!;
               return (
@@ -255,7 +244,7 @@ export const Markdown = memo(function Markdown({
           <ChatMedia source={src ?? ""} alt={alt ?? ""} messageId={messageId} />
         ),
     }),
-    [messageId, documentContext, resultCards, streaming],
+    [messageId, documentContext, resultCards],
   );
   return (
     <div
