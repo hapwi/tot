@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot briefs its project workers, personas and helper agents the way good agent prompts are written: as direct instructions with the goal, why it matters, the context they lack, constraints and what done looks like. A change you make mid-task reaches the worker as the updated instruction instead of "The user says…" or "The user interrupted to add…", and your request to a persona arrives as the request itself.
+
 Candidate: 0.21.0
 
 - Hover tips no longer linger after a dialog or menu closes. Closing Settings by clicking outside it, or with Escape, returns focus to its button without popping up the button's "Settings" tip; tips still appear on hover and when you Tab to a button.

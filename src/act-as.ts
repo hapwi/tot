@@ -61,7 +61,7 @@ export const actAsTools = [
         message: {
           type: "string",
           description:
-            "send: the user’s request or Tot’s bounded follow-up within that authorized job.",
+            "send: the user's request, passed on as the request itself (their own words, plus any context the persona lacks), or your bounded follow-up within that authorized job. Write it to the persona directly; never wrap it as \"The user says/wants…\" or \"The user interrupted to add…\". A follow-up states only what changed and what to do now.",
         },
         id: string,
         threadId: {
