@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Local projects need no Git repository or remote. Workers keep source in its original folder when a new worktree would omit uncommitted or untracked files or start from an empty commit, and distinguish missing source from missing Git metadata. Tot also checks a changed worker run before retrying a correction, keeping routine ownership recovery out of the user’s task.
+
 - Usage follows T3 Code’s compact toolbar and summary layout, with shadcn provider and period menus, segmented metric controls and loading placeholders. Recorded usage appears independently of provider limits and stays visible during refresh; reopening reuses the last result while updating it.
 
 ## 0.22.0 - 2026-11-17

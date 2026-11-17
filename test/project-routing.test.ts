@@ -3,7 +3,7 @@ import type { T3ToolName, T3ToolOutput } from "../src/shared/t3-contracts.ts";
 import type { RouteInput } from "../src/shared/routing.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.ts";
@@ -11,7 +11,7 @@ import { ProjectRouter } from "../src/project-routing.ts";
 import { Engine } from "../src/engine.ts";
 import { workerForCapability } from "../src/worker-capability.ts";
 
-function fixture(t: test.TestContext) {
+function fixture(t: test.TestContext, workspaceRoot = "/projects/client") {
   const dir = mkdtempSync(join(tmpdir(), "tot-routing-")),
     store = new Store(dir),
     calls: { name: string; args: Record<string, unknown> }[] = [];
@@ -72,7 +72,7 @@ function fixture(t: test.TestContext) {
     thread_id: "coordinator",
     selection: "{}",
   });
-  store.set("discovery", { projects: [{ id: "project", workspaceRoot: "/projects/client" }] });
+  store.set("discovery", { projects: [{ id: "project", workspaceRoot }] });
   for (const id of ["current", "prior"]) store.set(`work-environment:${id}`, "fixture");
   store.set("workers:prior", [
     {
@@ -91,8 +91,7 @@ function fixture(t: test.TestContext) {
     calls.push({ name, args });
     if (name === "orchestrator_capabilities")
       return { runtimeMode: "approval-required", providers: [] };
-    if (name === "t3_project_read")
-      return { id: "project", title: "Client", workspaceRoot: "/projects/client" };
+    if (name === "t3_project_read") return { id: "project", title: "Client", workspaceRoot };
     if (name === "t3_thread_read") {
       assert.ok(typeof args.threadId === "string");
       const thread = threads.get(args.threadId);
@@ -123,12 +122,12 @@ function fixture(t: test.TestContext) {
     workId: "current",
     coordinatorRunId: "coordinator-run",
     projectId: "project",
-    workspaceRoot: "/projects/client",
+    workspaceRoot,
     contract: {
       version: 1,
       workId: "current",
       projectId: "project",
-      workspaceRoot: "/projects/client",
+      workspaceRoot,
       goal: "Fix booking",
       scope: ["*"],
       constraints: ["Focused changes"],
@@ -607,4 +606,17 @@ test("an explicit old thread reference cannot reopen closed worker history", asy
   f.store.set(`closed-worker:${f.t3.connection()!.environmentId}:owner`, { taskId: "prior" });
   await assert.rejects(f.router.dispatch(continuation(f)), /closed out/);
   assert.equal(mutations(f).length, 0);
+});
+
+test("Tot-owned local source launches in the original folder without requiring Git", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "tot-local-source-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "keyboard.swift"), "existing app source");
+  const f = fixture(t, root);
+  f.store.set("connection", { ...f.store.get("connection")!, owner: "tot" });
+  const input = { ...f.input, workspaceStrategy: undefined };
+  await f.router.dispatch(input);
+  const launch = f.calls.find((call) => call.name === "t3_thread_launch");
+  assert.ok(launch);
+  assert.deepEqual(launch.args.workspaceStrategy, { type: "root" });
 });

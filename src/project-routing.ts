@@ -1,3 +1,4 @@
+import { canIsolateProject } from "./chat/project-history.ts";
 import { verifyFreshTaskResume, taskResumeCurrent, withTaskLaunch } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
@@ -962,6 +963,8 @@ export class ProjectRouter {
       // New writers start in their own worktree so the project checkout stays free; the project
       // checkout itself is an explicit choice. The request keeps its original shape for hashing.
       const requestedWorkspace = input.workspaceStrategy;
+      const localRootRequired =
+        t3.connection()?.owner === "tot" && !(await canIsolateProject(workspaceRoot));
       input.workspaceStrategy ??= { type: "root" };
       if (
         !input.title?.trim() ||
@@ -975,9 +978,11 @@ export class ProjectRouter {
         throw new Error("The title and route marker together must fit 160 characters.");
       launch = {
         projectId,
-        workspaceStrategy: requestedWorkspace
-          ? workspaceBinding(input.workspaceStrategy)
-          : isolatedWorkspace(workId),
+        workspaceStrategy: localRootRequired
+          ? { type: "root" }
+          : requestedWorkspace
+            ? workspaceBinding(input.workspaceStrategy)
+            : isolatedWorkspace(workId),
         title: `${title} [tot:${routeId}]`,
         message: workerMessage,
         ...(input.modelSelection
@@ -1146,6 +1151,8 @@ export class ProjectRouter {
       } catch (error) {
         // New work never waits for another writer: it starts now in its own worktree.
         if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested) || !launch)
+          throw error;
+        if (t3.connection()?.owner === "tot" && !(await canIsolateProject(workspaceRoot)))
           throw error;
         const isolated = isolatedWorkspace(workId);
         await reserve(isolated);
