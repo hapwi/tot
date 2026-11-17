@@ -277,6 +277,16 @@ const GROUPS: { label: string; states: WorkSummaryState[]; status: boolean }[] =
   { label: "Up next", states: ["queued"], status: true },
 ];
 const TASK_TABS = ["Active", "Up next", "Done", "Scheduled"] as const;
+
+/** A tab names its count only when there is something in it; four zeros read as noise. */
+function TabCount({ value }: { value: number | null }) {
+  if (value === 0) return null;
+  return (
+    <span className="min-w-4 text-center text-ui-xs text-muted-foreground tabular-nums">
+      {value ?? "…"}
+    </span>
+  );
+}
 const TAB_EMPTY = {
   Active: {
     title: "All clear",
@@ -440,16 +450,18 @@ export function TasksMenu() {
               <TabsTrigger
                 key={name}
                 value={name}
-                className="min-w-0 gap-1.5 px-2 text-ui data-[state=active]:bg-muted data-[state=active]:text-foreground data-active:shadow-none"
+                className="min-w-0 gap-1.5 px-2 text-ui data-[state=active]:border-transparent data-[state=active]:bg-muted data-[state=active]:text-foreground data-active:shadow-none"
               >
                 {name}
-                <span className="min-w-4 text-center text-ui-xs text-muted-foreground tabular-nums">
-                  {name === "Scheduled"
-                    ? (routines?.routines.length ?? "…")
-                    : name === "Done"
-                      ? done.length
-                      : items.filter((item) => taskTab(item) === name).length}
-                </span>
+                <TabCount
+                  value={
+                    name === "Scheduled"
+                      ? (routines?.routines.length ?? null)
+                      : name === "Done"
+                        ? done.length
+                        : items.filter((item) => taskTab(item) === name).length
+                  }
+                />
               </TabsTrigger>
             ))}
           </TabsList>

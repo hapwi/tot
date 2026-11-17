@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Interface polish: header and work-area controls are quiet ghost buttons that take a surface only on hover, open or pressed. Tasks tabs show counts only when non-zero. Loading placeholders are visible in dark mode (they previously matched the card surface). The Settings title lines up with Close on touch and desktop, and the phone header uses the same side gutter as its controls. If Tot can’t load, it shows a titled message with Reload and the technical cause, following the system theme even when the host is unreachable. Onboarding explains when the host has no providers instead of pointing to an empty list.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.23.0 - 2026-11-17

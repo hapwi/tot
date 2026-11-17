@@ -1,5 +1,5 @@
 import { UsageDialog } from "@/components/usage";
-import { ChartLineIcon } from "@/components/icons";
+import { ChartLineIcon, CircleAlertIcon, RefreshCwIcon } from "@/components/icons";
 import { TaskDetail } from "@/components/task-detail";
 import { useWorkSummary, useTaskDetail } from "@/components/work-summary";
 import { usePushNavigation } from "@/hooks/use-push-navigation";
@@ -135,11 +135,7 @@ function AppGate() {
     return (
       <div className="flex h-dvh items-center justify-center p-6">
         {error ? (
-          <Alert variant="destructive" className="max-w-sm">
-            <AlertDescription>
-              {error} Make sure the Tot service is running, then reload.
-            </AlertDescription>
-          </Alert>
+          <StartupFailure error={error} />
         ) : (
           // Like T3's boot shell: the themed page alone, so no placeholder paints before the real shell.
           <p role="status" className="sr-only">
@@ -156,6 +152,37 @@ function AppGate() {
         <Shell />
       </TooltipProvider>
     </PreferencesProvider>
+  );
+}
+
+/** Tot could not load: say so plainly, give the one next step, keep the raw cause secondary. */
+function StartupFailure({ error }: { error: string }) {
+  // The host serves theme-init.js; when it is unreachable, follow the system theme here so the
+  // message does not render light-mode text on the dark boot background.
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    if (root.style.colorScheme) return;
+    root.classList.toggle("dark", matchMedia("(prefers-color-scheme: dark)").matches);
+  }, []);
+  return (
+    <div role="alert" className="flex w-full max-w-sm flex-col items-center gap-4 text-center">
+      <span className="flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+        <CircleAlertIcon className="size-5" />
+      </span>
+      <div className="flex flex-col gap-1.5">
+        <h1 className="text-base font-medium">Tot couldn’t load</h1>
+        <p className="text-sm text-muted-foreground">
+          Make sure the Tot service is running, then reload.
+        </p>
+      </div>
+      <Button size="sm" onClick={() => window.location.reload()}>
+        <RefreshCwIcon data-icon="inline-start" />
+        Reload
+      </Button>
+      <p className="max-w-full rounded-lg bg-muted/60 px-3 py-2 text-left font-mono text-ui-xs break-words text-muted-foreground">
+        {error}
+      </p>
+    </div>
   );
 }
 
@@ -1107,7 +1134,7 @@ function ShellHeader({
         aria-hidden
         className={cn(
           // Phones lack room for a centered companion beside the controls, so it sits at the leading edge.
-          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 items-center gap-2 max-sm:top-1 max-sm:left-1 max-sm:translate-x-0 max-sm:flex-row max-sm:gap-1.5",
+          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 items-center gap-2 max-sm:top-1 max-sm:left-2 max-sm:translate-x-0 max-sm:flex-row max-sm:gap-1.5",
           showWelcome && "invisible",
         )}
       >
