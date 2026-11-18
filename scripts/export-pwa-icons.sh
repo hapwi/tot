@@ -1,9 +1,8 @@
 #!/bin/sh
 set -eu
-# Pebble is the Tot logo whichever companion is chosen. Bump `version` whenever the art changes so
-# installed PWAs and apple-touch icons fetch new files instead of a cached copy.
-version=v3
-source_art=public/assets/tot-pebble-face.png
+# Version the exported icons so installed PWAs can fetch updated artwork.
+version=v4
+source_art=public/assets/tot-marble.png
 icons=public/assets/pwa
 mkdir -p "$icons"
 for size in 32 180 192 512; do

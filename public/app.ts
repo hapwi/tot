@@ -64,14 +64,8 @@ const prefs = (): Pick<
   ...state?.preferences,
 });
 const name = () => prefs().nickname || "Tot";
-const avatarAssets = {
-  pebble: "/assets/tot-pebble-face.webp",
-  bloom: "/assets/tot-loop-body-v2.webp",
-  drop: "/assets/tot-drop-body-v2.webp",
-};
-const avatarNames = { pebble: "Pebble", bloom: "Loop", drop: "Drop" };
-const avatar = (size = "", appearance = prefs().appearance, color = prefs().color) =>
-  `<span class="avatar ${size} color-${color} ${prefs().motion ? "animated" : ""}"><img src="${avatarAssets[appearance as keyof typeof avatarAssets] ?? avatarAssets.pebble}" alt="" aria-hidden="true" width="256" height="256"></span>`;
+const avatar = (size = "") =>
+  `<span class="avatar ${size}"><img src="/assets/tot-marble.png" alt="" width="256" height="256"></span>`;
 function brand() {
   $(".brand").innerHTML = `${avatar("tiny")}<span>tot</span>`;
   document.documentElement.style.setProperty("--accent", colors[prefs().color]);
@@ -318,7 +312,7 @@ function bindWork() {
 function settings() {
   const p = prefs();
   $("#settings-content").innerHTML =
-    `<section class="settings-section"><h3>Your Tot</h3><form id="preferences-form"><div class="avatar-picker">${(["pebble", "bloom", "drop"] as const).map((appearance) => `<label class="avatar-choice ${p.appearance === appearance ? "selected" : ""}"><input type="radio" name="appearance" value="${appearance}" ${p.appearance === appearance ? "checked" : ""}>${avatar("preview", appearance)}<span>${avatarNames[appearance]}</span></label>`).join("")}</div><fieldset class="color-picker"><legend>Color</legend>${Object.entries(
+    `<section class="settings-section"><h3>Your Tot</h3><form id="preferences-form"><fieldset class="color-picker"><legend>Color</legend>${Object.entries(
       colors,
     )
       .map(
@@ -333,8 +327,7 @@ function settings() {
     action(async () => {
       const form = $("#preferences-form");
       await api("/api/preferences", {
-        appearance: form.querySelector<HTMLInputElement>("[name=appearance]")!.value,
-        color: form.querySelector<HTMLInputElement>("[name=color]")!.value,
+        color: form.querySelector<HTMLInputElement>("[name=color]:checked")!.value,
         nickname: form.querySelector<HTMLInputElement>("[name=nickname]")!.value,
         hapstack: form.querySelector<HTMLInputElement>("[name=hapstack]")!.checked,
         motion: form.querySelector<HTMLInputElement>("[name=motion]")!.checked,

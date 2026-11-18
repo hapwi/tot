@@ -13,6 +13,7 @@ import {
   rawMood,
   type CompanionMood,
 } from "@/lib/companion-mood";
+import { usePersonas } from "@/lib/act-as";
 import { settledSignatures } from "@/lib/outcomes";
 import { usePendingInputs, useStoreSelector } from "@/state/selectors";
 import { isTotWorking } from "../../../src/work-execution";
@@ -44,6 +45,10 @@ export function useCompanionMood(working: boolean): CompanionMood {
   const { animate } = usePreferences();
   const items = useWorkSummary();
   const pending = usePendingInputs();
+  const personas = usePersonas();
+  const agents = useStoreSelector((state) =>
+    state.agentsError ? undefined : state.agents?.agents,
+  );
   const ready = useStoreSelector(
     (state) => state.loaded && !state.meta?.harnessPending && Boolean(state.meta?.workSummary),
   );
@@ -60,6 +65,8 @@ export function useCompanionMood(working: boolean): CompanionMood {
   const awaiting = Boolean(activity & 1);
   const local = Boolean(activity & 2);
   const raw = rawMood({
+    personas,
+    agents,
     foreground: ready && (foreground || local),
     waiting: awaiting || needsUser(ready ? items : [], pending),
     background: working || (ready && backgroundWorking(items)),

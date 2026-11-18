@@ -55,7 +55,7 @@ struct OnboardingView: View {
 
     private var identity: some View {
         VStack(spacing: 14) {
-            CompanionView(appearance: store.appearance, accent: store.accent, working: pairing)
+            CompanionView(working: pairing)
                 .frame(width: 112, height: 112)
                 .accessibilityHidden(true)
             VStack(spacing: 6) {

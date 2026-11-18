@@ -7,7 +7,7 @@ struct SettingsView: View {
         List {
             Section {
                 HStack(spacing: 16) {
-                    CompanionView(appearance: store.appearance, accent: store.accent).frame(width: 64, height: 64)
+                    CompanionView().frame(width: 64, height: 64)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(store.nickname).font(.tot(.title2, weight: .medium))
@@ -17,7 +17,6 @@ struct SettingsView: View {
             }
             Section("Personalize") {
                 preferencesLink("Appearance", symbol: "circle.lefthalf.filled", page: .appearance)
-                preferencesLink("Companion", symbol: "sparkles", page: .companion)
             }
             Section("Conversation") {
                 preferencesLink("Replies & instructions", symbol: "text.bubble", page: .conversation)

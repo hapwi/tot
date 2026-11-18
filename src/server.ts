@@ -2525,7 +2525,7 @@ const server = createServer(async (req, res) => {
         req,
         res,
         200,
-        readFileSync(new URL("../public/assets/pwa/tot-v3-180.png", import.meta.url)),
+        readFileSync(new URL("../public/assets/pwa/tot-v4-180.png", import.meta.url)),
       );
     }
     if (url.pathname === "/code/manifest.webmanifest") {
@@ -2542,7 +2542,11 @@ const server = createServer(async (req, res) => {
       return;
     }
     const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).slice(1);
-    const publicDir = existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;
+    // These versioned icons also belong to the host's push payload. Serve them with
+    // the host even when a development checkout has an older compiled web client.
+    const hostArtwork = name === "assets/tot-marble.png" ||
+      /^assets\/pwa\/tot-v4-(?:32|180|192|512|maskable-512)\.png$/.test(name);
+    const publicDir = !hostArtwork && existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;
     const path = resolve(publicDir, name);
     if (
       !path.startsWith(publicDir.endsWith(sep) ? publicDir : publicDir + sep) ||

@@ -13,8 +13,8 @@ export async function stageDesktopSource(source: string, output: string): Promis
   });
   if ((await readdir(source)).includes("service-screen.html")) {
     await cp(
-      join(source, "../public/assets/tot-pebble-face.webp"),
-      join(output, "service-tot.webp"),
+      join(source, "../public/assets/tot-marble.png"),
+      join(output, "service-tot.png"),
     );
   }
   for (const name of await readdir(source)) {

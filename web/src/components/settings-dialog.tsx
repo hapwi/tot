@@ -13,14 +13,11 @@ import {
   SearchIcon,
   SlidersHorizontalIcon,
   MaskTheaterIcon,
-  SmileIcon,
   SunIcon,
 } from "@/components/icons";
 
 import { getJson, post, relativeTime, type Preferences } from "@/lib/api";
-import { appearances, colors, companionArt, companionColors, devLook } from "@/lib/companion";
 import { settingsSources, useSetting } from "@/lib/settings-data";
-import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
 import { updateControl, updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
@@ -37,7 +34,6 @@ import { Routines } from "@/components/routines";
 import { ActAsSettings } from "@/components/act-as";
 import { mobileWorkbenchQuery } from "@/lib/workbench";
 import type { Meta } from "@/state/tot-store";
-import { Companion } from "@/components/companion";
 import { HapstackSettings } from "@/components/hapstack-settings";
 import { HostConnections } from "@/components/host-connections";
 import { ProjectSettings } from "@/components/project-settings";
@@ -70,7 +66,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 
 const ProviderSettings = lazy(() =>
   import("@/components/provider-settings").then((module) => ({ default: module.ProviderSettings })),
@@ -89,7 +84,6 @@ const BrowserLoginSettings = lazy(() =>
 export type SettingsTab =
   | "instructions"
   | "tot"
-  | "companion"
   | "providers"
   | "apps"
   | "connection"
@@ -117,22 +111,15 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         tab: "instructions",
         label: "General",
         keywords:
-          "conversation detailed replies progress updates notifications instructions custom",
+          "name nickname conversation detailed replies progress updates notifications instructions custom",
         icon: SlidersHorizontalIcon,
       },
       {
         tab: "tot",
         label: "Appearance",
         keywords:
-          "theme themes dark light system mode palette colors colours tot bot t3 code chat grove ocean ember iris custom style css customize",
+          "motion animation theme themes dark light system mode palette colors colours tot bot t3 code chat grove ocean ember iris custom style css customize",
         icon: PaletteIcon,
-      },
-      {
-        tab: "companion",
-        label: "Companion",
-        keywords:
-          "name nickname shape design pebble loop bloom drop color colour motion animation breathing",
-        icon: SmileIcon,
       },
     ],
   },
@@ -443,10 +430,6 @@ export function SettingsDialog({
           {page("instructions", <GeneralPage open={open} save={save} />)}
           {page("tot", <AppearancePage refresh={refresh} save={save} />)}
           {page(
-            "companion",
-            <CompanionPage save={save} choices={resolveCompanionChoices(state.companionChoices)} />,
-          )}
-          {page(
             "providers",
             <ProvidersPage
               state={state}
@@ -533,9 +516,35 @@ function VersionLine({
 
 function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
   const { prefs, saved } = usePreferences();
+  const [name, setName] = useState(saved.nickname);
+  useEffect(() => setName(saved.nickname), [saved.nickname]);
+  const nameValid = validName(name.trim());
+  function commitName() {
+    const next = name.trim();
+    if (!validName(next)) return setName(saved.nickname);
+    setName(next);
+    if (next !== saved.nickname) void save({ nickname: next });
+  }
   return (
     <>
       <SettingsSection title="Conversation">
+        <SettingsRow
+          title={<label htmlFor="nickname">Assistant name</label>}
+          control={
+            <Input
+              id="nickname"
+              maxLength={32}
+              value={name}
+              aria-invalid={!nameValid || undefined}
+              onChange={(event) => setName(event.target.value)}
+              onBlur={commitName}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
+              className="w-40 max-w-full"
+            />
+          }
+        />
         <SettingsRow
           title={<label htmlFor="detailed-replies">Detailed replies</label>}
           control={
@@ -903,137 +912,10 @@ function AppearancePage({
         />
       </SettingsSection>
 
-      <CustomStyleSettings
-        css={saved.themeCss ?? ""}
-        canUndo={saved.themeCssCanUndo}
-        refresh={refresh}
-      />
-    </>
-  );
-}
-
-function CompanionPage({ save, choices }: { save: SavePreferences; choices: CompanionChoices }) {
-  const { prefs, saved, reducedMotion } = usePreferences();
-  const [name, setName] = useState(saved.nickname);
-  useEffect(() => setName(saved.nickname), [saved.nickname]);
-  const nameValid = validName(name.trim());
-  function commitName() {
-    const next = name.trim();
-    if (!validName(next)) return setName(saved.nickname);
-    setName(next);
-    if (next !== saved.nickname) void save({ nickname: next });
-  }
-  // A host that cannot save a choice keeps its button, disabled, with one plain explanation.
-  const availableAppearances = new Set(choices.appearances);
-  const availableColors = new Set(choices.colors);
-  const unavailable = [
-    ...appearances
-      .filter((appearance) => !availableAppearances.has(appearance))
-      .map((appearance) => companionArt[appearance].label),
-    ...(colors.some((color) => !availableColors.has(color)) ? ["more colors"] : []),
-  ];
-  return (
-    <>
-      <div className="flex items-center gap-4 tot-card p-4">
-        <Companion
-          className="size-16"
-          color={prefs.color}
-          shadow
-          label={`Preview of ${name || "Tot"}`}
-        />
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <label htmlFor="nickname" className="text-xs text-muted-foreground">
-            Name
-          </label>
-          <Input
-            id="nickname"
-            maxLength={32}
-            value={name}
-            aria-invalid={!nameValid || undefined}
-            onChange={(event) => setName(event.target.value)}
-            onBlur={commitName}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") event.currentTarget.blur();
-            }}
-            className="h-9 w-full max-w-64 text-base font-medium"
-          />
-          {devLook && (
-            <p className="text-xs text-muted-foreground">
-              This development build appears as {devLook.nickname} in yellow. Your choices here
-              still save and show in the preview.
-            </p>
-          )}
-        </div>
-      </div>
-
-      <SettingsSection title="Shape and color">
-        <div className="p-3">
-          <ToggleGroup
-            type="single"
-            variant="outline"
-            spacing={2}
-            value={prefs.appearance}
-            aria-label="Companion design"
-            onValueChange={(value) =>
-              value && void save({ appearance: value as Preferences["appearance"] })
-            }
-            className="grid w-full grid-cols-3"
-          >
-            {appearances.map((appearance) => (
-              <ToggleGroupItem
-                key={appearance}
-                value={appearance}
-                aria-label={companionArt[appearance].label}
-                disabled={!availableAppearances.has(appearance)}
-                className="h-auto flex-col gap-1.5 rounded-lg border-border/60 py-3 data-[state=on]:border-primary data-[state=on]:bg-primary/5"
-              >
-                <Companion
-                  appearance={appearance}
-                  color={prefs.color}
-                  className="size-12"
-                  motion={false}
-                />
-                <span className="text-xs">{companionArt[appearance].label}</span>
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </div>
-        <SettingsRow title="Color" description={companionColors[prefs.color].label}>
-          <ToggleGroup
-            type="single"
-            spacing={2}
-            value={prefs.color}
-            onValueChange={(value) => value && void save({ color: value as Preferences["color"] })}
-            aria-label="Companion color"
-            className="grid grid-cols-6 justify-items-center gap-y-2"
-          >
-            {colors.map((color) => (
-              <ToggleGroupItem
-                key={color}
-                value={color}
-                aria-label={companionColors[color].label}
-                title={companionColors[color].label}
-                disabled={!availableColors.has(color)}
-                className="size-8 min-w-8 rounded-full p-0 data-[state=on]:bg-transparent data-[state=on]:ring-2 data-[state=on]:ring-[var(--swatch)] data-[state=on]:ring-offset-2 data-[state=on]:ring-offset-card"
-                style={{ "--swatch": companionColors[color].accent } as React.CSSProperties}
-              >
-                <span className="size-5 rounded-full bg-[radial-gradient(circle_at_32%_28%,color-mix(in_oklab,var(--swatch)_55%,white),var(--swatch)_62%,color-mix(in_oklab,var(--swatch)_72%,black))] shadow-[inset_0_-1px_1px_rgb(0_0_0/0.18)]" />
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </SettingsRow>
-        {unavailable.length > 0 && (
-          <p className="px-4 py-3 text-xs text-muted-foreground">
-            {`Update Tot's host to use ${unavailable.join(" and ")}.`}
-          </p>
-        )}
+      <SettingsSection title="Motion">
         <SettingsRow
-          title={<label htmlFor="motion">Motion</label>}
-          description={
-            reducedMotion
-              ? "Off while your system reduces motion."
-              : "Gentle breathing, glances and blinks."
-          }
+          title={<label htmlFor="motion">Animate the marble</label>}
+          description="Follows your system’s reduced motion setting."
           control={
             <Switch
               id="motion"
@@ -1043,6 +925,12 @@ function CompanionPage({ save, choices }: { save: SavePreferences; choices: Comp
           }
         />
       </SettingsSection>
+
+      <CustomStyleSettings
+        css={saved.themeCss ?? ""}
+        canUndo={saved.themeCssCanUndo}
+        refresh={refresh}
+      />
     </>
   );
 }

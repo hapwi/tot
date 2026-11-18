@@ -28,7 +28,7 @@ struct SnapshotPrivacyShield: UIViewRepresentable {
             shield.accessibilityIdentifier = "tot.private-preview"
             let stack = UIStackView()
             stack.axis = .vertical; stack.alignment = .center; stack.spacing = 14
-            let image = UIImageView(image: UIImage(named: "CompanionPebble"))
+            let image = UIImageView(image: UIImage(named: "Marble"))
             image.contentMode = .scaleAspectFit
             image.widthAnchor.constraint(equalToConstant: 72).isActive = true
             image.heightAnchor.constraint(equalToConstant: 72).isActive = true

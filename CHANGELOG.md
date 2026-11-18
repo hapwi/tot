@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- The chat header shows a small glass marble with luminous gas inside: violet when idle, blue while working, amber while waiting for you and jade when finished. The gas curls and folds, turning quickly while Tot works and rising slowly while it waits, and a soft reflection travels around the glass the other way. A new state's color rolls across the marble. The marble is larger on desktop. A pending thread question keeps “Waiting for you” visible until it clears. The header fades into the conversation on phones and larger screens.
+- The chat header shows a small glass marble with luminous gas inside: violet when idle, blue while working, amber while waiting for you and jade when finished. The gas curls and folds, turning quickly while Tot works and rising slowly while it waits, and a soft reflection travels around the glass the other way. A new state's color rolls across the marble. The marble is larger on desktop. Tot, persona and worker activity share one header marble. A pending thread question keeps “Waiting for you” visible until it clears. The header fades into the conversation on phones and larger screens.
 
 - Desktop and host updates refresh the available release when you act. Provider updates keep a known offer visible while its version check finishes.
-- Appearance adds Tot Bot and the six T3 palettes with separate light and dark selections. Companion has its own page with Pebble, Loop and Drop. Hapstack lists the contents of the installed workflow bundle.
+- Appearance adds Tot Bot and the six T3 palettes with separate light and dark selections. The marble replaces the companion figures and their Settings page. Assistant name is in General and motion is in Appearance. Hapstack lists the contents of the installed workflow bundle.
 - Projects shows T3 import history and lets you disconnect the import source. Linked Tot hosts show their permissions and pairing steps. Providers groups enabled tools first.
 - Chat shows routines with edit and pause controls and a more compact calendar. The composer has a softer surface, and next-message suggestions are on by default for users who have not chosen a preference.
 - Persona editing keeps Save within reach while long instructions scroll. Routine schedules use weekday buttons, empty task tabs stay aligned, and keyboard focus indicators use a thinner line.

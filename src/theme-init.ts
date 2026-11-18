@@ -70,21 +70,12 @@
   const colors = "blue sky teal green violet plum rose coral orange amber silver graphite".split(
     " ",
   );
-  const bodies: Record<string, string> = {
-    pebble: "tot-pebble-body-v2.webp",
-    bloom: "tot-loop-body-v2.webp",
-    drop: "tot-drop-body-v2.webp",
-  };
   const color = colors.includes(String(look.color)) ? String(look.color) : "blue";
   document.documentElement.dataset.totColor = color;
-  // Fetch the header companion before the app boots so it appears whole, not painted in.
-  const body = Object.hasOwn(bodies, String(look.appearance))
-    ? bodies[String(look.appearance)]
-    : bodies.pebble;
   const preload = document.createElement("link");
   preload.rel = "preload";
   preload.as = "image";
-  preload.href = `/assets/${body}`;
+  preload.href = "/assets/tot-marble.png";
   document.head.append(preload);
   document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
     meta.removeAttribute("media");

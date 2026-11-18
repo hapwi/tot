@@ -34,6 +34,8 @@ final class TotStore {
     private var projectionTask: Task<Void, Never>?
     private static var draftRevision: UInt64 = 0
     private var older: [ChatMessage] = []
+    private var personaWorking = false
+    private var personaWaiting = false
     private var personaNames: [String: String] = [:]
     func personaName(_ id: String) -> String { personaNames[id] ?? id }
     private var cursor: String?
@@ -178,6 +180,14 @@ final class TotStore {
             state?.coordinator?.session?.activeRunId != nil
         return chatRunning || restoring || executingAgents.contains { $0.ownedByTot == true }
     }
+    var marbleWaiting: Bool {
+        phase == "Connected" && (personaWaiting || decisionCount > 0 ||
+            tasks.contains { $0.state == "needs-input" } ||
+            agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
+    }
+    var marbleWorking: Bool {
+        phase == "Connected" && (running || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
+    }
     var sendAvailability: SendAvailability {
         SendAvailability.evaluate(connection: connection, verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
                                   pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
@@ -249,7 +259,7 @@ final class TotStore {
         connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
         publishPending()
-        workByID = [:]; personaNames = [:]; rebuildActivity(); rebuildConversation()
+        workByID = [:]; personaNames = [:]; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
            let saved = try? ConversationSnapshot.load(record.instanceId),
@@ -290,7 +300,7 @@ final class TotStore {
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; personaNames = [:]; rebuildActivity(); rebuildConversation()
+            workByID = [:]; personaNames = [:]; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -470,11 +480,22 @@ final class TotStore {
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-        let readPersonas = personaNames.isEmpty || state?.personasRevision != next.personasRevision
+        let readPersonas = personaWorking || personaWaiting || personaNames.isEmpty || state?.personasRevision != next.personasRevision
         if readPersonas {
-            struct Persona: Decodable, Sendable { let id: String; let name: String }
+            struct Activity: Decodable, Sendable { let working: Bool?; let attention: String? }
+            struct Persona: Decodable, Sendable {
+                let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [Activity]?
+                var activeThreads: [Activity] {
+                    if let threads, !threads.isEmpty { return threads }
+                    return [Activity(working: working, attention: attention)]
+                }
+            }
             struct Catalog: Decodable, Sendable { let personas: [Persona] }
             if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
+                if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
+                let threads = catalog.personas.flatMap(\.activeThreads)
+                personaWaiting = threads.contains { ["question", "approval"].contains($0.attention ?? "") }
+                personaWorking = threads.contains { $0.working == true && $0.attention == nil }
                 personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
             }
             guard self.api === api else { return }

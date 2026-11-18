@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { getJson } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
+import { personaStatus } from "./persona-presentation";
 import { createPersonaCatalog } from "./persona-catalog";
 import { addressesTot, customizeRequest, personaInvocation } from "./persona-routing";
 export { actAsReply } from "./persona-routing";
@@ -45,7 +46,9 @@ export function refreshPersonas() {
 // While a persona works, the list refreshes so its card and reply state stay current.
 let poll: ReturnType<typeof setInterval> | null = null;
 function syncPoll() {
-  const wanted = catalog.subscriberCount > 0 && catalog.getSnapshot().some((item) => item.working);
+  const wanted =
+    catalog.subscriberCount > 0 &&
+    catalog.getSnapshot().some((item) => personaStatus(item).state !== "ready");
   if (wanted && !poll) poll = setInterval(() => void refreshPersonas(), 3000);
   if (!wanted && poll) {
     clearInterval(poll);

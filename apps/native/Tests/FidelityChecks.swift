@@ -72,17 +72,6 @@ extension ProtocolChecks {
         check(inline.runs.contains { $0.link?.absoluteString == "https://tot.example" })
         print("Markdown: block quote separation, headings, literal fenced and partial streamed code, lists, native links: passed")
 
-        let still = CompanionMotion.sample(seconds: 2.233, working: true, moving: false)
-        check(still.scaleX == 1 && still.scaleY == 1 && still.blink == 1 && still.glance == 0 && still.rotation == 0)
-        let blink = CompanionMotion.sample(seconds: 11 * 0.203, working: false, moving: true)
-        check(abs(blink.blink - 0.08) < 0.0001)
-        let breath = CompanionMotion.sample(seconds: 2.5, working: false, moving: true)
-        let working = CompanionMotion.sample(seconds: 2.5, working: true, moving: true)
-        check(abs(breath.scaleY - 1.014) < 0.0001 && abs(working.scaleY - 1.028) < 0.0001)
-        let glance = CompanionMotion.sample(seconds: 13 * 0.3, working: false, moving: true)
-        check(abs(glance.glance + 0.026) < 0.0001)
-        print("Companion: web cycle keyframes, blink, breathing, working amplitude, glance, motion-off neutral pose: passed")
-
         let sample = #"{"instanceId":"i","messages":[],"preferences":{},"selection":{"providerId":"codex","modelId":"sol","options":{"reasoningEffort":"low","fastMode":true}},"coordinator":{"backend":"tot-t3","composerCatalog":{"providers":[{"providerInstanceId":"codex","models":[{"id":"sol","label":"Sol","options":[{"id":"reasoningEffort","label":"Reasoning","type":"select","options":[{"id":"low","label":"Low"}],"currentValue":"low"}]}]}]}}}"#
         let state = try JSONDecoder().decode(BackendState.self, from: Data(sample.utf8))
         check(state.selection?.options?["fastMode"] == .flag(true))

@@ -1,4 +1,6 @@
-import type { PendingInput, WorkSummaryItem } from "./api.ts";
+import { isAgentExecuting } from "../../../src/work-execution.ts";
+import { personaStatus, type PersonaActivity } from "./persona-presentation.ts";
+import type { Agent, PendingInput, WorkSummaryItem } from "./api.ts";
 import { taskWorking } from "./task-presentation.ts";
 
 /** What the companion shows. Each mood follows evidence; none is chosen for decoration. */
@@ -26,9 +28,22 @@ export function rawMood(input: {
   foreground: boolean;
   waiting: boolean;
   background: boolean;
+  personas?: readonly PersonaActivity[];
+  agents?: readonly Pick<Agent, "ownedByTot" | "attention" | "runId" | "status">[];
 }): Exclude<CompanionMood, "settled"> {
   if (input.waiting) return "waiting";
-  return input.foreground || input.background ? "working" : "idle";
+  let working = input.foreground || input.background;
+  for (const persona of input.personas ?? []) {
+    const { state } = personaStatus(persona);
+    if (state === "attention") return "waiting";
+    if (state === "working") working = true;
+  }
+  for (const agent of input.agents ?? []) {
+    if (!agent.ownedByTot) continue;
+    if (agent.attention) return "waiting";
+    if (isAgentExecuting(agent)) working = true;
+  }
+  return working ? "working" : "idle";
 }
 
 /**

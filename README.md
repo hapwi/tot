@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/tot-pebble.png" alt="Tot's Pebble companion" width="96">
+  <img src="public/assets/tot-marble.png" alt="Tot marble" width="96">
 </p>
 
 <h1 align="center">Tot Bot</h1>

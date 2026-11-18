@@ -6,7 +6,7 @@ struct ConnectionStatusView: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            CompanionView(appearance: store.appearance, accent: store.accent)
+            CompanionView()
                 .frame(width: 88, height: 88).accessibilityHidden(true)
             VStack(spacing: 10) {
                 Text(store.connectionIssue?.title ?? "Reconnecting to Tot").font(.tot(.title2, weight: .medium))

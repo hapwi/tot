@@ -66,26 +66,12 @@
         height: 76px;
         margin: 0 0 28px;
       }
-      .companion::after {
-        content: "";
-        position: absolute;
-        left: 14px;
-        right: 14px;
-        bottom: -10px;
-        height: 8px;
-        border-radius: 50%;
-        background: rgba(0, 0, 0, 0.55);
-        filter: blur(4px);
-      }
       .companion img {
         position: relative;
         z-index: 1;
         display: block;
         width: 100%;
         height: 100%;
-      }
-      main.busy .companion img {
-        animation: bob 2.8s ease-in-out infinite;
       }
       h1 {
         font-size: 22px;
@@ -240,19 +226,7 @@
           transform: translateX(265%);
         }
       }
-      @keyframes bob {
-        0%,
-        100% {
-          transform: translateY(0);
-        }
-        50% {
-          transform: translateY(-4px);
-        }
-      }
       @media (prefers-reduced-motion: reduce) {
-        main.busy .companion img {
-          animation: none;
-        }
         .fill {
           transition: none;
         }
@@ -267,7 +241,7 @@
   <body>
     <header aria-hidden="true"></header>
     <main id="screen" class="busy" aria-labelledby="title" aria-describedby="hint">
-      <div class="companion"><img src="service-tot.webp" alt="" /></div>
+      <div class="companion"><img src="service-tot.png" alt="" /></div>
       <h1 id="title">Connecting to Tot</h1>
       <p id="hint">Tot will open as soon as it’s ready.</p>
       <div id="progress" class="progress">

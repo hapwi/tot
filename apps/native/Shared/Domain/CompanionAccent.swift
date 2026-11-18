@@ -1,8 +1,6 @@
 import Foundation
 
-/// Mirrors `companionPalette` in Tot's `src/shared/companion.ts`. Every colour recolours the same
-/// blue artwork with a hue rotation, saturation and brightness, exactly as the web app does with
-/// a CSS filter.
+/// Compatibility palette for saved host preferences.
 struct CompanionAccent: Identifiable, Sendable {
     let id: String
     let label: String
@@ -12,7 +10,7 @@ struct CompanionAccent: Identifiable, Sendable {
     let brightness: Double
 
     static let all: [CompanionAccent] = [
-        CompanionAccent(id: "blue", label: "Cobalt", hex: 0x315FDC, hue: 0, saturation: 1, brightness: 1),
+        CompanionAccent(id: "blue", label: "Cobalt", hex: 0x1B4ED8, hue: 0, saturation: 1, brightness: 1),
         CompanionAccent(id: "sky", label: "Sky", hex: 0x1F7AD9, hue: -18, saturation: 0.85, brightness: 1.15),
         CompanionAccent(id: "teal", label: "Teal", hex: 0x127F80, hue: -52, saturation: 0.78, brightness: 1.04),
         CompanionAccent(id: "green", label: "Green", hex: 0x27836E, hue: 270, saturation: 0.6, brightness: 1),

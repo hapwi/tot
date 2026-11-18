@@ -104,7 +104,7 @@ export function PreferencesProvider({
 
   useEffect(() => applyThemeCss(saved.themeCss), [saved.themeCss]);
 
-  // Companion animation clocks freeze while the page is hidden (see index.css).
+  // Pause decorative activity effects while the page is hidden.
   useEffect(() => {
     const sync = () => {
       document.documentElement.toggleAttribute("data-tot-hidden", document.hidden);

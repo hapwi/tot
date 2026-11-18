@@ -12,7 +12,7 @@ export function personaActivityThreads(
   return threads.filter((thread) => thread.working || thread.attention);
 }
 
-type PersonaActivity = {
+export type PersonaActivity = {
   working?: boolean;
   attention?: "approval" | "question";
   threads?: readonly { working?: boolean; attention?: "approval" | "question" }[];
@@ -21,8 +21,9 @@ type PersonaActivity = {
 export function personaStatus(persona: PersonaActivity) {
   const working =
     persona.threads?.filter((thread) => thread.working && !thread.attention).length ?? 0;
-  const attention =
-    persona.attention ?? persona.threads?.find((thread) => thread.attention)?.attention;
+  const attention = persona.threads?.length
+    ? persona.threads.find((thread) => thread.attention)?.attention
+    : persona.attention;
   if (attention)
     return {
       state: "attention" as const,
@@ -31,7 +32,7 @@ export function personaStatus(persona: PersonaActivity) {
         ? `${working} other ${working === 1 ? "thread is" : "threads are"} working`
         : null,
     };
-  if (working || persona.working)
+  if (working || (!persona.threads?.length && persona.working))
     return {
       state: "working" as const,
       label: working > 1 ? `Working in ${working} threads` : "Working",
