@@ -1,6 +1,7 @@
 import { getJson, post, type Agent } from "./api";
 import { machineEpoch, apiFetch } from "./machines";
 import type { ChangeTarget } from "./workbench";
+import type { DesktopBridge } from "./workbench-bridge";
 
 export type WorkAreaTarget =
   | { kind: "conversation" }
@@ -38,13 +39,18 @@ let context = { open: false, projectId: null as string | null };
 export function setWorkAreaContext(next: typeof context) {
   context = next;
 }
+function requestingBrowser(bridge: DesktopBridge | undefined) {
+  return bridge?.getBrowserClientId
+    ? bridge.getBrowserClientId()
+    : bridge?.getState().then((state) => state.browserClientId);
+}
 export async function messageClientToken(): Promise<string> {
-  const desktop = window.totDesktop ? await window.totDesktop.getState() : null;
+  const browserClientId = await requestingBrowser(window.totDesktop);
   return token &&
     tokenEpoch === machineEpoch() &&
     Date.now() < tokenUntil &&
     (!window.totDesktop ||
-      (registeredDesktop && desktop?.browserClientId === registeredBrowserClient))
+      (registeredDesktop && browserClientId === registeredBrowserClient))
     ? token
     : totClientToken();
 }
@@ -53,22 +59,22 @@ export function totClientToken(): Promise<string> {
   const epoch = machineEpoch();
   let browserClientId: string | undefined;
   const native = window.totDesktop;
-  const request = Promise.resolve(native?.getState())
-    .then((desktop) => {
-      browserClientId = desktop?.browserClientId;
+  const request = Promise.resolve(requestingBrowser(native))
+    .then((id) => {
+      browserClientId = id;
       return post<{ clientToken: string }>("/api/workbench/client", {
         clientToken: token,
-        nativePreview: Boolean(window.totDesktop),
-        browserClientId: desktop?.browserClientId,
+        nativePreview: Boolean(native),
+        browserClientId: id,
         visible: !document.hidden,
         ...context,
       });
     })
     .then(async (result) => {
-      const current = await window.totDesktop?.getState();
+      const current = await requestingBrowser(window.totDesktop);
       if (
         Boolean(native) !== Boolean(window.totDesktop) ||
-        current?.browserClientId !== browserClientId
+        current !== browserClientId
       )
         throw new Error(
           "The desktop browser changed before sending. Try again from this computer.",

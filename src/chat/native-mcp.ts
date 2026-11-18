@@ -296,9 +296,8 @@ export class NativeMcp {
   }
   /** Desktops retain their exact device; web/phone requests select a background browser on use. */
   private browserRoute(sourceWorkId: string): BrowserRoute {
-    const saved = this.chat.store.get<{ browserClientId?: string; nativePreview?: boolean }>(
-      `work-client:${sourceWorkId}`,
-    );
+    const key = `work-client:${sourceWorkId}` as const;
+    const saved = this.chat.store.get(key);
     const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
     if (!live && !saved) {
       // A worker-result turn has no client of its own; it finishes the original request,
@@ -309,7 +308,19 @@ export class NativeMcp {
         : { binding: "unresolved" };
     }
     if (saved && !saved.browserClientId && live?.nativePreview) return { binding: "unresolved" };
-    const id = saved ? saved.browserClientId : live?.browserClientId;
+    let id = saved ? saved.browserClientId : live?.browserClientId;
+    // A desktop can finish browser registration just after sending. Accept the first
+    // browser from that exact live window, then keep the route pinned like any other input.
+    if (
+      saved?.nativePreview &&
+      id === `disconnected:${saved.clientId}` &&
+      live?.clientId === saved.clientId &&
+      live.nativePreview &&
+      live.browserClientId
+    ) {
+      id = live.browserClientId;
+      this.chat.store.set(key, { ...saved, browserClientId: id });
+    }
     if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
     if (typeof id === "string" && id) return { binding: "device", clientId: id };
     return (saved ? saved.nativePreview === false : live?.nativePreview === false)
@@ -626,6 +637,14 @@ export class NativeMcp {
     assertCurrent();
     if (!browserOperation(operation)) return invoke(operation, args);
     if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
+    const scopeId = JSON.stringify(
+      projection.runs
+        .filter((run) =>
+          ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
+        )
+        .map((run) => run.id)
+        .sort(),
+    );
     if (isBrowserManagementOperation(operation))
       return this.browsers.manage(
         clientId,
@@ -633,18 +652,19 @@ export class NativeMcp {
         operation,
         args,
         assertCurrent,
-        JSON.stringify(
-          projection.runs
-            .filter((run) =>
-              ["preparing", "queued", "starting", "running", "waiting"].includes(run.status),
-            )
-            .map((run) => run.id)
-            .sort(),
-        ),
+        scopeId,
       );
     return totBrowserResult(
       clientId
-        ? await this.browsers.call(clientId, projection.thread.id, operation, args, invoke)
+        ? await this.browsers.call(
+            clientId,
+            projection.thread.id,
+            operation,
+            args,
+            invoke,
+            undefined,
+            route.binding === "device" ? { scopeId, assertCurrent } : undefined,
+          )
         : await this.browsers.callHost(projection.thread.id, operation, args, invoke),
     );
   }
@@ -962,6 +982,7 @@ export class NativeMcp {
     }
     if (browserOperation(operation) && !this.browsers)
       throw new Error("Tot's browser router is unavailable on this host.");
+    const scopeId = JSON.stringify([binding.workId, binding.coordinatorRunId]);
     if (isBrowserManagementOperation(operation))
       return this.browsers!.manage(
         browserId,
@@ -969,7 +990,7 @@ export class NativeMcp {
         operation,
         forwarded,
         assertCurrent,
-        JSON.stringify([binding.workId, binding.coordinatorRunId]),
+        scopeId,
         binding.workId,
       );
     const result = !browserOperation(operation)
@@ -983,6 +1004,7 @@ export class NativeMcp {
                 forwarded,
                 invoke,
                 binding.workId,
+                route.binding === "device" ? { scopeId, assertCurrent } : undefined,
               )
             : await this.browsers!.callHost(
                 sessionThread,

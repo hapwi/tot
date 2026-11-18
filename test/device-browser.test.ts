@@ -745,7 +745,7 @@ test("workers claim and release individual local tabs without navigating, creati
     debugger: Object.assign(new EventEmitter(), { isAttached: () => true }),
     send() {},
   });
-  const page = { id: "local", wc: wc as never };
+  const page = { id: "local", wc: wc as never, selected: true };
   const device = new DeviceBrowser({
     origin: "http://fixture",
     fetchHost: fetch,
@@ -754,7 +754,13 @@ test("workers claim and release individual local tabs without navigating, creati
     create: async () => {
       throw Error("Claim must not create a page");
     },
-    pages: () => [page],
+    pages: () => [
+      page,
+      {
+        id: "other",
+        wc: { isDestroyed: () => false, getURL: () => "https://example.com/other" } as never,
+      },
+    ],
     closePage: async () => {
       throw Error("Claim must not close a page");
     },
@@ -778,8 +784,28 @@ test("workers claim and release individual local tabs without navigating, creati
     const result = await browsers.manage(mac.clientId, thread, "preview_list", {}, () => {}, "run");
     return (result.structuredContent as { tabs: { tabRef: string; owner: string }[] }).tabs[0]!;
   };
-  const ref = await list("worker-one");
+  const discovery = { scopeId: "run", assertCurrent() {} };
+  const status = await browsers.call(
+    mac.clientId,
+    "worker-one",
+    "preview_status",
+    {},
+    async () => {
+      throw Error("An inventory must not inspect or attach a page");
+    },
+    undefined,
+    discovery,
+  );
+  const { existingTabs } = status.structuredContent as {
+    existingTabs: { tabRef: string; site: string; selected?: boolean; owner: string }[];
+  };
+  assert.equal(existingTabs.length, 2);
+  assert.ok(existingTabs.every((tab) => tab.site === "https://example.com"));
+  const [ref] = existingTabs.filter((tab) => tab.selected);
+  assert.ok(ref, "the selected tab is distinguishable from another tab on the same site");
   assert.equal(ref.owner, "unclaimed");
+  // A parallel task's inventory cannot invalidate this request's reference.
+  await browsers.manage(mac.clientId, "worker-one", "preview_list", {}, () => {}, "another run");
   const before = mac.frames.length;
   const claimed = await browsers.manage(
     mac.clientId,

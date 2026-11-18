@@ -8,6 +8,7 @@ const bridge: DesktopBridge = {
   pickPreview: (input) => invoke({ action: "pick", input }),
   cancelPreviewAnnotation: (input) => invoke({ action: "cancel-pick", input }),
   closeWindow: () => invoke({ action: "close-window" }),
+  getBrowserClientId: () => invoke({ action: "browser-client-id" }),
   setMiniChatShortcut: (enabled) => invoke({ action: "mini-chat-shortcut", enabled }),
   subscribeWorkbenchShortcut: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, shortcut: unknown) => {

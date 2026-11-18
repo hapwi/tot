@@ -13,7 +13,7 @@ const { chromium } = createRequire(
 const server = await createServer({
   configFile: false,
   root: process.cwd(),
-  cacheDir: resolve(".tot/workbench-pane-vite"),
+  cacheDir: resolve(process.env.TOT_PANE_VITE_CACHE ?? ".tot/workbench-pane-vite"),
   optimizeDeps: { entries: ["test/fixtures/workbench-pane-browser.tsx"] },
   plugins: [
     react(),
@@ -42,8 +42,9 @@ const output = resolve(process.env.TOT_PANE_OUTPUT ?? ".tot/handoffs/workbench-p
 await mkdir(output, { recursive: true });
 const png =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8t8AAAAASUVORK5CYII=";
+const miniChatOnly = process.env.TOT_PANE_MINI_CHAT_ONLY === "1";
 try {
-  for (const mode of [
+  for (const mode of miniChatOnly ? [] : [
     "linux",
     "mac",
     "mac-expanded",
@@ -364,8 +365,9 @@ try {
     await page.close();
   }
   if (process.env.TOT_PANE_BASELINE !== "1") {
-    const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
-    await page.route("**/api/**", (route) => {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+    const page = await context.newPage();
+    await context.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/api/state")
         return route.fulfill({
@@ -463,16 +465,87 @@ try {
     await chat.waitFor();
     assert.deepEqual(await chat.boundingBox(), moved);
     assert.equal(await editor.inputValue(), "Draft to keep");
-    await page.close();
     console.log(
       "PASS: fullscreen mini chat, minimize/expand, keyboard toggle, retained draft and position",
     );
+
+    const native = await context.newPage();
+    await native.addInitScript(() => {
+      const snapshot = {
+        version: 2,
+        revision: 1,
+        platform: "linux",
+        nativePreview: true,
+        capabilities: ["composerOverlay"],
+        activeTabId: "native",
+        tabs: [
+          {
+            id: "native",
+            origin: "popup",
+            projectId: null,
+            url: "https://example.test",
+            title: "Native fixture",
+            loading: false,
+            canGoBack: false,
+            canGoForward: false,
+          },
+        ],
+      };
+      const composerPlacements: boolean[] = [];
+      Object.assign(window, {
+        composerPlacements,
+        totDesktop: {
+          getState: async () => snapshot,
+          subscribe: () => () => {},
+          command: async () => snapshot,
+          setPreviewBounds: async () => {},
+          setComposerOverlay: async ({ visible }: { visible: boolean }) => {
+            composerPlacements.push(visible);
+          },
+        },
+      });
+    });
+    const placements = () =>
+      (window as unknown as { composerPlacements: boolean[] }).composerPlacements;
+    const url = "http://127.0.0.1:5201/__pane/mini-chat";
+    await native.goto(url);
+    await native.getByRole("button", { name: "Expand over the conversation" }).click();
+    await native.waitForFunction(() =>
+      (window as unknown as { composerPlacements: boolean[] }).composerPlacements.length > 0,
+    );
+    assert.deepEqual(await native.evaluate(placements), [false], "the native overlay loads hidden");
+
+    const guest = await context.newPage();
+    await guest.goto(`${url}?tot-composer-overlay=1`);
+    const stagedMessage = guest.getByText("Changes ready to review.");
+    await stagedMessage.waitFor({ state: "attached" });
+    assert.ok(!(await stagedMessage.isVisible()), "the transcript is laid out before reveal");
+    const guestEditor = guest.locator("[data-mini-chat-input] textarea");
+    assert.equal(await guestEditor.count(), 0, "the warm guest has no draft writer");
+    const stage = guest.locator("[data-mini-chat-stage]");
+    await stage.evaluate((element) => element.setAttribute("data-original-stage", ""));
+
+    await native.keyboard.press("Control+m");
+    await guestEditor.waitFor();
+    await guestEditor.fill("Draft from the native overlay");
+    await native.keyboard.press("Control+m");
+    await guestEditor.waitFor({ state: "detached" });
+    await native.keyboard.press("Control+m");
+    await guestEditor.waitFor();
+    assert.equal(await guestEditor.inputValue(), "Draft from the native overlay");
+    assert.equal(await stage.getAttribute("data-original-stage"), "");
+    assert.ok((await native.evaluate(placements)).includes(true), "the native overlay was revealed");
+    await context.close();
+    console.log(
+      "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
+    );
   }
-  console.log(
-    process.env.TOT_PANE_BASELINE === "1"
-      ? "BASELINE recorded without acceptance assertions"
-      : "PASS: inset/background/radii, Mac native row and clearance, browser bounds, projects/tabs, pointer/keyboard resize, expand/restore and phone in both themes",
-  );
+  if (!miniChatOnly)
+    console.log(
+      process.env.TOT_PANE_BASELINE === "1"
+        ? "BASELINE recorded without acceptance assertions"
+        : "PASS: inset/background/radii, Mac native row and clearance, browser bounds, projects/tabs, pointer/keyboard resize, expand/restore and phone in both themes",
+    );
 } finally {
   await browser.close();
   await server.close();

@@ -138,11 +138,12 @@ function measureArea(element: HTMLElement): Rect {
 }
 
 /**
- * Main window side. While `wanted` and the shell supports it, the composer moves into the native
- * overlay above `areaId`. `domComposer` says whether this window may mount its own composer.
+ * Main window side. A fullscreen native page prepares an overlay above `areaId`.
+ * `domComposer` says whether this window may mount its own composer.
  */
 export function useComposerOverlayHost(
-  visibleChat: boolean,
+  coveringChat: boolean,
+  collapsed: boolean,
   nativePage: boolean,
   onHide: () => void,
   areaId: string,
@@ -150,7 +151,9 @@ export function useComposerOverlayHost(
 ) {
   const { bridge, snapshot } = useDesktop();
   const capable = Boolean(bridge?.setComposerOverlay) && hasCapability(snapshot, "composerOverlay");
-  const want = visibleChat && nativePage && capable;
+  const visibleChat = coveringChat && !collapsed;
+  const warm = coveringChat && nativePage && capable;
+  const want = visibleChat && warm;
   const [position, setPosition] = useState<MiniChatPosition | null>(loadMiniChatPosition);
   const [minimized, setMinimized] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState(0);
@@ -303,8 +306,9 @@ export function useComposerOverlayHost(
     return () => clearTimeout(timer);
   }, [active, owner]);
 
+  const measureLayout = visibleChat || warm;
   useLayoutEffect(() => {
-    if (!visibleChat) return;
+    if (!measureLayout) return;
     const element = document.getElementById(areaId);
     if (!element) return;
     let frame = 0;
@@ -333,7 +337,7 @@ export function useComposerOverlayHost(
       window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [visibleChat, areaId]);
+  }, [measureLayout, areaId]);
 
   const native = owner === "native" && active;
   const overlaySurface = useNativeOverlaySurface(native);
@@ -371,14 +375,16 @@ export function useComposerOverlayHost(
   useLayoutEffect(() => {
     if (panel.current) panel.current.style.translate = "";
   }, [position, visibleChat, native]);
-  // Every claim is sent, even with unchanged dimensions, so a quick hand-back and reclaim mounts again.
+  // Prepare the transcript at its actual width while hidden. The active lease still controls
+  // when the guest mounts the composer and takes ownership of its draft.
   useEffect(() => {
-    if (!native || !width) return;
+    if (owner !== (active ? "native" : "dom")) return;
+    if (warm ? !width : !latest.current.width) return;
     latest.current = {
       type: "state",
       lease,
-      active: true,
-      width,
+      active: native,
+      width: warm ? width : 0,
       maxHeight,
       height,
       minimized,
@@ -386,11 +392,10 @@ export function useComposerOverlayHost(
       y,
     };
     channel.current?.postMessage(latest.current);
-  }, [native, lease, width, maxHeight, height, minimized, x, y]);
+  }, [owner, active, native, warm, lease, width, maxHeight, height, minimized, x, y]);
 
-  // Shown once the overlay has painted the composer; hidden under this window's own menus. The first
-  // request, even hidden, has the shell create and load the overlay; none is made before it is wanted,
-  // except to hide a view that answered from before this window loaded.
+  // The first hidden request loads the overlay before the user opens it. Show it once the
+  // composer has mounted, and hide it under this window's menus.
   // Keyboard focus moves to the overlay only on an explicit request, never on a resize.
   const sent = useRef("");
   const placement = useRef<{ key: string; ready: Promise<boolean> } | null>(null);
@@ -398,7 +403,7 @@ export function useComposerOverlayHost(
   const focusHandled = useRef(0);
   useEffect(() => {
     if (!active) focusHandled.current = focusRequest;
-    if (!bridge?.setComposerOverlay || (!native && !sent.current && !peer.connected)) return;
+    if (!bridge?.setComposerOverlay || (!warm && !sent.current && !peer.connected)) return;
     const visible = Boolean(native && area && width && shown && !menuOpen);
     const bounds =
       visible && area
@@ -449,6 +454,7 @@ export function useComposerOverlayHost(
     placement.current = { key, ready };
   }, [
     bridge,
+    warm,
     active,
     native,
     shown,

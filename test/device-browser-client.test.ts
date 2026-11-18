@@ -58,13 +58,15 @@ test("desktop sends register its own browser identity and reject unavailable loc
   };
   await assert.rejects(client.messageClientToken(), /Local browser unavailable/);
   assert.equal(requests.length, 2, "failed local registration never becomes a host request");
-  window.totDesktop!.getState = async () =>
-    ({ browserClientId: "mac-before-registration" }) as never;
+  let browserClientId = "mac-with-local-identity";
+  window.totDesktop!.getBrowserClientId = async () => browserClientId;
+  await client.messageClientToken();
+  assert.equal(requests[2]?.browserClientId, browserClientId, "no full-state request is needed");
+  browserClientId = "mac-before-registration";
   holdRegistration = true;
   const pending = client.totClientToken();
   while (!finishRegistration) await new Promise((resolve) => setImmediate(resolve));
-  window.totDesktop!.getState = async () =>
-    ({ browserClientId: "mac-after-registration" }) as never;
+  browserClientId = "mac-after-registration";
   finishRegistration();
   await assert.rejects(pending, /desktop browser changed/);
   holdRegistration = false;

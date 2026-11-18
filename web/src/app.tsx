@@ -809,7 +809,8 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
   const nativeBrowser = deriveShellContentNativeBrowser(current, browsers);
   const composerHost = useComposerOverlayHost(
-    overlay && Boolean(current) && !composerCollapsed,
+    overlay && Boolean(current),
+    composerCollapsed,
     nativeBrowser,
     toggleComposer,
     "workbench",
@@ -1487,21 +1488,24 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
     onInsert: (text, replace) => insertIntoComposer(composerRef.current, text, replace),
     onFocus: () => composerRef.current?.focus({ preventScroll: true }),
   });
-  if (!overlay.active) return null;
+  if (!overlay.width) return null;
+  const minimized = overlay.active && overlay.minimized;
   return (
     <LocalNavigationContext.Provider value={overlay.navigation}>
       <div
         ref={panel}
-        data-minimized={overlay.minimized || undefined}
+        data-minimized={minimized || undefined}
         className="tot-mini-chat"
         aria-label="Mini chat"
         role="region"
+        inert={!overlay.active}
         style={{
           left: `clamp(0px, ${overlay.x}px, calc(100% - ${overlay.width}px))`,
           top: `clamp(0px, ${overlay.y}px, calc(100% - ${overlay.height}px))`,
           width: overlay.width,
-          height: overlay.minimized ? "auto" : overlay.maxHeight,
+          height: minimized ? "auto" : overlay.maxHeight,
           maxHeight: overlay.maxHeight,
+          visibility: overlay.active ? undefined : "hidden",
         }}
       >
         <MiniChatHeader
@@ -1527,20 +1531,22 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
           suggest={(text) => insertIntoComposer(composerRef.current, text, true)}
           onOpenWork={overlay.navigation.work}
         />
-        <ShellComposerDock
-          directChat={directChat}
-          composerOverlay={dock}
-          collapsed={false}
-          notice={notice}
-          onDismissNotice={() => setNotice(null)}
-          name={name}
-          showNotice={showNotice}
-          composerRef={composerRef}
-          attachRef={attachRef}
-          onSubmitted={() => scrollToEndRef.current?.()}
-          replyTo={replyTo}
-          onClearReply={clearReply}
-        />
+        {overlay.active && (
+          <ShellComposerDock
+            directChat={directChat}
+            composerOverlay={dock}
+            collapsed={false}
+            notice={notice}
+            onDismissNotice={() => setNotice(null)}
+            name={name}
+            showNotice={showNotice}
+            composerRef={composerRef}
+            attachRef={attachRef}
+            onSubmitted={() => scrollToEndRef.current?.()}
+            replyTo={replyTo}
+            onClearReply={clearReply}
+          />
+        )}
       </div>
     </LocalNavigationContext.Provider>
   );

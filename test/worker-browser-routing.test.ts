@@ -30,11 +30,14 @@ test("a native project worker uses its accepted request's exact browser computer
     ],
     ["work-client:request", { browserClientId: "mac-browser", nativePreview: true }],
   ]);
+  let liveClient: { clientId: string; nativePreview: boolean; browserClientId: string } | null = null;
   const chat = {
     store: {
       all: () => [{ id: "work" }],
       get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+      set: (key: string, value: unknown) => values.set(key, value),
     },
+    engine: { workArea: { clientFor: () => liveClient } },
     rpc: { runtime: () => ({ environmentId: "tot-host" }) },
   } as unknown as T3ChatCoordinator;
   const native = new NativeMcp(chat);
@@ -80,8 +83,21 @@ test("a native project worker uses its accepted request's exact browser computer
     ),
     /browser computer changed/,
   );
-  values.set("work-client:request", { browserClientId: "disconnected:mac", nativePreview: true });
+  values.set("work-client:request", {
+    clientId: "mac-window",
+    browserClientId: "disconnected:mac-window",
+    nativePreview: true,
+  });
+  liveClient = { clientId: "other-window", nativePreview: true, browserClientId: "linux-browser" };
   await assert.rejects(call(), /unresolved/);
+  liveClient = { clientId: "mac-window", nativePreview: true, browserClientId: "mac-browser" };
+  await call();
+  liveClient = null;
+  await call();
+  assert.deepEqual(calls.slice(1), [
+    { client: "mac-browser", thread: projection.thread.id },
+    { client: "mac-browser", thread: projection.thread.id },
+  ]);
   values.set("stop:request", true);
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
   values.delete("stop:request");
@@ -94,7 +110,7 @@ test("a native project worker uses its accepted request's exact browser computer
   await assert.rejects(call(), /no unambiguous accepted browser computer/);
   assert.equal(
     calls.length,
-    1,
+    3,
     "unresolved, stopped and external executions never borrow another browser",
   );
 });
