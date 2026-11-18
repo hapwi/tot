@@ -14,7 +14,7 @@ import {
 import { connectBrowserDuplex, type BrowserDuplex } from "../src/shared/browser-duplex.ts";
 import type { BrowserTabCommand, BrowserTabReply } from "../src/shared/browser-tab-management.ts";
 
-type Page = { id: string; wc: WebContents };
+type Page = { id: string; wc: WebContents; selected?: boolean };
 type Attached = Page & {
   key: DesktopBrowserKey;
   relay: CdpRelayConnection | null;
@@ -558,6 +558,7 @@ export class DeviceBrowser {
           localTabId: page.id,
           url: page.wc.getURL(),
           binding: this.attached.get(page.id)?.key,
+          ...(page.selected && { selected: true }),
         })),
       };
     }

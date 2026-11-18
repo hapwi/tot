@@ -317,7 +317,15 @@ async function setComposerOverlay(input: {
       annotationQueue.delete(overlayId);
       if (composerView === overlay) composerView = null;
     });
-    await overlay.webContents.loadURL(`${origin}/?tot-composer-overlay=1`);
+    try {
+      await overlay.webContents.loadURL(`${origin}/?tot-composer-overlay=1`);
+    } catch (error) {
+      if (composerView === overlay && !overlay.webContents.isDestroyed()) {
+        if (window && !window.isDestroyed()) window.contentView.removeChildView(overlay);
+        overlay.webContents.close();
+      }
+      throw error;
+    }
   }
   if (composerView && !composerView.webContents.isDestroyed())
     composerView.webContents.setZoomFactor(window.webContents.getZoomFactor());
@@ -1325,6 +1333,8 @@ async function start() {
           if (window && !window.isDestroyed()) window.close();
         });
         return;
+      case "browser-client-id":
+        return browserAutomation?.clientId;
       case "mini-chat-shortcut":
         if (overlayCaller) throw new Error("Only the main window controls work-area shortcuts.");
         enableMiniChatShortcut(request.enabled === true);
@@ -1599,7 +1609,11 @@ async function start() {
     pages: () =>
       [...tabs.values()]
         .filter((tab) => !tab.view.webContents.isDestroyed())
-        .map((tab) => ({ id: tab.state.id, wc: tab.view.webContents })),
+        .map((tab) => ({
+          id: tab.state.id,
+          wc: tab.view.webContents,
+          selected: tab.state.id === activeTabId,
+        })),
     create: async (url, key) => {
       // Tot-opened tabs need a request identity; each agent opening is its own request.
       await createTab({ url, origin: "tot", activate: false, requestId: randomUUID() }, key);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fullscreen mini chat prepares its conversation as soon as you open the desktop browser, so showing it can reuse a loaded thread.
+- Tot, workers, and personas can find and claim the selected tab you opened in Tot Desktop. A browser that connects just after a message can still be associated with that same window.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.28.1 - 2026-11-18

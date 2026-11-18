@@ -41,7 +41,7 @@ const managementTools: (McpTool & {
   {
     name: "tot_browser_list",
     description:
-      "List tabs in Tot's browser on the exact requesting desktop instance, including tabs opened by Tot, project workers, Act As personas and the user. Reports whether a tab is unclaimed; workers can claim individual tabs for background work independently of projects. Returns only site origins and fresh tabRef values, never page text, titles, paths or account contents. Use this directly to locate a tab the user asked to close, without asking its persona. If several tabs match, ask the user which one. Device-local tabs on other desktops are never listed or closed. Web/host tab management is unavailable.",
+      "Start here when the user refers to an existing Tot Desktop tab or says 'this page'. List tabs on the requesting desktop, including user, Tot, worker and persona tabs. selected=true marks the selected browser tab. For an explicit request about the current page, use its fresh tabRef with tot_browser_claim, then read or act on the returned tabId and release it when done. Ask if no unique match can be identified. Returns site origins, selection, ownership and refs. Listing grants no authority to close a tab.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true, destructiveHint: false },
   },
@@ -92,9 +92,9 @@ const routing =
 
 const descriptions: Record<string, string> = {
   preview_status:
-    "List this conversation's Tot browser tabs on the bound browser computer with url, title, loading state, control owner, dialog and attached. attached=false means the page exists but its debugger link is not connected yet; it does not mean the page is blank. visible is not reported for device tabs because the backend cannot see which tab is in front. Pass tabId for one tab; omit it for the most recent attached tab.",
+    "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first when the user refers to the current tab or another existing tab. attached=false means the debugger is still disconnected.",
   preview_open:
-    "Open a new background Tot browser tab. Pass tabId or explicitly request reuse to continue an existing tab. Pass url to load it. Keep browsing in the background; set open=true only when the user asks to see the page. Each independent job needs its own tab.",
+    "Open a new background Tot browser tab. When the user asks about a page already open in Tot Desktop, begin with tot_browser_list and tot_browser_claim. Pass tabId or explicitly request reuse to continue an owned tab. Pass url to load it. Set open=true only when the user asks to see the page. Separate independent jobs by tab.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:

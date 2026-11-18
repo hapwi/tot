@@ -124,6 +124,7 @@ export type DesktopBridge = {
   }): Promise<PreviewAnnotationPayload | null>;
   cancelPreviewAnnotation?(input: { tabId: string }): Promise<void>;
   closeWindow?(): Promise<void>;
+  getBrowserClientId?(): Promise<string | undefined>;
   setMiniChatShortcut?(enabled: boolean): Promise<void>;
   subscribeWorkbenchShortcut?(
     listener: (shortcut: "close-tab" | "new-browser-tab" | "toggle-mini-chat" | "open") => void,

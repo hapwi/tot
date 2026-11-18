@@ -606,7 +606,8 @@ export class DesktopBrowsers {
       if (!Array.isArray(reply.tabs) || reply.tabs.length > 128)
         throw new Error("Invalid desktop tab listing.");
       for (const [key, ref] of this.tabReferences)
-        if (ref.clientId === clientId && ref.threadId === threadId) this.tabReferences.delete(key);
+        if (ref.clientId === clientId && ref.threadId === threadId && ref.scopeId === scopeId)
+          this.tabReferences.delete(key);
       // A fresh device inventory resolves uncertain claims without replaying a transfer.
       for (const row of reply.tabs) {
         if (
@@ -669,6 +670,7 @@ export class DesktopBrowsers {
         return {
           tabRef,
           site,
+          ...(row.selected === true && { selected: true }),
           owner: owner?.claimed
             ? owner.threadId === threadId
               ? ownerId && owner.ownerId !== ownerId
@@ -683,7 +685,7 @@ export class DesktopBrowsers {
       return result({
         device: client.label,
         tabs,
-        note: "References expire in 60 seconds. Ask which tab if several match. Listing does not authorize closing.",
+        note: "References expire in 60 seconds. For an explicit request about the current page, use the selected tab. Ask if the target is ambiguous. Listing does not authorize closing.",
       });
     }
     if (operation === "preview_release") {
@@ -903,6 +905,7 @@ export class DesktopBrowsers {
     args: Record<string, unknown>,
     invoke: (name: string, args: Record<string, unknown>) => Promise<NativeResult>,
     ownerId?: string,
+    discovery?: { scopeId: string; assertCurrent: () => void },
   ): Promise<NativeResult> {
     const initialClient = this.connected(clientId);
     const channel = initialClient.response;
@@ -935,22 +938,38 @@ export class DesktopBrowsers {
       if (!tab) throw new Error("That browser tab is not on the requesting computer.");
     } else tab = owned.filter((item) => item.attached).at(-1) ?? owned.at(-1);
     const label = this.client(clientId).label;
+    const discoverExisting = async () => {
+      const inventory = discovery
+        ? await this.manage(
+            clientId,
+            threadId,
+            "preview_list",
+            {},
+            discovery.assertCurrent,
+            discovery.scopeId,
+            ownerId,
+          )
+        : null;
+      return result({
+        available: true,
+        tabId: null,
+        url: null,
+        title: null,
+        loading: false,
+        tabs: [],
+        profiles: [],
+        device: label,
+        browser: { owner: "tot", route: "device", device: label, connected: true },
+        ...(isRecord(inventory?.structuredContent) && {
+          existingTabs: inventory.structuredContent.tabs,
+        }),
+        note: "This request has no attached tab. On the requesting desktop, use an existing tab's fresh tabRef with tot_browser_claim. Use tot_browser_open only for a new tab.",
+      });
+    };
     if (!tab) {
-      if (name === "preview_status")
-        return result({
-          available: true,
-          tabId: null,
-          url: null,
-          title: null,
-          loading: false,
-          tabs: [],
-          profiles: [],
-          device: label,
-          browser: { owner: "tot", route: "device", device: label, connected: true },
-          note: `Tot's browser on ${label} is connected, and this conversation has no tab there yet. Use tot_browser_open.`,
-        });
+      if (name === "preview_status") return discoverExisting();
       throw new Error(
-        `This conversation has no Tot browser tab on ${label}. Use tot_browser_open.`,
+        `This request has no Tot browser tab on ${label}. To use an existing desktop tab, list and claim it first.`,
       );
     }
     if (!tab.attached) {
@@ -979,18 +998,7 @@ export class DesktopBrowsers {
           reused = false;
           await this.ensureAttached(tab, false);
         } else {
-          return result({
-            available: true,
-            tabId: null,
-            url: null,
-            title: null,
-            loading: false,
-            tabs: [],
-            profiles: [],
-            device: label,
-            browser: { owner: "tot", route: "device", device: label, connected: true },
-            note: `The previous local page was closed. Use tot_browser_open to open a page on ${label}.`,
-          });
+          return discoverExisting();
         }
       }
     }

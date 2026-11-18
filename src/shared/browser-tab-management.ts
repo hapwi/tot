@@ -1,6 +1,7 @@
 export type BrowserTabListing = {
   localTabId: string;
   url: string;
+  selected?: boolean;
   binding?: { threadId: string; tabId: string };
 };
 

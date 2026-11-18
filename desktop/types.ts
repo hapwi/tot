@@ -24,6 +24,7 @@ export type DesktopRequest =
   | { action: "cancel-pick"; input: { tabId: string } }
   | { action: "annotations" }
   | { action: "close-window" }
+  | { action: "browser-client-id" }
   | { action: "mini-chat-shortcut"; enabled: boolean }
   | {
       action: "composer-overlay";
