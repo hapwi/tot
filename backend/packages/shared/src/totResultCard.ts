@@ -14,7 +14,7 @@ export type ResultField = { label: string; value: StatValue };
 export type FlightStop = { code: string; time: string; city?: string; date?: string; gate?: string; terminal?: string };
 export type TotResultCard = (
   | { type: "score"; league: string; status: "scheduled" | "live" | "final" | "postponed" | "cancelled";
-      teams: [ScoreTeam, ScoreTeam]; source: ResultSource & { url: string }; detail?: string; checkedAt?: string; date?: string }
+      teams: [ScoreTeam, ScoreTeam]; source: ResultSource; detail?: string; checkedAt?: string; date?: string }
   | (EventEntry & { type: "event"; date?: string; timeZone: string; source: ResultSource })
   | { type: "facts"; title: string; detail?: string; rows: { label: string; value: string; logoUrl?: string }[];
       source: ResultSource; checkedAt?: string }
@@ -81,7 +81,7 @@ export function parseTotResultCard(raw: string): TotResultCard | null {
   if (value.details !== undefined && (!record(value.details) || !optionalText(value.details.title, 80) || !list(value.details.fields, 12, field, 1))) return null;
   if (value.type === "score") {
     if (!text(value.league, 40) || !["scheduled", "live", "final", "postponed", "cancelled"].includes(String(value.status)) ||
-      !Array.isArray(value.teams) || value.teams.length !== 2 || !resultHttpsUrl(value.source.url) ||
+      !Array.isArray(value.teams) || value.teams.length !== 2 ||
       !optionalText(value.detail, 160) || (value.date !== undefined && !day(value.date))) return null;
     if (!value.teams.every(team => record(team) && text(team.name, 80) && optionalText(team.abbreviation, 8) &&
       logo(team.logoUrl) && (team.score === null || (typeof team.score === "number" && Number.isFinite(team.score) && team.score >= 0 && team.score <= 10000)))) return null;
@@ -195,8 +195,8 @@ export function scoreTeamLogo(team: ScoreTeam, league: string): string | undefin
   return code ? `https://a.espncdn.com/i/teamlogos/${name === "NBA" ? "nba" : definition?.path}/500/${code}.png` : undefined;
 }
 
-export const TOT_RESULT_CARD_GUIDANCE = `Native result cards. Present factual sports answers with a compact native card, including routine and persona results. Use score for a two-team score or matchup, including fractional fantasy points; facts for concise sports news details and other simple sourced results. Calendar/day-schedule answers MUST use agenda (or event for one event), never generic facts/table rows: structured dates enable the calendar dateplate, all-day section and timed schedule. Use the dedicated weather, flight, delivery, email, quote and work layouts below for those domains. Use table for standings and player/team statistics. These are native read-only displays, not HTML or action approvals. In your final reply include a fenced tot-result block containing valid JSON with one of these shapes:
-score: {"type":"score","league":string,"status":"scheduled"|"live"|"final"|"postponed"|"cancelled","teams":[{"name":string,"abbreviation"?:string,"score":number|null,"logoUrl"?:httpsURL},{same fields}],"source":{"label":string,"url":httpsURL,"logoUrl"?:httpsURL},"detail"?:string,"checkedAt"?:ISOtimestamp,"date"?:YYYY-MM-DD}
+export const TOT_RESULT_CARD_GUIDANCE = `Native result cards. Present factual sports answers with a compact native card, including routine and persona results. For a score request, include one fenced tot-result score card per verified two-team matchup by default, including fractional fantasy points. Honor explicit text-only requests. Name the actual feed in source.label and include its URL when supplied. Use facts for concise sports news details and other simple sourced results. Calendar/day-schedule answers MUST use agenda (or event for one event), never generic facts/table rows: structured dates enable the calendar dateplate, all-day section and timed schedule. Use the dedicated weather, flight, delivery, email, quote and work layouts below for those domains. Use table for standings and player/team statistics. These are native read-only displays, not HTML or action approvals. In your final reply include a fenced tot-result block containing valid JSON with one of these shapes:
+score: {"type":"score","league":string,"status":"scheduled"|"live"|"final"|"postponed"|"cancelled","teams":[{"name":string,"abbreviation"?:string,"score":number|null,"logoUrl"?:httpsURL},{same fields}],"source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL},"detail"?:string,"checkedAt"?:ISOtimestamp,"date"?:YYYY-MM-DD}
 event: {"type":"event","date"?:YYYY-MM-DD,"title":string,"start"?:ISOtimestampOrReportedLocalDateTime,"end"?:ISOtimestampOrReportedLocalDateTime,"allDay":boolean|null,"holiday"?:boolean,"timeNote"?:string,"timeZone":IANAzone,"location"?:string,"cancelled"?:boolean,"calendar"?:{"name":string,"color"?:hexColor},"color"?:hexColor,"status"?:"confirmed"|"tentative"|"cancelled","source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL}}. All-day start/end are YYYY-MM-DD, end exclusive.
 facts: {"type":"facts","title":string,"detail"?:string,"rows":[{"label":string,"value":string,"logoUrl"?:httpsURL}],"source":{"label":string,"url"?:httpsURL,"logoUrl"?:httpsURL},"checkedAt"?:ISOtimestamp}. Use 1-8 rows.
 Score cards show the result only. Do not add boxScore data or retrieve player-by-player statistics just to show a score. All card types also support optional details:{"title"?:string,"fields":[{"label":string,"value":string|number}]} (1-12 rows) for extra observed information without crowding the summary. Omit absent optional fields.

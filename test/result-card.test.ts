@@ -31,7 +31,8 @@ test("score cards retain sourced results and distinguish unknown scores from zer
     null,
   );
   assert.equal(parse({ ...score, teams: [score.teams[0]] }), null);
-  assert.equal(parse({ ...score, source: { label: "Unlinked" } }), null);
+  assert.equal(parse({ ...score, source: { label: "" } }), null);
+  assert.equal(parse({ ...score, source: undefined }), null);
 });
 
 test("fantasy matchup cards preserve fractional points without rounding", () => {
@@ -236,8 +237,7 @@ test("every dedicated layout accepts its bounded source data without requiring e
   for (const [type, fixture] of Object.entries(resultCardFixtures)) {
     const result = parse(fixture);
     assert.equal(result?.type, type, type);
-    if (type !== "score")
-      assert.ok(parse({ ...fixture, source: { label: "Native provider" } }), type);
+    assert.ok(parse({ ...fixture, source: { label: "Native provider" } }), type);
   }
 });
 
