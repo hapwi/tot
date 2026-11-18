@@ -137,7 +137,6 @@ test("existing persona projection checks expose image activity then clear it on 
     rmSync(directory, { recursive: true, force: true });
   });
   const sent = await threads.send("designer", "Create the requested image", "main-request");
-  threads.close(); // Exercise the existing poll manually, with no new timer or actual model work.
   const check = () => (threads as unknown as { check(): Promise<void> }).check();
   projection.runs = [{ id: "run", status: "running", userMessageId: sent.messageId }];
   projection.turnItems = [
@@ -200,7 +199,6 @@ test("personas relay owned public image refs even without text and never duplica
   for (const progressFirst of [false, true]) {
     const suffix = progressFirst ? "progress" : "final";
     const sent = await threads.send("designer", "Create the requested image", `source-${suffix}`);
-    threads.close();
     const check = () => (threads as unknown as { check(): Promise<void> }).check();
     projection.runs = [
       {
