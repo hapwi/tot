@@ -440,7 +440,14 @@ try {
     const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
     await moveHandle.press("ArrowUp");
     const expanded = (await chat.boundingBox())!;
-    await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+    const minimize = chat.getByRole("button", { name: "Minimize mini chat" });
+    assert.equal(
+      await minimize.evaluate((button) => getComputedStyle(button).backgroundColor),
+      await chat.getByRole("button", { name: "Hide mini chat" }).evaluate((button) =>
+        getComputedStyle(button).backgroundColor,
+      ),
+    );
+    await minimize.click();
     assert.ok(!(await message.isVisible()));
     assert.ok(!(await chat.locator('[data-slot="work-summary"]').isVisible()));
     assert.ok(!(await request.isVisible()), "pending card is hidden while compact");

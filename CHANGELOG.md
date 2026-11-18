@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot’s browser new tab puts favorites first and shows up to three recent pages. Use the address-bar star to save, name, rename, or remove a favorite.
+- Mini chat shows its minimize control without a filled background when idle.
 - Fullscreen mini chat prepares its conversation as soon as you open the desktop browser, so showing it can reuse a loaded thread.
 - Tot, workers, and personas can find and claim the selected tab you opened in Tot Desktop. A browser that connects just after a message can still be associated with that same window.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
