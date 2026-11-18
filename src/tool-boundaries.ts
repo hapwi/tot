@@ -15,7 +15,9 @@ const projectTools = new Set([
   "t3_thread_launch",
   "t3_thread_send",
   "link_pull_request",
+  "link_pull_requests",
   "unlink_pull_request",
+  "unlink_pull_requests",
   "watch_pull_request",
   "unwatch_pull_request",
 ]);
