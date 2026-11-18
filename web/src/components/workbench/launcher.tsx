@@ -81,19 +81,31 @@ function OptionPopover({
 }
 
 const actionClass = cn(
-  "flex min-h-11 w-full flex-col justify-center gap-1 rounded-lg px-3 py-2.5 text-left hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent motion-reduce:transition-none data-[state=open]:bg-accent [&_svg]:size-4",
+  "flex min-h-24 w-full min-w-0 flex-col gap-2.5 rounded-lg p-3 text-left hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent data-[state=open]:bg-accent",
   focusRing,
 );
+
+const actionDetails: Record<AddKey, string> = {
+  project: "Open project files and tools",
+  browser: "Search and open websites",
+  routines: "View scheduled work",
+};
 
 function ActionLabel({ action }: { action: AddAction }) {
   return (
     <>
-      <span className="flex w-full items-center gap-2 text-ui font-medium">
-        {action.icon}
-        <span className="flex-1">{action.label}</span>
-        <Kbd className="max-sm:hidden">{action.shortcut}</Kbd>
+      <span className="flex w-full items-start justify-between gap-2">
+        <span className="grid size-8 place-items-center rounded-lg bg-background text-foreground/80 [&_svg]:size-4">
+          {action.icon}
+        </span>
+        <Kbd aria-hidden className="max-sm:hidden">{action.shortcut}</Kbd>
       </span>
-      {action.reason && <span className="text-xs text-muted-foreground">{action.reason}</span>}
+      <span className="grid min-w-0 gap-0.5">
+        <span className="text-sm font-medium">{action.label}</span>
+        <span className="text-ui-xs text-pretty text-muted-foreground">
+          {action.reason ?? actionDetails[action.key]}
+        </span>
+      </span>
     </>
   );
 }
@@ -123,14 +135,16 @@ export function Launcher({ context }: { context: AddContext }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto" onKeyDown={onKeyDown}>
-      <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center gap-4 px-4 py-8">
-        <h2 className="px-3 text-sm font-medium">Work area</h2>
-        <div className="flex flex-col gap-1">
+      <div className="mx-auto flex w-full max-w-lg flex-1 flex-col justify-center gap-3 px-5 py-8">
+        <h2 className="px-1 text-base font-medium">Work area</h2>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,11rem),1fr))] gap-1.5 rounded-xl border border-border bg-card/60 p-1.5">
           {actions.map((action) =>
             action.reason || isDirectAdd(action.key) ? (
               <button
                 key={action.key}
                 type="button"
+                aria-label={action.label}
+                aria-description={action.reason ?? actionDetails[action.key]}
                 aria-keyshortcuts={action.shortcut}
                 disabled={Boolean(action.reason)}
                 onClick={() => run(action)}
@@ -150,6 +164,8 @@ export function Launcher({ context }: { context: AddContext }) {
                     type="button"
                     autoFocus={action.key === firstAvailable}
                     aria-haspopup="dialog"
+                    aria-label={action.label}
+                    aria-description={actionDetails[action.key]}
                     aria-keyshortcuts={action.shortcut}
                     className={actionClass}
                   >

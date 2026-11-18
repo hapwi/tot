@@ -1332,7 +1332,7 @@ html[data-tot-overlay-pending]
 .tot-mini-chat section[data-tot-chat-surface] .max-w-\[46rem\] {
   padding-inline: 12px;
 }
-/* Compact PiP keeps only the input and its own controls. Pending answers stay mounted. */
+/* Compact PiP keeps the draft and its controls visible, including one inline attachment. */
 .tot-mini-chat[data-minimized] [data-mini-chat-stage],
 .tot-mini-chat[data-minimized] .tot-composer-stack > :not(.tot-composer-tray),
 .tot-mini-chat[data-minimized] .tot-composer-tray > :not([data-mini-chat-input]) {
@@ -1340,4 +1340,11 @@ html[data-tot-overlay-pending]
 }
 .tot-mini-chat[data-minimized] .tot-composer-dock {
   max-height: none;
+}
+.tot-mini-chat[data-minimized] .tot-composer-shell.tot-composer-stack {
+  max-height: none;
+  overflow: visible;
+}
+.tot-mini-chat[data-minimized] .tot-composer-main textarea {
+  scrollbar-width: none;
 }
