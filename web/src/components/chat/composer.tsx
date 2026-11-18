@@ -1,5 +1,9 @@
 import { keyedEntries } from "@/lib/keyed-entries";
-import { personaInvocation, retainedPersonaSelection } from "@/lib/persona-routing";
+import {
+  customizeRequest,
+  personaInvocation,
+  retainedPersonaSelection,
+} from "@/lib/persona-routing";
 import { canSendChatMessage } from "@/lib/chat/thread";
 import { useStoreSelector } from "@/state/selectors";
 import { SendRecovery } from "./send-recovery";
@@ -266,7 +270,9 @@ function useDirectComposerController({
     key: personaKey,
     id: readPersonaSelection(),
   }));
-  const invoked = personaSelection.key === personaKey ? personaSelection.id : null;
+  const selectedPersona = personaSelection.key === personaKey ? personaSelection.id : null;
+  const styleRequest = customizeRequest(draft);
+  const invoked = styleRequest === null ? selectedPersona : null;
   const setInvoked = (id: string | null) => {
     try {
       if (id && id !== "actas") localStorage.setItem(personaKey, id);
@@ -307,7 +313,9 @@ function useDirectComposerController({
             name: "Create a persona",
             persona: null as (typeof personas)[number] | null,
           },
-          { id: "customize", name: "Customize Tot's look", persona: null },
+          ...(slashToken && !draft.slice(0, slashToken.index).trim()
+            ? [{ id: "customize", name: "Customize Tot's look", persona: null }]
+            : []),
           ...personas.map((persona) => ({ id: persona.id, name: persona.name, persona })),
         ].filter(
           (option) =>
@@ -551,7 +559,8 @@ function useDirectComposerController({
     readingFiles,
   );
   const canStash = hasReadyDraft;
-  const ready = !blocked && hasReadyDraft;
+  const needsStyleRequest = styleRequest === "" && !photos.length;
+  const ready = !blocked && hasReadyDraft && !needsStyleRequest;
   const unconfirmed = state.pendingSends.filter((item) => item.phase === "unconfirmed");
   const report = (error: unknown) =>
     onError(error instanceof Error ? error.message : "Tot could not complete the request.");
@@ -835,7 +844,7 @@ function useDirectComposerController({
       flushDraft();
       setBusy(true);
       if (invoked && invoked !== "actas") nudgePersonas();
-      setInvoked(retainedPersonaSelection(invocation, invoked));
+      if (styleRequest === null) setInvoked(retainedPersonaSelection(invocation, selectedPersona));
       const delivery = session.send(
         command,
         {
@@ -1065,6 +1074,7 @@ function useDirectComposerController({
     attach,
     attachments,
     blocked,
+    needsStyleRequest,
     busy,
     canStash,
     changeRecords,
@@ -1318,6 +1328,11 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
         {blocked && (
           <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">
             {blocked}
+          </p>
+        )}
+        {viewState.needsStyleRequest && (
+          <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">
+            Describe the change, like “make the chat text larger.”
           </p>
         )}
         <ComposerPreviews viewState={viewState} />

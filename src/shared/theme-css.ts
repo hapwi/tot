@@ -101,7 +101,7 @@ export const THEME_GUIDE = [
   "Stable selectors (other class names change between releases, so do not use them):",
   ...THEME_CSS_HOOKS.map((hook) => `- ${hook.selector}: ${hook.styles}`),
   "",
-  "You cannot see the result. Make one focused change, then ask the user how it looks.",
+  "For a focused edit, append the requested overrides using the revision from read. A successful write applies live; briefly confirm what changed.",
   "set replaces the whole stylesheet, so read first and include rules to keep. reset removes it;",
   "the user can also reset it in Settings.",
 ].join("\n");

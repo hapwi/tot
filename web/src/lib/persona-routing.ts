@@ -11,6 +11,12 @@ export function retainedPersonaSelection(invocation: Invocation, selected: strin
 const words = (value: string) => value.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** A leading /customize belongs to the main chat even while a persona is selected. */
+export function customizeRequest(text: string): string | null {
+  const command = /^\s*\/customize(?=\s|$)/i.exec(text);
+  return command ? text.slice(command[0].length).trim() : null;
+}
+
 export function addressesTot(text: string) {
   return /^(?:(?:hey|hi|hello)\s+)?(?:dev\s+)?tot(?:\s*[:,]\s*|\s+|$)/i.test(text.trimStart());
 }
@@ -54,6 +60,7 @@ export function personaInvocation(
   selected: string | null = null,
   replyingTo?: string | null,
 ): Invocation {
+  if (customizeRequest(text) !== null) return { type: "ordinary" };
   const slash = /(?:^|\s)\/([a-z0-9-]+)\b/i.exec(text);
   const command = slash?.[1]?.toLowerCase();
   if (command) {
