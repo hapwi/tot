@@ -1073,6 +1073,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               directChat={directChat}
               composerOverlay={composerOverlay}
               collapsed={composerCollapsed}
+              compact={miniChat && composerHost.minimized}
               standby={!composerHost.domComposer}
               notice={notice}
               onDismissNotice={() => setNotice(null)}
@@ -1347,6 +1348,7 @@ function ShellComposerDock({
   directChat,
   composerOverlay,
   collapsed,
+  compact = false,
   standby = false,
   notice,
   onDismissNotice,
@@ -1362,6 +1364,7 @@ function ShellComposerDock({
   composerOverlay: RefObject<HTMLDivElement | null>;
   /** Hidden but mounted, so the draft, attachments, reply target and focus state survive. */
   collapsed: boolean;
+  compact?: boolean;
   /** The native overlay owns the composer; this dock stays empty so only one composer writes the draft. */
   standby?: boolean;
   notice: string | null;
@@ -1444,6 +1447,7 @@ function ShellComposerDock({
           >
             {directChat ? (
               <DirectComposer
+                compact={compact}
                 editorRef={composerRef}
                 attachRef={attachRef}
                 onSubmitted={onSubmitted}
@@ -1451,6 +1455,7 @@ function ShellComposerDock({
               />
             ) : (
               <Composer
+                compact={compact}
                 ref={composerRef}
                 attachRef={attachRef}
                 name={name}
@@ -1536,6 +1541,7 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
             directChat={directChat}
             composerOverlay={dock}
             collapsed={false}
+            compact={minimized}
             notice={notice}
             onDismissNotice={() => setNotice(null)}
             name={name}

@@ -8,6 +8,7 @@
 
 - The browser start page has a centered search field, Tot’s animated purple orb, and up to three recent pages. Favorites show each site’s favicon above your chosen name. Use the address-bar star to save, rename, or remove a favorite.
 - Fullscreen mini chat prepares its conversation while the browser page is open, so the thread is ready to show. The minimize control matches the close icon at rest.
+- Browser annotation keeps mini chat in place. In compact mini chat, open attachments and references from the composer toolbar.
 - Tot, workers, and personas can identify and work with the selected tab you opened in Tot Desktop. A browser that connects just after a message can still be associated with the originating window.
 
 ## 0.28.1 - 2026-11-18

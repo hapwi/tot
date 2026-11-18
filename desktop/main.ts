@@ -206,7 +206,6 @@ let composerView: WebContentsView | null = null;
 let connectionScreen: ReturnType<typeof createServiceScreen> | null = null;
 let composerRequested = false;
 let miniChatShortcutEnabled = false;
-let annotationPicking = false;
 let composerRect = { x: 0, y: 0, width: 0, height: 0 };
 const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
 function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.Input) {
@@ -235,7 +234,7 @@ function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.In
 function syncComposerOverlay() {
   if (!window || window.isDestroyed() || !composerView || composerView.webContents.isDestroyed())
     return;
-  const visible = composerRequested && !annotationPicking && !connectionScreen?.visible;
+  const visible = composerRequested && !connectionScreen?.visible;
   if (visible) {
     const size = window.getContentSize();
     const next = previewBounds(composerRect, size, window.webContents.getZoomFactor());
@@ -333,7 +332,6 @@ async function setComposerOverlay(input: {
   if (
     input.focus &&
     composerRequested &&
-    !annotationPicking &&
     composerView &&
     !composerView.webContents.isDestroyed()
   )
@@ -385,6 +383,7 @@ const emit = () => {
 };
 const hide = (tab: NativePreview) => {
   if (!tab.attached) return;
+  cancelBrowserAnnotation(tab.view.webContents);
   tab.view.setVisible(false);
   tab.attached = false;
   // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
@@ -1362,34 +1361,27 @@ async function start() {
         return;
       case "pick": {
         const tab = current(request.input.tabId);
-        annotationPicking = true;
-        syncComposerOverlay();
-        try {
-          const viewport = tab.state.viewport;
-          const bounds = tab.view.getBounds();
-          const scale = viewport
-            ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height)
-            : 1;
-          const annotation = await pickBrowserAnnotation(
-            tab.view.webContents,
-            request.input.theme,
-            scale,
-          );
-          if (annotation && window && !window.isDestroyed()) {
-            const target =
-              composerRequested && composerView && !composerView.webContents.isDestroyed()
-                ? composerView.webContents
-                : window.webContents;
-            const rows = annotationQueue.get(target.id) ?? [];
-            annotationQueue.set(target.id, [...rows.slice(-15), annotation]);
-            target.send("tot:browser-annotation");
-            target.focus();
-          }
-          return annotation;
-        } finally {
-          annotationPicking = false;
-          syncComposerOverlay();
+        const viewport = tab.state.viewport;
+        const bounds = tab.view.getBounds();
+        const scale = viewport
+          ? Math.min(1, bounds.width / viewport.width, bounds.height / viewport.height)
+          : 1;
+        const annotation = await pickBrowserAnnotation(
+          tab.view.webContents,
+          request.input.theme,
+          scale,
+        );
+        if (annotation && window && !window.isDestroyed()) {
+          const target =
+            composerRequested && composerView && !composerView.webContents.isDestroyed()
+              ? composerView.webContents
+              : window.webContents;
+          const rows = annotationQueue.get(target.id) ?? [];
+          annotationQueue.set(target.id, [...rows.slice(-15), annotation]);
+          target.send("tot:browser-annotation");
+          target.focus();
         }
+        return annotation;
       }
       case "updates":
         switch (request.input) {

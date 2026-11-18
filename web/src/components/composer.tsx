@@ -15,7 +15,7 @@ import {
   type RefObject,
   type ReactNode,
 } from "react";
-import { ArrowUpIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "@/components/icons";
+import { ArrowUpIcon, LayersIcon, PaperclipIcon, ReplyIcon, SquareIcon, XIcon } from "@/components/icons";
 
 import { post, type ReplyScope, type Photo } from "@/lib/api";
 import { useComposerGate, useChatModelMeta, useStoreSelector } from "@/state/selectors";
@@ -31,6 +31,7 @@ import {
   InputGroupTextarea,
 } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ComposerSettings } from "@/components/composer-settings";
 import { ModelPicker } from "@/components/model-picker";
@@ -69,6 +70,7 @@ const isDraftImage = (item: DraftPhoto) =>
   item.photo ? item.photo.type !== "file" : (item.file?.type ?? "").startsWith("image/");
 
 type ComposerProps = {
+  compact?: boolean;
   name: string;
   onError: (message: string) => void;
   onSent: () => void;
@@ -228,6 +230,31 @@ export function ComposerAttachments({
   );
 }
 
+export function CompactDraftDetails({ children }: { children: ReactNode }) {
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <InputGroupButton
+          size="icon-sm"
+          className={controlButton}
+          aria-label="View attachments and references"
+          title="View attachments and references"
+        >
+          <LayersIcon />
+        </InputGroupButton>
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="start"
+        aria-label="Draft attachments and references"
+        className="w-72 p-0 pb-3"
+      >
+        {children}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function ComposerNotice({ notice, overBudget }: { notice: string | null; overBudget: boolean }) {
   if (!notice) return null;
   const alert = overBudget ? "alert" : "status";
@@ -317,6 +344,7 @@ export function ComposerToolbar({
   onStop,
   label,
   editorRef,
+  draftDetails,
   extra,
   leading,
 }: {
@@ -336,6 +364,7 @@ export function ComposerToolbar({
   onStop: () => void;
   label: string;
   editorRef: RefObject<HTMLTextAreaElement | null>;
+  draftDetails?: ReactNode;
   extra?: ReactNode;
   /** Shown after the model and settings controls, such as an attached Act As persona. */
   leading?: ReactNode;
@@ -371,6 +400,7 @@ export function ComposerToolbar({
           </TooltipTrigger>
           <TooltipContent>Attach photos or files</TooltipContent>
         </Tooltip>
+        {draftDetails}
         {extra}
       </div>
       <div
@@ -861,7 +891,7 @@ function useComposerStop(
 }
 
 export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function Composer(
-  { name, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef },
+  { name, onError, onSent, sendMessage, onSubmitted, replyTo, onClearReply, attachRef, compact },
   forwardedRef,
 ) {
   probe("Composer", "composer");
@@ -1017,6 +1047,20 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
     onClearReply?.();
     ref.current?.focus();
   };
+  const previews = (
+    <div className="tot-composer-previews">
+      {replyTo?.goalWorkId && (
+        <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
+      )}
+      <ComposerAttachments
+        photos={photos}
+        sending={sending}
+        onRemove={removePhoto}
+        onRetry={retry}
+        onOpen={setViewing}
+      />
+    </div>
+  );
   // Preserve T3's editor/toolbar hierarchy with a stable footprint, per Pete's preference.
 
   return (
@@ -1047,18 +1091,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         aria-label="Upload photos or files"
         onChange={(event) => void attach(event.target.files)}
       />
-      <div className="tot-composer-previews">
-        {replyTo?.goalWorkId && (
-          <ComposerReply replyTo={replyTo} name={name} sending={sending} onClear={clearReply} />
-        )}
-        <ComposerAttachments
-          photos={photos}
-          sending={sending}
-          onRemove={removePhoto}
-          onRetry={retry}
-          onOpen={setViewing}
-        />
-      </div>
+      {!compact && previews}
       <InputGroup
         data-chat-composer-main-surface
         data-dragging={dragging || undefined}
@@ -1114,6 +1147,11 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         />
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar
+          draftDetails={
+            compact && (photos.length > 0 || replyTo?.goalWorkId) ? (
+              <CompactDraftDetails>{previews}</CompactDraftDetails>
+            ) : undefined
+          }
           locked={locked}
           canReconcile={gate.reconcile}
           onError={onError}
