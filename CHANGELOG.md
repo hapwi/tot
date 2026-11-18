@@ -2,14 +2,17 @@
 
 ## Unreleased
 
+- Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.28.0 - pending publication
+
+Keep Tot nearby in a floating chat while working fullscreen, and manage projects and routines directly from Settings.
+
 - Fullscreen work areas open a movable mini chat with Tot’s live conversation and activity orb. Drag its header to place it, use minus or plus to fold or expand the thread, and toggle it with ⌘⇧M on Mac or Ctrl+Shift+M on Windows and Linux. Tot remembers its position on this device.
 - Browser pages fill the work area and show loading progress in the address bar. ⌘T or Ctrl+T opens another browser tab in Tot Desktop.
 - Chat attachment cards have aligned previews and actions. Clicking the composer keeps the typing surface clear, and visible inline marbles animate with Tot’s state.
-
 - Projects Settings lets you clean retained storage for one project or delete the project and its Tot threads after confirmation. Its repository folder stays on disk. Linked hosts and work routing are under Host & devices.
 - Edit schedules directly in Routines Settings. Persona descriptions wrap, long instructions keep Save within reach, and the Settings sidebar shows a centered version number.
-
-- Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.27.0 - 2026-11-18
 
