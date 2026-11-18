@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot chooses cards for everyday questions such as calendar, weather and build status. Score and standings cards try league artwork if a supplied team logo fails.
+
 - Sports score requests default to a card for each verified game, including scores from feeds that supply no game link.
 
 - Opening chat now moves from the desktop connection screen into the conversation. You can draft while history loads.

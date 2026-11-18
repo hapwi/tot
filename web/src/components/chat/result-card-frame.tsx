@@ -26,16 +26,20 @@ import type {
 
 export function ResultLogo({
   src,
+  fallbackSrc,
   name,
   size = 10,
 }: {
   src?: string;
+  fallbackSrc?: string;
   name: string;
   size?: 4 | 6 | 10;
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const dimensions = size === 4 ? "size-4" : size === 6 ? "size-6" : "size-10";
   const brand = name.trim().toLowerCase().replace(/\s+/g, "");
+  if ((!src || failed === src) && fallbackSrc && fallbackSrc !== src)
+    return <ResultLogo src={fallbackSrc} name={name} size={size} />;
   if ((!src || failed === src) && Object.hasOwn(brandIcons, brand))
     return <AppIcon icon={brand} name={name} className={dimensions} />;
   return src && failed !== src ? (

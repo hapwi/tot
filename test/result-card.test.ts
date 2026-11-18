@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseTotResultCard, scoreTeamLogo } from "../backend/packages/shared/src/totResultCard.ts";
+import {
+  parseTotResultCard,
+  leagueTeamLogo,
+} from "../backend/packages/shared/src/totResultCard.ts";
 const score = {
   type: "score",
   league: "NBA",
@@ -217,18 +220,12 @@ test("team artwork uses source metadata or known NBA team codes with a safe fall
   const card = parse(score);
   assert.ok(card?.type === "score");
   assert.equal(
-    scoreTeamLogo(card.teams[0], card.league),
+    leagueTeamLogo(card.teams[0].abbreviation, card.league),
     "https://a.espncdn.com/i/teamlogos/nba/500/bos.png",
   );
-  assert.equal(
-    scoreTeamLogo({ name: "Warriors", abbreviation: "GSW", score: 0 }, "NBA"),
-    "https://a.espncdn.com/i/teamlogos/nba/500/gs.png",
-  );
-  assert.equal(
-    scoreTeamLogo({ name: "Unknown", abbreviation: "../../bad", score: null }, "NBA"),
-    undefined,
-  );
-  assert.equal(scoreTeamLogo(card.teams[0], "Other league"), undefined);
+  assert.equal(leagueTeamLogo("GSW", "NBA"), "https://a.espncdn.com/i/teamlogos/nba/500/gs.png");
+  assert.equal(leagueTeamLogo("../../bad", "NBA"), undefined);
+  assert.equal(leagueTeamLogo(card.teams[0].abbreviation, "Other league"), undefined);
 });
 
 import { resultCardFixtures } from "./fixtures/result-card-data.ts";
@@ -284,11 +281,8 @@ test("other supported leagues use source-confirmed team identities without path 
     ["WNBA", "NYL", "wnba/500/ny"],
   ])
     assert.equal(
-      scoreTeamLogo({ name: "Team", abbreviation, score: null }, league!),
+      leagueTeamLogo(abbreviation, league!),
       `https://a.espncdn.com/i/teamlogos/${path}.png`,
     );
-  assert.equal(
-    scoreTeamLogo({ name: "Team", abbreviation: "../../bad", score: null }, "NFL"),
-    undefined,
-  );
+  assert.equal(leagueTeamLogo("../../bad", "NFL"), undefined);
 });

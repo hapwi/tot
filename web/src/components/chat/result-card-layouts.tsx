@@ -24,7 +24,7 @@ import {
   ResultLogo as Logo,
 } from "./result-card-frame";
 import {
-  scoreTeamLogo,
+  leagueTeamLogo,
   type TotResultCard,
   type WeatherCondition,
 } from "../../../../backend/packages/shared/src/totResultCard.ts";
@@ -280,15 +280,8 @@ function TableResult({ card }: { card: Extract<TotResultCard, { type: "table" }>
                 <th scope="row" className="px-3 py-3 text-left font-normal">
                   <span className="flex min-w-28 items-center gap-2">
                     <Logo
-                      src={scoreTeamLogo(
-                        {
-                          name: row.label,
-                          abbreviation: row.abbreviation,
-                          logoUrl: row.logoUrl,
-                          score: null,
-                        },
-                        card.league || "",
-                      )}
+                      src={row.logoUrl}
+                      fallbackSrc={leagueTeamLogo(row.abbreviation, card.league || "")}
                       name={row.label}
                       size={6}
                     />
