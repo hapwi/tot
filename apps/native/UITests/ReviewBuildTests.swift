@@ -286,11 +286,11 @@ final class ReviewBuildTests: XCTestCase {
         app.buttons["tot.settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
         capture("settings-sections")
-        for (label, title) in [("Appearance", "Appearance"), ("Companion", "Companion"), ("Replies & instructions", "Conversation")] {
+        for (label, title) in [("Appearance", "Appearance"), ("Replies & instructions", "Conversation")] {
             reveal(app.buttons[label], in: app)
             app.buttons[label].tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
-            if title == "Companion" { reveal(app.switches["Motion"], in: app); XCTAssertTrue(app.switches["Motion"].exists) }
+            if title == "Appearance" { reveal(app.switches["Motion"], in: app); XCTAssertTrue(app.switches["Motion"].exists) }
             if title == "Conversation" { XCTAssertTrue(app.switches["Detailed replies"].exists); XCTAssertTrue(app.switches["Progress updates"].exists) }
             capture("settings-" + title.lowercased())
             app.navigationBars[title].buttons["BackButton"].tap()

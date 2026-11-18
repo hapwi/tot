@@ -4,7 +4,6 @@ import SwiftUI
 /// `/api/preferences`, which keeps every other saved preference.
 enum PreferencePage: String {
     case appearance = "Appearance"
-    case companion = "Companion"
     case conversation = "Conversation"
 }
 
@@ -13,7 +12,6 @@ struct PreferencesView: View {
     @Environment(TotStore.self) private var store
     @State private var nickname = ""
     @State private var theme = "system"
-    @State private var appearance = CompanionAppearance.pebble
     @State private var color = "blue"
     @State private var motion = true
     @State private var detailedReplies = false
@@ -39,23 +37,13 @@ struct PreferencesView: View {
                         ForEach(CompanionAccent.all) { Text($0.label).tag($0.id) }
                     }
                 }
-            case .companion:
                 Section {
-                    HStack {
-                        Spacer()
-                        CompanionView(appearance: appearance, accent: store.accent, motion: motion).frame(width: 110, height: 110)
-                        Spacer()
-                    }.accessibilityHidden(true)
-                    TextField("Name", text: $nickname)
-                        .accessibilityLabel("Companion name")
-                    Picker("Appearance", selection: $appearance) {
-                        ForEach(CompanionAppearance.allCases) { Text($0.label).tag($0) }
-                    }
                     Toggle("Motion", isOn: $motion)
                 } footer: {
-                    Text("Motion also follows your iPhone’s Reduce Motion setting.")
+                    Text("Motion follows your system’s Reduce Motion setting.")
                 }
             case .conversation:
+                Section { TextField("Assistant name", text: $nickname) }
                 Section("Replies") {
                     Toggle("Detailed replies", isOn: $detailedReplies)
                     Toggle("Progress updates", isOn: $progressUpdates)
@@ -82,7 +70,7 @@ struct PreferencesView: View {
 
     private func load() {
         let saved = store.state?.preferences
-        nickname = store.nickname; theme = store.theme; color = store.accent.id; appearance = store.appearance
+        nickname = store.nickname; theme = store.theme; color = store.accent.id
         motion = saved?.motion ?? true
         detailedReplies = saved?.detailedReplies ?? false
         progressUpdates = saved?.progressUpdates ?? true
@@ -96,9 +84,8 @@ struct PreferencesView: View {
             do {
                 let values: [String: Any]
                 switch page {
-                case .appearance: values = ["theme": theme, "color": color]
-                case .companion: values = ["motion": motion, "nickname": nickname, "appearance": appearance.rawValue]
-                case .conversation: values = ["detailedReplies": detailedReplies, "progressUpdates": progressUpdates, "customInstructions": instructions]
+                case .appearance: values = ["theme": theme, "color": color, "motion": motion]
+                case .conversation: values = ["nickname": nickname, "detailedReplies": detailedReplies, "progressUpdates": progressUpdates, "customInstructions": instructions]
                 }
                 try await store.preferences(values)
                 notice = "Preferences saved."

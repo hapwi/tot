@@ -264,7 +264,7 @@ export function Machines({ children }: { children: ReactNode }) {
           <div className="flex w-full max-w-md flex-col gap-7 sm:max-w-lg">
             <header className="flex flex-col items-center gap-4 text-center">
               <img
-                src="/assets/tot-pebble-face.png"
+                src="/assets/tot-marble.png"
                 alt=""
                 aria-hidden
                 className="size-16 object-contain drop-shadow-sm"

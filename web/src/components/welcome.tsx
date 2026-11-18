@@ -44,7 +44,7 @@ export function ConversationStart({ name, onSuggest }: Pick<WelcomeProps, "name"
       className="m-auto flex w-full max-w-lg flex-col gap-6 px-6 py-8"
       aria-labelledby="conversation-start-title"
     >
-      <Companion className="size-16 self-center" shadow label={name} />
+      <Companion className="size-16 self-center" label={name} />
       <h2
         id="conversation-start-title"
         className="text-center text-2xl font-medium tracking-[-0.15px]"
@@ -232,7 +232,7 @@ function WelcomeContent(viewState: ReturnType<typeof useWelcomeController>) {
       className="m-auto flex w-full max-w-lg flex-col gap-6 px-5 py-8 sm:px-6 sm:py-10"
     >
       <header className="flex flex-col items-center gap-4 text-center">
-        <Companion className="size-16" shadow label={`${name}, your Tot assistant`} />
+        <Companion className="size-16" label={`${name}, your Tot assistant`} />
         <WelcomeContentDetails2 sectionState={{ step, projectImport }} />
       </header>
       <nav aria-label="Setup progress" className="grid grid-cols-3 gap-2">

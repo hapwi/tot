@@ -15,7 +15,7 @@ struct AgentsBar: View {
                     HStack(spacing: 8) {
                         if let label = store.coordinatorActivityLabel {
                             HStack(spacing: 8) {
-                                CompanionView(appearance: store.appearance, accent: store.accent, working: true)
+                                CompanionView(working: true)
                                     .frame(width: 24, height: 24).accessibilityHidden(true)
                                 Text(label).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : nil)

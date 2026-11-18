@@ -6,13 +6,6 @@ export const appearances = ["pebble", "bloom", "drop"] as const;
 export type Appearance = (typeof appearances)[number];
 export const defaultAppearance: Appearance = "pebble";
 
-/** Face-free body renders in public/assets, keyed by saved appearance. Pebble is also the app logo. */
-export const companionBodies: Record<Appearance, string> = {
-  pebble: "tot-pebble-body-v2.webp",
-  bloom: "tot-loop-body-v2.webp",
-  drop: "tot-drop-body-v2.webp",
-};
-
 /**
  * Every colour recolours the same blue render with a CSS filter, so the artwork keeps its gloss and
  * shading. `accent` drives the UI accent; `filter` is also applied by canvas consumers.

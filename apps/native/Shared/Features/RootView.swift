@@ -44,7 +44,7 @@ struct RootView: View {
                         ToolbarItem(placement: .principal) {
                             HStack(spacing: 8) {
                                 if !dynamicTypeSize.isAccessibilitySize {
-                                    CompanionView(appearance: store.appearance, accent: store.accent, working: store.running)
+                                    CompanionView(working: store.marbleWorking, waiting: store.marbleWaiting)
                                         .frame(width: 38, height: 38).accessibilityHidden(true)
                                 }
                                 Text(store.nickname).font(.tot(.headline)).lineLimit(1)

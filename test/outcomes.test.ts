@@ -285,8 +285,30 @@ test("an outcome offers only recorded output, with task details as the fallback"
   assert.equal(taskOutcome(item({ state: "ready-to-test", label: "Ready" }))!.output, null);
 });
 
+test("the header marble shares persona and owned worker activity, with input taking priority", () => {
+  const idle = { foreground: false, waiting: false, background: false };
+  const persona = { threads: [{ working: true }] };
+  const worker = { ownedByTot: true, status: "running", runId: "run" };
+  assert.equal(rawMood({ ...idle, personas: [persona] }), "working");
+  assert.equal(rawMood({ ...idle, agents: [worker] }), "working");
+  assert.equal(rawMood({ ...idle, agents: [{ ...worker, ownedByTot: false }] }), "idle");
+  assert.equal(
+    rawMood({ ...idle, personas: [persona], agents: [{ ...worker, attention: "approval" }] }),
+    "waiting",
+  );
+  assert.equal(
+    rawMood({ ...idle, foreground: true, personas: [{ threads: [{ attention: "question" }] }] }),
+    "waiting",
+  );
+  assert.equal(
+    rawMood({ ...idle, personas: [{ working: true, threads: [{ working: false }] }] }),
+    "idle",
+  );
+});
+
 test("companion mood follows evidence with hysteresis and a one-time settle", () => {
-  assert.equal(rawMood({ foreground: true, waiting: true, background: false }), "working");
+  assert.equal(rawMood({ foreground: true, waiting: true, background: true }), "waiting");
+  assert.equal(rawMood({ foreground: true, waiting: false, background: false }), "working");
   assert.equal(rawMood({ foreground: false, waiting: true, background: true }), "waiting");
   assert.equal(rawMood({ foreground: false, waiting: false, background: true }), "working");
   assert.equal(rawMood({ foreground: false, waiting: false, background: false }), "idle");
@@ -302,6 +324,7 @@ test("companion mood follows evidence with hysteresis and a one-time settle", ()
     true,
   );
   assert.equal(needsUser([], [question()]), true);
+  assert.equal(needsUser([item({ state: "needs-input" })], []), true);
   assert.ok(moodDelay("idle", "working") > 0);
   assert.ok(moodDelay("working", "idle") > moodDelay("idle", "working"));
   const first = settledSignatures([item({ id: "a" }), item({ id: "b", state: "working" })]);

@@ -11,7 +11,7 @@ struct ConnectionView: View {
         Form {
             Section {
                 HStack {
-                    CompanionView(appearance: store.appearance, accent: store.accent).frame(width: 76, height: 76)
+                    CompanionView().frame(width: 76, height: 76)
                     VStack(alignment: .leading) {
                         Text("Your head developer").font(.tot(.headline))
                         Text("Connect to your existing Tot.").font(.tot(.subheadline)).foregroundStyle(.secondary)
