@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Ask Tot about one provider’s limits or all of them to see the remaining quota and reset windows as bars directly in chat. The card records the reading and can open live Usage.
+
+- Scheduled tasks show the next runs first and paused routines last. Edit or delete a routine from its row, or select several as cards in a chat draft and add your own question.
+- Routines can follow a reported provider quota reset with a chosen delay. Tot checks the saved account and window for the next reset, keeping the job pending when quota data is missing.
+- Centered dialogs keep space along both sides of narrower desktop windows.
+
 - The chat’s “Worked for” time now excludes idle gaps before scheduled runs and time spent waiting to start.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.

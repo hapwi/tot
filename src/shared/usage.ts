@@ -143,17 +143,17 @@ export function summarizeUsage(summary: UsageSummary, provider = "all") {
 }
 export function usageLimits(
   providers: readonly UsageProvider[],
-  sources: NonNullable<ChatMethods["server.getConfig"]["output"]["usageLimitSources"]> = [],
+  sources: ChatMethods["server.getConfig"]["output"]["usageLimitSources"] = [],
 ) {
   type Credit = ChatMethods["provider.consumeResetCredit"]["input"];
   const entries: {
     instanceId: string;
     provider: string;
     label: string;
-    limits: UsageProvider["usageLimits"] | null;
+    limits: NonNullable<UsageProvider>["usageLimits"] | null;
     resetCreditInput?: Credit;
   }[] = providers
-    .filter((p) => p.enabled)
+    .filter((p): p is NonNullable<UsageProvider> => !!p?.enabled)
     .map((p) => ({
       instanceId: p.instanceId,
       provider: p.driver,
@@ -161,8 +161,9 @@ export function usageLimits(
       limits: p.usageLimits ?? null,
       resetCreditInput: { instanceId: p.instanceId },
     }));
-  for (const source of sources)
-    for (const account of source.accounts)
+  for (const source of sources ?? []) {
+    for (const account of source?.accounts ?? []) {
+      if (!source || !account) continue;
       entries.push({
         instanceId: `${source.id}:${account.id}`,
         provider: account.driver,
@@ -178,5 +179,67 @@ export function usageLimits(
             }
           : {}),
       });
+    }
+  }
   return entries;
 }
+type UsageConfig = Pick<
+  ChatMethods["server.getConfig"]["output"],
+  "providers" | "usageLimitSources"
+>;
+/**
+ * The fields the Usage view pools and labels, captured once so a chat visual keeps showing the
+ * limits as they were read rather than the host's later state.
+ */
+export function limitsVisual(config: UsageConfig, drivers: ReadonlySet<string> | null = null) {
+  const wanted = (driver: string) => !drivers || drivers.has(driver.toLowerCase());
+  return {
+    kind: "usage-limits" as const,
+    readAt: new Date().toISOString(),
+    ...(drivers ? { drivers: [...drivers] } : {}),
+    providers: config.providers.flatMap((provider) =>
+      provider?.enabled && wanted(provider.driver)
+        ? [
+            {
+              instanceId: provider.instanceId,
+              driver: provider.driver,
+              displayName: provider.displayName ?? null,
+              enabled: provider.enabled,
+              installed: provider.installed,
+              availability: provider.availability ?? null,
+              accentColor: provider.accentColor ?? null,
+              auth: {
+                status: provider.auth?.status ?? "unknown",
+                email: provider.auth?.email ?? null,
+                workspaceId: provider.auth?.workspaceId ?? null,
+                label: provider.auth?.label ?? null,
+              },
+              usageLimits: provider.usageLimits ?? null,
+            },
+          ]
+        : [],
+    ),
+    sources: (config.usageLimitSources ?? []).flatMap((source) => {
+      if (!source) return [];
+      const accounts = source.accounts.filter((account) => account && wanted(account.driver));
+      // A named-provider visual keeps a source only for its matching accounts or its own error.
+      if (drivers && accounts.length === 0) return [];
+      return [
+        {
+          id: source.id,
+          label: source.label,
+          ...(source.error ? { error: source.error } : {}),
+          accounts: accounts.map((account) => ({
+            id: account!.id,
+            driver: account!.driver,
+            email: account!.email ?? null,
+            plan: account!.plan ?? null,
+            workspaceId: account!.workspaceId ?? null,
+            usageLimits: account!.usageLimits,
+          })),
+        },
+      ];
+    }),
+  };
+}
+export type LimitsVisual = ReturnType<typeof limitsVisual>;

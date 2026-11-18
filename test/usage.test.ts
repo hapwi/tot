@@ -181,3 +181,32 @@ test("unavailable sources and incompatible usage versions are not treated as kno
   assert.equal(compatibleUsage(6), true);
   assert.equal(compatibleUsage(7), false);
 });
+
+test("a usage read the user asked to see carries its own limits snapshot, narrowed to named providers", async () => {
+  const quiet = await readUsage(fixture().chat, {}, () => {});
+  assert.equal((quiet.structuredContent as any).visual, undefined, "planning checks stay quiet");
+  const shown = await readUsage(fixture().chat, { show: true, providers: ["Codex"] }, () => {});
+  const value = shown.structuredContent as any;
+  assert.equal(value.visual.kind, "usage-limits");
+  assert.ok(Number.isFinite(Date.parse(value.visual.readAt)));
+  assert.deepEqual(value.visual.drivers, ["codex"]);
+  assert.equal(value.visual.providers[0].usageLimits.windows[0].usedPercent, 100);
+  assert.match(value.guidance, /Do not restate per-window percentages/);
+  assert.deepEqual(
+    JSON.parse(shown.content![0]!.text!).visual,
+    JSON.parse(JSON.stringify(value.visual)),
+    "text-only providers keep the same snapshot",
+  );
+  const other = await readUsage(fixture().chat, { show: true, providers: ["grok"] }, () => {});
+  assert.deepEqual((other.structuredContent as any).limits, []);
+  assert.deepEqual((other.structuredContent as any).visual.providers, []);
+  assert.deepEqual((other.structuredContent as any).unmatchedProviders, ["grok"]);
+  await assert.rejects(
+    readUsage(fixture().chat, { show: "yes" }, () => {}),
+    /show as a boolean/,
+  );
+  await assert.rejects(
+    readUsage(fixture().chat, { providers: "codex" }, () => {}),
+    /driver names/,
+  );
+});

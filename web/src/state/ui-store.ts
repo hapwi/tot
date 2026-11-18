@@ -40,9 +40,10 @@ export const uiState = () => state;
 /** The user's toggle: click, or Enter/Space on the header button. */
 export const toggleAgentBar = () => set({ agentBarOpen: !state.agentBarOpen });
 export const toggleWorkSummary = () => set({ workSummaryOpen: !state.workSummaryOpen });
-export const closeWorkSummary = () => {
-  if (state.workSummaryOpen) set({ workSummaryOpen: false });
+export const setWorkSummaryOpen = (open: boolean) => {
+  if (state.workSummaryOpen !== open) set({ workSummaryOpen: open });
 };
+export const closeWorkSummary = () => setWorkSummaryOpen(false);
 
 export const requestQuestionFocus = (key: string) =>
   set({ focusQuestion: { key, nonce: (state.focusQuestion?.nonce ?? 0) + 1 } });

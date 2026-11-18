@@ -1,3 +1,5 @@
+import { readUsageConfig } from "./chat/usage.ts";
+import { usageLimits } from "./shared/usage.ts";
 import { keepIdleConnections } from "./http-keepalive.ts";
 import { TaskNamer } from "./task-names.ts";
 import { THEME_CSS_MAX } from "./shared/theme-css.ts";
@@ -386,6 +388,13 @@ const routines = new RoutineScheduler(
   store,
   new RoutineChatRunner(chatProvider, liveRoutineProjectTarget),
 );
+routines.readResetLimits = async () => {
+  const config = await readUsageConfig(chatProvider);
+  return usageLimits(
+    config.providers,
+    config.usageLimitSources?.filter((source) => source && !source.error),
+  );
+};
 routines.projectTarget = routineProjectTarget;
 routines.liveProjectTarget = liveRoutineProjectTarget;
 nativeProvider.routines = routines;
@@ -1112,13 +1121,19 @@ const server = createServer(async (req, res) => {
       }
       if (url.pathname === "/api/routines") {
         if (
-          !["pause", "resume", "delete"].includes(String(input.action)) ||
+          !["update", "pause", "resume", "delete"].includes(String(input.action)) ||
           typeof input.id !== "string"
         )
           return json(res, 400, {
-            error:
-              "Choose a routine and pause, resume or delete it. Ask Tot to create or edit routines.",
+            error: "Choose a routine to edit, pause, resume or delete.",
           });
+        if (input.action === "update") {
+          if (!deviceControls)
+            return json(res, 403, { error: "Editing requires full control access." });
+          const allowed = ["id", "action", "title", "prompt", "timeZone", "schedule"];
+          if (Object.keys(input).some((key) => !allowed.includes(key)))
+            return json(res, 400, { error: "Unsupported routine edit." });
+        }
         await routines.validateTarget(input);
         return json(
           res,

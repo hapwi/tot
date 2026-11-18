@@ -20,6 +20,7 @@
   "test/task-resumption.test.ts",
   "test/instruction-bound.test.ts",
   "test/routines.test.ts",
+  "test/routine-references.test.ts",
   "test/personas.test.ts",
   "test/persona-presentation.test.ts",
   "test/persona-delivery-order.test.ts",
@@ -132,5 +133,6 @@
   "test/sqlite-snapshot.test.ts",
   "test/task-activity.test.ts",
   "test/usage.test.ts",
+  "test/usage-visual.test.ts",
   "test/usage-limits.test.ts"
 ]

@@ -40,7 +40,12 @@ type RpcFrame = {
     }[];
   };
 };
-type RequestOptions<E> = { onItem?: (item: E) => void; mutation?: boolean; timeoutMs?: number };
+type RequestOptions<E> = {
+  onItem?: (item: E) => void;
+  mutation?: boolean;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+};
 type ShellProjects = Extract<
   ChatMethods["orchestration.subscribeShell"]["event"],
   { kind: "snapshot" }
@@ -367,13 +372,34 @@ export class T3ChatClient {
   async requestUntimed<K extends keyof NativeMethods>(
     tag: K,
     payload: NativeMethods[K]["input"],
-    { onItem, mutation = false, timeoutMs = 30000 }: RequestOptions<NativeMethods[K]["event"]> = {},
+    {
+      onItem,
+      mutation = false,
+      timeoutMs = 30000,
+      signal,
+    }: RequestOptions<NativeMethods[K]["event"]> = {},
   ): Promise<NativeMethods[K]["output"]> {
+    signal?.throwIfAborted();
     await this.connect();
+    signal?.throwIfAborted();
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN)
       throw new Error("The Tot T3 stream disconnected before the request was sent.");
     const id = String(++this.counter);
+    const abort = () => {
+      const pending = this.requests.get(id);
+      if (!pending) return;
+      this.requests.delete(id);
+      if (pending.timer) clearTimeout(pending.timer);
+      pending.reject(signal?.reason ?? new Error("Request cancelled."));
+      if (socket.readyState === WebSocket.OPEN) {
+        try {
+          socket.send(JSON.stringify({ _tag: "Interrupt", requestId: id }));
+        } catch {
+          /* Socket closed. */
+        }
+      }
+    };
     return new Promise<NativeMethods[K]["output"]>((resolve, reject) => {
       const timer = onItem
         ? null
@@ -403,6 +429,7 @@ export class T3ChatClient {
         onItem: onItem ? (item) => onItem(item as NativeMethods[K]["event"]) : undefined,
         mutation,
       });
+      signal?.addEventListener("abort", abort, { once: true });
       try {
         socket.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
       } catch (error) {
@@ -410,7 +437,7 @@ export class T3ChatClient {
         this.requests.delete(id);
         reject(error);
       }
-    });
+    }).finally(() => signal?.removeEventListener("abort", abort));
   }
   async config() {
     const config = await this.request("server.getConfig", {});

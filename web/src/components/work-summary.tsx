@@ -51,7 +51,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useDiscoveryProjects, useStoreSelector } from "@/state/selectors";
-import { closeWorkSummary, toggleWorkSummary, useUiState } from "@/state/ui-store";
+import { closeWorkSummary, setWorkSummaryOpen, useUiState } from "@/state/ui-store";
 
 const NO_ITEMS: WorkSummaryItem[] = [];
 const finished = taskFinished;
@@ -389,7 +389,7 @@ export function TasksMenu() {
     );
   };
   return (
-    <Popover open={open} onOpenChange={(next) => next !== open && toggleWorkSummary()}>
+    <Popover open={open} onOpenChange={setWorkSummaryOpen}>
       <Tooltip open={open ? false : undefined}>
         <TooltipTrigger asChild>
           <PopoverTrigger asChild>
