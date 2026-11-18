@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.25.0 - pending publication
+
+Tot can file local project issues, steer ongoing work, and customize the interface directly from chat.
+
 - Project workers can manage queued messages, pending questions and thread transfers with the grouped T3 tool names. Existing calls continue to use the same execution and approval handlers.
 
 - Project threads can link a stack of pull requests in one tool call and remove links by their last known PR state.
@@ -29,7 +35,6 @@
 - Open a persona or worker thread in the work area to see its provider and model. The display follows the active run when the thread is working.
 - Persona follow-ups steer the active run using its current provider and model. Tot checks for unfinished work when a persona reports that it left an authorized step unresolved.
 - The Mac passkey bridge keeps silent sign-in checks out of its interactive prompt. Mac builds with Apple’s browser-passkey profile can open HTTP and HTTPS links sent to Tot by macOS.
-- Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.24.0 - 2026-11-17
 
