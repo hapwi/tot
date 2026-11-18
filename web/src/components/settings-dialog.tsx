@@ -66,6 +66,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const ProviderSettings = lazy(() =>
   import("@/components/provider-settings").then((module) => ({ default: module.ProviderSettings })),
@@ -130,7 +131,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
         tab: "workers",
         label: "Projects",
         keywords:
-          "repositories repos folders import t3 code worker computers environments linked tot hosts pairing",
+          "repositories repos folders import t3 code connect delete remove storage clean cleanup disk space worktrees",
         icon: FolderIcon,
       },
       {
@@ -182,7 +183,8 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "connection",
         label: "Host & devices",
-        keywords: "devices pairing pair qr code tailscale host phone",
+        keywords:
+          "devices pairing pair qr code tailscale host phone where work runs worker computers environments local remote linked tot hosts",
         icon: NetworkIcon,
       },
       {
@@ -198,7 +200,7 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
 const settingsPages = settingsGroups.flatMap((group) => group.pages);
 
 const navTriggerClass =
-  "h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-ui font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:opacity-80 data-active:[&_svg]:opacity-100";
+  "h-8 flex-none justify-start gap-2.5 rounded-md border-0 px-2.5 text-ui font-normal text-foreground/75 shadow-none hover:bg-accent/60 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:text-muted-foreground data-active:[&_svg]:text-foreground";
 
 const INSTRUCTIONS_MAX = 6000;
 
@@ -285,11 +287,11 @@ export function SettingsDialog({
         aria-labelledby={`settings-page-${value}`}
         className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background data-[state=inactive]:hidden"
       >
-        <header className={wide ? "sticky top-0 z-10 bg-background px-8 pt-7 pb-4" : "sr-only"}>
-          <div className="flex max-w-[42rem] flex-col gap-1 pr-10 sm:pr-6">
+        <header className={wide ? "sticky top-0 z-10 bg-background px-8 pt-6 pb-3" : "sr-only"}>
+          <div className="flex max-w-[44rem] flex-col gap-1 pr-10">
             <h2
               id={`settings-page-${value}`}
-              className="flex items-center gap-2.5 text-xl font-medium"
+              className="flex items-center gap-2.5 text-lg font-semibold tracking-tight"
             >
               {info.label}
               {value === "apps" && (
@@ -303,7 +305,7 @@ export function SettingsDialog({
             </h2>
           </div>
         </header>
-        <div className="flex w-full max-w-[46rem] flex-col gap-7 px-5 pt-5 pb-10 sm:px-8 sm:pt-3">
+        <div className="flex w-full max-w-[44rem] min-w-0 flex-col gap-6 px-4 pt-4 pb-10 sm:px-8 sm:pt-2">
           <SettingsPageBody active={open && tab === value}>{children}</SettingsPageBody>
         </div>
       </TabsContent>
@@ -324,12 +326,12 @@ export function SettingsDialog({
           onValueChange={(value) => onTabChange(value as SettingsTab)}
           className="min-h-0 flex-1 gap-0 sm:flex-row"
         >
-          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-56 sm:border-r sm:border-b-0 dark:bg-(--tot-bench)">
-            <DialogTitle className="px-5 pt-4 pb-3 text-base font-medium pointer-coarse:pt-6 sm:pb-4">
+          <nav className="flex min-h-0 min-w-0 max-w-full shrink-0 flex-col border-b bg-sidebar sm:w-52 sm:border-r sm:border-b-0 lg:w-56 dark:bg-(--tot-bench)">
+            <DialogTitle className="px-5 pt-4 pb-3 text-base font-semibold tracking-tight pointer-coarse:pt-6 sm:px-4 sm:pt-5">
               Settings
             </DialogTitle>
             {wide && (
-              <div className="px-3 pb-4">
+              <div className="px-2.5 pb-3">
                 {/* The icon is centred on the input alone, not on the padded wrapper. */}
                 <div className="relative">
                   <SearchIcon
@@ -346,21 +348,23 @@ export function SettingsDialog({
                     }}
                     placeholder="Search settings"
                     aria-label="Search settings"
-                    className="h-8 bg-background pl-8 text-ui"
+                    className="h-8 bg-background/70 pl-8 text-ui"
                   />
                 </div>
               </div>
             )}
             {wide ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-3 pb-3">
+              <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2.5 pb-3">
                 {visiblePages.length === 0 && (
                   <p className="px-2.5 text-ui-xs text-muted-foreground">No settings match.</p>
                 )}
                 {settingsGroups
                   .filter((group) => group.pages.some((page) => visiblePageSet.has(page)))
                   .map((group) => (
-                    <div key={group.label} className="flex flex-col gap-1">
-                      <p className="px-2.5 pb-1 text-xs text-muted-foreground">{group.label}</p>
+                    <div key={group.label} className="flex flex-col gap-0.5">
+                      <p className="px-2.5 pt-1 pb-1 text-ui-2xs font-medium text-muted-foreground/80">
+                        {group.label}
+                      </p>
                       <TabsList
                         aria-label={group.label}
                         className="h-auto w-full items-stretch gap-0.5 bg-transparent p-0"
@@ -419,7 +423,7 @@ export function SettingsDialog({
                 </Select>
               </div>
             )}
-            <div className="hidden border-t px-3 py-3 sm:block">
+            <div className="hidden px-3 pt-2 pb-3.5 sm:block">
               <VersionLine
                 app={client.version}
                 appLabel={client.label}
@@ -450,7 +454,7 @@ export function SettingsDialog({
               onOpenProviders={() => onTabChange("providers")}
             />,
           )}
-          {page("connection", <HostConnections onError={onError} />)}
+          {page("connection", <HostDevicesPage onError={onError} />)}
           {page(
             "routines",
             open && tab === "routines" ? (
@@ -471,19 +475,28 @@ export function SettingsDialog({
   );
 }
 
-/** Repository folders and their T3 Code source, where work runs, then other Tot hosts. */
+/** Repository folders, their T3 Code source, and per-project storage and deletion. */
 function ProjectsPage({ onError }: { onError: (message: string) => void }) {
+  return <ProjectSettings onError={onError} />;
+}
+
+/** This host and its devices, the computers that run work, then other Tot hosts. */
+function HostDevicesPage({ onError }: { onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
+  const manage = machines?.host.canManageDevices ?? false;
   return (
     <>
-      <ProjectSettings onError={onError} />
-      <WorkerEnvironments manage={machines?.host.canManageDevices ?? false} onError={onError} />
-      <TotHostLinksSettings manage={machines?.host.canManageDevices ?? false} onError={onError} />
+      <HostConnections onError={onError} />
+      <WorkerEnvironments manage={manage} onError={onError} />
+      <TotHostLinksSettings manage={manage} onError={onError} />
     </>
   );
 }
 
-/** One quiet line when app and host match; both, labelled, when they differ. */
+/**
+ * One quiet, centered "vX.Y.Z". When this app and its host differ, the line names both in its
+ * tooltip and accessible label; the Updates page shows each version in full.
+ */
 function VersionLine({
   app,
   appLabel,
@@ -493,24 +506,25 @@ function VersionLine({
   appLabel: string;
   host: string | null;
 }) {
-  const rows =
-    app && host && app !== host
-      ? [
-          [appLabel, app],
-          ["Host", host],
-        ]
-      : [["Tot", app ?? host]];
+  const shown = app ?? host;
+  const mismatch = Boolean(app && host && app !== host);
+  const detail = mismatch ? `${appLabel} v${app} · Host v${host}` : undefined;
+  const line = (
+    <p
+      data-slot="settings-version"
+      className="flex items-center justify-center gap-1.5 text-center text-ui-2xs leading-4 text-muted-foreground/70 tabular-nums"
+      {...(mismatch ? { tabIndex: 0, "aria-label": `Versions differ: ${detail}` } : {})}
+    >
+      {mismatch && <span aria-hidden className="size-1.5 rounded-full bg-(--tot-waiting)" />}
+      {shown ? `v${shown}` : "Version unknown"}
+    </p>
+  );
+  if (!mismatch) return line;
   return (
-    <dl className="flex flex-col gap-0.5 px-2.5 text-ui-2xs leading-4 text-muted-foreground/70">
-      {rows.map(([label, value]) => (
-        <div key={label} className="flex min-w-0 gap-1.5">
-          <dt className="shrink-0">{label}</dt>
-          <dd className="truncate tabular-nums" title={value ?? undefined}>
-            {value ? `v${value}` : "unknown"}
-          </dd>
-        </div>
-      ))}
-    </dl>
+    <Tooltip>
+      <TooltipTrigger asChild>{line}</TooltipTrigger>
+      <TooltipContent side="top">{detail}</TooltipContent>
+    </Tooltip>
   );
 }
 

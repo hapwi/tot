@@ -349,7 +349,7 @@ function Editor({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="flex h-[min(32rem,calc(var(--tot-viewport-height,100dvh)-3rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
+        className="flex h-[min(38rem,calc(var(--tot-viewport-height,100dvh)-2rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
       >
         <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-5 pb-3">
           <DialogTitle className="truncate text-base">
@@ -364,7 +364,7 @@ function Editor({
             <TabsTrigger value="profile">Profile</TabsTrigger>
             <TabsTrigger value="instructions">Instructions</TabsTrigger>
           </TabsList>
-          <TabsContent value="profile" className="min-h-0 space-y-4 overflow-y-auto px-5 pt-2 pb-4">
+          <TabsContent value="profile" className="min-h-0 space-y-5 overflow-y-auto px-5 pt-2 pb-4">
             <div className="flex items-start gap-4">
               <Popover>
                 <PopoverTrigger asChild>
@@ -425,23 +425,27 @@ function Editor({
               label="Description"
               hint="What it does and when to call it. Shown in suggestions."
             >
-              <Input
+              <Textarea
                 value={draft.description}
+                rows={2}
                 placeholder="Checks my lineup, watches the waiver wire and suggests trades"
                 aria-label="Persona description"
                 maxLength={300}
-                onChange={(event) => set({ description: event.target.value })}
-                className="h-9"
+                onChange={(event) => set({ description: event.target.value.replace(/\n/g, " ") })}
+                className="max-h-40 min-h-16 resize-none text-sm leading-relaxed text-pretty"
               />
             </Field>
           </TabsContent>
-          <TabsContent value="instructions" className="relative mx-5 mb-4 min-h-0 flex-1">
+          <TabsContent
+            value="instructions"
+            className="relative mx-5 mb-4 flex min-h-0 flex-1 flex-col"
+          >
             <Textarea
               value={draft.instructions}
               placeholder="How this persona works…"
               aria-label="Persona instructions"
               onChange={(event) => set({ instructions: event.target.value })}
-              className="h-full min-h-0 resize-none overflow-y-auto [field-sizing:fixed] p-3 text-sm leading-relaxed"
+              className="min-h-40 flex-1 resize-none overflow-y-auto [field-sizing:fixed] p-3 text-sm leading-relaxed"
             />
             {!draft.instructions && (
               <Button
@@ -456,16 +460,17 @@ function Editor({
           </TabsContent>
         </Tabs>
 
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
         <div className="flex shrink-0 items-center justify-between gap-3 rounded-b-2xl border-t border-border/70 bg-muted/30 px-5 py-3">
-          <p className="min-w-0 truncate text-xs text-muted-foreground">
-            Changes apply to the persona’s next request.
-          </p>
-          <div className="flex shrink-0 gap-2">
+          {error ? (
+            <p role="alert" className="min-w-0 text-xs text-destructive [overflow-wrap:anywhere]">
+              {error}
+            </p>
+          ) : (
+            <p className="min-w-0 truncate text-xs text-muted-foreground max-sm:hidden">
+              Changes apply to the persona’s next request.
+            </p>
+          )}
+          <div className="ml-auto flex shrink-0 gap-2">
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDone(false)}>
               Cancel
             </Button>
@@ -493,16 +498,21 @@ function PersonaRow({
   return (
     <li
       data-persona-state={status.state}
-      className="group/persona flex flex-col gap-2 px-3 py-3 sm:px-4"
+      className="group/persona flex flex-col gap-2.5 px-4 py-3.5"
     >
       <div className="flex items-start gap-3">
         <PersonaIcon persona={persona} className="size-9" />
         <div className="min-w-0 flex-1">
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="truncate text-sm font-medium">{persona.name}</span>
+          <p className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+            <span className="text-sm leading-snug font-medium [overflow-wrap:anywhere]">
+              {persona.name}
+            </span>
             <code className="text-xs text-muted-foreground">/{persona.id}</code>
           </p>
-          <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+          <p
+            className="mt-1 line-clamp-3 max-w-[68ch] text-xs leading-relaxed text-pretty text-muted-foreground [overflow-wrap:anywhere]"
+            title={persona.description || undefined}
+          >
             {persona.description || "No description yet."}
           </p>
           {persona.apps?.length ? (
@@ -595,7 +605,7 @@ function PersonaRow({
           </span>
         </div>
       ) : (
-        <div className="ml-12 flex gap-2">
+        <div className="ml-12 flex flex-wrap gap-1.5">
           <Button size="xs" variant="secondary" onClick={() => compose(`/${persona.id} `)}>
             <MessageCircleIcon data-icon="inline-start" /> Chat with persona
           </Button>
@@ -673,7 +683,7 @@ export function ActAsSettings() {
           </div>
         )
       ) : personas.length ? (
-        <ul className="tot-card divide-y divide-border/70">
+        <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border bg-card">
           {personas.map((persona) => (
             <PersonaRow
               key={persona.id}

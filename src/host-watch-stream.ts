@@ -279,7 +279,7 @@ export function readHostWatch(
       await response.body?.cancel();
       throw new Error(
         response.status === 401 || response.status === 403
-          ? "The Tot host watch grant was revoked or expired. Pair this host again in Settings → Projects."
+          ? "The Tot host watch grant was revoked or expired. Pair this host again in Settings → Host & devices."
           : response.status === 404
             ? "Update the other Tot host to enable automatic watches."
             : "The Tot host watch could not connect. Check Tailscale and that Tot is running on the peer.",

@@ -1270,6 +1270,22 @@ describe("storage cleanup reports and local file policies", () => {
       }),
     ),
   );
+  it.live("limits a project-scoped run to that project's worktrees and skips host files", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, fs, worktree, setPolicy } = yield* cleanupFixture();
+        setPolicy("tracked-changes");
+        const other = yield* service.runProject(ProjectId.make("project-2"));
+        expect(other.entries).toEqual([]);
+        expect(yield* fs.exists(worktree)).toBe(true);
+        const report = yield* service.runProject(ProjectId.make("project-1"));
+        expect(report.entries.map((entry) => [entry.kind, entry.outcome])).toEqual([
+          ["worktree", "removed"],
+        ]);
+        expect(yield* fs.exists(worktree)).toBe(false);
+      }),
+    ),
+  );
   it.live("still removes a worktree when measuring its size fails", () =>
     runCleanupTest(
       Effect.gen(function* () {

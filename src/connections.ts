@@ -449,12 +449,12 @@ export class Connections {
       );
     if (client === this.worker && this.localClient() && !this.localEnabled())
       throw new Error(
-        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Projects → Where work runs.",
+        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Host & devices → Where work runs.",
       );
     const entry = this.registry().remotes.find((item) => this.remotes.get(item.slot) === client);
     if (entry && !entry.enabled)
       throw new Error(
-        `${entry.label} is turned off for new work. Turn it on in Settings → Projects → Where work runs.`,
+        `${entry.label} is turned off for new work. Turn it on in Settings → Host & devices → Where work runs.`,
       );
     return client;
   }

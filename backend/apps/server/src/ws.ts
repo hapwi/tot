@@ -2419,7 +2419,10 @@ const layerWsRpc = (
             return { keybindings: keybindingsConfig, issues: [] };
           }),
         [WS_METHODS.serverRunStorageCleanup]: (input) => input.worktree
-          ? storageCleanup.runWorktree(input.worktree) : storageCleanup.runNow,
+          ? storageCleanup.runWorktree(input.worktree)
+          : input.projectId !== undefined
+            ? storageCleanup.runProject(input.projectId)
+            : storageCleanup.runNow,
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverGetSettings]: (_input) =>

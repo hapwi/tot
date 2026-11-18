@@ -109,7 +109,7 @@ A connection failure offers Retry, Change connection, and Close Tot after bounde
 
 ### Worker computers
 
-One Tot host owns the conversation. In **Settings → Projects → Worker computers** on that host, add another computer's exact T3 HTTPS address and approve its T3 connection. Finish live updates with that computer's supported orchestration-read pairing code so results can return to the same Tot conversation. Pairing a phone or desktop as a Tot client only grants access to the conversation; it does not make that device a worker computer.
+One Tot host owns the conversation. In **Settings → Host & devices → Where work runs** on that host, add another computer's exact T3 HTTPS address and approve its T3 connection. Finish live updates with that computer's supported orchestration-read pairing code so results can return to the same Tot conversation. Pairing a phone or desktop as a Tot client only grants access to the conversation; it does not make that device a worker computer.
 
 Turn **Local environment** off to send new project work only to enabled remote computers. Tot Chat keeps running, and existing runs remain attached to their original computer. Turning a worker computer off blocks new work without discarding its history. Each assignment uses one worker environment; a second environment is refused before dispatch. A remote project with an ambiguous ID requires its environment ID. The host never treats a remote checkout path as its own local files, Git checkout or changelog.
 
