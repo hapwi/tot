@@ -54,9 +54,10 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.doesNotMatch(text, /Dispatch first, reply once|Reply once per turn, after tools/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
   assert.match(
-    text,
+    policy.guides.delivery,
     /Tot automatically closes its recorded project worktrees after verified merge/,
   );
+  assert.match(text, /For cleanup and post-merge closeout, use the delivery guide/);
   assert.match(text, /A follow-up question does not revoke earlier scope/);
   assert.match(text, /Merged or settled threads are history/);
   assert.match(text, /A provider replacement retains the unfinished task through feedbackIds/);
@@ -86,7 +87,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 58);
+  assert.equal(policy.version, 59);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
   assert.match(policy.text, /respect declines, and wait for opt-in before setup/);
@@ -157,7 +158,7 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   assert.match(policy.guides.workers ?? "", /tot_usage limit\/reset snapshots/);
 });
 
-test("the default chat prompt fits the 8650-byte budget with bundled and installed worker skills", (t) => {
+test("the default chat prompt fits the 7500-byte budget with bundled and installed worker skills", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-instruction-budget-"));
   const store = new Store(directory);
   t.after(() => {
@@ -167,7 +168,7 @@ test("the default chat prompt fits the 8650-byte budget with bundled and install
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
   assert.ok(policy.workflow.enabled);
-  assert.ok(Buffer.byteLength(policy.text) <= 8650, `${Buffer.byteLength(policy.text)} bytes`);
+  assert.ok(Buffer.byteLength(policy.text) <= 7500, `${Buffer.byteLength(policy.text)} bytes`);
   store.set("hapstack-effective", {
     ...policy.workflow.bundle,
     source: "app-managed",
@@ -180,7 +181,50 @@ test("the default chat prompt fits the 8650-byte budget with bundled and install
   assert.ok(installed.guides.workers.includes(installed.workflow.bundle.entryPath));
   const installedText = installed.text;
   assert.ok(
-    Buffer.byteLength(installedText) <= 8650,
+    Buffer.byteLength(installedText) <= 7500,
     `${Buffer.byteLength(installedText)} bytes with an installed workflow path`,
   );
+});
+
+test("changing personal settings or worker pins preserves the shared instruction prefix", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-instruction-prefix-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("coordinator-backend", "tot-t3");
+  const original = providerInstructions(store);
+  const boundary = original.text.indexOf(" Guide map ");
+  assert.ok(boundary > 0);
+  const shared = original.text.slice(0, boundary);
+  assert.match(shared, /New messages steer/);
+  assert.match(shared, /approval ceilings/);
+  assert.doesNotMatch(shared, /inspect host SSH config|verified remote branches/);
+  assert.match(original.guides.workers, /inspect host SSH config/);
+  assert.match(original.guides.delivery, /verified remote branches/);
+
+  store.set("preferences", {
+    nickname: "Milo",
+    detailedReplies: true,
+    progressUpdates: false,
+    customInstructions: "Prefer Bun.",
+  });
+  const personal = providerInstructions(store);
+  assert.ok(personal.text.startsWith(shared));
+  assert.notEqual(personal.hash, original.hash);
+  assert.match(
+    personal.text.slice(boundary),
+    /"Milo".*Add useful details.*Keep routine progress quiet.*Read kind=preferences/,
+  );
+  assert.ok(original.workflow.enabled);
+  store.set("hapstack-effective", {
+    ...original.workflow.bundle,
+    source: "app-managed",
+    entryPath: "/opt/tot/hapstack/SKILL.md",
+  });
+  const installed = providerInstructions(store);
+  assert.ok(installed.text.startsWith(shared));
+  assert.notEqual(installed.hash, personal.hash);
+  assert.ok(installed.text.slice(boundary).includes("/opt/tot/hapstack/SKILL.md"));
 });
