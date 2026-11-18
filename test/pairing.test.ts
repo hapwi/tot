@@ -246,6 +246,36 @@ async function pair(instance: Pick<Instance, "endpoint" | "directory">, access =
   return { record: pairedClient(await response.json()), exchange };
 }
 
+test("paired clients edit a live custom style with settings access and retain newer edits", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-paired-style-"));
+  const host = await instance(directory, "Styles");
+  t.after(async () => {
+    await host.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const { record: editor } = await pair(host, "control");
+  const { record: reader } = await pair(host, "read");
+  const snapshot = async () => (await call(host, "/api/state", { record: reader })).json();
+  const write = (record: PairedClient, body: object) =>
+    call(host, "/api/ui-theme", { record, method: "POST", body });
+  const before = await snapshot();
+  const css = ":root { --radius: 12px; }";
+  const change = { action: "set", original: "", css };
+  assert.equal((await write(reader, change)).status, 403);
+  assert.equal((await write(editor, change)).status, 200);
+  const delta = await (
+    await call(host, `/api/state/delta?since=${before.rev}&patches=1`, { record: reader })
+  ).json();
+  assert.equal(delta.preferences.themeCss, css);
+  assert.equal(delta.preferences.themeCssCanUndo, true);
+  assert.equal((await write(editor, { ...change, css: "body { color: red }" })).status, 409);
+  assert.equal((await snapshot()).preferences.themeCss, css);
+  assert.equal((await write(editor, { action: "reset" })).status, 200);
+  assert.equal((await snapshot()).preferences.themeCss, "");
+  assert.equal((await write(editor, { action: "undo" })).status, 200);
+  assert.equal((await snapshot()).preferences.themeCss, css);
+});
+
 test("paired devices retain shared color and name saves through snapshot and delta refreshes", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "tot-paired-preferences-"));
   let host: Instance | undefined;

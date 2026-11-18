@@ -53,6 +53,7 @@ import { WorkerEnvironments } from "@/components/worker-environments";
 import { TotHostLinksSettings } from "@/components/tot-host-links";
 import { HostUpdateSettings } from "@/components/host-update-settings";
 import { ModelPicker } from "@/components/model-picker";
+import { CustomStyleSettings } from "@/components/custom-style-settings";
 import { usePreferences } from "@/components/preferences";
 import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
 import { PushSettings } from "@/components/push-settings";
@@ -446,6 +447,8 @@ export function SettingsDialog({
           {page(
             "tot",
             <AppearancePage
+              editingVisible={open && tab === "tot"}
+              refresh={refresh}
               save={save}
               choices={resolveCompanionChoices(state.companionChoices)}
             />,
@@ -877,7 +880,17 @@ function validName(name: string) {
   );
 }
 
-function AppearancePage({ save, choices }: { save: SavePreferences; choices: CompanionChoices }) {
+function AppearancePage({
+  save,
+  choices,
+  editingVisible,
+  refresh,
+}: {
+  save: SavePreferences;
+  choices: CompanionChoices;
+  editingVisible: boolean;
+  refresh: () => Promise<void>;
+}) {
   const { prefs, saved, reducedMotion } = usePreferences();
   const [name, setName] = useState(saved.nickname);
   const [previewMood, setPreviewMood] = useState<CompanionMood>("idle");
@@ -1059,46 +1072,14 @@ function AppearancePage({ save, choices }: { save: SavePreferences; choices: Com
         </ToggleGroup>
       </SettingsSection>
 
-      {saved.themeCss ? (
-        <SettingsSection title="Custom style">
-          <SettingsRow
-            title="Tot restyled this interface"
-            description="Ask Tot with /customize to change it. Undo or remove it here if something looks wrong."
-            control={<CustomStyleControls />}
-          />
-        </SettingsSection>
-      ) : null}
-    </>
-  );
-}
-
-/** The user's escape hatch: custom CSS can hide controls, so these never depend on Tot. */
-function CustomStyleControls() {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const run = (action: "undo" | "reset") => {
-    setBusy(true);
-    setError(null);
-    post("/api/ui-theme", { action })
-      .catch((reason: unknown) =>
-        setError(reason instanceof Error ? reason.message : "The style was not changed."),
-      )
-      .finally(() => setBusy(false));
-  };
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => run("undo")}>
-        Undo last change
-      </Button>
-      <Button variant="outline" size="sm" disabled={busy} onClick={() => run("reset")}>
-        Remove custom style
-      </Button>
-      {error && (
-        <p role="alert" className="basis-full text-xs text-destructive">
-          {error}
-        </p>
+      {editingVisible && (
+        <CustomStyleSettings
+          css={saved.themeCss ?? ""}
+          canUndo={saved.themeCssCanUndo}
+          refresh={refresh}
+        />
       )}
-    </div>
+    </>
   );
 }
 

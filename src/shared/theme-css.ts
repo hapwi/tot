@@ -36,6 +36,7 @@ export function themeCssLoadsRemoteFiles(css: string): boolean {
 
 /** Selectors that custom CSS may rely on. Other class names are Tailwind utilities and change. */
 export const THEME_CSS_HOOKS = [
+  { selector: "[data-chat-header]", styles: "chat header" },
   { selector: '[data-slot="sidebar"]', styles: "projects sidebar" },
   { selector: '[data-slot="sidebar-menu-button"]', styles: "sidebar row" },
   { selector: "[data-timeline-surface]", styles: "conversation area" },

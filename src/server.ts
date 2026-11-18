@@ -1,6 +1,7 @@
 import { keepIdleConnections } from "./http-keepalive.ts";
 import { TaskNamer } from "./task-names.ts";
-import { uiThemeCommand } from "./ui-theme.ts";
+import { THEME_CSS_MAX } from "./shared/theme-css.ts";
+import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
@@ -1029,6 +1030,18 @@ const server = createServer(async (req, res) => {
           actAs.setPicture(input.id, match[1]!, Buffer.from(match[2]!, "base64")),
         );
       }
+      if (url.pathname === "/api/ui-theme") {
+        // Both the edited and original sheets may contain JSON-escaped characters.
+        const input = await body(req, THEME_CSS_MAX * 12 + 1024);
+        const { action } = input;
+        if (action !== "set" && action !== "undo" && action !== "reset")
+          return json(res, 400, { error: "Choose set, undo or reset." });
+        if (action === "set" && input.original !== uiThemeCss(store))
+          return json(res, 409, {
+            error: "The saved style changed. Reopen the editor to use the latest version.",
+          });
+        return json(res, 200, uiThemeCommand(store, input));
+      }
       const input = await body(req);
       if (url.pathname === "/api/act-as/message") {
         // A message to a persona: recorded in the conversation for Tot to see, then delivered
@@ -1417,13 +1430,6 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/hapstack/check") {
         void hapstackUpdates.check();
         return json(res, 202, hapstackUpdates.view());
-      }
-      if (url.pathname === "/api/ui-theme") {
-        // The user's own escape hatch from Settings: custom CSS can hide the controls Tot needs.
-        const action = (input as { action?: unknown }).action;
-        if (action !== "reset" && action !== "undo") throw new Error("Choose reset or undo.");
-        uiThemeCommand(store, { action });
-        return json(res, 200, { ok: true });
       }
       if (url.pathname === "/api/preferences") {
         const stored = store.get("preferences");

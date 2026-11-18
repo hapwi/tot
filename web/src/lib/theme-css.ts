@@ -8,6 +8,8 @@ import { themeCssValueFetches } from "../../../src/shared/theme-css.ts";
 
 let themeSheet: CSSStyleSheet | null = null;
 let appliedCss = "";
+let savedCss = "";
+let previewCss: string | null = null;
 
 type RuleParent = Pick<CSSStyleSheet, "cssRules" | "deleteRule">;
 
@@ -42,23 +44,43 @@ function stripFetches(parent: RuleParent): void {
       !hasStyle &&
       !(typeof CSSLayerStatementRule !== "undefined" && rule instanceof CSSLayerStatementRule) &&
       // Names a namespace without loading it. CSSOM refuses to delete one while style rules remain.
-      !(rule instanceof CSSNamespaceRule)
+      !(typeof CSSNamespaceRule !== "undefined" && rule instanceof CSSNamespaceRule)
     ) {
       parent.deleteRule(index);
     }
   }
 }
 
-export function applyThemeCss(css: string | undefined): void {
+export function usingDefaultStyle(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("defaultStyle") === "1"
+  );
+}
+
+function renderThemeCss(): void {
   if (typeof document === "undefined" || typeof CSSStyleSheet === "undefined") return;
-  const next = css ?? "";
+  const next = usingDefaultStyle() ? "" : (previewCss ?? savedCss);
   if (next === appliedCss) return;
-  appliedCss = next;
-  if (!themeSheet) {
-    // Adopted sheets order after the document's own, and they cannot hold @import.
-    themeSheet = new CSSStyleSheet();
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, themeSheet];
+  // Check the sheet before it enters the document. Keep the last usable sheet on failure.
+  const sheet = next ? new CSSStyleSheet() : null;
+  if (sheet) {
+    sheet.replaceSync(next);
+    stripFetches(sheet);
   }
-  themeSheet.replaceSync(next);
-  stripFetches(themeSheet);
+  const others = document.adoptedStyleSheets.filter((existing) => existing !== themeSheet);
+  document.adoptedStyleSheets = sheet ? [...others, sheet] : others;
+  themeSheet = sheet;
+  appliedCss = next;
+}
+
+export function applyThemeCss(css: string | undefined): void {
+  savedCss = css ?? "";
+  renderThemeCss();
+}
+
+/** Only the editing window previews a draft. Closing it restores the latest host value. */
+export function previewThemeCss(css: string | null): void {
+  previewCss = css;
+  renderThemeCss();
 }
