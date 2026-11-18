@@ -18,6 +18,7 @@ let reject: ((error: Error) => void) | undefined;
 let uploads = 0;
 let failPreview = false;
 const rpc = {
+  checkConnection: async () => false,
   request: async (tag: string, input: unknown) => {
     if (tag === "attachments.createUploadUrl") {
       const id = `image-${++uploads}`;

@@ -246,10 +246,16 @@ try {
       const bounds = await page.evaluate(
         () => ((window as any).paneFixture.calls as any[]).filter((c) => c.visible).at(-1).bounds,
       );
-      assert.ok(bounds.x >= metrics.work.x + Number.parseFloat(metrics.work.border));
+      const paneBorder = Number.parseFloat(metrics.work.border);
+      assert.ok(Math.abs(bounds.x - metrics.work.x - paneBorder) <= 1, "page meets left edge");
       assert.ok(
-        bounds.y + bounds.height <= metrics.work.y + metrics.work.height - (edgeToEdge ? 0 : 8),
-        "native page leaves pane corner gutter",
+        Math.abs(bounds.x + bounds.width - (metrics.work.x + metrics.work.width - paneBorder)) <= 1,
+        "page meets right edge",
+      );
+      assert.ok(
+        Math.abs(bounds.y + bounds.height - (metrics.work.y + metrics.work.height - paneBorder)) <=
+          1,
+        "page meets bottom edge",
       );
       await page.screenshot({ path: `${output}/${mode}-${light ? "light" : "dark"}-browser.png` });
       if (!phone && !expanded) {
@@ -355,6 +361,79 @@ try {
     }
     assert.deepEqual(errors, [], "no page errors");
     await page.close();
+  }
+  if (process.env.TOT_PANE_BASELINE !== "1") {
+    const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    await page.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/state")
+        return route.fulfill({
+          json: {
+            connection: {
+              endpoint: "http://fixture.invalid",
+              environmentId: "local",
+              expiresAt: Date.now() + 60000,
+            },
+            selection: { providerId: "fixture", modelId: "fixture" },
+            discovery: { projects: [], providers: [] },
+            preferences: { motion: false },
+            messages: [
+              {
+                id: "sample",
+                role: "assistant",
+                text: "Changes ready to review.",
+                created_at: new Date().toISOString(),
+              },
+            ],
+          },
+        });
+      if (path === "/api/state/delta") return route.fulfill({ status: 404 });
+      return route.fulfill({
+        json: {
+          agents: [],
+          paused: [],
+          errors: [],
+          projectActivity: [],
+          personas: [],
+          entries: [],
+          items: [],
+          unavailable: [],
+        },
+      });
+    });
+    const openFullscreen = async () => {
+      await page.getByRole("button", { name: "Show work area" }).click();
+      await page.getByRole("button", { name: "Expand over the conversation" }).click();
+      await page.keyboard.press("Control+Shift+m");
+    };
+    await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
+    await openFullscreen();
+    const chat = page.getByRole("region", { name: "Mini chat" });
+    const message = chat.getByText("Changes ready to review.");
+    const editor = chat.locator("textarea");
+    await message.waitFor();
+    await editor.fill("Draft to keep");
+    const expanded = (await chat.boundingBox())!;
+    await chat.getByRole("button", { name: "Minimize mini chat" }).click();
+    assert.ok(!(await message.isVisible()));
+    assert.ok((await chat.boundingBox())!.height < expanded.height / 2);
+    assert.equal(await editor.inputValue(), "Draft to keep");
+    await chat.getByRole("button", { name: "Expand mini chat" }).click();
+    await message.waitFor();
+    await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
+    const moved = (await chat.boundingBox())!;
+    assert.equal(moved.x, expanded.x - 16);
+    await editor.press("Meta+Shift+m");
+    await chat.waitFor({ state: "hidden" });
+    await page.reload();
+    await openFullscreen();
+    await chat.waitFor();
+    assert.deepEqual(await chat.boundingBox(), moved);
+    assert.equal(await editor.inputValue(), "Draft to keep");
+    await page.close();
+    console.log(
+      "PASS: fullscreen mini chat, minimize/expand, keyboard toggle, retained draft and position",
+    );
   }
   console.log(
     process.env.TOT_PANE_BASELINE === "1"

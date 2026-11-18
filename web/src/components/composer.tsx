@@ -201,7 +201,7 @@ export function ComposerAttachments({
     <InputGroupAddon align="block-start" className="min-w-0 cursor-default px-3 pt-3 pb-0">
       <ul
         aria-label="Attachments"
-        className="m-0 flex max-h-[min(9rem,calc(var(--tot-viewport-height,100dvh)*0.22))] w-full min-w-0 list-none flex-nowrap items-start gap-2 overflow-x-auto overflow-y-hidden overscroll-contain p-0"
+        className="m-0 flex w-full min-w-0 list-none flex-nowrap items-start gap-2 overflow-x-auto overflow-y-hidden overscroll-contain p-0"
       >
         {photos.map((item) => (
           <li key={item.id} className="shrink-0">

@@ -8,9 +8,16 @@ const bridge: DesktopBridge = {
   pickPreview: (input) => invoke({ action: "pick", input }),
   cancelPreviewAnnotation: (input) => invoke({ action: "cancel-pick", input }),
   closeWindow: () => invoke({ action: "close-window" }),
+  setMiniChatShortcut: (enabled) => invoke({ action: "mini-chat-shortcut", enabled }),
   subscribeWorkbenchShortcut: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, shortcut: unknown) => {
-      if (shortcut === "close-tab" || shortcut === "open") listener(shortcut);
+      if (
+        shortcut === "close-tab" ||
+        shortcut === "new-browser-tab" ||
+        shortcut === "toggle-mini-chat" ||
+        shortcut === "open"
+      )
+        listener(shortcut);
     };
     ipcRenderer.on("tot:workbench-shortcut", handler);
     return () => ipcRenderer.removeListener("tot:workbench-shortcut", handler);

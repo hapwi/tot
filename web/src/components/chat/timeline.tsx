@@ -675,7 +675,7 @@ function DirectTimelineDetails({
     <div
       className={cn(
         "pb-3 text-center",
-        surface === "chat" ? "pt-[calc(8rem+var(--tot-safe-top))]" : "pt-3",
+        surface === "chat" ? "pt-[var(--tot-chat-top,calc(8rem+var(--tot-safe-top)))]" : "pt-3",
       )}
     >
       {state.history.hasMore && (

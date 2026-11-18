@@ -27,7 +27,6 @@ import {
   useRef,
   useState,
   type ContextType,
-  type CSSProperties,
   type Dispatch,
   type RefObject,
 } from "react";
@@ -71,6 +70,7 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
+import { MiniChatHeader } from "@/components/mini-chat-header";
 import { HeaderMotion } from "@/components/header-motion";
 import { SettingsButton } from "@/components/settings-menu";
 import { Composer, type ReplyTarget } from "@/components/composer";
@@ -102,7 +102,6 @@ import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { cn } from "@/lib/utils";
 import {
   isComposerOverlay,
-  OVERLAY_PAD,
   useComposerOverlayGuest,
   useComposerOverlayHost,
   OVERLAY_OPEN_EVENT,
@@ -268,7 +267,7 @@ function useReplyTarget(
 // The activity row's height (h-8) plus the dock's gap (gap-2) above the composer.
 const ACTIVITY_RESERVE = 40;
 
-function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
+function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>, enabled: boolean) {
   const [composerInset, setComposerInset] = useState(0);
   // T3 ChatView measures the overlay; the timeline and a covering work area reserve its footprint.
   // Committing synchronously keeps both in the same frame as the composer's new geometry. An empty
@@ -276,7 +275,7 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
   // the conversation.
   useLayoutEffect(() => {
     const node = composerOverlay.current;
-    if (!node) return;
+    if (!enabled || !node) return;
     const measure = () => {
       const activity = node.querySelector('[data-slot="work-summary"]');
       const reserve =
@@ -287,7 +286,7 @@ function useComposerInset(composerOverlay: RefObject<HTMLDivElement | null>) {
     observer.observe(node);
     measure();
     return () => observer.disconnect();
-  }, [composerOverlay]);
+  }, [composerOverlay, enabled]);
   return composerInset;
 }
 
@@ -379,9 +378,12 @@ function useShellShortcuts(
 // Mod+W closes the work area's active tab, and once none is open, the window as usual. A shell that
 // forwards the shortcut from its native views (page, floating composer) owns it, so this window's
 // keydown never acts twice; on the web only a tab it closed stops the browser's default.
-function useCloseTabShortcut(
+function useWorkbenchTabShortcuts(
   benchRef: RefObject<WorkbenchState>,
   closeSurface: (surface: Surface) => void,
+  newBrowser: (projectId: string | null) => void,
+  browserAvailable: boolean,
+  toggleMiniChat: () => boolean,
 ) {
   const closeTab = useStableCallback(() => {
     const now = benchRef.current;
@@ -392,16 +394,29 @@ function useCloseTabShortcut(
   useEffect(() => {
     const bridge = desktopBridge();
     const forwarded = bridge?.subscribeWorkbenchShortcut?.((shortcut) => {
+      if (shortcut === "toggle-mini-chat") toggleMiniChat();
+      if (shortcut === "new-browser-tab" && browserAvailable) newBrowser(null);
       if (shortcut === "close-tab" && !closeTab()) void bridge.closeWindow?.().catch(() => {});
     });
-    if (forwarded) return forwarded;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "w" || event.altKey || event.shiftKey) return;
-      if ((event.metaKey || event.ctrlKey) && closeTab()) event.preventDefault();
+      if (event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === "m" && event.shiftKey) {
+        if (!event.repeat && toggleMiniChat()) event.preventDefault();
+        return;
+      }
+      if (forwarded || event.shiftKey) return;
+      if (key === "t" && browserAvailable) {
+        event.preventDefault();
+        if (!event.repeat) newBrowser(null);
+      } else if (key === "w" && closeTab()) event.preventDefault();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [closeTab]);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      forwarded?.();
+    };
+  }, [closeTab, newBrowser, browserAvailable, toggleMiniChat]);
 }
 
 function useProjectContext(current: Surface | null, projects: Project[]) {
@@ -781,7 +796,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     setSettingsOpen(true);
   };
   const composerOverlay = useRef<HTMLDivElement>(null);
-  const measuredInset = useComposerInset(composerOverlay);
+  const measuredInset = useComposerInset(composerOverlay, !overlay);
   const { collapsed: composerCollapsed, toggle: toggleComposer } = useComposerCollapse(
     overlay && Boolean(current),
   );
@@ -790,20 +805,17 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   // Over a browser page the composer floats in a native overlay, since the page paints above the DOM.
   const nativeBrowser = deriveShellContentNativeBrowser(current, browsers);
   const composerHost = useComposerOverlayHost(
-    overlay && nativeBrowser && !composerCollapsed,
+    overlay && Boolean(current) && !composerCollapsed,
+    nativeBrowser,
+    toggleComposer,
     "workbench",
     attachRef,
   );
-  const composerInset = deriveShellContentComposerInset(
-    composerCollapsed,
-    composerHost,
-    measuredInset,
-  );
-  // Without the native overlay (an older shell, or one that failed) a desktop page would cover the
-  // DOM composer, so that page alone ends above it. Every other surface runs behind it.
-  const composerReserved = deriveShellContentComposerReserved(nativeBrowser, composerHost);
+  const miniChat = overlay && Boolean(current) && !composerCollapsed && composerHost.domComposer;
+  const frame = composerHost.frame;
+  const reserveNativePage = miniChat && nativeBrowser && desktopAvailable();
   const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
-    overlay,
+    overlay && !miniChat,
     dispatch,
     composerRef,
   );
@@ -884,10 +896,36 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     [store, showNotice],
   );
   const { closeSurface, newBrowser } = useWorkbenchTabActions(savedBench, open, dispatch);
-  useCloseTabShortcut(benchRef, closeSurface);
   const onSubmitted = useCallback(() => scrollToEndRef.current?.(animate), [animate]);
 
   const add = useShellAddContext(current, projects, capabilities, open, newBrowser, connected);
+  const miniShortcutEnabled = overlay && Boolean(current) && !onboarding;
+  useEffect(() => {
+    const bridge = desktopBridge();
+    if (!miniShortcutEnabled || !bridge?.setMiniChatShortcut) return;
+    void bridge.setMiniChatShortcut(true).catch(() => {});
+    return () => {
+      void bridge.setMiniChatShortcut?.(false).catch(() => {});
+    };
+  }, [miniShortcutEnabled]);
+  const focusMini = useRef(false);
+  const toggleMiniFromKeyboard = useStableCallback(() => {
+    if (!miniShortcutEnabled) return false;
+    focusMini.current = composerCollapsed;
+    toggleComposer();
+    if (!composerCollapsed)
+      document
+        .querySelector<HTMLElement>("[data-mini-chat-toggle]")
+        ?.focus({ preventScroll: true });
+    return true;
+  });
+  useEffect(() => {
+    if (!focusMini.current || composerCollapsed) return;
+    if (!miniChat && !composerHost.floating) return;
+    focusMini.current = false;
+    returnToComposer();
+  }, [composerCollapsed, miniChat, composerHost.floating, returnToComposer]);
+  useWorkbenchTabShortcuts(benchRef, closeSurface, newBrowser, add.desktop, toggleMiniFromKeyboard);
   const returnConversation = useStableCallback(() => {
     dispatch({ type: "hide" });
     returnToComposer();
@@ -966,8 +1004,39 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {!onboarding && (
+          <div
+            ref={composerHost.panel}
+            className={
+              miniChat
+                ? "tot-mini-chat"
+                : "tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+            }
+            data-minimized={(miniChat && composerHost.minimized) || undefined}
+            role={miniChat ? "region" : undefined}
+            aria-label={miniChat ? "Mini chat" : undefined}
+            style={
+              miniChat
+                ? {
+                    left: `calc(${frame.x}px + var(--tot-pane-inset))`,
+                    top: `calc(${frame.y}px + var(--tot-pane-inset))`,
+                    width: frame.width,
+                    height: composerHost.minimized ? "auto" : frame.height,
+                    maxHeight: composerHost.maxHeight,
+                  }
+                : undefined
+            }
+          >
+            {miniChat && (
+              <MiniChatHeader
+                name={name}
+                position={frame}
+                minimized={composerHost.minimized}
+                toggleSize={composerHost.toggleSize}
+                move={composerHost.move}
+                close={toggleComposer}
+              />
+            )}
+            {!miniChat && !onboarding && (
               <ShellHeader
                 onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
                 name={name}
@@ -983,14 +1052,14 @@ function ShellContent({ directChat }: { directChat: boolean }) {
             )}
             <ShellStage
               directChat={directChat}
-              covered={overlay}
+              covered={overlay && !miniChat}
               name={name}
               working={working}
               scrollToEndRef={scrollToEndRef}
               reply={reply}
               retryMessage={retryMessage}
               showNotice={showNotice}
-              composerInset={composerInset}
+              composerInset={miniChat ? 0 : measuredInset}
               suggest={suggest}
               onOpenWork={openWork}
             />
@@ -1016,8 +1085,8 @@ function ShellContent({ directChat }: { directChat: boolean }) {
               dispatch={dispatch}
               overlay={overlay}
               narrow={narrow}
-              composerInset={composerInset}
-              composerReserved={composerReserved}
+              composerInset={reserveNativePage ? (composerHost.area?.height ?? 0) - frame.y : 0}
+              composerReserved={reserveNativePage}
               composerHidden={composerCollapsed}
               onToggleComposer={overlay ? toggleComposer : undefined}
               add={add}
@@ -1226,6 +1295,7 @@ function ShellStage({
   return (
     // Keep the conversation mounted and measured, but do not paint it through the overlay/dock seam.
     <div
+      data-mini-chat-stage=""
       className={cn("relative flex min-h-0 flex-1 overflow-hidden", covered && "invisible")}
       aria-hidden={covered || undefined}
       inert={covered}
@@ -1272,7 +1342,6 @@ function ShellComposerDock({
   composerOverlay,
   collapsed,
   standby = false,
-  floatingWidth,
   notice,
   onDismissNotice,
   name,
@@ -1289,8 +1358,6 @@ function ShellComposerDock({
   collapsed: boolean;
   /** The native overlay owns the composer; this dock stays empty so only one composer writes the draft. */
   standby?: boolean;
-  /** Inside the native overlay: the composer's width, centred on the overlay's bottom edge. */
-  floatingWidth?: number;
   notice: string | null;
   onDismissNotice: () => void;
   name: string;
@@ -1319,18 +1386,8 @@ function ShellComposerDock({
       id="tot-composer-dock"
       data-chat-composer-overlay
       inert={collapsed}
-      style={
-        floatingWidth === undefined
-          ? undefined
-          : {
-              width: floatingWidth + 2 * OVERLAY_PAD.side,
-              padding: `${OVERLAY_PAD.top}px ${OVERLAY_PAD.side}px ${OVERLAY_PAD.bottom}px`,
-            }
-      }
       className={cn(
-        floatingWidth === undefined
-          ? "tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]"
-          : "pointer-events-none absolute bottom-0 left-1/2 flex -translate-x-1/2 flex-col",
+        "tot-composer-dock pointer-events-none absolute inset-x-0 bottom-0 z-30 flex flex-col px-3 pt-2 pb-[max(0.75rem,var(--tot-safe-bottom))] sm:px-6 sm:pb-[max(1.25rem,var(--tot-safe-bottom))]",
         collapsed && "hidden",
       )}
     >
@@ -1405,16 +1462,21 @@ function ShellComposerDock({
   );
 }
 
-/** The whole document of the native composer overlay: the composer alone, on a transparent page. */
+/** Native pages paint above the DOM, so this transparent guest carries the same mini chat. */
 function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   const { prefs } = usePreferences();
   const name = prefs.nickname.trim() || "Tot";
+  const panel = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
+  const store = useTotStore();
+  const working = useTotWorking();
+  const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   const { notice, setNotice, showNotice } = useShellNotice();
+  const { reply, replyTo, clearReply } = useReplyTarget(false, noop, composerRef);
   const overlay = useComposerOverlayGuest({
-    dock,
+    dock: panel,
     onAttach: (files) => attachRef.current?.(files),
     onInsert: (text, replace) => insertIntoComposer(composerRef.current, text, replace),
     onFocus: () => composerRef.current?.focus({ preventScroll: true }),
@@ -1423,23 +1485,55 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   return (
     <LocalNavigationContext.Provider value={overlay.navigation}>
       <div
-        className="fixed inset-0"
-        style={{ "--tot-overlay-max-height": `${overlay.maxHeight}px` } as CSSProperties}
+        ref={panel}
+        data-minimized={overlay.minimized || undefined}
+        className="tot-mini-chat"
+        aria-label="Mini chat"
+        role="region"
+        style={{
+          left: `clamp(0px, ${overlay.x}px, calc(100% - ${overlay.width}px))`,
+          top: `clamp(0px, ${overlay.y}px, calc(100% - ${overlay.height}px))`,
+          width: overlay.width,
+          height: overlay.minimized ? "auto" : overlay.maxHeight,
+          maxHeight: overlay.maxHeight,
+        }}
       >
+        <MiniChatHeader
+          name={name}
+          position={overlay}
+          minimized={overlay.minimized}
+          toggleSize={overlay.toggleSize}
+          move={overlay.move}
+          close={overlay.close}
+        />
+        <ShellStage
+          directChat={directChat}
+          covered={false}
+          name={name}
+          working={working}
+          scrollToEndRef={scrollToEndRef}
+          reply={reply}
+          retryMessage={(id) =>
+            void store.retryMessage(id).catch((error) => showNotice(error.message))
+          }
+          showNotice={showNotice}
+          composerInset={0}
+          suggest={(text) => insertIntoComposer(composerRef.current, text, true)}
+          onOpenWork={overlay.navigation.work}
+        />
         <ShellComposerDock
           directChat={directChat}
           composerOverlay={dock}
           collapsed={false}
-          floatingWidth={overlay.width}
           notice={notice}
           onDismissNotice={() => setNotice(null)}
           name={name}
           showNotice={showNotice}
           composerRef={composerRef}
           attachRef={attachRef}
-          onSubmitted={noop}
-          replyTo={null}
-          onClearReply={noop}
+          onSubmitted={() => scrollToEndRef.current?.()}
+          replyTo={replyTo}
+          onClearReply={clearReply}
         />
       </div>
     </LocalNavigationContext.Provider>
@@ -1482,33 +1576,6 @@ function useOverlayOpens(
 }
 
 const noop = () => {};
-
-function deriveShellContentComposerReserved(
-  nativeBrowser: boolean,
-  composerHost: {
-    floating: boolean;
-    domComposer: boolean;
-    native: boolean;
-    insert: (text: string, replace: boolean) => void | undefined;
-    focus: () => void;
-  },
-): boolean {
-  return nativeBrowser && desktopAvailable() && !composerHost.floating;
-}
-
-function deriveShellContentComposerInset(
-  composerCollapsed: boolean,
-  composerHost: {
-    floating: boolean;
-    domComposer: boolean;
-    native: boolean;
-    insert: (text: string, replace: boolean) => void | undefined;
-    focus: () => void;
-  },
-  measuredInset: number,
-): number {
-  return composerCollapsed || composerHost.floating ? 0 : measuredInset;
-}
 
 function deriveShellContentNativeBrowser(
   current: Surface | null,

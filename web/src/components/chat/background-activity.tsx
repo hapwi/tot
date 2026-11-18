@@ -183,7 +183,7 @@ function PersonaActivityCard({
               disabled={!roots.length || !environmentId || !navigation}
               className="tot-card inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap enabled:hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <PersonaIcon persona={persona} className="ml-0.5 size-5 rounded-md" />
+              <PersonaIcon persona={persona} className="ml-px size-5 rounded-md" />
               <span
                 role="status"
                 className={needsInput ? "text-(--tot-waiting)" : "text-foreground/80"}
@@ -606,14 +606,14 @@ function ActivityCardDetails2({
       data-activity-icon
       className={cn(
         "inline-flex shrink-0 items-center justify-center",
-        row.id.startsWith("coordinator:") ? "size-6" : "size-3.5",
+        row.id.startsWith("coordinator:") ? "size-4" : "size-3.5",
       )}
     >
       {row.project ? (
         <ProjectFavicon project={row.project} className="size-3.5" />
       ) : row.id.startsWith("coordinator:") ? (
         <Companion
-          className="size-6"
+          className="size-4"
           mood={mood ?? (awaiting ? "waiting" : row.spinning ? "working" : "idle")}
           label={name}
         />

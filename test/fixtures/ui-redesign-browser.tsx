@@ -62,6 +62,31 @@ session.thread.start();
 Object.assign(window, {
   connectionFixture: {
     snapshot: () => receive?.({ kind: "snapshot", snapshotSequence: 42, projection: projection() }),
+    history: () => {
+      const visibleTurnItems = Array.from({ length: 30 }, (_, position) => {
+        const id = `history-${position}`;
+        return {
+          position,
+          sourceThreadId: "thread",
+          sourceItemId: id,
+          visibility: "local",
+          item: {
+            id,
+            messageId: id,
+            threadId: "thread",
+            runId: "run",
+            type: "user_message",
+            text: `Scrolling thread message ${position}`,
+          },
+        };
+      }) as ReturnType<typeof nativeProjection>["visibleTurnItems"];
+      receive?.({
+        kind: "snapshot",
+        snapshotSequence: 43,
+        projection: { ...projection(), visibleTurnItems },
+      });
+      receive?.({ kind: "synchronized" });
+    },
     synchronized: () => receive?.({ kind: "synchronized" }),
     offline: () => {
       connected = false;
@@ -72,6 +97,7 @@ Object.assign(window, {
 const shell = new TotStore();
 const activity = new URLSearchParams(location.search).has("activity");
 const personaView = new URLSearchParams(location.search).has("persona");
+const orbs = new URLSearchParams(location.search).has("orbs");
 if (activity) {
   Object.assign(shell.getState(), {
     agents: {
@@ -175,6 +201,13 @@ function Fixture() {
               Worked for 15s
             </p>
             <p className="mt-3">This is Tot, your persistent head developer and project lead.</p>
+            {orbs && (
+              <div aria-label="Orbs" className="h-16 overflow-y-auto" role="region">
+                <Companion className="size-5" label="Inline orb" />
+                <div className="h-40" />
+                <Companion className="size-5" label="Offscreen orb" />
+              </div>
+            )}
             <ul className="mt-3 list-disc space-y-1 pl-5">
               <li>
                 <strong>Repository</strong> Tot
@@ -250,7 +283,7 @@ createRoot(document.getElementById("root")!).render(
     <PreferencesProvider
       saved={{
         theme: new URLSearchParams(location.search).has("light") ? "light" : "dark",
-        motion: activity,
+        motion: activity || orbs,
       }}
     >
       <TooltipProvider>

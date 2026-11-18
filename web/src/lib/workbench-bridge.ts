@@ -114,7 +114,10 @@ export type DesktopBridge = {
   }): Promise<PreviewAnnotationPayload | null>;
   cancelPreviewAnnotation?(input: { tabId: string }): Promise<void>;
   closeWindow?(): Promise<void>;
-  subscribeWorkbenchShortcut?(listener: (shortcut: "close-tab" | "open") => void): () => void;
+  setMiniChatShortcut?(enabled: boolean): Promise<void>;
+  subscribeWorkbenchShortcut?(
+    listener: (shortcut: "close-tab" | "new-browser-tab" | "toggle-mini-chat" | "open") => void,
+  ): () => void;
   subscribeBrowserAnnotation?(listener: (annotation: PreviewAnnotationPayload) => void): () => void;
   setComposerOverlay?(input: {
     visible: boolean;

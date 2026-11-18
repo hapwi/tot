@@ -92,22 +92,40 @@ try {
       const dock = page.getByRole("region", { name: "Background activity" });
       if (state !== "active")
         assert.equal(await dock.isVisible(), false, "idle activity has no empty region");
+      // One surface draws focus: the tray, only for keyboard focus, never the inner prompt.
+      const focusStyles = () =>
+        page.evaluate(() => {
+          const style = (selector: string) => getComputedStyle(document.querySelector(selector)!);
+          const tray = style(".tot-composer-tray");
+          const main = style(".tot-composer-main");
+          const editor = style('[data-testid="composer-editor"]');
+          return {
+            tray: tray.outlineStyle,
+            main: main.outlineStyle,
+            mainShadow: main.boxShadow,
+            editor: editor.outlineStyle,
+            editorShadow: editor.boxShadow,
+          };
+        });
+      const unfocusedRing = {
+        main: "none",
+        mainShadow: "none",
+        editor: "none",
+        editorShadow: "none",
+      };
       await editor.click();
-      assert.equal(
-        await page
-          .locator(".tot-composer-main")
-          .evaluate((el) => getComputedStyle(el).outlineStyle),
-        "none",
-      );
+      await editor.pressSequentially("typing draws no rectangle");
+      assert.deepEqual(await focusStyles(), { tray: "none", ...unfocusedRing }, "pointer focus");
+      await editor.fill("");
       const trayBorder = await page
         .locator(".tot-composer-tray")
         .evaluate((el) => getComputedStyle(el).borderColor);
       await page.keyboard.press("Tab");
       await page.keyboard.press("Shift+Tab");
-      assert.equal(
-        await editor.evaluate((el) => getComputedStyle(el).outlineStyle),
-        "solid",
-        "keyboard editor focus remains visible",
+      assert.deepEqual(
+        await focusStyles(),
+        { tray: "solid", ...unfocusedRing },
+        "keyboard editor focus remains visible on the tray only",
       );
       assert.equal(
         await page.locator(".tot-composer-tray").evaluate((el) => getComputedStyle(el).borderColor),
@@ -130,6 +148,8 @@ try {
       if (state === "active") {
         const working = page.getByRole("status", { name: "Tot: Tot is working" });
         const status = await working.boundingBox();
+        const orb = await working.getByRole("img", { name: "Tot" }).boundingBox();
+        assert.ok(orb && orb.width === 16 && orb.height === 16, `working orb ${orb?.width}`);
         assert.ok(
           status && input && status.y + status.height <= input.y,
           "working status is outside input",
@@ -175,8 +195,71 @@ try {
           "bounded preview above prompt",
         );
         await page.screenshot({ path: `.tot/handoffs/ui-redesign/${name}-attachments.png` });
+        // One inset from the tray, a whole-card keyboard ring, click-to-expand and stable removal.
+        const card = page.locator('[data-slot="composer-image"]');
+        const tray = await page.locator(".tot-composer-tray").boundingBox();
+        const cardBox = await card.boundingBox();
+        assert.ok(cardBox && tray && cardBox.height === 48, `attachment card ${cardBox?.height}`);
+        assert.ok(cardBox!.x - tray!.x <= 14, `single attachment inset ${cardBox!.x - tray!.x}`);
+        const expand = page.getByRole("button", { name: "Expand fixture.png" });
+        const remove = page.getByRole("button", { name: "Remove fixture.png" });
+        await remove.focus();
+        await page.keyboard.press("Shift+Tab");
+        assert.ok(await expand.evaluate((el) => el === document.activeElement));
+        const ring = () => expand.evaluate((el) => getComputedStyle(el, "::after").boxShadow);
+        assert.notEqual(await ring(), "none", "keyboard focus rings the attachment card");
+        await page.mouse.click(cardBox!.x + cardBox!.width / 2, cardBox!.y + cardBox!.height / 2);
+        await page.locator('[role="dialog"][data-state="open"]').waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator('[role="dialog"]').waitFor({ state: "detached" });
+        await remove.click();
+        await card.waitFor({ state: "detached" });
       }
     }
+  }
+  {
+    // Activity chips keep one 28px row with balanced insets around their small orb.
+    await page.setViewportSize({ width: 1440, height: 920 });
+    await page.goto("http://127.0.0.1:5199/__ui-redesign?activity&active");
+    const own = page.getByRole("status", { name: "Tot: Tot is working" });
+    await own.waitFor();
+    await page.waitForTimeout(400);
+    const chip = await own.boundingBox();
+    const orb = await own.getByRole("img", { name: "Tot" }).boundingBox();
+    assert.ok(chip && orb && chip.height === 28 && orb.width === 16, "activity chip orb");
+    assert.equal(Math.round(orb!.x - chip!.x), Math.round(orb!.y - chip!.y), "balanced orb inset");
+    await page.screenshot({ path: ".tot/handoffs/ui-redesign/desktop-activity.png" });
+  }
+  {
+    // Inline orbs keep moving on screen and stop drawing while scrolled away.
+    await page.setViewportSize({ width: 1440, height: 920 });
+    await page.goto("http://127.0.0.1:5199/__ui-redesign?orbs");
+    const inline = page.getByRole("img", { name: "Inline orb" });
+    const offscreen = page.getByRole("img", { name: "Offscreen orb" });
+    await inline.waitFor();
+    const pixels = (orb: typeof inline) =>
+      orb.evaluate((canvas: HTMLCanvasElement) => {
+        const data = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
+        let hash = 0;
+        for (const value of data) hash = (hash * 31 + value) | 0;
+        return { hash, width: canvas.width, rect: canvas.getBoundingClientRect().width };
+      });
+    await page.waitForTimeout(200);
+    const first = await pixels(inline);
+    await page.waitForTimeout(400);
+    assert.equal(first.rect, 20);
+    assert.notEqual((await pixels(inline)).hash, first.hash, "inline orb animates");
+    const hidden = await pixels(offscreen);
+    await page.waitForTimeout(400);
+    assert.equal((await pixels(offscreen)).hash, hidden.hash, "offscreen orb is idle");
+    await offscreen.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    const shown = await pixels(offscreen);
+    await page.waitForTimeout(400);
+    assert.notEqual((await pixels(offscreen)).hash, shown.hash, "orb resumes when shown");
+    const resting = await pixels(inline);
+    await page.waitForTimeout(400);
+    assert.equal((await pixels(inline)).hash, resting.hash, "scrolled-away orb stops");
   }
   if (!process.argv.includes("--visual-only")) {
     await page.goto("http://127.0.0.1:5199/__ui-redesign?cold");
