@@ -208,7 +208,6 @@ function FavoriteGlyph({ favorite }: { favorite: Favorite }) {
   );
 }
 
-/** Favorites as a grid of tiles, opened directly from the new-tab page. */
 export function FavoritesGrid({
   favorites,
   onOpen,
@@ -218,21 +217,26 @@ export function FavoritesGrid({
 }) {
   return (
     <section aria-label="Favorites" className="flex flex-col gap-2">
-      <h3 className="px-2 text-ui-xs font-medium text-muted-foreground">Favorites</h3>
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-x-1 gap-y-2">
+      <h3 className="text-ui-xs font-medium text-muted-foreground">Favorites</h3>
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-2">
         {favorites.map((favorite) => (
           <li key={favorite.url} className="group/favorite relative">
             <button
               type="button"
               title={`${favorite.title}\n${favorite.url}`}
-              className="focus-ring flex w-full min-w-0 flex-col items-center gap-2 rounded-lg px-1 pt-2 pb-1.5 hover:bg-accent/60"
+              className="focus-ring flex min-h-14 w-full min-w-0 items-center gap-2 rounded-xl border border-border/65 bg-card px-2.5 py-2 pr-6 text-left hover:bg-accent/55"
               onClick={() => onOpen(favorite.url)}
             >
-              <span className="flex size-11 items-center justify-center rounded-xl bg-muted text-muted-foreground ring-1 ring-border/60 group-hover/favorite:text-foreground">
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground group-hover/favorite:text-foreground">
                 <FavoriteGlyph favorite={favorite} />
               </span>
-              <span className="line-clamp-2 w-full text-center text-ui-xs wrap-anywhere">
-                {favorite.title}
+              <span className="flex min-w-0 flex-col">
+                <span className="line-clamp-2 text-ui leading-tight font-medium wrap-anywhere">
+                  {favorite.title}
+                </span>
+                <span className="truncate text-ui-xs text-muted-foreground">
+                  {hostLabel(favorite.url)}
+                </span>
               </span>
             </button>
             <Button
@@ -240,7 +244,7 @@ export function FavoritesGrid({
               size="icon-xs"
               aria-label={`Remove ${favorite.title} from favorites`}
               title="Remove"
-              className="absolute top-1 right-1 size-5 rounded-full bg-background text-muted-foreground opacity-0 shadow-xs ring-1 ring-border/70 group-focus-within/favorite:opacity-100 group-hover/favorite:opacity-100 hover:text-foreground focus-visible:opacity-100 [&_svg]:size-3"
+              className="absolute top-1/2 right-1 size-5 -translate-y-1/2 text-muted-foreground opacity-0 group-focus-within/favorite:opacity-100 group-hover/favorite:opacity-100 hover:text-foreground focus-visible:opacity-100 [&_svg]:size-3"
               onClick={() => removeFavorite(favorite.url)}
             >
               <XIcon />

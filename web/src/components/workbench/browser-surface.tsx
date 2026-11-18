@@ -21,7 +21,6 @@ import {
   MoreHorizontalIcon,
   RotateCwIcon,
   SquareIcon,
-  StarIcon,
 } from "@/components/icons";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { useStoreSelector } from "@/state/selectors";
@@ -29,6 +28,7 @@ import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";
 import {
   canCapture,
   canOpenExternal,
+  desktopBridge,
   hasCapability,
   type BridgeCapability,
   type DesktopBridge,
@@ -45,7 +45,6 @@ import {
   InputGroupAddon,
   InputGroupButton,
 } from "@/components/ui/input-group";
-import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import { resolveBrowserAddress } from "../../../../desktop/browser-address";
 import {
   DropdownMenu,
@@ -88,6 +87,7 @@ export function Address({
   onEdit,
   large = false,
   favorite,
+  startPage = false,
 }: {
   loading?: boolean;
   initial: string;
@@ -96,19 +96,19 @@ export function Address({
   large?: boolean;
   /** The open page, which the star in the address bar adds to or edits in favorites. */
   favorite?: Favorite;
+  startPage?: boolean;
 }) {
   const [text, setText] = useState(initial === "about:blank" ? "" : initial);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const active = useSurfaceActive();
-  const { bridge } = useDesktop();
   useEffect(() => {
-    if (!active) return;
+    if (!active || startPage) return;
     const focusAddress = () => {
       input.current?.focus();
       input.current?.select();
     };
-    const stop = bridge?.subscribeBrowserFocus?.(focusAddress);
+    const stop = desktopBridge()?.subscribeBrowserFocus?.(focusAddress);
     const focus = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
         event.preventDefault();
@@ -122,7 +122,7 @@ export function Address({
       stop?.();
       document.removeEventListener("keydown", focus);
     };
-  }, [active, large, bridge]);
+  }, [active, large, startPage]);
   useEffect(() => {
     if (document.activeElement !== input.current) setText(initial === "about:blank" ? "" : initial);
   }, [initial]);
@@ -137,21 +137,32 @@ export function Address({
       setError(reason instanceof Error ? reason.message : "Enter a valid address.");
     }
   };
+  const label = startPage ? "Search the web or enter an address" : "Search or enter address";
   return (
-    <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col">
-      <InputGroup className="h-8 min-w-0">
-        <InputGroupAddon>
+    <form
+      role={startPage ? "search" : undefined}
+      onSubmit={submit}
+      className="flex min-w-0 flex-1 flex-col"
+    >
+      <InputGroup
+        className={
+          startPage
+            ? "h-12 min-w-0 rounded-2xl border-border bg-card shadow-xs has-disabled:bg-card has-disabled:opacity-100 dark:bg-card dark:has-disabled:bg-card"
+            : "h-8 min-w-0"
+        }
+      >
+        <InputGroupAddon className={startPage ? "pl-4" : undefined}>
           {loading ? <Spinner aria-label="Loading page" /> : <SearchIcon />}
         </InputGroupAddon>
         <InputGroupInput
           ref={input}
-          aria-label="Search or enter address"
+          aria-label={label}
           aria-invalid={Boolean(error)}
           value={text}
-          placeholder="Search or enter address"
+          placeholder={label}
           spellCheck={false}
           autoCapitalize="off"
-          inputMode="url"
+          inputMode={startPage ? "search" : "url"}
           onFocus={(event) => event.currentTarget.select()}
           onChange={(event) => {
             setText(event.target.value);
@@ -168,7 +179,12 @@ export function Address({
         />
         <InputGroupAddon align="inline-end">
           {favorite && <FavoriteButton key={favorite.url} page={favorite} />}
-          <InputGroupButton type="submit" size="icon-xs" aria-label="Go" disabled={!text.trim()}>
+          <InputGroupButton
+            type="submit"
+            size={startPage ? "icon-sm" : "icon-xs"}
+            aria-label="Go"
+            disabled={!text.trim()}
+          >
             <ArrowUpRightIcon />
           </InputGroupButton>
         </InputGroupAddon>
@@ -355,9 +371,9 @@ const RECENT_SHOWN = 3;
 function RecentPages({ recent, onOpen }: { recent: string[]; onOpen: (url: string) => void }) {
   if (!recent.length) return null;
   return (
-    <section aria-label="Recent pages" className="flex flex-col gap-1">
-      <h3 className="px-2 text-ui-xs font-medium text-muted-foreground">Recent</h3>
-      <ul className="flex flex-col">
+    <section aria-label="Recent pages" className="flex min-w-0 flex-col gap-2">
+      <h3 className="text-ui-xs font-medium text-muted-foreground">Recent pages</h3>
+      <ul className="divide-y divide-border/55 rounded-xl bg-muted/35 px-1">
         {recent.map((url) => {
           const { host, rest } = pageLabel(url);
           return (
@@ -365,11 +381,11 @@ function RecentPages({ recent, onOpen }: { recent: string[]; onOpen: (url: strin
               <button
                 type="button"
                 title={url}
-                className="focus-ring flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-accent"
+                className="focus-ring flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-accent/70"
                 onClick={() => onOpen(url)}
               >
                 <GlobeIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="shrink-0 truncate text-ui">{host}</span>
+                <span className="min-w-0 max-w-[70%] shrink-0 truncate text-ui">{host}</span>
                 {rest && (
                   <span className="min-w-0 flex-1 truncate text-ui-xs text-muted-foreground">
                     {rest}
@@ -445,8 +461,6 @@ function BrowserChrome({
   );
 }
 
-const mac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-
 /** Quiet content below the chrome while a tab shows no website. */
 function BlankPage({
   title,
@@ -475,61 +489,47 @@ function BlankPage({
   );
 }
 
-const addressShortcut = (
-  <KbdGroup className="align-middle">
-    <Kbd>{mac ? "⌘" : "Ctrl"}</Kbd>
-    <Kbd>L</Kbd>
-  </KbdGroup>
-);
-
-/** Favorites first, then the last few pages, then any project pages. */
 function NewTabPage({
   onOpen,
   description,
   children,
+  loading,
+  initial = "",
+  onEdit,
 }: {
   onOpen: (url: string) => void;
   description?: ReactNode;
   children?: ReactNode;
+  loading?: boolean;
+  initial?: string;
+  onEdit?: (text: string) => void;
 }) {
   const favorites = useFavorites();
   const [history] = useState(() => readRecent(null));
   const recent = history
     .filter((url) => !favorites.some((favorite) => favorite.url === url))
     .slice(0, RECENT_SHOWN);
-  if (!favorites.length && !recent.length)
-    return (
-      <BlankPage
-        title="New tab"
-        description={
-          description ?? (
-            <>
-              Search the web or enter an address. {addressShortcut} focuses the address bar.
-            </>
-          )
-        }
-      >
-        {children}
-      </BlankPage>
-    );
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-xl flex-col gap-7 px-4 pt-[min(12vh,6rem)] pb-10 sm:px-5">
-        {favorites.length ? (
-          <FavoritesGrid favorites={favorites} onOpen={onOpen} />
-        ) : (
-          <p className="px-2 text-ui-xs text-muted-foreground">
-            Select{" "}
-            <StarIcon className="inline size-3.5 align-[-0.15em]" />
-            <span className="sr-only">the star</span> in the
-            address bar to add a page to favorites.
-          </p>
-        )}
+    <div className="min-h-0 flex-1 overflow-y-auto bg-background">
+      <div className="mx-auto flex w-full max-w-[38rem] flex-col gap-7 px-5 pt-[clamp(2rem,13dvh,7rem)] pb-9 sm:px-7">
+        <div className="mx-auto flex w-full max-w-[30rem] flex-col items-center gap-5 pb-2">
+          <img
+            src="/assets/tot-marble.png"
+            alt=""
+            width={64}
+            height={64}
+            className="size-16 object-contain"
+          />
+          <div className="w-full">
+            <Address startPage initial={initial} loading={loading} onEdit={onEdit} onOpen={onOpen} />
+          </div>
+        </div>
+        {favorites.length > 0 && <FavoritesGrid favorites={favorites} onOpen={onOpen} />}
         <RecentPages recent={recent} onOpen={onOpen} />
         {children}
-        <p className="px-2 text-center text-ui-xs text-pretty text-muted-foreground">
-          {description ?? <>{addressShortcut} focuses the address bar.</>}
-        </p>
+        {description && (
+          <p className="text-center text-ui-xs text-pretty text-muted-foreground">{description}</p>
+        )}
       </div>
     </div>
   );
@@ -1001,23 +1001,29 @@ function PendingBrowser({
     setOpenError(null);
     setRefresh((value) => value + 1);
   };
+  const editAddress = (text: string) => {
+    session.manual = true;
+    session.address = text;
+    savePendingBrowser(key, session);
+  };
   return (
     <section className="flex h-full min-h-0 flex-col">
       <BrowserChrome>
         <Address
           loading={opening}
           initial={session.address}
-          onEdit={(text) => {
-            session.manual = true;
-            session.address = text;
-            savePendingBrowser(key, session);
-          }}
+          onEdit={editAddress}
           onOpen={(url) => manualOpen(url)}
           large
         />
       </BrowserChrome>
       {failure && <SurfaceState kind="error" message={failure} />}
-      <NewTabPage onOpen={(url) => manualOpen(url)}>
+      <NewTabPage
+        onOpen={manualOpen}
+        loading={opening}
+        initial={session.address}
+        onEdit={editAddress}
+      >
         {project && (
           <ProjectPages
             discovery={discovery}
@@ -1079,7 +1085,7 @@ function ClosedBrowser({
         <Address loading={reopen.opening} initial="" onOpen={(url) => void reopen.open(url)} />
       </BrowserChrome>
       {failure && <SurfaceState kind="error" message={failure} />}
-      <NewTabPage onOpen={(url) => void reopen.open(url)} />
+      <NewTabPage onOpen={(url) => void reopen.open(url)} loading={reopen.opening} />
     </section>
   );
 }
@@ -1250,7 +1256,8 @@ function SharedBlankTab({
       {surface.pending || state.connected ? (
         <NewTabPage
           onOpen={open}
-          description="Search the web or enter an address. Take control of a page to use it yourself, then hand it back to Tot."
+          loading={busy}
+          description="Take control to browse a page yourself, then hand it back to Tot."
         />
       ) : (
         <SurfaceState kind="loading" label="Connecting to the browser…" />
@@ -1396,7 +1403,7 @@ function OpenBrowserDetails({
       style={layout ? { width: layout.width, height: layout.height } : undefined}
       aria-label="Native page preview"
     >
-      {blank && <NewTabPage onOpen={navigate} />}
+      {blank && <NewTabPage onOpen={navigate} loading={tab.loading} />}
       {frozen && (
         <img
           src={frozen}
