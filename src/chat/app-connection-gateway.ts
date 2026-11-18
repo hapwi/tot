@@ -1,3 +1,8 @@
+import {
+  groupedProjectTools,
+  isGroupedProjectTool,
+  projectThreadCall,
+} from "./project-thread-tools.ts";
 import { issueTools, isIssueTool, isIssueRead, taskIssueCommand } from "../task-issues.ts";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -70,6 +75,8 @@ export async function appSessions(chat: T3ChatCoordinator): Promise<AppSession[]
       };
     });
 }
+
+const projectAliases = new WeakMap<object, Set<string>>();
 
 /** Project threads retain native execution; browser calls use Tot's device router and app_* calls use the shared broker. */
 export async function appConnectionGateway(
@@ -160,9 +167,11 @@ export async function appConnectionGateway(
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
       const [tools, { compatible }] = await Promise.all([listMcpTools(native), currentSession()]);
+      const catalog = groupedProjectTools(totBrowserTools(tools));
+      projectAliases.set(native, catalog.aliases);
       result = {
         tools: [
-          ...totBrowserTools(tools).filter((tool) => !isIssueTool(tool.name)),
+          ...catalog.tools.filter((tool) => !isIssueTool(tool.name)),
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
           ...(compatible ? apps.tools(identity) : []),
         ],
@@ -272,7 +281,18 @@ export async function appConnectionGateway(
             throw new Error("This agent run ended or was replaced.");
         };
         result = await apps.call(identity, name, args, live);
-      } else result = await native.rpc("tools/call", { name, arguments: args });
+      } else {
+        let params = { name, arguments: args };
+        if (isGroupedProjectTool(name)) {
+          let aliases = projectAliases.get(native);
+          if (!aliases) {
+            aliases = groupedProjectTools(await listMcpTools(native)).aliases;
+            projectAliases.set(native, aliases);
+          }
+          if (aliases.has(name)) params = projectThreadCall(name, args, identity.environmentId);
+        }
+        result = await native.rpc("tools/call", params);
+      }
     } else
       return reply(200, {
         jsonrpc: "2.0",

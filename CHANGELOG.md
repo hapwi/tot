@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project workers can manage queued messages, pending questions and thread transfers with the grouped T3 tool names. Existing calls continue to use the same execution and approval handlers.
+
 - Project threads can link a stack of pull requests in one tool call and remove links by their last known PR state.
 
 - File project issues in Tot Tasks from chat. Local issues support comments, open and closed states, labels, assignees, and thread links. Filed items appear in Up next, ready to discuss without starting a worker.
