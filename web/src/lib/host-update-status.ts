@@ -47,13 +47,11 @@ export function hostUpdateMessage(
         : "Waiting for Tot on the hosting computer to pick up the update. Keep it open there; your request is saved.";
     // The bar shows the percent; the text says what is happening.
     if (request.phase === "downloading" && typeof request.progress === "number")
-      return "Downloading and verifying the update on the hosting computer.";
+      return "Downloading the update…";
     if (request.detail) return request.detail;
-    if (request.phase === "queued")
-      return "Update requested. Waiting for the hosting computer to start.";
-    if (request.phase === "downloading")
-      return "The hosting computer is downloading and verifying the update.";
-    return "Restarting Tot on the hosting computer. Reconnecting…";
+    if (request.phase === "queued") return "Waiting for the host to start the update…";
+    if (request.phase === "downloading") return "The host is downloading the update…";
+    return "Installing the update…";
   }
   if (view.appVersion && view.appVersion !== view.backendVersion)
     return "The Tot update did not finish. Check for updates to retry.";
@@ -62,5 +60,5 @@ export function hostUpdateMessage(
     return `Tot was updated to ${request.version}.`;
   return !view.available
     ? "Open Tot on the hosting computer to enable updates."
-    : "Update Tot on the hosting computer from this device. Keep the hosting app open; eligible working threads resume according to the recovery setting below.";
+    : "Check for a newer version of Tot.";
 }

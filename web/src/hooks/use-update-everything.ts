@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { share } from "@/state/share";
 import { getJson, post } from "@/lib/api";
 import { updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
 import {
@@ -16,6 +17,7 @@ import { updatePlanPollMs } from "../../../src/update-timing.ts";
 let currentStep: PlanStep | null = null;
 const stepListeners = new Set<() => void>();
 function publishStep(step: PlanStep | null) {
+  if (share(currentStep, step) === currentStep) return;
   currentStep = step;
   for (const listener of stepListeners) listener();
 }
@@ -69,7 +71,7 @@ export function useUpdateEverythingRunner() {
         signal: AbortSignal.timeout(8000),
         cache: "no-store",
       }).then(
-        (view) => alive && setHost(view),
+        (view) => alive && setHost((previous) => share(previous, view)),
         () => alive && setHost(null),
       );
     void load();

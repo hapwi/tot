@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Settings shows the current host update step and a download bar when the host reports a percentage. Repeated status checks keep the card steady.
+
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.26.0 - 2026-11-18

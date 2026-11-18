@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { UpdateState } from "../../../desktop/updates.ts";
+import { share } from "@/state/share";
 import { desktopBridge } from "@/lib/workbench-bridge";
 
 export type UpdateStep =
@@ -86,14 +87,16 @@ export function useDesktopUpdates() {
   useEffect(() => {
     if (!bridge?.updates) return;
     let alive = true;
+    let receivedEvent = false;
     void bridge.updates("state").then(
       (next) => {
-        if (alive) setState(next);
+        if (alive && !receivedEvent) setState((previous) => share(previous, next));
       },
       () => {},
     );
     const unsubscribe = bridge.subscribeUpdates?.((next) => {
-      setState(next);
+      receivedEvent = true;
+      setState((previous) => share(previous, next));
       setActionError(null);
     });
     return () => {
@@ -105,7 +108,8 @@ export function useDesktopUpdates() {
     async (action: UpdateAction) => {
       try {
         setActionError(null);
-        setState(await bridge!.updates!(action));
+        const next = await bridge!.updates!(action);
+        setState((previous) => share(previous, next));
       } catch (cause) {
         setActionError(cause instanceof Error ? cause.message : "The update failed. Try again.");
       }
