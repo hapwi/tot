@@ -607,10 +607,15 @@ export function DirectTimeline({
           // end padding lets the newest message scroll clear above the composer.
           contentContainerStyle={{ paddingBottom: composerInset + 16 }}
         />
-      ) : (
+      ) : state.error ? null : surface === "work-area" ? (
         <p role="status" className="m-auto text-sm text-muted-foreground">
-          {surface === "work-area" ? "Loading thread history…" : "Connecting to Tot…"}
+          Loading thread history…
         </p>
+      ) : (
+        <div aria-hidden="true" className="mx-auto mt-20 grid w-full max-w-[46rem] gap-2 px-5 sm:px-6">
+          <span className="h-2 w-2/5 rounded-full bg-muted/60" />
+          <span className="h-2 w-1/4 rounded-full bg-muted/60" />
+        </div>
       )}
       {surface === "work-area" && <WorkerActivity />}
       {showJump && (

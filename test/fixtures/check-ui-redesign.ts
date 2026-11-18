@@ -181,14 +181,22 @@ try {
   if (!process.argv.includes("--visual-only")) {
     await page.goto("http://127.0.0.1:5199/__ui-redesign?cold");
     const coldEditor = page.getByTestId("composer-editor");
+    await coldEditor.waitFor();
+    const timeline = page.locator('[data-timeline-surface="chat"]');
+    assert.doesNotMatch(await timeline.innerText(), /Connecting to Tot/);
+    assert.doesNotMatch(
+      await page.locator("form").innerText(),
+      /Connecting to Tot|Loading conversation|Syncing conversation/,
+    );
     await coldEditor.fill("First draft stays here");
-    await page.getByRole("status").filter({ hasText: "Connecting to Tot" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "Loading conversation" }).waitFor();
     assert.ok(
-      (await page.locator("form").innerText()).includes("Connecting to Tot"),
+      (await page.locator("form").innerText()).includes("Loading conversation"),
       "cold connection is not reconnecting",
     );
     await page.evaluate(() => (window as any).connectionFixture.snapshot());
-    await page.getByRole("status").filter({ hasText: "Syncing conversation" }).waitFor();
+    await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
+    assert.equal(await coldEditor.inputValue(), "First draft stays here");
     await page.evaluate(() => (window as any).connectionFixture.synchronized());
     await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
     await page.evaluate(() => (window as any).connectionFixture.offline());
