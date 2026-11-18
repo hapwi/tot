@@ -1,6 +1,5 @@
 import type { T3 } from "./t3.ts";
 import type { ReadStore } from "./store.ts";
-import { uiThemeCss } from "./ui-theme.ts";
 import type { MessageRow, WorkRow } from "./shared/records.ts";
 import type { ChatProviderSession } from "./shared/settings.ts";
 import { currentAgents } from "./agents.ts";
@@ -255,6 +254,7 @@ export class StateProjector {
     };
   }
   preferences(store: Pick<Store, "get"> = reader(this.store)) {
+    const customStyle = store.get("ui-theme");
     return {
       theme: "system",
       customInstructions: "",
@@ -268,7 +268,8 @@ export class StateProjector {
       appearance: normalizeAppearance(store.get("preferences")?.appearance),
       color: normalizeColor(store.get("preferences")?.color),
       nickname: botName(store),
-      themeCss: uiThemeCss(store),
+      themeCss: customStyle?.css ?? "",
+      themeCssCanUndo: customStyle != null && customStyle.css !== (customStyle.previous ?? ""),
     };
   }
   message(row: MessageRow & { streaming?: boolean }, store: ReadStore) {

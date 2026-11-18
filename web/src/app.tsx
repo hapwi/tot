@@ -317,8 +317,12 @@ function useShellNotice() {
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     if (params.has("connectionError")) setNotice(params.get("connectionError"));
-    if (location.search)
-      history.replaceState(null, "", composerOverlayMode ? "/?tot-composer-overlay=1" : "/");
+    if (location.search) {
+      const keep = new URLSearchParams();
+      if (composerOverlayMode) keep.set("tot-composer-overlay", "1");
+      if (params.get("defaultStyle") === "1") keep.set("defaultStyle", "1");
+      history.replaceState(null, "", keep.size ? `/?${keep}` : "/");
+    }
   }, []);
 
   return { notice, setNotice, showNotice };
@@ -1126,6 +1130,7 @@ function ShellHeader({
   const macWindowControls = Boolean(desktopBridge()) && /mac/i.test(navigator.platform);
   return (
     <header
+      data-chat-header=""
       className={cn(
         "pointer-events-none absolute inset-x-0 top-[var(--tot-safe-top)] z-10 flex h-[52px] items-center gap-1 px-3",
         macWindowControls && "pl-20",

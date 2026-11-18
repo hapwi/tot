@@ -89,8 +89,9 @@ export type Preferences = {
   /** Offer the predicted next message in an empty composer after Tot replies. */
   promptSuggestions: boolean;
   favoriteModels: { providerId: string; modelId: string }[];
-  /** Custom CSS for Tot's interface, set by Tot through /customize. Read-only here. */
+  /** Shared custom style from the host. */
   themeCss?: string;
+  themeCssCanUndo?: boolean;
 };
 export type VisualArtifact = {
   id: string;

@@ -116,6 +116,7 @@ const writes: Record<string, string> = {
   "/api/act-as/message": "chat:write",
   "/api/act-as/picture": "settings:write",
   "/api/preferences": "settings:write",
+  "/api/ui-theme": "settings:write",
   "/api/selection": "settings:write",
   "/api/hapstack/check": "settings:write",
   "/api/interrupt": "agents:operate",
