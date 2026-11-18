@@ -4,7 +4,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.25.0 - pending publication
+## 0.25.0 - 2026-11-18
+
+Published as [`v0.25.0`](https://github.com/hapwi/tot/releases/tag/v0.25.0) from `d7f1dd2453343f0fd70bb04b94cb37a5972c3b8d`. GitHub release `449438840` is Latest stable with twelve verified assets.
 
 Tot can file local project issues, steer ongoing work, and customize the interface directly from chat.
 
