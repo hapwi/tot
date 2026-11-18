@@ -1,3 +1,4 @@
+import type { TaskIssue } from "./task-issues.ts";
 import { controlMembers } from "./chat/control-scope.ts";
 import { generationCache } from "./generation-cache.ts";
 import { conciseTaskTitle, incompleteTaskTitle } from "./shared/task-title.ts";
@@ -1035,7 +1036,36 @@ function buildWorkSummary(
       review: null,
     });
   }
-  for (const item of items) applyTaskStatus(store, item);
+  for (const item of items) {
+    if (item.id.startsWith("issue-")) {
+      const issue = store.get<TaskIssue>(`task-issue:${item.id}`);
+      if (issue) {
+        item.issue = {
+          state: issue.state,
+          labels: issue.labels,
+          assignees: issue.assignees,
+          commentCount: issue.commentCount,
+          ...(issue.lastComment ? { lastComment: issue.lastComment } : {}),
+        };
+        if (issue.updatedAt > item.updatedAt) item.updatedAt = issue.updatedAt;
+        // A filing is passive. Execution, holds and verified outcomes keep their own state.
+        if (
+          item.state === "partial" &&
+          !item.blocked &&
+          !item.isWorking &&
+          item.workIds.length === 1 &&
+          !item.threads.length
+        ) {
+          item.state = issue.state === "open" ? "queued" : "done";
+          item.label = issue.state === "open" ? "Filed" : "Closed issue";
+          item.finishedAt = issue.closedAt ?? null;
+          item.reason = null;
+          item.next = null;
+        }
+      }
+    }
+    applyTaskStatus(store, item);
+  }
   for (const item of items) {
     const statuses = (item.workIds ?? [])
       .flatMap((id) => [...store.get(`workers:${id}`, []), ...store.get(`accepted-runs:${id}`, [])])

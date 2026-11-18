@@ -188,6 +188,7 @@ export async function closeTask(
       "workers",
       "accepted-runs",
       "task-identity",
+      "task-issue",
       "task-review",
       "task-status",
       "task-title",
@@ -206,6 +207,15 @@ export async function closeTask(
       "task-target",
     ];
     for (const rowId of ids) {
+      if (/^issue-[0-9a-f]{24}$/.test(rowId)) {
+        store
+          .statement("DELETE FROM settings WHERE key GLOB ? OR key GLOB ? OR key GLOB ?")
+          .run(
+            "task-issue-comment:" + rowId + ":*",
+            "task-issue-receipt:" + rowId + ":*",
+            "task-issue-link:*:" + rowId,
+          );
+      }
       for (const prefix of prefixes) {
         const key = `${prefix}:${rowId}`;
         store.statement("DELETE FROM settings WHERE key=?").run(key);

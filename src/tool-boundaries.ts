@@ -1,3 +1,4 @@
+import { isIssueTool } from "./task-issues.ts";
 export const isReadTool = (name: string) =>
   name === "read_pull_request_guide" ||
   /(?:_read|_list|_status|_capabilities|_search|_wait)$/.test(name) ||
@@ -21,7 +22,9 @@ const projectTools = new Set([
 
 /** Native setup can register folders; project execution retains its contract/lifecycle boundaries. */
 export const nativeToolAllowed = (name: string) =>
-  isReadTool(name) || parentTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name);
-export const projectToolAllowed = (name: string) => isReadTool(name) || projectTools.has(name);
+  !isIssueTool(name) &&
+  (isReadTool(name) || parentTools.has(name) || /^(preview_|html_|tot_browser_)/.test(name));
+export const projectToolAllowed = (name: string) =>
+  !isIssueTool(name) && (isReadTool(name) || projectTools.has(name));
 export const toolBoundaryMessage =
   "Use Tot's contract-bound project route, verified cleanup, question or stop controls for that mutation. Raw thread/workspace/schedule mutations are unavailable through this gateway.";

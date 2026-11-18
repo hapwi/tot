@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- File project issues in Tot Tasks from chat. Local issues support comments, open and closed states, labels, assignees, and thread links. Filed items appear in Up next, ready to discuss without starting a worker.
+
 - Tool discovery reads every catalog page and reuses browser schemas across repeated lookups. Project tools avoid a redundant network round trip, and the MCP client matches streamed replies to the call that sent them.
 
 - Tot loads a shorter default chat prompt. Personal settings and the pinned skill location follow the shared instructions, and Tot consults the worker and delivery guides for SSH delegation and post-merge cleanup.

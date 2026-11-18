@@ -442,6 +442,13 @@ export type TaskPullRequest = {
   mergeState?: string | null;
 };
 export type WorkSummaryItem = {
+  issue?: {
+    state: "open" | "closed";
+    commentCount: number;
+    lastComment?: string;
+    labels: string[];
+    assignees: string[];
+  };
   id: string;
   title: string;
   project: string;

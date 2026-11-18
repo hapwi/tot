@@ -1,3 +1,4 @@
+import { Store } from "../src/store.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
@@ -20,7 +21,6 @@ import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { AppConnections } from "../src/app-connections.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Pairing, PAIRING_SCOPES } from "../src/pairing.ts";
-import type { Store } from "../src/store.ts";
 
 test("project gateway preserves native tools and enforces signed environment, provider session, active run and compatibility", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "tot-app-gateway-"));
@@ -57,6 +57,8 @@ test("project gateway preserves native tools and enforces signed environment, pr
         : { content: [{ type: "text", text: "native result" }] };
     },
   };
+  const store = new Store(directory);
+  t.after(() => store.close());
   const chat = {
     rpc: {
       runtime: () => ({ environmentId: "host", secretFile }),
@@ -64,7 +66,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
         providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }],
       }),
       request: async () => ({
-        thread: { id: "project", activeProviderThreadId: "provider-thread" },
+        thread: { id: "project", projectId: "repo", activeProviderThreadId: "provider-thread" },
         providerThreads: [
           {
             id: "provider-thread",
@@ -76,7 +78,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
         runs: [{ id: "run", providerThreadId: "provider-thread", status: runStatus }],
       }),
     },
-    store: { get: () => false },
+    store,
     nativeMcp: {
       client: () => native,
       projectBrowserCall: async (
@@ -131,7 +133,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   }
   assert.deepEqual(
     (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
-    ["native_tool", "app_fixture_lookup"],
+    ["native_tool", "list_issues", "read_issue", "list_thread_issues", "app_fixture_lookup"],
   );
   assert.equal(
     (await request("tools/call", "native_tool")).result.content[0].text,
@@ -147,6 +149,11 @@ test("project gateway preserves native tools and enforces signed environment, pr
     "app result",
   );
   assert.equal(externalCalls, 1);
+  assert.deepEqual(
+    JSON.parse((await request("tools/call", "list_issues")).result.content[0].text),
+    { issues: [], nextOffset: null },
+  );
+  assert.equal((await request("tools/call", "create_issue")).result.isError, true);
   browserCatalog = true;
   const browserNames = (await request("tools/list")).result.tools.map(
     (tool: { name: string }) => tool.name,
@@ -188,7 +195,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   driver = "unknown";
   assert.deepEqual(
     (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
-    ["native_tool"],
+    ["native_tool", "list_issues", "read_issue", "list_thread_issues"],
   );
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   driver = "codex";
@@ -208,7 +215,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     "acpRegistry",
   ]) {
     driver = supported;
-    assert.equal((await request("tools/list")).result.tools.length, 2, supported);
+    assert.equal((await request("tools/list")).result.tools.length, 5, supported);
     assert.equal(
       (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
       "app result",
@@ -217,7 +224,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   }
   const count = externalCalls;
   enabled = false;
-  assert.equal((await request("tools/list")).result.tools.length, 1);
+  assert.equal((await request("tools/list")).result.tools.length, 4);
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   enabled = true;
   availability = "unavailable";

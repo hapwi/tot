@@ -1,3 +1,4 @@
+import { isIssueRead, isIssueTool, taskIssueCommand } from "../task-issues.ts";
 import { controlMember } from "../chat/control-scope.ts";
 import { personaTotReplyTarget } from "../chat/persona-tot-messages.ts";
 import { uiThemeCommand } from "../ui-theme.ts";
@@ -17,7 +18,7 @@ import { orderedWorkSummary } from "../ordered-work.ts";
 import type { TaskCheckVerifier } from "../task-checks.ts";
 import { assertTaskEvidence } from "../task-evidence.ts";
 import { taskChangeCurrent } from "../task-change.ts";
-import { taskVisible, taskMatches } from "../shared/task-presentation.ts";
+import { taskInList, taskMatches } from "../shared/task-presentation.ts";
 import { workSummary } from "../work-summary.ts";
 import { configureTaskEvents, taskEventSettings } from "../task-events.ts";
 import {
@@ -299,6 +300,29 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       throw new Error(
         "This pending report permits visible delivery only, not historical reads or mutations.",
       );
+    if (isIssueTool(rawName)) {
+      const authority = this.source(binding);
+      if (!isIssueRead(rawName)) {
+        if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("Issue changes need a live user request.");
+        await authority.verify();
+        authority.assertCurrent();
+      }
+      const result = taskIssueCommand(
+        this.store,
+        {
+          sourceId: work.id,
+          environmentId: session.environmentId ?? "local",
+          threadId: session.threadId ?? session.id,
+          projectId: work.project_id,
+          coordinator: true,
+        },
+        rawName,
+        rawArgs,
+      );
+      if (!isIssueRead(rawName)) this.notify(["work"]);
+      return result;
+    }
     if (rawName === "tot_specialists") {
       if (!["list", "get"].includes(String(rawArgs.action))) {
         if (
@@ -467,7 +491,6 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       )
         throw new Error("Use a nonnegative task offset and a search query up to 200 characters.");
       const query = args.query?.trim().toLowerCase();
-      const now = Date.now();
       const matches = workSummary(
         this.store,
         [],
@@ -478,7 +501,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           (!args.projectId || item.projectId === args.projectId) &&
           (!query || taskMatches(item, query)),
       );
-      matches.sort((a, b) => Number(taskVisible(b, now)) - Number(taskVisible(a, now)));
+      matches.sort((a, b) => Number(taskInList(b)) - Number(taskInList(a)));
       const checkouts = workerCheckouts(this.store);
       const taskWorkers = (workIds: string[]) =>
         workIds
@@ -494,9 +517,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           }));
       return {
         total: matches.length,
-        visibleCount: matches.filter((item) => taskVisible(item, now)).length,
+        visibleCount: matches.filter((item) => taskInList(item)).length,
         items: matches.slice(offset, offset + 6).map((item) => ({
-          visibleInTaskBar: taskVisible(item, now),
+          visibleInTaskBar: taskInList(item),
           id: item.id,
           ...taskRevisions(this.store, item.id),
           title: item.title,
