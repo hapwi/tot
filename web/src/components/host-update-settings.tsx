@@ -8,7 +8,7 @@ import {
 } from "@/lib/host-update-status";
 import { machineEpoch, machineStorageKey } from "@/lib/machines";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/utils";
+import { share } from "@/state/share";
 import { Spinner } from "@/components/ui/spinner";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { HostRecoverySettings } from "@/components/host-recovery-settings";
@@ -32,7 +32,7 @@ export function HostUpdateSettings({
   const [offered, setOffered] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
+  const revision = useRef(0);
   const [checkError, setCheckError] = useState<string | null>(null);
   const checkId = useRef(0);
   const instanceId = view?.instanceId;
@@ -43,7 +43,6 @@ export function HostUpdateSettings({
     const id = ++checkId.current;
     const epoch = machineEpoch();
     const current = () => checkId.current === id && machineEpoch() === epoch;
-    setChecking(true);
     try {
       const release = await getJson<{ available: boolean; version: string | null }>(
         `/api/desktop-updates?current=${encodeURIComponent(backendVersion)}`,
@@ -55,12 +54,11 @@ export function HostUpdateSettings({
     } catch (error) {
       if (current())
         setCheckError(error instanceof Error ? error.message : "The update check failed.");
-    } finally {
-      if (current()) setChecking(false);
     }
   }, [instanceId, backendVersion, appVersion]);
+  const updating = Boolean(view?.request && !["completed", "error"].includes(view.request.phase));
   useEffect(() => {
-    if (!pageActive) return;
+    if (!pageActive || updating) return;
     void check();
     const timer = setInterval(() => void check(), 60000);
     const onFocus = () => void check();
@@ -70,27 +68,23 @@ export function HostUpdateSettings({
       clearInterval(timer);
       window.removeEventListener("focus", onFocus);
     };
-  }, [pageActive, check]);
-  // Poll every second while an update runs, so each device sees progress as it happens.
-  const updating = Boolean(view?.request && !["completed", "error"].includes(view.request.phase));
-  const updatingRef = useRef(updating);
+  }, [pageActive, updating, check]);
   useEffect(() => {
-    updatingRef.current = updating;
-  }, [updating]);
-  useEffect(() => {
+    if (!pageActive && !updating) return;
     let mounted = true;
     const epoch = machineEpoch();
     let loading = false;
     const load = async () => {
       if (loading) return;
       loading = true;
+      const reading = revision.current;
       try {
         const next = await getJson<HostUpdateView>("/api/host-app-update", {
           signal: AbortSignal.timeout(8000),
           cache: "no-store",
         });
-        if (!mounted || machineEpoch() !== epoch) return;
-        setView(next);
+        if (!mounted || machineEpoch() !== epoch || reading !== revision.current) return;
+        setView((previous) => share(previous, next));
         setConnectionError(null);
         const key = machineStorageKey("tot:host-update-pending");
         try {
@@ -98,7 +92,11 @@ export function HostUpdateSettings({
           if (pending && completedHostUpdate(next, pending.id, pending.instanceId)) {
             sessionStorage.removeItem(key);
             window.location.reload();
-          } else if (next.request && !["completed", "error"].includes(next.request.phase)) {
+          } else if (
+            next.request &&
+            !["completed", "error"].includes(next.request.phase) &&
+            (pending?.id !== next.request.id || pending?.instanceId !== next.instanceId)
+          ) {
             sessionStorage.setItem(
               key,
               JSON.stringify({ id: next.request.id, instanceId: next.instanceId }),
@@ -108,7 +106,7 @@ export function HostUpdateSettings({
           /* Storage may be disabled; the verified completion remains visible. */
         }
       } catch (error) {
-        if (mounted && machineEpoch() === epoch)
+        if (mounted && machineEpoch() === epoch && reading === revision.current)
           setConnectionError(
             error instanceof ApiError && [401, 403].includes(error.status)
               ? "Your connection no longer has access. Reconnect or sign in to this Tot host."
@@ -121,29 +119,35 @@ export function HostUpdateSettings({
     let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
       await load();
-      if (mounted) timer = setTimeout(() => void tick(), updatingRef.current ? 1000 : 10000);
+      if (mounted) timer = setTimeout(() => void tick(), updating ? 1000 : 10000);
     };
     void tick();
     return () => {
       mounted = false;
       clearTimeout(timer);
     };
-  }, []);
-  useDesktopCheckFor(offered);
+  }, [pageActive, updating]);
   // Report what the host can update to, so the page can offer one combined update.
   useOfferReport(
     onOffer,
-    offered && view && !view.request?.phase.match(/queued|downloading|installing/)
+    offered && view && !updating
       ? { version: offered, instanceId: view.instanceId }
       : null,
   );
   if (!view)
-    return connectionError ? (
+    return (
       <SettingsSection title="Hosting computer">
-        <SettingsRow title="Tot" description={<span role="status">{connectionError}</span>} />
+        <SettingsRow
+          title="Tot"
+          description={<span role="status">{connectionError ?? "Reading host version…"}</span>}
+        />
       </SettingsSection>
-    ) : null;
-  const active = view.request && !["completed", "error"].includes(view.request.phase);
+    );
+  const progress =
+    updating && !connectionError && view.available && view.request?.phase === "downloading"
+      ? view.request.progress
+      : undefined;
+  const measured = typeof progress === "number" && Number.isFinite(progress);
   const action = async () => {
     if (busy) return;
     const epoch = machineEpoch();
@@ -159,6 +163,7 @@ export function HostUpdateSettings({
           AbortSignal.timeout(15000),
         );
         if (machineEpoch() === epoch) {
+          revision.current++;
           setView(next);
           setOffered(null);
           if (next.request && !["completed", "error"].includes(next.request.phase)) {
@@ -184,41 +189,57 @@ export function HostUpdateSettings({
   };
   return (
     <SettingsSection title="Hosting computer">
+      <DesktopOfferCheck offered={pageActive && !updating ? offered : null} />
       <SettingsRow
         title={hostUpdateVersion(view)}
         description={
           <>
-            <span className="block" role="status">
+            <span className="flex items-center gap-2" role="status">
+              {updating && !measured && (
+                <Spinner aria-hidden="true" className="size-3 motion-reduce:animate-none" />
+              )}
               {hostUpdateMessage(view, connectionError, offered)}
             </span>
-            {active && view.request && (
-              <HostUpdateProgress
-                phase={view.request.phase}
-                progress={view.request.progress}
-                waiting={!view.available || Boolean(connectionError)}
-              />
-            )}
-            {!active && checking && <span className="block">Checking for updates…</span>}
-            {checkError && (
-              <span className="block" role="alert">
-                {checkError}
-              </span>
-            )}
+            {!updating && checkError && <span role="alert">{checkError}</span>}
           </>
         }
         control={
-          manage && (
-            <HostUpdateSettingsButton
-              sectionState={{ busy, checking, active, view, action, connectionError, offered }}
-            />
-          )
+          measured ? (
+            <span className="text-sm font-medium tabular-nums">{progress}%</span>
+          ) : manage && !updating ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy || !view.available}
+              onClick={() => void action()}
+            >
+              {busy && <Spinner aria-hidden="true" />}
+              {offered ? `Update to ${offered}` : busy ? "Checking…" : "Check for updates"}
+            </Button>
+          ) : null
         }
-      />
+      >
+        {measured && (
+          <div
+            role="progressbar"
+            aria-label="Host update download"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress}
+            className="h-1 overflow-hidden rounded-full bg-foreground/10"
+          >
+            <div
+              className="h-full rounded-full bg-foreground/75 transition-[width] duration-300 motion-reduce:transition-none"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
+        )}
+      </SettingsRow>
       <HostRecoverySettings
         key={view.instanceId}
         instanceId={view.instanceId}
         active={pageActive}
-        updating={Boolean(active)}
+        updating={updating}
         manage={manage}
       />
     </SettingsSection>
@@ -230,7 +251,7 @@ export function HostUpdateSettings({
  * Ask the app's own updater once per offered version, so the header button shows it right away
  * instead of after the next background check.
  */
-function useDesktopCheckFor(offered: string | null) {
+function DesktopOfferCheck({ offered }: { offered: string | null }) {
   const { supported, state, run } = useDesktopUpdates();
   const asked = useRef<string | null>(null);
   useEffect(() => {
@@ -240,57 +261,7 @@ function useDesktopCheckFor(offered: string | null) {
     asked.current = offered;
     void run("check");
   }, [offered, supported, state, run]);
-}
-
-/** A real bar while the host downloads; an indeterminate one while it waits, installs or restarts. */
-function HostUpdateProgress({
-  phase,
-  progress,
-  waiting,
-}: {
-  phase: NonNullable<HostUpdateView["request"]>["phase"];
-  progress?: number;
-  waiting: boolean;
-}) {
-  const measured = phase === "downloading" && typeof progress === "number" && !waiting;
-  const steps = ["queued", "downloading", "installing"] as const;
-  const current = steps.indexOf(phase as (typeof steps)[number]);
-  return (
-    <span className="mt-2 flex flex-col gap-1.5">
-      <span
-        role={measured ? "progressbar" : undefined}
-        aria-label={measured ? "Host update download" : undefined}
-        aria-valuemin={measured ? 0 : undefined}
-        aria-valuemax={measured ? 100 : undefined}
-        aria-valuenow={measured ? progress : undefined}
-        className="block h-1.5 overflow-hidden rounded-full bg-muted"
-      >
-        <span
-          className={cn(
-            "block h-full rounded-full bg-primary transition-[width] duration-300 motion-reduce:transition-none",
-            !measured && "w-full animate-pulse opacity-60 motion-reduce:animate-none",
-          )}
-          style={measured ? { width: `${progress}%` } : undefined}
-        />
-      </span>
-      <span className="flex items-center justify-between text-ui-2xs text-muted-foreground">
-        <span className="flex gap-3">
-          {["Starting", "Downloading", "Installing"].map((label, index) => (
-            <span
-              key={label}
-              className={cn(
-                index < current && "text-foreground/70",
-                index === current && "font-medium text-foreground",
-              )}
-            >
-              {label}
-            </span>
-          ))}
-        </span>
-        {measured && <span className="tabular-nums">{progress}%</span>}
-      </span>
-    </span>
-  );
+  return null;
 }
 
 function useOfferReport(
@@ -303,41 +274,4 @@ function useOfferReport(
       key ? { version: key.split(":")[0], instanceId: key.slice(key.indexOf(":") + 1) } : null,
     );
   }, [onOffer, key]);
-}
-
-function HostUpdateSettingsButton({
-  sectionState,
-}: {
-  sectionState: {
-    busy: boolean;
-    checking: boolean;
-    active: boolean | null;
-    view: HostUpdateView;
-    action: () => Promise<void>;
-    connectionError: string | null;
-    offered: string | null;
-  };
-}) {
-  const { busy, checking, active, view, action, connectionError, offered } = sectionState;
-  return (
-    <Button
-      size="sm"
-      variant="outline"
-      disabled={busy || checking || Boolean(active) || !view.available}
-      onClick={() => void action()}
-    >
-      {(busy || checking || active) && (
-        <Spinner aria-label="Tot update in progress" className="motion-reduce:animate-none" />
-      )}
-      {active
-        ? view.request?.phase === "installing"
-          ? "Restarting…"
-          : !view.available || connectionError
-            ? "Waiting for host"
-            : "Updating Tot"
-        : offered
-          ? `Update to ${offered}`
-          : "Check for updates"}
-    </Button>
-  );
 }
