@@ -29,13 +29,7 @@ export function HeaderMotion({ mood, animate }: { mood: CompanionMood; animate: 
           if (event.key === "Escape") event.currentTarget.blur();
         }}
       >
-        <canvas
-          ref={canvas}
-          className="tot-astral-body"
-          aria-hidden="true"
-          width={78}
-          height={78}
-        />
+        <canvas ref={canvas} className="tot-astral-body" aria-hidden="true" />
       </button>
       <span aria-hidden="true" className="tot-astral-label">
         {labels[mood]}
