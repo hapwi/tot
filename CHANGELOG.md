@@ -4,7 +4,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.28.1 - pending publication
+## 0.28.1 - 2026-11-18
+
+Published as [`v0.28.1`](https://github.com/hapwi/tot/releases/tag/v0.28.1) from `8f3b4ddb7e6ce2ab25baf64f181f51016696a126`. GitHub release `449780121` was marked Latest stable with twelve verified assets.
 
 - In a fullscreen work area, press ⌘M on Mac or Ctrl+M on Windows and Linux to show or hide mini chat. In compact mode the header orb shows activity and the composer stays clear of cards. Expand the thread to see questions, activity, and notices.
 
