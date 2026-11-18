@@ -1454,3 +1454,83 @@ html[data-tot-overlay-pending]
 .tot-composer-previews [data-slot="composer-reply"] {
   min-height: 2.75rem;
 }
+
+/* Chat header orb */
+.tot-chat-header-fade {
+  position: absolute;
+  inset: calc(-1 * var(--tot-safe-top)) 0 auto;
+  height: calc(var(--tot-safe-top) + 4.5rem);
+  border-radius: 17px 17px 0 0;
+  background: linear-gradient(to bottom, var(--background) 55%, transparent);
+  pointer-events: none;
+  z-index: -1;
+}
+@media (width < 40rem) {
+  .tot-chat-header-fade {
+    /* Keep the iOS status area solid while chat fades below the toolbar. */
+    position: fixed;
+    top: 0;
+    border-radius: 0;
+    background: linear-gradient(
+      to bottom,
+      var(--background) calc(var(--tot-safe-top) + 3rem),
+      transparent
+    );
+  }
+}
+.tot-astral {
+  position: relative;
+  display: inline-flex;
+  pointer-events: auto;
+}
+.tot-astral-trigger {
+  display: grid;
+  width: 52px;
+  height: 44px;
+  place-items: center;
+  border-radius: 10px;
+  cursor: help;
+}
+.tot-astral-label {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: var(--tot-shadow-popover);
+  font-size: 0.75rem;
+  pointer-events: none;
+  visibility: hidden;
+}
+.tot-astral-trigger:is(:hover, :focus) + .tot-astral-label {
+  visibility: visible;
+}
+@media (width < 40rem) {
+  .tot-astral-label {
+    left: 0;
+    transform: none;
+  }
+}
+.tot-astral-body {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+@media (width < 40rem) {
+  .tot-astral-trigger {
+    width: 48px;
+    height: 40px;
+  }
+  .tot-astral-body {
+    width: 28px;
+    height: 28px;
+  }
+}
+.tot-astral[data-header-motion="waiting"] .tot-astral-label {
+  visibility: visible;
+}

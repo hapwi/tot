@@ -1,8 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useReducedMotion } from "@/hooks/use-media-query";
-import { drawMarble } from "@/lib/astral-marble";
+import { drawMarble, type MarbleMotion } from "@/lib/astral-marble";
 import type { CompanionMood } from "@/lib/companion-mood";
-import "./header-motion.css";
 
 const labels = {
   idle: "Idle",
@@ -13,10 +12,10 @@ const labels = {
 
 export function HeaderMotion({ mood, animate }: { mood: CompanionMood; animate: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const phase = useRef(0);
+  const motion = useRef<MarbleMotion | null>(null);
   const reduced = useReducedMotion();
   useEffect(() => {
-    if (canvas.current) return drawMarble(canvas.current, mood, animate && !reduced, phase);
+    if (canvas.current) return drawMarble(canvas.current, mood, animate && !reduced, motion);
   }, [animate, mood, reduced]);
   return (
     <span className="tot-astral" data-header-motion={mood} data-motion={animate ? "on" : "off"}>
