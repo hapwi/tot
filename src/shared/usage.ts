@@ -1,9 +1,9 @@
 // Presentation semantics follow T3 Code's usageMerge/usageFormat (MIT, backend/LICENSE).
 import type { ChatMethods } from "./chat-contracts.ts";
-export const compatibleUsage = (version: number) =>
-  Number.isInteger(version) && version >= 4 && version <= 6;
+export const compatibleUsage = (version: UsageSummary["contractVersion"]) =>
+  typeof version === "number" && Number.isInteger(version) && version >= 4 && version <= 6;
 export type UsageSummary = ChatMethods["server.getUsageSummary"]["output"];
-export type UsageBucket = UsageSummary["buckets"][number];
+export type UsageBucket = NonNullable<UsageSummary["buckets"][number]>;
 export type UsageProvider = ChatMethods["server.getConfig"]["output"]["providers"][number];
 export type UsageWindow = ChatMethods["server.getUsageSummary"]["input"];
 export const usageTokens = (b: UsageBucket) =>
@@ -48,15 +48,24 @@ export function usageWindow(days: number, timeZone: string, now = Date.now()): U
     .slice(0, 10);
   return { sinceDay, untilDay, timeZone, resolution: "day" };
 }
+// A non-finite wire amount cannot establish a dollar total, even when other buckets are priced.
+function addAmount(total: number | null, amount: UsageBucket["costUsd"]): number | null {
+  return total !== null && typeof amount === "number" && Number.isFinite(amount)
+    ? total + amount
+    : null;
+}
+
 export function summarizeUsage(summary: UsageSummary, provider = "all") {
-  const buckets = summary.buckets.filter((b) => provider === "all" || b.provider === provider);
+  const buckets = summary.buckets.filter(
+    (b): b is UsageBucket => b !== null && (provider === "all" || b.provider === provider),
+  );
   const models = new Map<
     string,
     {
       provider: string;
       model: string;
       tokens: number;
-      cost: number;
+      cost: number | null;
       records: number;
       unpriced: number;
       input: number;
@@ -64,25 +73,25 @@ export function summarizeUsage(summary: UsageSummary, provider = "all") {
       cacheWrite: number;
       output: number;
       reasoning: number;
-      savings: number;
+      savings: number | null;
     }
   >();
   const periods = new Map<
     string,
-    { time: string; cost: number; tokens: number; providers: Record<string, number> }
+    { time: string; cost: number | null; tokens: number; providers: Record<string, number> }
   >();
-  let cost = 0,
+  let cost: number | null = 0,
     tokens = 0,
     records = 0,
     unpriced = 0,
-    savings = 0;
+    savings: number | null = 0;
   for (const b of buckets) {
     const count = usageTokens(b);
     records += b.records;
     tokens += count;
-    cost += b.costUsd;
+    cost = addAmount(cost, b.costUsd);
     unpriced += b.unpricedRecords;
-    savings += b.cacheSavingsUsd;
+    savings = addAmount(savings, b.cacheSavingsUsd);
     const key = `${b.provider}:${b.model}`;
     const m = models.get(key) ?? {
       provider: b.provider,
@@ -99,7 +108,7 @@ export function summarizeUsage(summary: UsageSummary, provider = "all") {
       savings: 0,
     };
     m.tokens += count;
-    m.cost += b.costUsd;
+    m.cost = addAmount(m.cost, b.costUsd);
     m.records += b.records;
     m.unpriced += b.unpricedRecords;
     m.input += b.totals.uncachedInputTokens;
@@ -107,11 +116,11 @@ export function summarizeUsage(summary: UsageSummary, provider = "all") {
     m.cacheWrite += b.totals.cacheCreationTokens;
     m.output += b.totals.outputTokens;
     m.reasoning += b.totals.reasoningTokens;
-    m.savings += b.cacheSavingsUsd;
+    m.savings = addAmount(m.savings, b.cacheSavingsUsd);
     models.set(key, m);
     const time = b.hourStart ?? b.day;
     const p = periods.get(time) ?? { time, cost: 0, tokens: 0, providers: {} };
-    p.cost += b.costUsd;
+    p.cost = addAmount(p.cost, b.costUsd);
     p.tokens += count;
     p.providers[b.provider] = (p.providers[b.provider] ?? 0) + count;
     periods.set(time, p);
@@ -126,7 +135,8 @@ export function summarizeUsage(summary: UsageSummary, provider = "all") {
     }
   }
   const sources = summary.sources.filter(
-    (s) => provider === "all" || s.fingerprint.provider === provider,
+    (s): s is NonNullable<typeof s> =>
+      s !== null && (provider === "all" || s.fingerprint.provider === provider),
   );
   return {
     cost,

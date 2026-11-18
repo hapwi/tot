@@ -66,8 +66,24 @@ test("turn work adds each run's own time and counts only visible work", () => {
   const work = turnWork(new Set(["r1", "r2"]), items as never, runs as never)!;
   assert.equal(work.elapsedMs, 60_000);
   assert.equal(work.running, false);
-  assert.equal(work.counts.failed, 1);
+  assert.equal(work.failedRuns, 0);
   assert.equal(turnWorkSummary(work), "ran 2 commands, changed 2 files");
+});
+
+test("a successful routine retry clears the headline while an independent failed run stays visible", () => {
+  const ended = "2026-11-16T10:00:20Z";
+  const attempts = ["failed", "completed"].map((status) => ({
+    item: { type: "dynamic_tool", runId: "routine", toolName: "tot_routine", status },
+  }));
+  const routines = [run("routine", ended, ended)];
+  assert.equal(turnWork(new Set(["routine"]), attempts as never, routines as never)?.failedRuns, 0);
+  const runs = [
+    ...routines,
+    run("other", ended, ended, "failed"),
+    run("original", ended, ended, "failed"),
+    { ...run("restart", ended, ended), restartContinuationOfRunId: "original" },
+  ];
+  assert.equal(turnWork(new Set(runs.map((r) => r.id)), [], runs as never)?.failedRuns, 1);
 });
 
 test("finished turns exclude inherited work time and time queued before execution", () => {

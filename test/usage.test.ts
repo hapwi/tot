@@ -28,7 +28,7 @@ const bucket = {
   unpricedRecords: 1,
   sessions: 1,
 } as const;
-const summary: UsageSummary = {
+const summary = {
   contractVersion: 6,
   readAt: "2026-11-17T00:00:00Z",
   timeZone: "America/Phoenix",
@@ -53,7 +53,7 @@ const summary: UsageSummary = {
       message: null,
     },
   ],
-};
+} satisfies UsageSummary;
 const config = {
   providers: [
     {
@@ -89,6 +89,24 @@ test("usage aggregation follows T3 token and session semantics, preserving calen
     [0, 200, 200],
   );
   assert.equal(summarizeUsage(summary, "claude").tokens, 0);
+});
+
+test("nullable usage entries and unknown prices preserve known token counts", () => {
+  const totals = summarizeUsage(
+    {
+      ...summary,
+      buckets: [null, { ...bucket, costUsd: "NaN", cacheSavingsUsd: "Infinity" }, bucket],
+      sources: [null, ...summary.sources],
+    },
+    "codex",
+  );
+  assert.equal(totals.tokens, 400);
+  assert.equal(totals.sessions, 1);
+  assert.equal(totals.cost, null);
+  assert.equal(totals.savings, null);
+  assert.equal(totals.models[0]?.cost, null);
+  assert.equal(totals.periods.find((p) => p.time === bucket.day)?.cost, null);
+  assert.equal(compatibleUsage("NaN"), false);
 });
 
 test("usage windows use the viewer's calendar and explicit 24-hour bounds across DST", () => {

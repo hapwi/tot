@@ -238,7 +238,10 @@ export const routineTools = [
         },
         id: { type: "string" },
         clientRequestId: { type: "string" },
-        evidence: { type: "string" },
+        evidence: {
+          type: "string",
+          description: "For a schedule change, copy the user's exact scheduling instruction as one contiguous quote. Preserve its wording and punctuation.",
+        },
         title: { type: "string", maxLength: 120 },
         prompt: { type: "string", maxLength: 6000 },
         actAs: {

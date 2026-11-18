@@ -23,6 +23,7 @@ import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
@@ -49,6 +50,8 @@ import {
   PullRequestsToolkit,
   type ThreadPullRequestEntry,
 } from "./tools.ts";
+
+const groupKey = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 interface ResolvedTarget {
   readonly host: string;
@@ -442,7 +445,7 @@ const make = Effect.gen(function* () {
         const group = (targets: ResolvedTarget[]) =>
           Array.from(
             Map.groupBy(targets, (target) =>
-              JSON.stringify([target.host, target.repository]),
+              groupKey([target.host, target.repository]),
             ).values(),
             (prs) => ({
               host: prs[0]!.host,
@@ -477,7 +480,7 @@ const make = Effect.gen(function* () {
           if (!state || !input.states.includes(state)) continue;
           const target = normalizeThreadPullRequestKey(link);
           yield* unlinkTarget(thread.id, target);
-          const key = JSON.stringify([target.host, target.repository, state]);
+          const key = groupKey([target.host, target.repository, state]);
           const group = groups.get(key) ?? {
             host: target.host,
             repository: target.repository,

@@ -7,7 +7,7 @@ import {
   usageLimits,
   usageWindow,
 } from "../shared/usage.ts";
-export const usageTool: McpTool = {
+export const usageTool: McpTool & { annotations: { readOnlyHint: true; destructiveHint: false } } = {
   name: "tot_usage",
   annotations: { readOnlyHint: true, destructiveHint: false },
   description:
