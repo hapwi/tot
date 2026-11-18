@@ -70,6 +70,18 @@ test("turn work adds each run's own time and counts only visible work", () => {
   assert.equal(turnWorkSummary(work), "ran 2 commands, changed 2 files");
 });
 
+test("finished turns exclude inherited work time and time queued before execution", () => {
+  const inherited = "2026-11-17T19:55:50Z";
+  const requested = "2026-11-18T01:00:05Z";
+  const completed = "2026-11-18T01:00:32Z";
+  const runs = [
+    { ...run("wake", requested, completed), startedAt: "2026-11-18T01:00:07Z", workStartedAt: inherited },
+    { ...run("cancelled", inherited, completed, "cancelled"), startedAt: null },
+  ];
+  const work = turnWork(new Set(["wake", "cancelled"]), [], runs as never)!;
+  assert.equal(work.elapsedMs, 25_000);
+});
+
 test("a persona's replies get their own header, shared across its consecutive messages", () => {
   const rows = [
     user("u1"),
