@@ -59,16 +59,11 @@ export function useCompanionMood(working: boolean): CompanionMood {
   const activity = useChatActivity();
   const awaiting = Boolean(activity & 1);
   const local = Boolean(activity & 2);
-  const raw = ready
-    ? rawMood({
-        // A run held on the user's approval or answer is waiting, not working.
-        foreground: (foreground || local) && !awaiting,
-        waiting: awaiting || needsUser(items, pending),
-        background: (working && !foreground) || backgroundWorking(items),
-      })
-    : working
-      ? "working"
-      : "idle";
+  const raw = rawMood({
+    foreground: ready && (foreground || local),
+    waiting: awaiting || needsUser(ready ? items : [], pending),
+    background: working || (ready && backgroundWorking(items)),
+  });
   const [shown, setShown] = useState<CompanionMood>(raw);
   useEffect(() => {
     if (raw === shown) return;
@@ -94,12 +89,13 @@ export function useCompanionMood(working: boolean): CompanionMood {
     setDue(null);
     // Start the bounded pulse only if the completion is still recent.
     // react-doctor-disable-next-line react-doctor/no-adjust-state-on-prop-change
-    if (Date.now() - due <= SETTLE_WINDOW_MS) setSettling(true);
+    if (raw === "idle" && Date.now() - due <= SETTLE_WINDOW_MS) setSettling(true);
   }, [due, raw]);
   useEffect(() => {
     if (!settling) return;
     const timer = setTimeout(() => setSettling(false), SETTLE_MS);
     return () => clearTimeout(timer);
   }, [settling]);
-  return settling && animate && raw !== "working" ? "settled" : shown;
+  if (raw === "waiting") return "waiting";
+  return settling && animate && raw === "idle" ? "settled" : shown;
 }

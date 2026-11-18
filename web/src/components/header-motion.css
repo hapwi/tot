@@ -21,31 +21,9 @@
   }
 }
 .tot-astral {
-  --deep: #473954;
-  --body: #aa91c6;
-  --light: #eddaff;
-  --turn: 19s;
   position: relative;
   display: inline-flex;
   pointer-events: auto;
-}
-.tot-astral[data-header-motion="working"] {
-  --deep: #12385a;
-  --body: #438dc6;
-  --light: #a1fffb;
-  --turn: 4s;
-}
-.tot-astral[data-header-motion="waiting"] {
-  --deep: #693a27;
-  --body: #e89c50;
-  --light: #fff1ad;
-  --turn: 32s;
-}
-.tot-astral[data-header-motion="settled"] {
-  --deep: #225349;
-  --body: #6fbe98;
-  --light: #d7ffcb;
-  --turn: 11s;
 }
 .tot-astral-trigger {
   display: grid;
@@ -80,102 +58,11 @@
   }
 }
 .tot-astral-body {
-  position: relative;
   display: block;
-  width: 26px;
-  height: 26px;
-  overflow: hidden;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  background: radial-gradient(ellipse at 38% 30%, var(--body) 8%, var(--deep) 92%);
 }
-/* Tilt the sphere's axis in the screen plane. The colored wisps turn in depth
-   around that axis, passing edge-on at the limb and out of view on the back. */
-.tot-astral-axis,
-.tot-astral-current {
-  position: absolute;
-  inset: 0;
-  transform-style: preserve-3d;
-}
-.tot-astral-axis {
-  transform: rotate(26deg);
-}
-.tot-astral-current {
-  animation: tot-astral-turn var(--turn) linear infinite var(--orb-play, running);
-}
-.tot-astral-current i {
-  position: absolute;
-  inset: 3px 4px;
-  backface-visibility: hidden;
-  border-radius: 50%;
-  background: radial-gradient(ellipse, var(--light), transparent 68%);
-  transform: rotateY(var(--longitude)) translateZ(9.6px) translateY(var(--lift)) rotate(var(--tilt))
-    scale(0.73, 0.9);
-}
-.tot-astral-current i:nth-child(1) {
-  --longitude: 0deg;
-  --lift: -2px;
-  --tilt: 34deg;
-}
-.tot-astral-current i:nth-child(2) {
-  --longitude: 60deg;
-  --lift: 3px;
-  --tilt: -24deg;
-  opacity: 0.67;
-}
-.tot-astral-current i:nth-child(3) {
-  --longitude: 120deg;
-  --lift: 1px;
-  --tilt: 48deg;
-  opacity: 0.85;
-}
-.tot-astral-current i:nth-child(4) {
-  --longitude: 180deg;
-  --lift: -3px;
-  --tilt: 32deg;
-  opacity: 0.56;
-}
-.tot-astral-current i:nth-child(5) {
-  --longitude: 240deg;
-  --lift: 2px;
-  --tilt: -40deg;
-}
-.tot-astral-current i:nth-child(6) {
-  --longitude: 300deg;
-  --lift: -1px;
-  --tilt: 56deg;
-  opacity: 0.63;
-}
-/* The reflection stays fixed relative to the light source. */
-.tot-astral-body::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background:
-    radial-gradient(ellipse at 30% 21%, #fff9, transparent 18%),
-    radial-gradient(circle at 39% 34%, transparent 38%, #12142145 76%, #ffffff40 100%);
-}
-@keyframes tot-astral-turn {
-  from {
-    transform: rotateY(-20deg);
-  }
-  to {
-    transform: rotateY(340deg);
-  }
-}
-.tot-astral[data-header-motion="waiting"] .tot-astral-body {
-  animation: tot-astral-breathe 3.6s ease-in-out infinite var(--orb-play, running);
-}
-@keyframes tot-astral-breathe {
-  50% {
-    transform: scale(0.92);
-  }
-}
-.tot-astral[data-motion="off"] {
-  --orb-play: paused;
-}
-@media (prefers-reduced-motion: reduce) {
-  .tot-astral {
-    --orb-play: paused;
-  }
+.tot-astral[data-header-motion="waiting"] .tot-astral-label {
+  visibility: visible;
 }

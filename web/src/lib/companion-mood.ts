@@ -21,15 +21,14 @@ export function needsUser(items: readonly WorkSummaryItem[], pending: readonly P
 
 export const backgroundWorking = (items: readonly WorkSummaryItem[]) => items.some(taskWorking);
 
-/** Tot's own reply leads; then a decision for the user; then work in the background. */
+/** An outstanding question stays visible while other work continues. */
 export function rawMood(input: {
   foreground: boolean;
   waiting: boolean;
   background: boolean;
 }): Exclude<CompanionMood, "settled"> {
-  if (input.foreground) return "working";
   if (input.waiting) return "waiting";
-  return input.background ? "working" : "idle";
+  return input.foreground || input.background ? "working" : "idle";
 }
 
 /**

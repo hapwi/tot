@@ -5,11 +5,16 @@ import { useReducedMotion } from "../hooks/use-media-query";
 import { ToggleGroup, ToggleGroupItem } from "../components/ui/toggle-group";
 import { Button } from "../components/ui/button";
 import { ListChecksIcon, SettingsIcon } from "../components/icons";
-import type { CompanionMood } from "../lib/companion-mood";
+import { SETTLE_MS, type CompanionMood } from "../lib/companion-mood";
 import "../index.css";
 
 const states: CompanionMood[] = ["idle", "working", "waiting", "settled"];
-const titles = { idle: "Idle", working: "Working", waiting: "Waiting", settled: "Finished" };
+const titles = {
+  idle: "Idle",
+  working: "Working",
+  waiting: "Waiting for you",
+  settled: "Finished",
+};
 const messages = {
   idle: "No tasks are running.",
   working: "Checking the changes and running the tests…",
@@ -25,13 +30,13 @@ function Demo() {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
   useEffect(() => {
-    if (!cycling) return;
-    const timer = setInterval(
+    if (!cycling && mood !== "settled") return;
+    const timer = setTimeout(
       () => setMood((current) => states[(states.indexOf(current) + 1) % states.length]!),
-      3600,
+      mood === "settled" ? SETTLE_MS : 3600,
     );
-    return () => clearInterval(timer);
-  }, [cycling]);
+    return () => clearTimeout(timer);
+  }, [cycling, mood]);
   return (
     <div className="min-h-svh bg-background text-foreground">
       <header className="sticky top-[var(--tot-safe-top)] z-10 flex h-[52px] items-center justify-center">

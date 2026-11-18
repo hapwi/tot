@@ -286,7 +286,8 @@ test("an outcome offers only recorded output, with task details as the fallback"
 });
 
 test("companion mood follows evidence with hysteresis and a one-time settle", () => {
-  assert.equal(rawMood({ foreground: true, waiting: true, background: false }), "working");
+  assert.equal(rawMood({ foreground: true, waiting: true, background: true }), "waiting");
+  assert.equal(rawMood({ foreground: true, waiting: false, background: false }), "working");
   assert.equal(rawMood({ foreground: false, waiting: true, background: true }), "waiting");
   assert.equal(rawMood({ foreground: false, waiting: false, background: true }), "working");
   assert.equal(rawMood({ foreground: false, waiting: false, background: false }), "idle");
@@ -302,6 +303,7 @@ test("companion mood follows evidence with hysteresis and a one-time settle", ()
     true,
   );
   assert.equal(needsUser([], [question()]), true);
+  assert.equal(needsUser([item({ state: "needs-input" })], []), true);
   assert.ok(moodDelay("idle", "working") > 0);
   assert.ok(moodDelay("working", "idle") > moodDelay("idle", "working"));
   const first = settledSignatures([item({ id: "a" }), item({ id: "b", state: "working" })]);
