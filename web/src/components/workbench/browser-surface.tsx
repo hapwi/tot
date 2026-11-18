@@ -1351,7 +1351,7 @@ function OpenBrowserDetails({
   return (
     <div
       ref={host}
-      className={`relative flex min-h-0 flex-col bg-background ${layout ? "shrink-0 shadow-sm ring-1 ring-border/70" : "flex-1"}`}
+      className={`relative flex min-h-0 flex-col bg-background ${layout ? "shrink-0 shadow-sm ring-1 ring-border/70" : "flex-1 overflow-hidden rounded-(--tot-browser-radius)"}`}
       style={layout ? { width: layout.width, height: layout.height } : undefined}
       aria-label="Native page preview"
     >

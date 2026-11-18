@@ -87,8 +87,18 @@ export type PreviewCommand =
   | { type: "colorScheme"; tabId: string; value: ColorScheme }
   | { type: "clearData"; tabId: string; data: "cookies" | "cache" }
   | { type: "setProject"; tabId: string; projectId: string | null };
+export function isMiniChatShortcut(
+  event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+) {
+  const modifier = /Mac|iPhone|iPad|iPod/i.test(navigator.platform)
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+  return modifier && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "m";
+}
+
 export type PreviewBounds = {
   tabId: string;
+  cornerRadius?: number;
   visible: boolean;
   bounds: { x: number; y: number; width: number; height: number };
 };

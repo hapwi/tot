@@ -85,7 +85,7 @@ import { ProviderUpdateNotice } from "@/components/provider-updates";
 import { DesktopUpdateButton } from "@/components/desktop-updates";
 import { ConversationStart, Welcome } from "@/components/welcome";
 import { closePendingBrowsers } from "@/components/workbench/browser-opening";
-import { desktopBridge } from "@/lib/workbench-bridge";
+import { desktopBridge, isMiniChatShortcut } from "@/lib/workbench-bridge";
 import { Launcher } from "@/components/workbench/launcher";
 import { CoordinatorActivity } from "@/components/workbench/coordinator-activity";
 import { LocalNavigationContext } from "@/lib/local-navigation";
@@ -383,7 +383,7 @@ function useWorkbenchTabShortcuts(
   closeSurface: (surface: Surface) => void,
   newBrowser: (projectId: string | null) => void,
   browserAvailable: boolean,
-  toggleMiniChat: () => boolean,
+  toggleMiniChat: (repeat?: boolean) => boolean,
 ) {
   const closeTab = useStableCallback(() => {
     const now = benchRef.current;
@@ -398,21 +398,25 @@ function useWorkbenchTabShortcuts(
       if (shortcut === "new-browser-tab" && browserAvailable) newBrowser(null);
       if (shortcut === "close-tab" && !closeTab()) void bridge.closeWindow?.().catch(() => {});
     });
+    // Claim the fullscreen shortcut before editors or a remote page consume the key.
+    const onMiniKey = (event: KeyboardEvent) => {
+      if (!isMiniChatShortcut(event) || !toggleMiniChat(event.repeat)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.altKey || !(event.metaKey || event.ctrlKey)) return;
       const key = event.key.toLowerCase();
-      if (key === "m" && event.shiftKey) {
-        if (!event.repeat && toggleMiniChat()) event.preventDefault();
-        return;
-      }
       if (forwarded || event.shiftKey) return;
       if (key === "t" && browserAvailable) {
         event.preventDefault();
         if (!event.repeat) newBrowser(null);
       } else if (key === "w" && closeTab()) event.preventDefault();
     };
+    window.addEventListener("keydown", onMiniKey, true);
     window.addEventListener("keydown", onKey);
     return () => {
+      window.removeEventListener("keydown", onMiniKey, true);
       window.removeEventListener("keydown", onKey);
       forwarded?.();
     };
@@ -909,8 +913,9 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     };
   }, [miniShortcutEnabled]);
   const focusMini = useRef(false);
-  const toggleMiniFromKeyboard = useStableCallback(() => {
+  const toggleMiniFromKeyboard = useStableCallback((repeat = false) => {
     if (!miniShortcutEnabled) return false;
+    if (repeat) return true;
     focusMini.current = composerCollapsed;
     toggleComposer();
     if (!composerCollapsed)
@@ -1433,6 +1438,7 @@ function ShellComposerDock({
           )}
           {/* Keep the draft mounted before connection without presenting a dead control. */}
           <div
+            data-mini-chat-input=""
             className={cn("flex shrink-0 flex-col", stage === "connect" && !directChat && "hidden")}
           >
             {directChat ? (

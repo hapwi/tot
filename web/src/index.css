@@ -896,7 +896,8 @@ html[data-tot-hidden] .tot-image-generation-sweep {
   }
   .tot-workbench-content {
     padding: 0 8px 8px;
-    border-radius: 0 0 11px 11px;
+    --tot-browser-radius: 11px;
+    border-radius: 0 0 var(--tot-browser-radius) var(--tot-browser-radius);
   }
   @media (max-width: 639px) {
     .tot-workbench {
@@ -907,6 +908,7 @@ html[data-tot-hidden] .tot-image-generation-sweep {
       border-radius: 0;
     }
     .tot-workbench-content {
+      --tot-browser-radius: 0px;
       padding: 0;
     }
   }
@@ -1317,7 +1319,10 @@ html[data-tot-overlay-pending]
 .tot-mini-chat section[data-tot-chat-surface] .max-w-\[46rem\] {
   padding-inline: 12px;
 }
-.tot-mini-chat[data-minimized] [data-mini-chat-stage] {
+/* Compact PiP keeps only the input and its own controls. Pending answers stay mounted. */
+.tot-mini-chat[data-minimized] [data-mini-chat-stage],
+.tot-mini-chat[data-minimized] .tot-composer-stack > :not(.tot-composer-tray),
+.tot-mini-chat[data-minimized] .tot-composer-tray > :not([data-mini-chat-input]) {
   display: none;
 }
 .tot-mini-chat[data-minimized] .tot-composer-dock {

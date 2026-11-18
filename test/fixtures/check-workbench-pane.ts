@@ -243,9 +243,10 @@ try {
       await page.waitForFunction(() =>
         ((window as any).paneFixture.calls as any[]).some((c) => c.visible),
       );
-      const bounds = await page.evaluate(
-        () => ((window as any).paneFixture.calls as any[]).filter((c) => c.visible).at(-1).bounds,
+      const { bounds, cornerRadius } = await page.evaluate(() =>
+        ((window as any).paneFixture.calls as any[]).filter((c) => c.visible).at(-1),
       );
+      assert.equal(cornerRadius, edgeToEdge ? 0 : 11, "native clip matches pane corners");
       const paneBorder = Number.parseFloat(metrics.work.border);
       assert.ok(Math.abs(bounds.x - metrics.work.x - paneBorder) <= 1, "page meets left edge");
       assert.ok(
@@ -377,6 +378,25 @@ try {
             selection: { providerId: "fixture", modelId: "fixture" },
             discovery: { projects: [], providers: [] },
             preferences: { motion: false },
+            pendingInputs: [
+              {
+                key: "mini-input",
+                requestId: "request",
+                threadId: "worker",
+                environmentId: "local",
+                title: "Fixture worker",
+                questions: [
+                  {
+                    id: "q",
+                    header: "Choice",
+                    question: "Which project should I open?",
+                    options: [{ label: "Sample" }],
+                  },
+                ],
+                status: "pending",
+                firstSeenAt: new Date().toISOString(),
+              },
+            ],
             messages: [
               {
                 id: "sample",
@@ -404,26 +424,39 @@ try {
     const openFullscreen = async () => {
       await page.getByRole("button", { name: "Show work area" }).click();
       await page.getByRole("button", { name: "Expand over the conversation" }).click();
-      await page.keyboard.press("Control+Shift+m");
+      await page.keyboard.press("Control+m");
     };
     await page.goto("http://127.0.0.1:5201/__pane/mini-chat");
     await openFullscreen();
     const chat = page.getByRole("region", { name: "Mini chat" });
     const message = chat.getByText("Changes ready to review.");
-    const editor = chat.locator("textarea");
+    const request = chat.locator("[data-question-card]");
+    await request.waitFor();
+    const editor = chat.locator("[data-mini-chat-input] textarea");
     await message.waitFor();
     await editor.fill("Draft to keep");
+    const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
+    await moveHandle.press("ArrowUp");
     const expanded = (await chat.boundingBox())!;
     await chat.getByRole("button", { name: "Minimize mini chat" }).click();
     assert.ok(!(await message.isVisible()));
-    assert.ok((await chat.boundingBox())!.height < expanded.height / 2);
+    assert.ok(!(await chat.locator('[data-slot="work-summary"]').isVisible()));
+    assert.ok(!(await request.isVisible()), "pending card is hidden while compact");
+    const compact = (await chat.boundingBox())!;
+    assert.ok(compact.height < expanded.height / 2);
+    assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
+    await moveHandle.press("ArrowUp");
     assert.equal(await editor.inputValue(), "Draft to keep");
     await chat.getByRole("button", { name: "Expand mini chat" }).click();
     await message.waitFor();
+    assert.ok(await request.isVisible(), "expanding restores the pending card");
     await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
     const moved = (await chat.boundingBox())!;
     assert.equal(moved.x, expanded.x - 16);
-    await editor.press("Meta+Shift+m");
+    assert.equal(moved.y, expanded.y - 16);
+    await editor.press("Control+Shift+m");
+    assert.ok(await chat.isVisible(), "retired shortcut leaves PiP alone");
+    await editor.press("Control+m");
     await chat.waitFor({ state: "hidden" });
     await page.reload();
     await openFullscreen();
