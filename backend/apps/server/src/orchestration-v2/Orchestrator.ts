@@ -92,7 +92,7 @@ import {
   isNativeMaintenanceCommand,
   resolveMessageDispatchIntent,
 } from "./CommandPolicy.ts";
-import { CommandReceiptStoreV2 } from "./CommandReceiptStore.ts";
+import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import { ContextHandoffServiceV2 } from "./ContextHandoffService.ts";
 import { notificationTurnItem } from "@t3tools/provider-core/server/notification";
 import {
@@ -4722,6 +4722,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               turn.status === "completed"))
         ) {
           dispatchMode = { type: "start_immediately" };
+        } else if (
+          command.deliveryIntent === "auto" &&
+          (isNativeMaintenanceCommand(command) ||
+            isGoalCommand(command) ||
+            turn?.status !== "running" ||
+            projection.turnItems.some(
+              (item) =>
+                item.runId === targetRunId &&
+                item.type === "compaction" &&
+                item.status === "running",
+            ))
+        ) {
+          // Keep accepted work alive during provider transitions. The incoming message
+          // runs at the next boundary when the current provider turn cannot take it.
+          dispatchMode = { type: "queue_after_active" };
         }
       }
       if (
@@ -4802,6 +4817,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (
           active !== undefined &&
           activeTurn !== undefined &&
+          !projection.turnItems.some(
+            (item) =>
+              item.runId === active.id && item.type === "compaction" && item.status === "running",
+          ) &&
           providerThread?.providerSessionId != null &&
           (activeMessage === undefined || !isNativeMaintenanceCommand(activeMessage))
         ) {
@@ -11080,19 +11099,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       "orchestration_v2.thread_id": commandThreadId(command),
     });
 
-    const existingReceipt = yield* commandReceipts.getByCommandId(command.commandId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestratorDispatchError({
+    const targetThread = commandThreadId(command);
+    const verifyOwner = (
+      receipt: CommandReceiptV2,
+    ): Effect.Effect<
+      void,
+      OrchestratorCommandIdConflictError | OrchestratorCommandRejectedError
+    > => {
+      if (!canReplayCommandReceipt(receipt.threadId, targetThread))
+        return Effect.fail(
+          new OrchestratorCommandIdConflictError({
             commandId: command.commandId,
             commandType: command.type,
-            cause,
+            receiptThreadId: receipt.threadId,
+            commandThreadId: targetThread,
           }),
-      ),
-    );
-
-    if (Option.isSome(existingReceipt)) {
-      const receipt = existingReceipt.value;
+        );
+      if (receipt.commandType !== command.type)
+        return Effect.fail(
+          new OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "This command ID was used for a different operation.",
+          }),
+        );
+      return Effect.void;
+    };
+    const lookupReceipt = () => commandReceipts.getByCommandId(command.commandId).pipe(mapDispatchError(command));
+    const replay = (receipt: CommandReceiptV2) => Effect.gen(function* () {
+      yield* verifyOwner(receipt);
       if (receipt.status === "rejected") {
         return yield* new OrchestratorCommandPreviouslyRejectedError({
           commandId: command.commandId,
@@ -11100,35 +11135,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           detail: receipt.error ?? "Previously rejected.",
         });
       }
-      const dispatchThreadId = commandThreadId(command);
-      if (!canReplayCommandReceipt(receipt.threadId, dispatchThreadId)) {
-        return yield* new OrchestratorCommandIdConflictError({
-          commandId: command.commandId,
-          commandType: command.type,
-          receiptThreadId: receipt.threadId,
-          commandThreadId: dispatchThreadId,
-        });
-      }
       const storedEvents = yield* eventSink.readByCommandId({ commandId: command.commandId }).pipe(
         Stream.runCollect,
         Effect.map((events): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(events)),
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause,
-            }),
-        ),
+        mapDispatchError(command),
       );
-      if (command.type === "queue.resume") {
+      if (command.type === "queue.resume")
         yield* mapDispatchError(command)(startNextQueuedRun(command.threadId));
-      }
-      return {
-        sequence: receipt.resultSequence,
-        storedEvents,
-      } satisfies OrchestratorV2DispatchResult;
-    }
+      return { sequence: receipt.resultSequence, storedEvents };
+    });
+
+    const existingReceipt = yield* lookupReceipt();
+    if (Option.isSome(existingReceipt)) return yield* replay(existingReceipt.value);
 
     // A limited sender checked these modes before dispatching; the thread's
     // user may have raised them since, and only here can they not change.
@@ -11180,6 +11198,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   }),
               ),
             );
+          yield* verifyOwner(receipt);
           if (
             command.type === "queued-run.edit" &&
             receipt.status === "rejected" &&
@@ -11199,29 +11218,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (plan.events.length === 0) {
       // A settle that ended nothing still records its receipt: a replayed Stop
       // effect then finds it instead of settling work that appeared since.
-      const resultSequence = yield* Effect.gen(function* () {
-        const sequence = yield* eventSink.latestSequence({ threadId: commandThreadId(command) });
-        yield* commandReceipts.insertIfAbsent({
+      const sequence = yield* eventSink
+        .latestSequence({ threadId: targetThread })
+        .pipe(mapDispatchError(command));
+      const inserted = yield* commandReceipts
+        .insertIfAbsent({
           commandId: command.commandId,
-          threadId: commandThreadId(command),
+          threadId: targetThread,
           commandType: command.type,
           acceptedAt: yield* DateTime.now,
           resultSequence: sequence,
           status: "accepted",
           error: null,
-        });
-        return sequence;
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestratorDispatchError({
-              commandId: command.commandId,
-              commandType: command.type,
-              cause,
-            }),
-        ),
-      );
-      return { sequence: resultSequence, storedEvents: [] } satisfies OrchestratorV2DispatchResult;
+        })
+        .pipe(mapDispatchError(command));
+      if (inserted) return { sequence, storedEvents: [] };
+      const winner = yield* lookupReceipt();
+      if (Option.isSome(winner)) return yield* replay(winner.value);
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This command ID is already reserved outside this thread.",
+      });
     }
     const acceptedAt = plan.events.at(-1)?.occurredAt ?? (yield* DateTime.now);
     const committed = yield* eventSink
@@ -11247,6 +11265,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
 
+    yield* verifyOwner(committed.receipt);
     if (committed.receipt.status === "rejected") {
       return yield* new OrchestratorCommandPreviouslyRejectedError({
         commandId: command.commandId,

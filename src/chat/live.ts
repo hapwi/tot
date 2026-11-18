@@ -1,3 +1,4 @@
+import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { LiveRun, LiveReply, LiveActivity, ThreadFrame } from "../shared/live-thread.ts";
 import type { ChatThreadEvent, ChatRun, PublicChatMessage, ChatTurnItem } from "./contracts.ts";
 import { coordinatorEvent, coordinatorTurnItem } from "./contracts.ts";
@@ -7,8 +8,6 @@ type RunUpdate = Pick<ChatRun, "id" | "threadId" | "status"> & Partial<ChatRun>;
 import { factEnvelope } from "../personal-memory.ts";
 import { publicChatActivity } from "./activity.ts";
 import { harnessLatency } from "./harness-performance.ts";
-
-const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
 
 // The in-flight turn of Tot's own thread, passed from its backend stream straight to the browser,
 // the way T3's client receives thread events. No database write or state projection sits in this
@@ -59,7 +58,7 @@ export class LiveThread {
       if (item.projection?.thread?.id !== session.threadId) return;
       this.reset(session.threadId ?? null);
       for (const run of item.projection.runs ?? [])
-        if (!terminal.has(run.status)) this.run(run, workFor, false);
+        if (!terminalRunStatuses.has(run.status)) this.run(run, workFor, false);
       for (const message of item.projection.messages ?? [])
         this.message(message, session, workFor, false);
       for (const turnItem of item.projection.turnItems ?? [])
@@ -87,7 +86,7 @@ export class LiveThread {
       };
     const providerStart = run.startedAt ?? run.requestedAt;
     if (providerStart) this.providerStarts.set(run.id, providerStart);
-    if (terminal.has(run.status)) {
+    if (terminalRunStatuses.has(run.status)) {
       this.runs.delete(run.id);
       for (const [id, reply] of this.replies) if (reply.runId === run.id) this.replies.delete(id);
       for (const [id, entry] of this.activity) if (entry.runId === run.id) this.activity.delete(id);

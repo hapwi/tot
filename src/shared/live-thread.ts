@@ -1,3 +1,12 @@
+/** Terminal run states in Tot's Orchestrator V2 contract. */
+export const terminalRunStatuses: ReadonlySet<string> = new Set([
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
+
 /** A run of Tot's own thread that has not finished. */
 export type LiveRun = {
   id: string;

@@ -1,3 +1,4 @@
+import { terminalRunStatuses } from "../../../src/shared/live-thread.ts";
 import type { ChatMessage, Work } from "@/lib/api";
 
 import type {
@@ -32,7 +33,6 @@ export const EMPTY_LIVE_THREAD: LiveThread = {
   acks: [],
 };
 
-const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
 const upsert = <T>(list: T[], item: T, same: (entry: T) => boolean) =>
   list.some(same) ? list.map((entry) => (same(entry) ? item : entry)) : [...list, item];
 const ack = (acks: string[], id: string | null) =>
@@ -40,26 +40,44 @@ const ack = (acks: string[], id: string | null) =>
 
 export function applyThreadFrame(state: LiveThread, frame: ThreadFrame): LiveThread {
   switch (frame.type) {
-    case "snapshot":
+    case "snapshot": {
+      const rolledBack = new Set(
+        frame.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+      );
       // Runs already under way when this view connected: shown, but never treated as a turn starting now.
       return {
         ready: frame.threadId !== null,
-        runs: frame.runs.map((run) => ({ ...run, restored: true })),
-        replies: frame.replies,
-        activity: frame.activity,
+        runs: frame.runs
+          .filter((run) => !terminalRunStatuses.has(run.status))
+          .map((run) => ({ ...run, restored: true })),
+        replies: rolledBack.size
+          ? frame.replies.filter((reply) => !rolledBack.has(reply.runId))
+          : frame.replies,
+        activity: rolledBack.size
+          ? frame.activity.filter((item) => !rolledBack.has(item.runId))
+          : frame.activity,
         acks: frame.runs.reduce((acks, run) => ack(acks, run.userMessageId), [] as string[]),
       };
+    }
     case "run": {
       const acks = ack(state.acks, frame.run.userMessageId);
       // A finished run's reply and activity stay until their durable copies arrive.
       const known = state.runs.find((run) => run.id === frame.run.id);
-      const runs = terminal.has(frame.run.status)
+      const runs = terminalRunStatuses.has(frame.run.status)
         ? state.runs.filter((run) => run.id !== frame.run.id)
         : upsert(
             state.runs,
             known?.restored ? { ...frame.run, restored: true } : frame.run,
             (run) => run.id === frame.run.id,
           );
+      if (frame.run.status === "rolled_back")
+        return {
+          ...state,
+          runs,
+          acks,
+          replies: state.replies.filter((reply) => reply.runId !== frame.run.id),
+          activity: state.activity.filter((item) => item.runId !== frame.run.id),
+        };
       return { ...state, runs, acks };
     }
     case "user":

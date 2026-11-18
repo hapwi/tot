@@ -726,3 +726,39 @@ it.effect("starts a steer that missed the turn on the saved next-turn selection"
     }),
   ),
 );
+
+it.effect("separates an automatic maintenance request from a running worker", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { layer, startFirstTurn, steered } =
+        yield* nextTurnSelectionHarness("worker-maintenance");
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = yield* startFirstTurn;
+        const messageId = MessageId.make("compact-worker");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("compact-working-thread"),
+          threadId,
+          messageId,
+          text: "/compact",
+          attachments: [],
+          deliveryIntent: "auto",
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "server",
+        });
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          projection.runs.find((run) => run.userMessageId === messageId)?.status,
+          "queued",
+        );
+        assert.equal(
+          projection.runs.find((run) => run.userMessageId !== messageId)?.status,
+          "running",
+        );
+        assert.deepEqual(steered, []);
+      }).pipe(Effect.provide(layer));
+    }),
+  ),
+);

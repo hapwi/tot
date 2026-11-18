@@ -1,3 +1,4 @@
+import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { settleToldTasks } from "../task-settlement.ts";
 import { settleFinishedTaskRequests } from "../chat/requests.ts";
 import { T3ChatClient } from "../chat/t3-client.ts";
@@ -134,18 +135,7 @@ const TERMINAL_SEARCH_PAGES = 10;
 const TERMINAL_SCAN_ITEMS = 1000;
 const TERMINAL_MAX_CHARS = 40000;
 const UNSETTLED_WORKER = new Set(["preparing", "queued", "starting", "running", "waiting"]);
-const TERMINAL_WORKER = new Set(["completed", "failed", "cancelled", "interrupted"]);
-const workerStatuses = new Set([
-  "preparing",
-  "queued",
-  "starting",
-  "running",
-  "waiting",
-  "completed",
-  "failed",
-  "cancelled",
-  "interrupted",
-]);
+const workerStatuses = new Set([...UNSETTLED_WORKER, ...terminalRunStatuses]);
 
 // T3's scoped environment auth and Effect JSON stream framing, adapted without Effect.
 export class WorkerStream {
@@ -1632,7 +1622,7 @@ export class WorkerStream {
         const runs = firstBy(page.recentRuns ?? [], (run) => run.runId);
         for (const owner of entry.owners) {
           const status = runs.get(owner.runId)?.status;
-          if (!status || !TERMINAL_WORKER.has(status)) continue;
+          if (!status || !terminalRunStatuses.has(status)) continue;
           // A run cancelled by an update pause resumes later and keeps its record.
           if (
             status === "cancelled" &&
@@ -2067,7 +2057,7 @@ export class WorkerStream {
         !work ||
         this.store.get(`stop:${work.id}`) ||
         this.store.get(`stopped-run:${event.runId}`) ||
-        ["interrupted", "cancelled"].includes(event.status)
+        ["interrupted", "cancelled", "rolled_back"].includes(event.status)
       ) {
         // Nothing will ever deliver a wake for stopped work; cancel it instead of rescanning it.
         this.store.set(row.key, { ...saved, phase: "cancelled" });

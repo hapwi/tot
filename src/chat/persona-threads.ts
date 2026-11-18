@@ -1,3 +1,4 @@
+import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatCommand, ChatMessage, ChatProjection } from "./contracts.ts";
@@ -80,7 +81,6 @@ type Run = {
 const itemsOf = (projection: { turnItems?: unknown }) => (projection.turnItems ?? []) as Item[];
 const runsOf = (projection: { runs?: unknown }) => (projection.runs ?? []) as Run[];
 const ACTIVE = ["preparing", "queued", "starting", "running", "waiting"];
-const FINISHED = ["completed", "failed", "interrupted", "cancelled"];
 
 function publicReplies(
   projection: { messages?: readonly ChatMessage[] },
@@ -131,6 +131,10 @@ export class PersonaThreads {
   private live: { client: T3ChatClient; closed: boolean } | null = null;
   private soon: ReturnType<typeof setTimeout> | null = null;
   private checking = false;
+  private closed = false;
+  private watchedThreads = new Set<string>();
+  private dirtyThreads = new Set<string>();
+  private fullCheckPending = false;
   private starting = new Map<string, number>();
   private creating = new Map<string, Promise<string>>();
   private sending = new Map<string, Promise<PersonaSendResult>>();
@@ -147,6 +151,8 @@ export class PersonaThreads {
   }
 
   close() {
+    this.closed = true;
+    this.dirtyThreads.clear();
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     this.stopListening();
@@ -559,6 +565,8 @@ export class PersonaThreads {
   }
 
   private watch() {
+    if (this.closed) return;
+    this.watchedThreads = this.pendingThreads();
     this.timer ??= setInterval(() => void this.check(), FALLBACK_CHECK_MS);
     this.timer.unref?.();
     this.listen();
@@ -572,7 +580,7 @@ export class PersonaThreads {
 
   /** Follows the backend's live thread list while any persona reply is pending. */
   private listen() {
-    if (this.live) return;
+    if (this.closed || this.live) return;
     let client: T3ChatClient;
     try {
       client = new T3ChatClient(this.main.store);
@@ -587,8 +595,13 @@ export class PersonaThreads {
         {},
         {
           onItem: (item) => {
-            if (item.kind === "thread.updated" && this.pendingThreads().has(item.thread.id))
-              this.checkSoon();
+            if (this.live !== live || this.closed) return;
+            if (item.kind === "snapshot") this.fullCheckPending = true;
+            else if (item.kind === "thread.updated" && this.watchedThreads.has(item.thread.id)) {
+              this.dirtyThreads.add(item.thread.id);
+              if (item.thread.title) this.titles.set(item.thread.id, item.thread.title);
+            } else return;
+            this.checkSoon();
           },
         },
       )
@@ -610,16 +623,24 @@ export class PersonaThreads {
 
   /** Several updates for one finished run collapse into a single check. */
   private checkSoon() {
+    if (this.closed || this.checking || (!this.fullCheckPending && !this.dirtyThreads.size)) return;
     this.soon ??= setTimeout(() => {
       this.soon = null;
-      void this.check();
+      const scope = this.fullCheckPending ? undefined : this.dirtyThreads;
+      this.dirtyThreads = new Set();
+      this.fullCheckPending = false;
+      void this.check(scope);
     }, 100);
     this.soon.unref?.();
   }
 
   /** Relays each finished run's reply into the user's conversation, once. */
-  private async check() {
-    if (this.checking) return;
+  private async check(scope?: ReadonlySet<string>) {
+    if (this.closed) return;
+    if (this.checking) {
+      this.fullCheckPending = true;
+      return;
+    }
     this.checking = true;
     try {
       const ids = this.pendingIds();
@@ -632,6 +653,7 @@ export class PersonaThreads {
       const names = new Map(this.actAs.list().map((persona) => [persona.id, persona.name]));
       for (const id of ids) {
         for (const pending of this.pending(id)) {
+          if (scope && !scope.has(pending.threadId)) continue;
           const name = names.get(id) ?? pending.personaName ?? id;
           let reading = projections.get(pending.threadId);
           if (!reading) {
@@ -641,6 +663,7 @@ export class PersonaThreads {
             projections.set(pending.threadId, reading);
           }
           const projection = await reading;
+          if (this.closed) return;
           if (!projection) continue;
           const runs = runsOf(projection);
           const messageRunId = projection.messages?.find(
@@ -721,8 +744,9 @@ export class PersonaThreads {
             );
             this.actAs.changed();
           }
-          const replies = publicReplies(projection, items, run.id);
-          if (!FINISHED.includes(run.status)) {
+          const replies =
+            run.status === "rolled_back" ? [] : publicReplies(projection, items, run.id);
+          if (!terminalRunStatuses.has(run.status)) {
             // Relay settled progress once another item follows it. The last message may be
             // the final answer whose run-completed event has not arrived yet. Already-public
             // images can be relayed immediately, without parsing private tool output.
@@ -808,7 +832,9 @@ export class PersonaThreads {
           const text =
             run.status === "completed"
               ? reply || (publicImages.size ? "" : `${name} finished without a reply.`)
-              : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
+              : run.status === "rolled_back"
+                ? `${name}’s run was rolled back.`
+                : `${name} could not finish (${run.status}).${reply ? `\n\n${reply}` : ""}`;
           const result = {
             text,
             runId: run.id,
@@ -870,6 +896,10 @@ export class PersonaThreads {
       }
     } finally {
       this.checking = false;
+      if (!this.closed) {
+        this.watchedThreads = this.pendingThreads();
+        this.checkSoon();
+      }
     }
   }
 }

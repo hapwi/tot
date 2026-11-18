@@ -1,3 +1,4 @@
+import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { usageTool, readUsage } from "./usage.ts";
 import { controlScope } from "./control-scope.ts";
 import { absorbedRequests } from "./absorbed-requests.ts";
@@ -104,7 +105,6 @@ import type { Store } from "../store.ts";
 
 const now = () => new Date().toISOString();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const terminal = new Set(["completed", "failed", "interrupted", "cancelled"]);
 
 const notificationModeError = "Notifications must be server- or provider-created queued messages.";
 const failureMessage = (value: unknown) =>
@@ -1510,7 +1510,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     let closeoutReady = false;
     for (const runId of new Set(
       children
-        .filter((child) => child.threadId === session.threadId && terminal.has(child.status))
+        .filter(
+          (child) => child.threadId === session.threadId && terminalRunStatuses.has(child.status),
+        )
         .map((child) => child.runId),
     )) {
       const parent = runId && this.store.get(`chat-run:${session.id}:${runId}`);
@@ -1538,7 +1540,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   private supersededRun(session: ChatProviderSession, run: ChatRun) {
     if (!session.activeRunId || session.activeRunId === run.id) return false;
     const active = this.store.get(`chat-run:${session.id}:${session.activeRunId}`);
-    if (!active || terminal.has(active.status)) return false;
+    if (!active || terminalRunStatuses.has(active.status)) return false;
     if (typeof active.ordinal === "number" && typeof run.ordinal === "number")
       return active.ordinal > run.ordinal;
     return run.status === "waiting" && active.status !== "waiting";
@@ -1603,7 +1605,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       // Observe that exact native transition; never dispatch another copy ourselves.
       if (
         previous &&
-        terminal.has(previous.status) &&
+        terminalRunStatuses.has(previous.status) &&
         typeof previous.ordinal === "number" &&
         previous.userMessageId !== run.userMessageId &&
         previous.ordinal < run.ordinal &&
@@ -1622,7 +1624,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       throw new Error("Tot Chat run acceptance changed.");
     if (!run.delegatedCompletion || run.delegatedCompletion.disposition === "disposed")
       completePromisedSteps(this.store, input, run.status);
-    const finished = terminal.has(run.status);
+    const finished = terminalRunStatuses.has(run.status);
     if (!finished && input.nativeClient) observeRequest(this.store, session, workId, run.id);
     if (!finished)
       for (const current of this.store.all("work", "run_id=?", run.id)) {
@@ -1685,7 +1687,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const status =
         finished && run.status === "completed" && workers.length
           ? outcome?.source?.runId === run.id &&
-            workers.every((worker: { status: string }) => terminal.has(worker.status))
+            workers.every((worker: { status: string }) => terminalRunStatuses.has(worker.status))
             ? outcome.status
             : "waiting_for_workers"
           : retainedStatus(this.store, steered.id, run.status);
@@ -1736,7 +1738,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const outcome =
         savedOutcome?.source?.runId === run.id &&
         (savedOutcome.status !== "completed" ||
-          workers.every((worker: { status: string }) => terminal.has(worker.status)))
+          workers.every((worker: { status: string }) => terminalRunStatuses.has(worker.status)))
           ? savedOutcome
           : null;
       if (workers.length && run.status === "completed" && !outcome)
@@ -2020,7 +2022,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     if (
       message.runId &&
-      (!terminal.has(run?.status ?? "running") ||
+      (!terminalRunStatuses.has(run?.status ?? "running") ||
         (run?.status === "completed" &&
           requests(this.store, session).some((row) => row.runId === message.runId)))
     ) {
@@ -2078,7 +2080,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         taskId,
         goalWorkId: this.store.get(`work-goal:${taskId}`) ?? taskId,
       });
-    if (run && !terminal.has(run.status))
+    if (run && !terminalRunStatuses.has(run.status))
       this.saveSession({
         ...session,
         activeInputId: work.id,
@@ -2144,7 +2146,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         ...input,
         nativeMessageSha256,
         runId: message.runId,
-        phase: terminal.has(status) ? "terminal" : "accepted",
+        phase: terminalRunStatuses.has(status) ? "terminal" : "accepted",
         status,
       });
       this.store.set(`work-source:${workId}`, {
@@ -2153,7 +2155,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId: message.id,
         primaryMessageId: run?.userMessageId ?? message.id,
       });
-      if (input.nativeClient && !terminal.has(status))
+      if (input.nativeClient && !terminalRunStatuses.has(status))
         observeRequest(this.store, session, workId, message.runId);
       this.update(workId, {
         run_id: message.runId,
@@ -2166,7 +2168,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         status,
         observedAt: now(),
       });
-      if (!terminal.has(status) && session.activeRunId === message.runId)
+      if (!terminalRunStatuses.has(status) && session.activeRunId === message.runId)
         this.saveSession({ ...session, activeInputId: input.id });
       return;
     }
@@ -2362,7 +2364,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     }
     if (
       session.nativeChildGate ||
-      projection.runs.some((run: { status: string }) => !terminal.has(run.status)) ||
+      projection.runs.some((run: { status: string }) => !terminalRunStatuses.has(run.status)) ||
       this.blockingPending().length
     )
       return;
@@ -2435,7 +2437,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     if (
       session.nativeChildGate &&
       children.length &&
-      children.every((child: { status: string }) => terminal.has(child.status))
+      children.every((child: { status: string }) => terminalRunStatuses.has(child.status))
     )
       this.saveSession({
         ...this.requireSession(),
@@ -3060,7 +3062,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
     }
     for (const worker of this.store.get(`workers:${id}`, []))
-      if (!terminal.has(worker.status) && worker.runId)
+      if (!terminalRunStatuses.has(worker.status) && worker.runId)
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
         await stopRun(this.store, this.worker, worker, true);
     await this.finishStop(id);
@@ -3112,9 +3114,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       threadId: this.requireSession().threadId,
     });
     const run = work.run_id && projection.runs.find((run) => run.id === work.run_id);
-    if (work.run_id && (!run || !terminal.has(run.status))) return;
+    if (work.run_id && (!run || !terminalRunStatuses.has(run.status))) return;
     for (const worker of this.store.get(`workers:${id}`, []))
-      if (!terminal.has(worker.status)) {
+      if (!terminalRunStatuses.has(worker.status)) {
         const result = await stopRun(this.store, this.worker, worker, false);
         if (result.status !== "confirmed") return;
         this.store.set(
@@ -3342,7 +3344,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         if (
           projection.thread.id !== session.threadId ||
           !run ||
-          terminal.has(run.status) ||
+          terminalRunStatuses.has(run.status) ||
           run.userMessageId !== (binding?.primaryMessageId ?? binding?.messageId)
         )
           throw new Error("The Tot Chat source run is no longer live.");
@@ -3566,7 +3568,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
               provider.providerSessionId === claims.runtimeProviderSessionId,
           );
           const run = childProjection!.runs.find(
-            (run) => run.providerThreadId === source?.id && !terminal.has(run.status),
+            (run) => run.providerThreadId === source?.id && !terminalRunStatuses.has(run.status),
           );
           if (!source || !run) throw new Error("The persona provider session is not active.");
           const guard = async () => {
@@ -3588,7 +3590,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                 (value) =>
                   value.id === run.id &&
                   value.providerThreadId === source.id &&
-                  !terminal.has(value.status),
+                  !terminalRunStatuses.has(value.status),
               ) ||
               (current.thread.activeProviderThreadId &&
                 current.thread.activeProviderThreadId !== source.id)
@@ -3645,7 +3647,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             if (item.type === "user_input_request") this.receiveActivity(item, 0);
           for (const message of projection.messages ?? []) this.adoptNativeMessage(message);
           for (const current of projection.runs ?? [])
-            if (!terminal.has(current.status)) this.receiveRun(current);
+            if (!terminalRunStatuses.has(current.status)) this.receiveRun(current);
         }
         this.receiveNativeChildren(projection.subagents ?? []);
         const run = projection.runs.find((run) => run.id === this.requireSession().activeRunId);
@@ -3655,7 +3657,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           !run ||
           claims.providerInstanceId !==
             (providerThread?.providerInstanceId ?? this.requireSession().selection.providerId) ||
-          terminal.has(run.status) ||
+          terminalRunStatuses.has(run.status) ||
           !claims.runtimeProviderSessionId ||
           providerThread?.providerSessionId !== claims.runtimeProviderSessionId
         )
