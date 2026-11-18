@@ -211,20 +211,23 @@ let composerRect = { x: 0, y: 0, width: 0, height: 0 };
 const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
 function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.Input) {
   const key = input.key.toLowerCase();
-  if (input.type !== "keyDown" || input.alt || !(input.meta || input.control)) return false;
-  const shortcut = input.shift
-    ? key === "m"
+  if (input.type !== "keyDown" || input.alt || input.shift || !(input.meta || input.control))
+    return false;
+  const miniModifier =
+    process.platform === "darwin" ? input.meta && !input.control : input.control && !input.meta;
+  const shortcut =
+    key === "m" && miniModifier
       ? "toggle-mini-chat"
-      : null
-    : key === "w"
-      ? "close-tab"
-      : key === "t"
-        ? "new-browser-tab"
-        : null;
+      : key === "w"
+        ? "close-tab"
+        : key === "t"
+          ? "new-browser-tab"
+          : null;
   if (!shortcut || (shortcut === "toggle-mini-chat" && !miniChatShortcutEnabled)) return false;
   event.preventDefault();
   if (window && !window.isDestroyed() && !(input.isAutoRepeat && shortcut !== "close-tab")) {
-    if (shortcut === "new-browser-tab") window.webContents.focus();
+    if (shortcut === "new-browser-tab" || shortcut === "toggle-mini-chat")
+      window.webContents.focus();
     window.webContents.send("tot:workbench-shortcut", shortcut);
   }
   return true;
@@ -1163,9 +1166,39 @@ async function start() {
         ] as Electron.MenuItemConstructorOptions[])),
     { role: "editMenu" },
     { role: "viewMenu" },
-    { role: "windowMenu" },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(applicationMenu));
+  const normalMenu = Menu.buildFromTemplate([...applicationMenu, { role: "windowMenu" }]);
+  // AppKit can resolve Cmd+M through the Window menu before the focused guest receives a key.
+  const miniChatMenu =
+    process.platform === "darwin"
+      ? Menu.buildFromTemplate([
+          ...applicationMenu,
+          {
+            role: "windowMenu",
+            submenu: [
+              {
+                label: "Toggle Mini Chat",
+                accelerator: "Command+M",
+                click: (_item, focused) => {
+                  if (!window || focused !== window || !miniChatShortcutEnabled) return;
+                  window.webContents.focus();
+                  window.webContents.send("tot:workbench-shortcut", "toggle-mini-chat");
+                },
+              },
+              { label: "Minimize", click: (_item, focused) => focused?.minimize() },
+              { role: "zoom" },
+              { type: "separator" },
+              { role: "front" },
+            ],
+          },
+        ])
+      : null;
+  function enableMiniChatShortcut(enabled: boolean) {
+    if (miniChatShortcutEnabled === enabled) return;
+    miniChatShortcutEnabled = enabled;
+    if (miniChatMenu) Menu.setApplicationMenu(enabled ? miniChatMenu : normalMenu);
+  }
+  Menu.setApplicationMenu(normalMenu);
   session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) =>
     callback(mainWindowPermission(permission)),
   );
@@ -1223,6 +1256,9 @@ async function start() {
     fullscreen,
   });
   lifecycle.mainWindowOpened();
+  window.webContents.on("did-start-navigation", (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) enableMiniChatShortcut(false);
+  });
   window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
   if (process.platform === "darwin")
     window.webContents.on("dom-ready", () => {
@@ -1291,7 +1327,7 @@ async function start() {
         return;
       case "mini-chat-shortcut":
         if (overlayCaller) throw new Error("Only the main window controls work-area shortcuts.");
-        miniChatShortcutEnabled = request.enabled === true;
+        enableMiniChatShortcut(request.enabled === true);
         return;
       case "composer-overlay":
         if (overlayCaller) throw new Error("Only the main window positions the composer.");
@@ -1420,6 +1456,7 @@ async function start() {
     }
   });
   window.on("closed", () => {
+    enableMiniChatShortcut(false);
     for (const tab of tabs.values()) tab.view.webContents.close();
     tabs.clear();
     composerRequested = false;

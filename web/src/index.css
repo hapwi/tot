@@ -1319,7 +1319,10 @@ html[data-tot-overlay-pending]
 .tot-mini-chat section[data-tot-chat-surface] .max-w-\[46rem\] {
   padding-inline: 12px;
 }
-.tot-mini-chat[data-minimized] [data-mini-chat-stage] {
+/* Compact PiP keeps only the input and its own controls. Pending answers stay mounted. */
+.tot-mini-chat[data-minimized] [data-mini-chat-stage],
+.tot-mini-chat[data-minimized] .tot-composer-stack > :not(.tot-composer-tray),
+.tot-mini-chat[data-minimized] .tot-composer-tray > :not([data-mini-chat-input]) {
   display: none;
 }
 .tot-mini-chat[data-minimized] .tot-composer-dock {

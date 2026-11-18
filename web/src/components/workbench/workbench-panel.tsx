@@ -556,8 +556,10 @@ function WorkbenchPanelDetails({
           size="floating"
           aria-label={composerHidden ? "Show mini chat" : "Hide mini chat"}
           data-mini-chat-toggle=""
-          aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
-          title={`${composerHidden ? "Show" : "Hide"} mini chat (${/mac/i.test(navigator.platform) ? "⌘⇧M" : "Ctrl+Shift+M"})`}
+          aria-keyshortcuts={
+            /Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "Meta+M" : "Control+M"
+          }
+          title={`${composerHidden ? "Show" : "Hide"} mini chat (${/Mac|iPhone|iPad|iPod/i.test(navigator.platform) ? "⌘M" : "Ctrl+M"})`}
           aria-controls="tot-composer-dock"
           aria-expanded={!composerHidden}
           onClick={onToggleComposer}

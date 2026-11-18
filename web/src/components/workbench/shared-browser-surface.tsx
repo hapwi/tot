@@ -29,7 +29,7 @@ import {
   type BrowserTab,
 } from "@/lib/browser/types";
 import { surfaces, type BrowserSurface, type Surface } from "@/lib/workbench";
-import type { PreviewCommand, PreviewTab } from "@/lib/workbench-bridge";
+import { isMiniChatShortcut, type PreviewCommand, type PreviewTab } from "@/lib/workbench-bridge";
 import {
   createPreviewStreamClient,
   createPreviewFramePainter,
@@ -408,9 +408,7 @@ function useSharedPageController({
         key === "v" ||
         (!event.altKey &&
           ((key === "t" && !event.shiftKey) ||
-            (key === "m" &&
-              event.shiftKey &&
-              event.currentTarget.closest("#workbench[data-overlay]"))))
+            (isMiniChatShortcut(event) && event.currentTarget.closest("#workbench[data-overlay]"))))
       )
         return;
     }
