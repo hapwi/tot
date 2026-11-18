@@ -559,7 +559,9 @@ test("Tot owns the full native catalog and delegates exact provider/model/option
     target: { providerInstanceId: "grok", model: "custom-research", options: { effort: "high" } },
   };
   assert.equal((await f.invoke("delegate_task", args)).result.structuredContent.taskId, "task");
-  assert.deepEqual(f.nativeCalls[0]!.arguments, args);
+  const { task, ...forwarded } = f.nativeCalls[0]!.arguments as typeof args;
+  assert.deepEqual({ ...forwarded, task: task.split("\n\n")[0] }, args);
+  assert.match(task, /hap-mode\/SKILL\.md/);
   assert.equal(f.workerCalls.length, 0);
   for (const name of ["orchestrator_capabilities", "task_status", "task_cancel"])
     assert.ok((await f.invoke(name, { taskId: "task" })).result);

@@ -65,7 +65,12 @@ test("an already-running Tot at the exact custom origin needs no service command
     paths.push(req.url);
     res.end(JSON.stringify({ service: "tot-workbench", ready: true }));
   });
-  const service = connection(t, { origin, run: async (...command) => commands.push(command) });
+  const service = connection(t, {
+    origin,
+    probeMs: 3000,
+    timeoutMs: 3000,
+    run: async (...command) => commands.push(command),
+  });
   await service.connect();
   assert.equal(await service.probe(), "ready");
   assert.deepEqual(paths, [
