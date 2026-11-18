@@ -1662,6 +1662,9 @@ describe("ClaudeAdapterV2 attachments", () => {
           },
         });
 
+        assert.isFalse(
+          ClaudeAdapterV2.ClaudeProviderCapabilitiesV2.turns.activeSteeringInterruptsTools,
+        );
         assert.equal(offeredMessages[1]?.priority, "next");
         assert.deepEqual(offeredMessages[1]?.message.content, [
           expectedImageBlock,

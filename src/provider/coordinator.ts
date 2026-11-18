@@ -1,3 +1,4 @@
+import { terminalRunStatuses } from "../shared/live-thread.ts";
 import type { WorkRow } from "../shared/records.ts";
 import { briefingGuidance } from "../shared/briefing.ts";
 import { CoordinatorBase } from "./coordinator-base.ts";
@@ -57,7 +58,6 @@ const hash = (value: unknown) =>
     .digest("hex");
 const now = () => new Date().toISOString();
 const modes = ["approval-required", "auto-accept-edits", "full-access"];
-const finished = new Set(["completed", "failed", "interrupted", "cancelled"]);
 const schema = (properties: Record<string, JsonValue>, required: string[] = []) => ({
   type: "object",
   properties,
@@ -2151,7 +2151,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
       this.store.set(`stop:${id}`, { requestedAt: now(), completed: false });
       await this.stop(control.id, control.run_id);
       for (const worker of this.store.get(`workers:${id}`, []))
-        if (!finished.has(worker.status) && worker.runId) {
+        if (!terminalRunStatuses.has(worker.status) && worker.runId) {
           // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
           const stopped = await stopRun(this.store, this.worker, worker, true);
           if (stopped.status === "confirmed")
@@ -2170,7 +2170,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         this.store.get(`stop:${control.id}`)?.completed &&
         this.store
           .get(`workers:${id}`, [])
-          .every((w: { status: string }) => finished.has(w.status));
+          .every((w: { status: string }) => terminalRunStatuses.has(w.status));
       this.store.set(`stop:${id}`, {
         ...this.store.get(`stop:${id}`),
         completed: Boolean(complete),
@@ -2198,7 +2198,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         turnId: session.activeTurnId,
       });
     for (const target of this.store.get(`workers:${id}`, []))
-      if (!finished.has(target.status) && target.runId)
+      if (!terminalRunStatuses.has(target.status) && target.runId)
         // eslint-disable-next-line react-doctor/async-await-in-loop -- each stop confirmation updates the shared worker records before the next run is stopped
         await stopRun(this.store, this.worker, target, true);
     await this.finishStop(id);
@@ -2216,7 +2216,7 @@ export class ProviderCoordinator extends CoordinatorBase<NativeProviderSession> 
         source && session && session.activeTurnId === source.nativeTurnId && session.activeInputId,
       ) || Boolean(control && !this.store.get(`stop:${control.id}`)?.completed);
     for (const target of this.store.get(`workers:${id}`, [])) {
-      if (finished.has(target.status)) continue;
+      if (terminalRunStatuses.has(target.status)) continue;
       if (!target.runId) {
         pending = true;
         continue;

@@ -1,3 +1,4 @@
+import { vi } from "vite-plus/test";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
@@ -21,6 +22,8 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Receipts from "./CommandReceiptStore.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -44,6 +47,7 @@ const adapter = {
 const layerDatabase = SqlitePersistence.layerMemory;
 const layerTest = Layer.mergeAll(
   layerDatabase,
+  Receipts.layer.pipe(Layer.provide(layerDatabase)),
   ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
   ProviderReplayHarness.layerWithRegistry(
     { name: "control-reads" },
@@ -956,4 +960,61 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
       childThreadId: task.childThreadId!,
     });
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
+);
+
+it.effect("a receipt committed after the initial read belongs only to its original thread", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const receipts = yield* Receipts.CommandReceiptStoreV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const first = ThreadId.make("first-worker");
+    const second = ThreadId.make("second-worker");
+    for (const threadId of [first, second])
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-" + threadId),
+        threadId,
+        projectId: ProjectId.make("control-project"),
+        title: threadId,
+        modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+    const commands = [
+      { type: "thread.auto-settle.set", enabled: false, commandId: CommandId.make("setting") },
+      { type: "thread.stop", commandId: CommandId.make("idle-stop") },
+    ] as const;
+    for (const action of commands) {
+      const accepted = yield* orchestrator.dispatch({ ...action, threadId: first });
+      // Model the losing dispatch's initial read before the winner's SQLite commit.
+      const lookup = vi.spyOn(receipts, "getByCommandId");
+      try {
+        lookup.mockReturnValueOnce(Effect.succeed(Option.none()));
+        const error = yield* Effect.flip(orchestrator.dispatch({ ...action, threadId: second }));
+        assert.equal(
+          error._tag,
+          "OrchestratorCommandIdConflictError",
+          action.type + ": " + error.message,
+        );
+        assert.deepEqual(yield* orchestrator.dispatch({ ...action, threadId: first }), accepted);
+      } finally {
+        lookup.mockRestore();
+      }
+    }
+    const wrongOperation = yield* Effect.flip(
+      orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: commands[0].commandId,
+        threadId: first,
+      }),
+    );
+    assert.equal(wrongOperation._tag, "OrchestratorCommandRejectedError");
+    const shell = yield* projections.getThreadShell(second);
+    assert.ok(shell);
+    assert.isNull(shell.autoSettleDisabledAt);
+  }).pipe(Effect.provide(layerTest)),
 );

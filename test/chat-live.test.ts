@@ -160,3 +160,52 @@ test("provider wait and first tool timing use the native run, not the original d
   live.turnItem({ ...item, status: "completed" }, {}, () => "request");
   assert.equal(metrics.length, 2, "reconnect snapshots cannot relog an earlier first event");
 });
+
+test("a V2 rollback retires the exact run on both sides of the live feed", () => {
+  const live = new LiveThread();
+  live.reset("thread");
+  let view = EMPTY_LIVE_THREAD;
+  live.subscribe((frame) => {
+    view = applyThreadFrame(view, frame);
+  });
+  const run = { id: "one", threadId: "thread", status: "running" } as const;
+  live.run(run, () => null);
+  live.run({ ...run, id: "two" }, () => null);
+  for (const runId of ["one", "two"]) {
+    live.message(
+      {
+        id: runId,
+        threadId: "thread",
+        runId,
+        role: "assistant",
+        text: runId,
+        createdAt: "2026-11-17T12:00:00Z",
+        streaming: true,
+      },
+      {},
+      () => null,
+    );
+  }
+  const snapshot = live.snapshot();
+  const restored = applyThreadFrame(EMPTY_LIVE_THREAD, {
+    ...snapshot,
+    runs: snapshot.runs.map((r) => (r.id === "one" ? { ...r, status: "rolled_back" } : r)),
+  });
+  assert.deepEqual(
+    restored.replies.map((r) => r.runId),
+    ["two"],
+  );
+  live.run({ ...run, status: "rolled_back" }, () => null);
+  assert.deepEqual(
+    view.replies.map((r) => r.runId),
+    ["two"],
+  );
+  assert.deepEqual(
+    live.snapshot().runs.map((r) => r.id),
+    ["two"],
+  );
+  assert.deepEqual(
+    view.runs.map((r) => r.id),
+    ["two"],
+  );
+});

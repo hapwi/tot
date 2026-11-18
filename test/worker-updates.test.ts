@@ -372,6 +372,14 @@ test("worker bookkeeping retains its cursor without waking orchestration or rebu
   assert.deepEqual(topics, []);
 });
 
+test("a rolled-back worker clears its active status without a completion report", async (t) => {
+  const f = fixture(t);
+  await f.receive("rolled_back", 1);
+  assert.equal(f.store.get("workers:owner", [])[0].status, "rolled_back");
+  assert.equal(f.deliveries.length, 0);
+  assert.equal(f.facts.length, 0);
+});
+
 test("waiting to completed and duplicate events report one terminal run, using separate internal control and durable evidence", async (t) => {
   const f = fixture(t);
   await f.receive("waiting", 1);

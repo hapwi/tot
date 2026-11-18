@@ -453,3 +453,21 @@ test("a changed final persona answer remains visible after an earlier progress d
     "act-as-reply:active",
   );
 });
+
+test("a rolled-back persona run settles its pending send without relaying discarded output", async (t) => {
+  const f = fixture(t);
+  const sent = await f.threads.send("reviewer", "Review this", "rollback-request");
+  const messageId = String(sent.messageId);
+  f.projection.runs.push({ id: "reverted", userMessageId: messageId, status: "rolled_back" });
+  f.projection.turnItems.push({
+    id: "discarded",
+    type: "assistant_message",
+    runId: "reverted",
+    text: "Discarded output.",
+  });
+  await (f.threads as unknown as { check(): Promise<void> }).check();
+  assert.equal(f.store.get(`act-as-outcome:${messageId}`), "rolled_back");
+  assert.equal(f.threads.working("reviewer"), false);
+  assert.match([...f.replies.values()].join(" "), /rolled back/);
+  assert.doesNotMatch([...f.replies.values()].join(" "), /Discarded output/);
+});
