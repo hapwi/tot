@@ -4,7 +4,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.29.0 - pending publication
+## 0.29.0 - 2026-11-18
+
+Published as [`v0.29.0`](https://github.com/hapwi/tot/releases/tag/v0.29.0) from `e8836fe87221ec391f7039c584cf1a523611d736`. GitHub release `449886670` was marked Latest stable with twelve verified assets.
 
 - The browser start page has a centered search field, Tot’s animated purple orb, and up to three recent pages. Favorites show each site’s favicon above your chosen name. Use the address-bar star to save, rename, or remove a favorite.
 - Fullscreen mini chat prepares its conversation while the browser page is open, so the thread is ready to show. The minimize control matches the close icon at rest.
