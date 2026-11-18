@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { DirectTimeline } from "../../web/src/components/chat/timeline";
 import { DirectComposer } from "../../web/src/components/chat/composer";
 import { WorkSummary, TasksMenu } from "../../web/src/components/work-summary";
 import { WorkingCard } from "../../web/src/components/chat/working-indicator";
@@ -24,7 +25,11 @@ const projection = () =>
       : [],
   });
 let receive: ((value: unknown) => void) | undefined;
+let endStream: (() => void) | undefined;
+let connected = true;
 const rpc = {
+  isConnected: () => connected,
+  checkConnection: async () => connected,
   request: async (tag: string) => {
     if (tag === "attachments.createUploadUrl")
       return {
@@ -44,7 +49,10 @@ const rpc = {
         item({ kind: "snapshot", snapshotSequence: 42, projection: projection() });
         item({ kind: "synchronized" });
       });
-    return { done: new Promise(() => {}), cancel() {} };
+    const done = new Promise<void>((resolve) => {
+      endStream = resolve;
+    });
+    return { done, cancel() {} };
   },
   reset() {},
   close() {},
@@ -55,7 +63,10 @@ Object.assign(window, {
   connectionFixture: {
     snapshot: () => receive?.({ kind: "snapshot", snapshotSequence: 42, projection: projection() }),
     synchronized: () => receive?.({ kind: "synchronized" }),
-    offline: () => session.thread.offline(),
+    offline: () => {
+      connected = false;
+      endStream?.();
+    },
   },
 });
 const shell = new TotStore();
@@ -135,6 +146,7 @@ Object.assign(shell.getState(), {
   },
 });
 function Fixture() {
+  const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   const [error, setError] = useState("");
@@ -149,29 +161,33 @@ function Fixture() {
           </div>
           <TasksMenu />
         </header>
-        <section
-          aria-label="Messages"
-          className="mx-auto w-full max-w-[46rem] px-4 pt-8 text-sm leading-relaxed"
-        >
-          <div className="ml-auto w-fit max-w-[85%] rounded-2xl bg-muted px-4 py-2">
-            Check which repository and branch I am on.
-          </div>
-          <p className="mt-5 border-b border-border pb-2 text-xs text-muted-foreground">
-            Worked for 15s
-          </p>
-          <p className="mt-3">This is Tot, your persistent head developer and project lead.</p>
-          <ul className="mt-3 list-disc space-y-1 pl-5">
-            <li>
-              <strong>Repository</strong> Tot
-            </li>
-            <li>
-              <strong>Current branch</strong> <code>fix/composer-redesign</code>
-            </li>
-            <li>
-              <strong>Working tree</strong> Local interface changes ready to inspect.
-            </li>
-          </ul>
-        </section>
+        {new URLSearchParams(location.search).has("cold") ? (
+          <DirectTimeline composerInset={120} scrollToEndRef={scrollToEndRef} onError={setError} />
+        ) : (
+          <section
+            aria-label="Messages"
+            className="mx-auto w-full max-w-[46rem] px-4 pt-8 text-sm leading-relaxed"
+          >
+            <div className="ml-auto w-fit max-w-[85%] rounded-2xl bg-muted px-4 py-2">
+              Check which repository and branch I am on.
+            </div>
+            <p className="mt-5 border-b border-border pb-2 text-xs text-muted-foreground">
+              Worked for 15s
+            </p>
+            <p className="mt-3">This is Tot, your persistent head developer and project lead.</p>
+            <ul className="mt-3 list-disc space-y-1 pl-5">
+              <li>
+                <strong>Repository</strong> Tot
+              </li>
+              <li>
+                <strong>Current branch</strong> <code>fix/composer-redesign</code>
+              </li>
+              <li>
+                <strong>Working tree</strong> Local interface changes ready to inspect.
+              </li>
+            </ul>
+          </section>
+        )}
         <div className="tot-composer-dock absolute inset-x-0 bottom-0 px-3 pb-5 sm:px-6">
           <div className="tot-composer-shell tot-composer-stack mx-auto flex w-full max-w-[46rem] flex-col gap-2">
             <WorkSummary>

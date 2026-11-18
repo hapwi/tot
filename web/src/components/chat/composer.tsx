@@ -565,6 +565,13 @@ function useDirectComposerController({
     invokedPersona,
     personaCatalog,
   );
+  const quietStartup =
+    !paused &&
+    !personaBlocked &&
+    (state.status === "connecting" || state.status === "synchronizing") &&
+    !draft.trim() &&
+    !photos.length &&
+    !sendableReferences;
   const blocked = deriveDirectComposerControllerBlocked(
     paused,
     personaBlocked,
@@ -1101,6 +1108,7 @@ function useDirectComposerController({
     attach,
     attachments,
     blocked,
+    blockedNotice: quietStartup ? null : blocked,
     needsStyleRequest,
     busy,
     canStash,
@@ -1175,7 +1183,7 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
     appPick,
     appPickerId,
     attach,
-    blocked,
+    blockedNotice,
     chooseApp,
     chooseSlash,
     deliverPersona,
@@ -1353,9 +1361,9 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
             </ul>
           </PopoverContent>
         </Popover>
-        {blocked && (
+        {blockedNotice && (
           <p role="status" className="px-3 py-1.5 text-xs text-muted-foreground">
-            {blocked}
+            {blockedNotice}
           </p>
         )}
         {viewState.needsStyleRequest && (
@@ -1687,7 +1695,7 @@ function deriveDirectComposerControllerBlocked(
           ? null
           : {
               live: null,
-              connecting: "Connecting to Tot…",
+              connecting: "Loading conversation…",
               synchronizing: "Syncing conversation…",
               disconnected: "Reconnecting to Tot…",
               closed: "Conversation unavailable",

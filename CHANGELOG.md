@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Opening chat now moves from the desktop connection screen into the conversation. You can draft while history loads.
+- Scheduled routines use compact rows with schedule icons, one timing line, and aligned edit, delete and pause controls.
+
 - Settings shows the current host update step and a download bar when the host reports a percentage. Repeated status checks keep the card steady.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.

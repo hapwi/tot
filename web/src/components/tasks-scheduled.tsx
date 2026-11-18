@@ -2,11 +2,27 @@ import { useState } from "react";
 import { getJson, post, type RoutinesResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { PenLineIcon, Trash2Icon } from "@/components/icons";
+import {
+  CalendarClockIcon,
+  PenLineIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  ZapIcon,
+} from "@/components/icons";
 import { RoutineEditor } from "@/components/routine-editor";
 import { routineReference } from "@/lib/chat/routine-references";
-import { cadence } from "@/lib/routine-presentation";
+import { cadence, scheduledTiming } from "@/lib/routine-presentation";
 import { Input } from "@/components/ui/input";
+
+function ScheduleIcon({
+  type,
+}: {
+  type: RoutinesResponse["routines"][number]["schedule"]["type"];
+}) {
+  if (type === "event") return <ZapIcon className="size-4" />;
+  if (type === "interval" || type === "provider_reset") return <RefreshCwIcon className="size-4" />;
+  return <CalendarClockIcon className="size-4" />;
+}
 
 function WebhookSetup({ id }: { id: string }) {
   const [key, setKey] = useState<{ secret: string; path: string } | null>(null);
@@ -125,10 +141,11 @@ export function ScheduledTasks({
       )}
       <ul className="divide-y divide-border/60">
         {data?.routines.map((routine) => (
-          <li key={routine.id} className="flex flex-wrap items-start gap-3 py-3">
+          <li key={routine.id} className="flex flex-wrap items-center gap-x-2 gap-y-2 py-2">
             <button
               type="button"
-              className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+              title={`Attach to chat · ${cadence(routine.schedule, routine.timeZone)} (${routine.timeZone})`}
+              className="group flex min-w-0 flex-1 items-center gap-2.5 rounded-lg py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
               onClick={() => {
                 window.dispatchEvent(
                   new CustomEvent("tot-routine-reference", {
@@ -137,28 +154,27 @@ export function ScheduledTasks({
                 );
               }}
             >
-              <span className="block text-ui font-medium [overflow-wrap:anywhere]">
-                {routine.title}
+              <span
+                aria-hidden="true"
+                className="grid size-8 shrink-0 place-items-center rounded-lg bg-foreground/5 text-muted-foreground group-hover:text-foreground"
+              >
+                <ScheduleIcon type={routine.schedule.type} />
               </span>
-              <span className="mt-1 block text-xs text-muted-foreground">
-                {cadence(routine.schedule, routine.timeZone)}
+              <span className="min-w-0">
+                <span className="block text-ui font-medium leading-snug [overflow-wrap:anywhere]">
+                  {routine.title}
+                </span>
+                <span className="mt-0.5 block text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
+                  {scheduledTiming(routine)}
+                </span>
+                {routine.lastError && (
+                  <span className="mt-1 block text-xs text-destructive [overflow-wrap:anywhere]">
+                    {routine.lastError}
+                  </span>
+                )}
               </span>
-              <span className="mt-1 block text-xs text-muted-foreground">
-                {!routine.enabled
-                  ? "Paused"
-                  : routine.nextRunAt
-                    ? `Next: ${new Date(routine.nextRunAt).toLocaleString([], { timeZone: routine.timeZone, dateStyle: "medium", timeStyle: "short" })}`
-                    : routine.schedule.type === "event"
-                      ? "Waiting for an event"
-                      : routine.schedule.type === "provider_reset"
-                        ? "Waiting for a confirmed reset"
-                        : "No further runs"}
-              </span>
-              {routine.lastError && (
-                <span className="mt-1 block text-xs text-destructive">{routine.lastError}</span>
-              )}
             </button>
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
               <Button
                 type="button"
                 variant="ghost"
@@ -190,6 +206,7 @@ export function ScheduledTasks({
                 <Trash2Icon />
               </Button>
               <Switch
+                className="ml-1.5"
                 aria-label={`${routine.enabled ? "Pause" : "Resume"} ${routine.title}`}
                 checked={routine.enabled}
                 disabled={busy !== null}

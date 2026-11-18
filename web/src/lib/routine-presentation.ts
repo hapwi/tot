@@ -1,4 +1,4 @@
-import type { RoutineSchedule } from "./api";
+import type { Routine, RoutineSchedule } from "./api";
 
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
@@ -57,4 +57,27 @@ export function cadence(schedule: RoutineSchedule, timeZone: string) {
     })}`;
   if (schedule.type === "interval") return every(schedule.everyMs);
   return `${days(schedule.weekdays)} · ${clock(schedule.timeOfDay)}`;
+}
+
+/** Compact schedule and next occurrence, in the routine's own time zone. */
+export function scheduledTiming({ schedule, enabled, nextRunAt, timeZone }: Routine) {
+  const rule = cadence(schedule, timeZone);
+  if (!enabled) return `Paused · ${rule}`;
+  if (schedule.type === "once" && nextRunAt && Date.parse(nextRunAt) === Date.parse(schedule.runAt))
+    return rule;
+  if (!nextRunAt) {
+    if (schedule.type === "event") return rule;
+    return `${rule} · ${schedule.type === "provider_reset" ? "Awaiting reset" : "No further runs"}`;
+  }
+  const next = new Date(nextRunAt);
+  const date = next.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone,
+  });
+  if (schedule.type === "once") return `Once · ${date}`;
+  const frequency = schedule.type === "fixed_time" ? days(schedule.weekdays) : rule;
+  return `${frequency} · Next ${date}`;
 }
