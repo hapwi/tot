@@ -243,9 +243,10 @@ try {
       await page.waitForFunction(() =>
         ((window as any).paneFixture.calls as any[]).some((c) => c.visible),
       );
-      const bounds = await page.evaluate(
-        () => ((window as any).paneFixture.calls as any[]).filter((c) => c.visible).at(-1).bounds,
+      const { bounds, cornerRadius } = await page.evaluate(
+        () => ((window as any).paneFixture.calls as any[]).filter((c) => c.visible).at(-1),
       );
+      assert.equal(cornerRadius, edgeToEdge ? 0 : 11, "native clip matches pane corners");
       const paneBorder = Number.parseFloat(metrics.work.border);
       assert.ok(Math.abs(bounds.x - metrics.work.x - paneBorder) <= 1, "page meets left edge");
       assert.ok(
@@ -413,16 +414,22 @@ try {
     const editor = chat.locator("textarea");
     await message.waitFor();
     await editor.fill("Draft to keep");
+    const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
+    await moveHandle.press("ArrowUp");
     const expanded = (await chat.boundingBox())!;
     await chat.getByRole("button", { name: "Minimize mini chat" }).click();
     assert.ok(!(await message.isVisible()));
-    assert.ok((await chat.boundingBox())!.height < expanded.height / 2);
+    const compact = (await chat.boundingBox())!;
+    assert.ok(compact.height < expanded.height / 2);
+    assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
+    await moveHandle.press("ArrowUp");
     assert.equal(await editor.inputValue(), "Draft to keep");
     await chat.getByRole("button", { name: "Expand mini chat" }).click();
     await message.waitFor();
     await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
     const moved = (await chat.boundingBox())!;
     assert.equal(moved.x, expanded.x - 16);
+    assert.equal(moved.y, expanded.y - 16);
     await editor.press("Meta+Shift+m");
     await chat.waitFor({ state: "hidden" });
     await page.reload();

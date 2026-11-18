@@ -46,6 +46,7 @@ export type DesktopRequest =
   | { action: "capture"; input: { tabId: string } }
   | { action: "external"; input: { url: string } };
 export type NativePreview = {
+  cornerRadius?: number;
   viewportReady?: boolean;
   view: WebContentsView;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;

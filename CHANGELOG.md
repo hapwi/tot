@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Browser pages follow the rounded work-area corners. Minimizing the floating chat folds the thread down toward the composer, and expanding it opens the thread upward from the same spot.
+
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.28.0 - 2026-11-18

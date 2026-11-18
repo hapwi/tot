@@ -89,6 +89,7 @@ export type PreviewCommand =
   | { type: "setProject"; tabId: string; projectId: string | null };
 export type PreviewBounds = {
   tabId: string;
+  cornerRadius?: number;
   visible: boolean;
   bounds: { x: number; y: number; width: number; height: number };
 };

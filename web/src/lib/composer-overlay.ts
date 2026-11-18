@@ -155,8 +155,9 @@ export function useComposerOverlayHost(
   const [minimized, setMinimized] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState(0);
   const toggleSize = useStableCallback(() => {
-    setPosition({ x: frame.x, y: frame.y });
-    setMinimized(!minimized);
+    // Use the visible anchor if the viewport has clamped a saved position.
+    if (position) setPosition({ x: frame.x, y: frame.y + frame.height - maxHeight });
+    setMinimized((previous) => !previous);
   });
   const hide = useRef(onHide);
   useLayoutEffect(() => {
@@ -211,7 +212,8 @@ export function useComposerOverlayHost(
           ?.style.setProperty("--workbench-bottom", `${area.height - next.y}px`);
     }
     if (finished) {
-      const point = { x: next.x, y: next.y };
+      // Save the expanded top even when dragging the compact panel. Both sizes share a bottom edge.
+      const point = { x: next.x, y: next.y + next.height - maxHeight };
       setPosition(point);
       try {
         localStorage.setItem(MINI_CHAT_POSITION_KEY, JSON.stringify(point));
@@ -359,7 +361,12 @@ export function useComposerOverlayHost(
   const desiredHeight = minimized
     ? (native ? peer.height : measuredHeight) || maxHeight
     : maxHeight;
-  const frame = area ? miniChatLayout(area, position, Math.min(desiredHeight, maxHeight)) : HIDDEN;
+  const panelHeight = Math.min(desiredHeight, maxHeight);
+  const anchoredPosition = position && {
+    x: position.x,
+    y: position.y + maxHeight - panelHeight,
+  };
+  const frame = area ? miniChatLayout(area, anchoredPosition, panelHeight) : HIDDEN;
   const { x, y, width, height } = frame;
   useLayoutEffect(() => {
     if (panel.current) panel.current.style.translate = "";

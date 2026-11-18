@@ -123,12 +123,12 @@ export function usePreviewBounds(
     const current = ++generation.current;
     let disposed = false;
     const id = tabId;
-    const push = (visible: boolean, bounds = NO_BOUNDS) => {
-      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
+    const push = (visible: boolean, bounds = NO_BOUNDS, cornerRadius = 0) => {
+      const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}:${cornerRadius}`;
       if (sent.current.get(id) === key)
         return pendingBounds.current.get(id) ?? Promise.resolve(false);
       sent.current.set(id, key);
-      const pending = bridge.setPreviewBounds({ tabId: id, visible, bounds }).then(
+      const pending = bridge.setPreviewBounds({ tabId: id, visible, bounds, cornerRadius }).then(
         () => true,
         () => {
           if (sent.current.get(id) === key) sent.current.delete(id);
@@ -198,15 +198,17 @@ export function usePreviewBounds(
       };
       if (bounds.width <= 0 || bounds.height <= 0) hide();
       else
-        void push(true, bounds).then((updated) => {
-          if (!updated || disposed) return;
-          // Keep the captured page behind the guest until its restored surface can paint.
-          requestAnimationFrame(() => {
+        void push(true, bounds, parseFloat(getComputedStyle(el).borderBottomLeftRadius) || 0).then(
+          (updated) => {
+            if (!updated || disposed) return;
+            // Keep the captured page behind the guest until its restored surface can paint.
             requestAnimationFrame(() => {
-              if (!disposed) setFrozen(null);
+              requestAnimationFrame(() => {
+                if (!disposed) setFrozen(null);
+              });
             });
-          });
-        });
+          },
+        );
     };
     let frame = 0;
     const schedule = () => {

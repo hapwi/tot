@@ -830,6 +830,21 @@ async function bounds(input: PreviewBounds) {
     hide(tab);
     return;
   }
+  // Native guests paint above the shell, outside the workbench's CSS clip.
+  const cssRadius = input.cornerRadius ?? 0;
+  const radius = Number.isFinite(cssRadius)
+    ? Math.max(
+        0,
+        Math.min(
+          Math.round(cssRadius * window.webContents.getZoomFactor()),
+          Math.floor(Math.min(rectangle.width, rectangle.height) / 2),
+        ),
+      )
+    : 0;
+  if (tab.cornerRadius !== radius) {
+    tab.view.setBorderRadius(radius);
+    tab.cornerRadius = radius;
+  }
   const previousBounds = tab.view.getBounds();
   if (
     Object.keys(rectangle).some(
