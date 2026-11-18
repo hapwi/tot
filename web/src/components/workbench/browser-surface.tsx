@@ -21,6 +21,7 @@ import {
   MoreHorizontalIcon,
   RotateCwIcon,
   SquareIcon,
+  StarIcon,
 } from "@/components/icons";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { useStoreSelector } from "@/state/selectors";
@@ -55,6 +56,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SurfaceState } from "./surface-state";
+import { FavoriteButton, FavoritesGrid, useFavorites, type Favorite } from "./browser-favorites";
 import { useSurfaceActive } from "./surface-active";
 import { pendingBrowser, savePendingBrowser, createPendingBrowser } from "./browser-opening";
 import { useSharedBrowserState, useSharedBrowsers } from "./shared-browser-context";
@@ -85,12 +87,15 @@ export function Address({
   onOpen,
   onEdit,
   large = false,
+  favorite,
 }: {
   loading?: boolean;
   initial: string;
   onOpen: (url: string) => void;
   onEdit?: (text: string) => void;
   large?: boolean;
+  /** The open page, which the star in the address bar adds to or edits in favorites. */
+  favorite?: Favorite;
 }) {
   const [text, setText] = useState(initial === "about:blank" ? "" : initial);
   const [error, setError] = useState<string | null>(null);
@@ -162,6 +167,7 @@ export function Address({
           }}
         />
         <InputGroupAddon align="inline-end">
+          {favorite && <FavoriteButton key={favorite.url} page={favorite} />}
           <InputGroupButton type="submit" size="icon-xs" aria-label="Go" disabled={!text.trim()}>
             <ArrowUpRightIcon />
           </InputGroupButton>
@@ -344,8 +350,9 @@ function pageLabel(url: string) {
     return { host: url, rest: "" };
   }
 }
-function RecentPages({ onOpen }: { onOpen: (url: string) => void }) {
-  const [recent] = useState(() => readRecent(null));
+/** The new-tab page shows only the latest few pages; the stored history stays intact. */
+const RECENT_SHOWN = 3;
+function RecentPages({ recent, onOpen }: { recent: string[]; onOpen: (url: string) => void }) {
   if (!recent.length) return null;
   return (
     <section aria-label="Recent pages" className="flex flex-col gap-1">
@@ -468,6 +475,14 @@ function BlankPage({
   );
 }
 
+const addressShortcut = (
+  <KbdGroup className="align-middle">
+    <Kbd>{mac ? "⌘" : "Ctrl"}</Kbd>
+    <Kbd>L</Kbd>
+  </KbdGroup>
+);
+
+/** Favorites first, then the last few pages, then any project pages. */
 function NewTabPage({
   onOpen,
   description,
@@ -477,25 +492,46 @@ function NewTabPage({
   description?: ReactNode;
   children?: ReactNode;
 }) {
+  const favorites = useFavorites();
+  const [history] = useState(() => readRecent(null));
+  const recent = history
+    .filter((url) => !favorites.some((favorite) => favorite.url === url))
+    .slice(0, RECENT_SHOWN);
+  if (!favorites.length && !recent.length)
+    return (
+      <BlankPage
+        title="New tab"
+        description={
+          description ?? (
+            <>
+              Search the web or enter an address. {addressShortcut} focuses the address bar.
+            </>
+          )
+        }
+      >
+        {children}
+      </BlankPage>
+    );
   return (
-    <BlankPage
-      title="New tab"
-      description={
-        description ?? (
-          <>
-            Search the web or enter an address.{" "}
-            <KbdGroup className="align-middle">
-              <Kbd>{mac ? "⌘" : "Ctrl"}</Kbd>
-              <Kbd>L</Kbd>
-            </KbdGroup>{" "}
-            focuses the address bar.
-          </>
-        )
-      }
-    >
-      <RecentPages onOpen={onOpen} />
-      {children}
-    </BlankPage>
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-xl flex-col gap-7 px-4 pt-[min(12vh,6rem)] pb-10 sm:px-5">
+        {favorites.length ? (
+          <FavoritesGrid favorites={favorites} onOpen={onOpen} />
+        ) : (
+          <p className="px-2 text-ui-xs text-muted-foreground">
+            Select{" "}
+            <StarIcon className="inline size-3.5 align-[-0.15em]" />
+            <span className="sr-only">the star</span> in the
+            address bar to add a page to favorites.
+          </p>
+        )}
+        <RecentPages recent={recent} onOpen={onOpen} />
+        {children}
+        <p className="px-2 text-center text-ui-xs text-pretty text-muted-foreground">
+          {description ?? <>{addressShortcut} focuses the address bar.</>}
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -683,7 +719,12 @@ function BrowserToolbar({
         onReload: () => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id }),
       }}
     >
-      <Address loading={tab.loading} initial={tab.url} onOpen={onOpen} />
+      <Address
+        loading={tab.loading}
+        initial={tab.url}
+        onOpen={onOpen}
+        favorite={{ url: tab.url, title: tab.title, favicon: tab.favicon ?? undefined }}
+      />
       <Button
         variant="ghost"
         size="icon-sm"

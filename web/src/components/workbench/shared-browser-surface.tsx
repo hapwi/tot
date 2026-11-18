@@ -572,6 +572,7 @@ function SharedPageContent({ model }: { model: ReturnType<typeof useSharedPageCo
         <Address
           loading={tab.navStatus._tag === "Loading" || (connected && !painted)}
           initial={address}
+          favorite={{ url: address, title: manual.title }}
           onOpen={(url) => {
             if (!send({ type: "navigate", url }))
               setError("Take control before navigating this tab.");

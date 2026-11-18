@@ -90,6 +90,7 @@ export function MiniChatHeader({
         <Button
           size="icon-xs"
           variant="ghost"
+          className="aria-expanded:not-hover:bg-transparent"
           aria-expanded={!minimized}
           aria-label={minimized ? "Expand mini chat" : "Minimize mini chat"}
           title={minimized ? "Expand mini chat" : "Minimize mini chat"}
