@@ -408,6 +408,22 @@ export function TaskDetail({ task }: { task: WorkSummaryItem }) {
               Discuss
             </Button>
           </header>
+          {task.issue && (
+            <Section title={task.issue.state === "open" ? "Open issue" : "Closed issue"}>
+              {task.issue.assignees.length > 0 && (
+                <p>Assigned to {task.issue.assignees.join(", ")}</p>
+              )}
+              {task.issue.labels.length > 0 && <p>{task.issue.labels.join(" · ")}</p>}
+              {task.issue.lastComment && (
+                <div>
+                  <p className="text-xs text-muted-foreground">
+                    Latest comment · {task.issue.commentCount} total
+                  </p>
+                  <p className="whitespace-pre-wrap break-words">{task.issue.lastComment}</p>
+                </div>
+              )}
+            </Section>
+          )}
           <TaskDecisions task={task} />
           <TaskOutlook task={task} />
           <TaskResult task={task} />

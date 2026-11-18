@@ -15,6 +15,13 @@ export const taskStatus = (item: WorkSummaryItem) =>
 export function taskListStatus(item: WorkSummaryItem, _now = Date.now()) {
   // Live work outranks a remembered status such as "In review", so the icon, the section and the
   // counts agree that someone is working on it. The remembered status returns when the work stops.
+  if (
+    item.issue &&
+    !item.isWorking &&
+    !item.blocked &&
+    ["Filed", "Closed issue"].includes(item.label)
+  )
+    return { state: item.state, label: item.label };
   if (item.state === "queued")
     return { state: "queued" as const, label: item.statusOverride ? item.label : "Queued" };
   if (item.blocked && ["done", "shipped"].includes(item.state))

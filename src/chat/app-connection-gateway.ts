@@ -1,3 +1,4 @@
+import { issueTools, isIssueTool, isIssueRead, taskIssueCommand } from "../task-issues.ts";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -121,6 +122,7 @@ export async function appConnectionGateway(
     const nativeCall =
       typeof name === "string" &&
       !name.startsWith("app_") &&
+      !isIssueTool(name) &&
       name !== BROWSER_ACT &&
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
@@ -159,7 +161,11 @@ export async function appConnectionGateway(
     else if (body.method === "tools/list") {
       const [tools, { compatible }] = await Promise.all([listMcpTools(native), currentSession()]);
       result = {
-        tools: [...totBrowserTools(tools), ...(compatible ? apps.tools(identity) : [])],
+        tools: [
+          ...totBrowserTools(tools).filter((tool) => !isIssueTool(tool.name)),
+          ...issueTools.filter((tool) => isIssueRead(tool.name)),
+          ...(compatible ? apps.tools(identity) : []),
+        ],
       };
     } else if (
       body.method === "tools/call" &&
@@ -169,7 +175,31 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (name === BROWSER_ACT || browserOperation(name)) {
+      if (isIssueTool(name)) {
+        if (!isIssueRead(name))
+          throw new Error("Project workers can read the local issues assigned to their project.");
+        const { projection, source } = await currentSession();
+        const run = projection.runs.find(
+          (value) =>
+            value.providerThreadId === source.id &&
+            ["preparing", "starting", "running", "waiting"].includes(value.status),
+        );
+        if (!run || chat.store.get(`stopped-run:${run.id}`) || !projection.thread.projectId)
+          throw new Error("The project worker is no longer active.");
+        const issue = taskIssueCommand(
+          chat.store,
+          {
+            sourceId: run.id,
+            environmentId: identity.environmentId,
+            projectId: projection.thread.projectId,
+            threadId: identity.threadId,
+            coordinator: false,
+          },
+          name,
+          args,
+        );
+        result = { content: [{ type: "text", text: JSON.stringify(issue) }] };
+      } else if (name === BROWSER_ACT || browserOperation(name)) {
         browserRequest = true;
         const { projection, source } = await currentSession();
         const run = projection.runs.find(

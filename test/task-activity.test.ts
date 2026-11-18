@@ -131,6 +131,33 @@ function fixture(t: test.TestContext) {
   return { store, directory, t3, binding, input, rows };
 }
 
+test("chat can file an issue and find the same visible task through its normal tools", async (t) => {
+  const f = fixture(t);
+  const { CoordinatorBase } = await import("../src/provider/coordinator-base.ts");
+  const coordinator = {
+    store: f.store,
+    session: () => ({ ...f.store.get("chat-session:session"), activeInputId: "source" }),
+    work: (id: string) => f.store.all("work", "id=?", id)[0],
+    source: () => ({ assertCurrent() {}, async verify() {} }),
+    notify() {},
+  } as never;
+  const invoke = (name: string, args: Record<string, unknown>) =>
+    CoordinatorBase.prototype.tool.call(coordinator, "session", name, args);
+  const created = (await invoke("create_issue", { title: "Saved from chat" })) as { key: string };
+  assert.ok(created.key.startsWith("issue-"));
+  await invoke("comment_on_issue", { key: created.key, body: "Confirmed from chat." });
+  const list = (await invoke("tot_tasks", { query: "Saved from chat" })) as {
+    items: { id: string; visibleInTaskBar: boolean }[];
+  };
+  assert.ok(list.items.some((item) => item.id === created.key && item.visibleInTaskBar));
+  await invoke("set_issue_state", { key: created.key, state: "closed" });
+  const history = (await invoke("tot_tasks", {
+    query: "Saved from chat",
+    includeHistory: true,
+  })) as typeof list;
+  assert.ok(history.items.some((item) => item.id === created.key && !item.visibleInTaskBar));
+});
+
 test("task list and explicit reads supply the exact close-out revision without guessing", async (t) => {
   const f = fixture(t);
   const { CoordinatorBase } = await import("../src/provider/coordinator-base.ts");
