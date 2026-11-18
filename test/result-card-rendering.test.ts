@@ -44,6 +44,27 @@ test("chat renders fractional scores and keeps malformed result payloads out of 
     assert.match(html, /My team/);
     assert.match(html, />116\.60</);
     assert.match(html, /193\.62/);
+    const matchups = [
+      card,
+      {
+        ...card,
+        teams: [
+          { name: "Home", score: 0 },
+          { name: "Away", score: 3 },
+        ],
+      },
+    ];
+    const scoreboard = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: matchups
+          .map((game) => fenced(JSON.stringify({ ...game, source: { label: "League feed" } })))
+          .join("\n\n"),
+        resultCards: true,
+      }),
+    );
+    assert.equal(scoreboard.match(/data-slot="tot-result-card"/g)?.length, 2);
+    assert.match(scoreboard, /My team/);
+    assert.match(scoreboard, /Home/);
     for (const raw of ['{"privatePayload":"raw data"}', '{"type":"score"', "not JSON"]) {
       for (const streaming of [false, true]) {
         const result = render(raw, streaming);

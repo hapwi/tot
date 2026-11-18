@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sports score requests default to a card for each verified game, including scores from feeds that supply no game link.
+
 - Opening chat now moves from the desktop connection screen into the conversation. You can draft while history loads.
 - Scheduled routines use compact rows with schedule icons, one timing line, and aligned edit, delete and pause controls.
 
