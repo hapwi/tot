@@ -17,6 +17,7 @@ import {
   useId,
   useRef,
   useState,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { useDirectChat, useDirectChatState } from "./chat-context";
@@ -43,6 +44,7 @@ import { LocalNavigationContext } from "@/lib/local-navigation";
 import { chatDraftKeys, nativeDraftPhotos, type NativeDraftPhoto } from "@/lib/chat/draft";
 import {
   ComposerAttachments,
+  CompactDraftDetails,
   ComposerToolbar,
   useAttachmentDraft,
   useComposerSize,
@@ -97,11 +99,13 @@ import {
 } from "@/lib/chat/browser-references";
 
 export function DirectComposer({
+  compact,
   editorRef,
   attachRef,
   onSubmitted,
   onError,
 }: {
+  compact?: boolean;
   editorRef: RefObject<HTMLTextAreaElement | null>;
   attachRef: RefObject<((files: File[]) => void) | null>;
   onSubmitted: () => void;
@@ -109,6 +113,7 @@ export function DirectComposer({
 }) {
   return (
     <DirectComposerContent
+      compact={compact}
       {...useDirectComposerController({ editorRef, attachRef, onSubmitted, onError })}
     />
   );
@@ -1180,7 +1185,9 @@ function useDirectComposerController({
   };
 }
 
-function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerController>) {
+function DirectComposerContent(
+  viewState: ReturnType<typeof useDirectComposerController> & { compact?: boolean },
+) {
   const {
     appOpen,
     appOptions,
@@ -1375,8 +1382,20 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
             Describe the change, like “make the chat text larger.”
           </p>
         )}
-        <ComposerPreviews viewState={viewState} />
-        <ComposerInput viewState={viewState} />
+        {!viewState.compact && <ComposerPreviews viewState={viewState} />}
+        <ComposerInput
+          viewState={viewState}
+          draftDetails={
+            viewState.compact &&
+            (viewState.photos.length > 0 || viewState.records.length > 0 || viewState.tasks.length > 0)
+              ? (
+                  <CompactDraftDetails>
+                    <ComposerPreviews viewState={viewState} />
+                  </CompactDraftDetails>
+                )
+              : undefined
+          }
+        />
       </form>
       <PastedTextViewer
         item={viewing}
@@ -1390,8 +1409,10 @@ function DirectComposerContent(viewState: ReturnType<typeof useDirectComposerCon
 
 function ComposerInput({
   viewState,
+  draftDetails,
 }: {
   viewState: ReturnType<typeof useDirectComposerController>;
+  draftDetails?: ReactNode;
 }) {
   const {
     active,
@@ -1432,6 +1453,7 @@ function ComposerInput({
       <ComposerDropTarget dragging={dragging} />
       <ComposerEditor viewState={viewState} />
       <ComposerToolbar
+        draftDetails={draftDetails}
         leading={
           invoked &&
           !reply && <ComposerInputDetails sectionState={{ invokedPersona, invoked, setInvoked }} />
