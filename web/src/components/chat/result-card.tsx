@@ -5,7 +5,7 @@ import { ResultFrame as Frame, ResultLogo as Logo } from "./result-card-frame";
 import { DomainResultCard } from "./result-card-layouts";
 import { cn } from "@/lib/utils";
 import {
-  scoreTeamLogo,
+  leagueTeamLogo,
   type TotResultCard,
 } from "../../../../backend/packages/shared/src/totResultCard.ts";
 
@@ -40,7 +40,11 @@ function ScoreResult({ card }: { card: ScoreCard }) {
       <div className="flex flex-col gap-4">
         {keyedEntries(card.teams).map(({ value: team, key }) => (
           <div key={key} className="flex min-w-0 items-center gap-3">
-            <Logo src={scoreTeamLogo(team, card.league)} name={team.name} />
+            <Logo
+              src={team.logoUrl}
+              fallbackSrc={leagueTeamLogo(team.abbreviation, card.league)}
+              name={team.name}
+            />
             <span className="min-w-0 flex-1 font-medium">{team.name}</span>
             <span
               className={cn(
