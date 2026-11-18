@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot loads a shorter default chat prompt and keeps detailed Hapstack instructions in the worker guide. The pinned skill location stays available in chat.
+
 - In chat, `/customize` takes a plain-language style request directly to Tot, including while a persona is selected. Tot can add a focused change to a long stylesheet and detect edits made in Settings before saving.
 
 - Edit interface CSS in Settings → Appearance. Preview on this device, save to update connected web and desktop clients live, and undo or remove a style from a paired device. Opening Tot with `?defaultStyle=1` temporarily uses the default styling for recovery.

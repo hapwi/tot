@@ -50,7 +50,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   assert.match(text, /Reuse what this chat established; fetch only what's missing/);
   assert.match(text, /Quick lookups need no preamble; announce only longer work/);
   assert.match(text, /Claim started only after tool acceptance/);
-  assert.match(text, /After dispatch, avoid another acknowledgement/);
+  assert.match(text, /After dispatch, report only a meaningful change or failure/);
   assert.doesNotMatch(text, /Dispatch first, reply once|Reply once per turn, after tools/);
   assert.match(text, /Do not inventory workers or page the global plan just to reply/);
   assert.match(
@@ -86,14 +86,15 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 57);
+  assert.equal(policy.version, 58);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
   assert.match(policy.text, /respect declines, and wait for opt-in before setup/);
   const { text } = policy;
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
-    /Tools bind the current request; accepted children retain it/,
+    /Tools act for the current request/,
+    /Accepted project workers and private children retain their original request/,
     /omit internal bookkeeping and unrelated finished work/,
     /Dispatch independent work before investigating/,
     /Answer quick follow-ups directly while accepted children continue/,
@@ -153,15 +154,31 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
     /needs-input/g,
   ])
     assert.equal(guidance.match(once)?.length, 1, String(once));
-  assert.ok(Buffer.byteLength(text) <= 8650, `${Buffer.byteLength(text)} bytes`);
-  assert.ok(policy.workflow.enabled);
   assert.match(policy.guides.workers ?? "", /tot_usage limit\/reset snapshots/);
+});
+
+test("the default chat prompt fits the 8650-byte budget with bundled and installed worker skills", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-instruction-budget-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.set("coordinator-backend", "tot-t3");
+  const policy = providerInstructions(store);
+  assert.ok(policy.workflow.enabled);
+  assert.ok(Buffer.byteLength(policy.text) <= 8650, `${Buffer.byteLength(policy.text)} bytes`);
   store.set("hapstack-effective", {
     ...policy.workflow.bundle,
     source: "app-managed",
     entryPath: `/home/runner/.local/share/tot/hapstack/versions/${"a".repeat(40)}/skills/hap-mode/SKILL.md`,
   });
-  const installedText = providerInstructions(store).text;
+  const installed = providerInstructions(store);
+  assert.ok(installed.workflow.enabled);
+  assert.ok(installed.text.includes(installed.workflow.bundle.commit));
+  assert.ok(installed.text.includes(installed.workflow.bundle.entryPath));
+  assert.ok(installed.guides.workers.includes(installed.workflow.bundle.entryPath));
+  const installedText = installed.text;
   assert.ok(
     Buffer.byteLength(installedText) <= 8650,
     `${Buffer.byteLength(installedText)} bytes with an installed workflow path`,
