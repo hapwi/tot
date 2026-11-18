@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The chat header shows a softly animated orb that spins continuously while Tot works and drifts when idle. The header fades into the conversation on phones and larger screens.
+- The chat header shows a softly animated orb with distinct colors for idle, working, waiting and finished. Light turns across its surface while Tot works. The header fades into the conversation on phones and larger screens.
 
 - Desktop and host updates refresh the available release when you act. Provider updates keep a known offer visible while its version check finishes.
 - Appearance adds Tot Bot and the six T3 palettes with separate light and dark selections. Companion has its own page with Pebble, Loop and Drop. Hapstack lists the contents of the installed workflow bundle.
