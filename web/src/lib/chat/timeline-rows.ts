@@ -9,6 +9,7 @@ import { personaSetupMessages, type PersonaSetup } from "@/lib/persona-setup";
 import { internalBackgroundItem, mainConversationNotice } from "./background-visibility";
 import { imageGenerationState, type ImageGenerationState } from "./image-generation";
 import { isActivityItem } from "./activity";
+import { isUsageVisualItem } from "./usage-visual";
 export type ProjectedItem = Projection["visibleTurnItems"][number];
 export type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
@@ -101,9 +102,10 @@ export function directTimelineRows(
         state: image,
       });
     } else if (
-      item.type === "dynamic_tool" &&
-      /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
-      item.status === "completed"
+      (item.type === "dynamic_tool" &&
+        /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
+        item.status === "completed") ||
+      isUsageVisualItem(item)
     ) {
       rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
     } else if (

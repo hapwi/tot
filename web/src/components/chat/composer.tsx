@@ -86,6 +86,8 @@ import {
 } from "@/lib/chat/app-mentions";
 import { AppMentionChips, AppMentionPicker, useMentionApps, type MentionApp } from "./app-mentions";
 import { appReferenceKey } from "../../../../src/shared/app-references.ts";
+import { isRoutineReference, withRoutineLinks } from "@/lib/chat/routine-references";
+import { RoutineCards } from "./routine-cards";
 import { BrowserReferences } from "./browser-references";
 import {
   browserReferences,
@@ -206,6 +208,23 @@ function useDirectComposerController({
     window.addEventListener("tot-task-reference", receive);
     return () => window.removeEventListener("tot-task-reference", receive);
   }, [keys.task, editorRef, changeTasks]);
+  const receiveRoutine = useEffectEvent((event: Event) => {
+    const card = (event as CustomEvent).detail;
+    if (!isRoutineReference(card) || locked.current) return;
+    const current = recordsRef.current;
+    if (
+      !current.some((record) => isRoutineReference(record) && record.contextId === card.contextId)
+    ) {
+      changeRecords([...current, card]);
+    }
+    closeWorkSummary();
+    editorRef.current?.focus();
+  });
+  useEffect(() => {
+    const receive = (event: Event) => receiveRoutine(event);
+    window.addEventListener("tot-routine-reference", receive);
+    return () => window.removeEventListener("tot-routine-reference", receive);
+  }, []);
   const receiveReply = useEffectEvent((event: Event) => {
     const value = asReplyRecord((event as CustomEvent).detail);
     if (!value || locked.current || value.payload.environmentId !== session.environmentId) return;
@@ -328,6 +347,7 @@ function useDirectComposerController({
   const appToken = busy ? null : /(^|\s)@([^\s@]*)$/.exec(beforeCaret);
   const appOpen = Boolean(appToken && `${appToken.index}:${appToken[2]}` !== dismissedApp);
   const selectedApps = appMentionRecords(records);
+  const sendableReferences = selectedApps.length + records.filter(isRoutineReference).length;
   const configuredProvider = useStoreSelector((store) => store.meta?.selection?.providerId ?? null);
   const providerInstance =
     typeof state.projection?.thread.modelSelection.instanceId === "string"
@@ -555,7 +575,7 @@ function useDirectComposerController({
     busy,
     draft,
     photos,
-    selectedApps,
+    sendableReferences,
     readingFiles,
   );
   const canStash = hasReadyDraft;
@@ -707,7 +727,8 @@ function useDirectComposerController({
       sendStarted.current ||
       (!latest.current.draft.trim() &&
         !latest.current.photos.length &&
-        !appMentionRecords(latest.current.records).length)
+        !appMentionRecords(latest.current.records).length &&
+        !latest.current.records.some(isRoutineReference))
     )
       return;
     sendStarted.current = true;
@@ -746,10 +767,13 @@ function useDirectComposerController({
     if (target) {
       const text = withReplyLink(
         withAppMentionLinks(
-          (invocation.type === "invoke" && invocation.command
-            ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
-            : draft
-          ).trim(),
+          withRoutineLinks(
+            (invocation.type === "invoke" && invocation.command
+              ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
+              : draft
+            ).trim(),
+            records,
+          ),
           records,
         ),
         records,
@@ -813,7 +837,10 @@ function useDirectComposerController({
       const command = chatMessageCommand({
         thread: state.projection.thread,
         text: withActAs(
-          attachTaskReferences(withReplyLink(withAppMentionLinks(draft, records), records), tasks),
+          attachTaskReferences(
+            withReplyLink(withAppMentionLinks(withRoutineLinks(draft, records), records), records),
+            tasks,
+          ),
           personas,
           invoked,
         ),
@@ -1116,6 +1143,7 @@ function useDirectComposerController({
     retryingSend,
     savePrompt,
     selectedApps,
+    sendableReferences,
     send,
     session,
     setAppIndex,
@@ -1373,7 +1401,7 @@ function ComposerInput({
     reply,
     restoreStash,
     savePrompt,
-    selectedApps,
+    sendableReferences,
     setInvoked,
     shell,
     stash,
@@ -1416,12 +1444,12 @@ function ComposerInput({
         sending={busy}
         starting={!messageReady}
         onAttach={() => fileInput.current?.click()}
-        stopAction={Boolean(working && !draft.trim() && !photos.length && !selectedApps.length)}
+        stopAction={Boolean(working && !draft.trim() && !photos.length && !sendableReferences)}
         stopping={Boolean(stopping)}
         canSend={ready}
         onStop={() => void stop()}
         label={
-          working && !draft.trim() && !photos.length && !selectedApps.length
+          working && !draft.trim() && !photos.length && !sendableReferences
             ? "Stop response"
             : busy && state.pending?.phase === "sending"
               ? "Waiting for message acceptance"
@@ -1523,12 +1551,29 @@ function ComposerPreviews({
           </div>
         </div>
       )}
+      {records.some(isRoutineReference) && (
+        <div className="px-4 pt-3">
+          <RoutineCards
+            cards={records.filter(isRoutineReference)}
+            disabled={busy}
+            onRemove={(id) =>
+              changeRecords(
+                records.filter((record) => !isRoutineReference(record) || record.contextId !== id),
+              )
+            }
+          />
+        </div>
+      )}
       {records.some(
         (record) =>
-          !asReplyRecord(record) && !isBrowserReference(record) && !asAppMentionRecord(record),
+          !isRoutineReference(record) &&
+          !asReplyRecord(record) &&
+          !isBrowserReference(record) &&
+          !asAppMentionRecord(record),
       ) && (
         <div className="flex max-h-32 flex-wrap gap-2 overflow-y-auto px-4 pt-3 text-xs text-muted-foreground">
           {keyedEntries(records).map(({ value: record, key }, index) =>
+            isRoutineReference(record) ||
             asReplyRecord(record) ||
             isBrowserReference(record) ||
             asAppMentionRecord(record) ? null : (
@@ -1613,12 +1658,12 @@ function deriveDirectComposerControllerHasReadyDraft(
   busy: boolean,
   draft: string,
   photos: DraftPhoto[],
-  selectedApps: import("@/lib/chat/app-mentions").AppMentionRecord[],
+  sendableReferences: number,
   readingFiles: number,
 ): boolean {
   return Boolean(
     !busy &&
-    draft.trim().length + photos.length + selectedApps.length > 0 &&
+    draft.trim().length + photos.length + sendableReferences > 0 &&
     !readingFiles &&
     photos.every(
       (photo) =>

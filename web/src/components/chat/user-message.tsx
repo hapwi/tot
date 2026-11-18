@@ -17,6 +17,8 @@ import { ChatAttachment } from "./assets";
 import { MessageTask } from "./message-extras";
 import { actAsNote, usePersonas } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
+import { routineMessage } from "@/lib/chat/routine-references";
+import { RoutineCards } from "./routine-cards";
 import { MaskTheaterIcon } from "@/components/icons";
 import { AgentMessageRow } from "./agent-message";
 import { isAgentMessage } from "@/lib/chat/agent-message";
@@ -64,7 +66,9 @@ export const UserMessageRow = memo(function UserMessageRow({
   context?: unknown;
 }) {
   const session = useDirectChat();
-  const visibleText = stripAppMentionLinks(stripReplyLink(taskMessage(text).text));
+  const { text: visibleText, cards } = routineMessage(
+    stripAppMentionLinks(stripReplyLink(taskMessage(text).text)),
+  );
   const source = useSyncExternalStore(
     session?.subscribe ?? noSubscription,
     () => session?.getState().projection?.messages.find((message) => message.id === messageId),
@@ -94,6 +98,11 @@ export const UserMessageRow = memo(function UserMessageRow({
       <ActAsMarker text={text} />
       <Bubble variant="muted" align="end" className="max-w-[min(85%,40rem)]">
         <BubbleContent className="rounded-2xl bg-(--message-surface) px-4 py-3">
+          {cards.length > 0 && (
+            <div className="mb-2">
+              <RoutineCards cards={cards} />
+            </div>
+          )}
           {apps.length > 0 && (
             <div className={visibleText || reply ? "mb-2" : undefined}>
               <AppMentionChips apps={apps.map((record) => record.payload)} />

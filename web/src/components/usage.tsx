@@ -58,6 +58,7 @@ import {
   remainingPercent,
   resetPassed,
   type LimitAccount,
+  type LimitNotice,
   type LimitPace,
   type LimitPool,
   type LimitPoolWindow,
@@ -682,16 +683,17 @@ function PoolWindowCard({
   );
 }
 
-function PoolSection({
+/** One provider's pooled bars; the chat limits visual reuses it without redemption. */
+export function PoolSection({
   pool,
   now,
-  redeem,
-  busyKey,
+  redeem = null,
+  busyKey = null,
 }: {
   pool: LimitPool;
   now: number;
-  redeem: Redeem | null;
-  busyKey: string | null;
+  redeem?: Redeem | null;
+  busyKey?: string | null;
 }) {
   const label = providerLabel(pool.driver);
   return (
@@ -823,27 +825,28 @@ export function UsageView({
           ? providerLabel(shown[0])
           : `${shown.length} of ${drivers.length} providers`;
 
-  const redeem: Redeem | null = rpc && !feed.connectionError
-    ? async (account, input) => {
-        setBusyKey(account.key);
-        setStatus(null);
-        try {
-          const receipt = await rpc.request("provider.consumeResetCredit", input, {
-            mutation: true,
-          });
-          setStatus(
-            `${accountName(account)}: ${receipt.warning ?? OUTCOME[receipt.outcome] ?? "Done."}`,
-          );
-          void feed.refresh();
-        } catch (error) {
-          setStatus(
-            `${accountName(account)}: ${message(error) || "Could not use the reset credit."}`,
-          );
-        } finally {
-          setBusyKey(null);
+  const redeem: Redeem | null =
+    rpc && !feed.connectionError
+      ? async (account, input) => {
+          setBusyKey(account.key);
+          setStatus(null);
+          try {
+            const receipt = await rpc.request("provider.consumeResetCredit", input, {
+              mutation: true,
+            });
+            setStatus(
+              `${accountName(account)}: ${receipt.warning ?? OUTCOME[receipt.outcome] ?? "Done."}`,
+            );
+            void feed.refresh();
+          } catch (error) {
+            setStatus(
+              `${accountName(account)}: ${message(error) || "Could not use the reset credit."}`,
+            );
+          } finally {
+            setBusyKey(null);
+          }
         }
-      }
-    : null;
+      : null;
 
   const pools = view?.pools.filter((pool) => !hidden.has(pool.driver)) ?? [];
   const notices =
@@ -970,53 +973,66 @@ export function UsageView({
                   busyKey={busyKey}
                 />
               ))}
-              {links.map((link) => (
-                <section
-                  key={`${link.driver}:${link.url}`}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 p-4"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <h2 className="text-sm font-medium">{link.label}</h2>
-                    <p className="text-xs break-words text-muted-foreground">
-                      {link.accounts.join(", ")}
-                    </p>
-                    {link.message ? (
-                      <p className="max-w-xl text-xs text-muted-foreground">{link.message}</p>
-                    ) : null}
-                  </div>
-                  <Button asChild variant="ghost" size="xs">
-                    <a href={link.url} target="_blank" rel="noreferrer">
-                      Manage usage
-                      <ArrowUpRightIcon className="size-3.5" />
-                    </a>
-                  </Button>
-                </section>
-              ))}
-              {notices.length > 0 ? (
-                <ul className="flex flex-col gap-2 rounded-xl border border-border/60 p-4 text-xs">
-                  {notices.map((notice) => (
-                    <li
-                      key={`${notice.subject}:${notice.message}`}
-                      className="flex items-start gap-2 text-muted-foreground"
-                    >
-                      {notice.driver ? (
-                        <ProviderIcon driverKind={notice.driver} className="mt-px size-3.5" />
-                      ) : (
-                        <TriangleAlertIcon className="mt-px size-3.5 text-amber-600 dark:text-amber-400" />
-                      )}
-                      <span className="min-w-0 break-words">
-                        <span className="font-medium text-foreground">{notice.subject}</span>{" "}
-                        {notice.message}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
+              <LimitExtras links={links} notices={notices} />
             </>
           )}
         </div>
       </div>
     </div>
+  );
+}
+
+/** What bars cannot show: external usage pages and stale, failed or missing reads. */
+export function LimitExtras({
+  links,
+  notices,
+}: {
+  links: ReturnType<typeof collectExternalUsageLinks>;
+  notices: readonly LimitNotice[];
+}) {
+  return (
+    <>
+      {links.map((link) => (
+        <section
+          key={`${link.driver}:${link.url}`}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/60 p-4"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            <h2 className="text-sm font-medium">{link.label}</h2>
+            <p className="text-xs break-words text-muted-foreground">{link.accounts.join(", ")}</p>
+            {link.message ? (
+              <p className="max-w-xl text-xs text-muted-foreground">{link.message}</p>
+            ) : null}
+          </div>
+          <Button asChild variant="ghost" size="xs">
+            <a href={link.url} target="_blank" rel="noreferrer">
+              Manage usage
+              <ArrowUpRightIcon className="size-3.5" />
+            </a>
+          </Button>
+        </section>
+      ))}
+      {notices.length > 0 ? (
+        <ul className="flex flex-col gap-2 rounded-xl border border-border/60 p-4 text-xs">
+          {notices.map((notice) => (
+            <li
+              key={`${notice.subject}:${notice.message}`}
+              className="flex items-start gap-2 text-muted-foreground"
+            >
+              {notice.driver ? (
+                <ProviderIcon driverKind={notice.driver} className="mt-px size-3.5" />
+              ) : (
+                <TriangleAlertIcon className="mt-px size-3.5 text-amber-600 dark:text-amber-400" />
+              )}
+              <span className="min-w-0 break-words">
+                <span className="font-medium text-foreground">{notice.subject}</span>{" "}
+                {notice.message}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </>
   );
 }
 

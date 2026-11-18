@@ -1,6 +1,7 @@
 const names: Record<string, string> = {
   codex: "Codex",
   claudeAgent: "Claude",
+  claudeagent: "Claude",
   grok: "Grok",
   cursor: "Cursor",
   opencode: "OpenCode",

@@ -2,7 +2,9 @@ import { useState } from "react";
 import { getJson, post, type RoutinesResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { closeWorkSummary } from "@/state/ui-store";
+import { PenLineIcon, Trash2Icon } from "@/components/icons";
+import { RoutineEditor } from "@/components/routine-editor";
+import { routineReference } from "@/lib/chat/routine-references";
 import { cadence } from "@/lib/routine-presentation";
 import { Input } from "@/components/ui/input";
 
@@ -82,7 +84,23 @@ export function ScheduledTasks({
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const refresh = () => getJson<RoutinesResponse>("/api/routines?includeHistory=1").then(onChange);
+  async function change(id: string, action: string, fields: Record<string, unknown> = {}) {
+    setBusy(id);
+    setError(null);
+    try {
+      await post("/api/routines", { ...fields, id, action });
+      await refresh();
+      setEditing(null);
+      setRemoving(null);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not change routine.");
+    } finally {
+      setBusy(null);
+    }
+  }
   const message = error ?? loadError;
   return (
     <div className="flex flex-col gap-3">
@@ -112,10 +130,9 @@ export function ScheduledTasks({
               type="button"
               className="min-w-0 flex-1 rounded-sm text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
               onClick={() => {
-                closeWorkSummary();
                 window.dispatchEvent(
-                  new CustomEvent("tot-compose", {
-                    detail: `Show me the routine “${routine.title}” (${routine.id}) and its recent results.`,
+                  new CustomEvent("tot-routine-reference", {
+                    detail: routineReference(routine.id, routine.title),
                   }),
                 );
               }}
@@ -133,32 +150,83 @@ export function ScheduledTasks({
                     ? `Next: ${new Date(routine.nextRunAt).toLocaleString([], { timeZone: routine.timeZone, dateStyle: "medium", timeStyle: "short" })}`
                     : routine.schedule.type === "event"
                       ? "Waiting for an event"
-                      : "No further runs"}
+                      : routine.schedule.type === "provider_reset"
+                        ? "Waiting for a confirmed reset"
+                        : "No further runs"}
               </span>
               {routine.lastError && (
                 <span className="mt-1 block text-xs text-destructive">{routine.lastError}</span>
               )}
             </button>
-            <Switch
-              aria-label={`${routine.enabled ? "Pause" : "Resume"} ${routine.title}`}
-              checked={routine.enabled}
-              disabled={busy !== null}
-              onCheckedChange={() => {
-                setBusy(routine.id);
-                setError(null);
-                post("/api/routines", {
-                  action: routine.enabled ? "pause" : "resume",
-                  id: routine.id,
-                })
-                  .then(refresh)
-                  .catch((reason: unknown) =>
-                    setError(
-                      reason instanceof Error ? reason.message : "Could not change routine.",
-                    ),
-                  )
-                  .finally(() => setBusy(null));
-              }}
-            />
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Edit ${routine.title}`}
+                title="Edit routine"
+                disabled={busy !== null}
+                onClick={() => {
+                  setEditing(editing === routine.id ? null : routine.id);
+                  setRemoving(null);
+                  setError(null);
+                }}
+              >
+                <PenLineIcon />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Delete ${routine.title}`}
+                title="Delete routine"
+                disabled={busy !== null}
+                onClick={() => {
+                  setRemoving(routine.id);
+                  setEditing(null);
+                  setError(null);
+                }}
+              >
+                <Trash2Icon />
+              </Button>
+              <Switch
+                aria-label={`${routine.enabled ? "Pause" : "Resume"} ${routine.title}`}
+                checked={routine.enabled}
+                disabled={busy !== null}
+                onCheckedChange={() =>
+                  void change(routine.id, routine.enabled ? "pause" : "resume")
+                }
+              />
+            </div>
+            {editing === routine.id && (
+              <RoutineEditor
+                routine={routine}
+                busy={busy !== null}
+                cancel={() => setEditing(null)}
+                save={(fields) => void change(routine.id, "update", fields)}
+              />
+            )}
+            {removing === routine.id && (
+              <div className="flex basis-full flex-wrap items-center gap-2 rounded-lg border p-2 text-xs">
+                <span className="mr-auto">Delete this routine?</span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy !== null}
+                  onClick={() => setRemoving(null)}
+                >
+                  Keep
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={busy !== null}
+                  onClick={() => void change(routine.id, "delete")}
+                >
+                  Delete
+                </Button>
+              </div>
+            )}
             {routine.schedule.type === "event" && routine.schedule.event === "webhook" && (
               <WebhookSetup id={routine.id} />
             )}

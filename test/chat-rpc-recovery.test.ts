@@ -161,3 +161,20 @@ test("valid large native projections do not retire the shared orchestration conn
   );
   assert.equal(socket.readyState, 1);
 });
+
+test("finishing a provider limit read releases only its own config subscription", async (t) => {
+  const client = fixture(t);
+  const controller = new AbortController();
+  const subscription = client.request(
+    "subscribeServerConfig",
+    { usageLimitSources: true },
+    { signal: controller.signal, onItem() {} },
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const socket = Socket.instances[0]!;
+  const request = socket.sent.find((frame) => frame._tag === "Request")!;
+  controller.abort();
+  await assert.rejects(subscription, { name: "AbortError" });
+  assert.deepEqual(socket.sent.at(-1), { _tag: "Interrupt", requestId: request.id });
+  assert.equal(client.requests.size, 0);
+});

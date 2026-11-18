@@ -51,6 +51,8 @@ import { resultStacks, type Stack } from "@/lib/chat/result-stacks";
 import { Activity, ConversationNotices } from "./activity";
 import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
+import { UsageLimitsVisual } from "./usage-visual";
+import { isUsageVisualItem } from "@/lib/chat/usage-visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
@@ -824,7 +826,11 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
         );
       break;
     case "visual":
-      content = <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />;
+      content = isUsageVisualItem(row.row.item) ? (
+        <UsageLimitsVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
+      ) : (
+        <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
+      );
       break;
     case "image-generation":
       content = <ImageGeneration state={row.state} personaName={row.personaName} />;

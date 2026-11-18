@@ -42,6 +42,8 @@ function clock(timeOfDay: string) {
 }
 
 export function cadence(schedule: RoutineSchedule, timeZone: string) {
+  if (schedule.type === "provider_reset")
+    return `${schedule.instanceId} · ${schedule.delayMinutes ? `${schedule.delayMinutes} min after` : "At"} ${schedule.windowId} reset`;
   if (schedule.type === "event")
     return `${schedule.event.replaceAll("-", " ")} · ${schedule.maxRunsPerDay}/day${schedule.repository ? ` · ${schedule.repository}` : ""}${schedule.branch ? ` · ${schedule.branch}` : ""}`;
   if (schedule.type === "once")

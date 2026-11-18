@@ -386,7 +386,9 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
           !rawArgs.evidence.trim() ||
           !work.request.includes(rawArgs.evidence)
         )
-          throw new Error("Routine changes need the exact current user's scheduling instruction.");
+          throw new Error(
+            "Routine changes need the exact current user's scheduling instruction. Copy a contiguous quote verbatim without inserting ellipses. Scheduled occurrences cannot change schedules; use provider_reset when the user asks to follow a reset.",
+          );
         const authority = this.source(binding);
         const verified = await authority.verify();
         authority.assertCurrent();

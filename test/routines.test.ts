@@ -843,3 +843,82 @@ test("history stays bounded and retains cancelled, skipped and older terminal ro
   assert.equal(f.store.statement("SELECT count(*) AS n FROM tot_routine_runs").get()!.n, 25);
   assert.equal(f.calls.length, 0);
 });
+
+test("a provider-reset routine follows verified account windows, deduplicates across restarts and leaves paused routines last", async (t) => {
+  const f = fixture(t);
+  const later = f.create();
+  const paused = f.scheduler.command(
+    { ...f.input, clientRequestId: "off" },
+    "user-source",
+  ) as Routine;
+  f.scheduler.command({ action: "pause", id: paused.id }, "user-source");
+  const job = f.scheduler.command(
+    {
+      ...f.input,
+      clientRequestId: "reset",
+      schedule: {
+        type: "provider_reset",
+        instanceId: "claude",
+        windowId: "five_hour",
+        delayMinutes: 2,
+      },
+    },
+    "user-source",
+  ) as Routine;
+  let checkedAt = "2026-10-21T15:00:00Z";
+  let resetsAt = "2026-10-21T16:05:00Z";
+  const read = async () => [
+    {
+      instanceId: "claude",
+      provider: "claudeAgent",
+      label: "Claude",
+      limits: {
+        checkedAt,
+        windows: [
+          {
+            id: "five_hour",
+            kind: "session" as const,
+            label: "Session",
+            usedPercent: 20,
+            resetsAt,
+          },
+        ],
+      },
+    },
+  ];
+  f.scheduler.readResetLimits = read;
+  await f.scheduler.tick();
+  assert.equal(
+    f.scheduler.view().routines.find((r) => r.id === job.id)?.nextRunAt,
+    null,
+    "a stale report cannot schedule work",
+  );
+  f.now("2026-10-21T16:00:00Z");
+  checkedAt = "2026-10-21T16:00:00Z";
+  await f.scheduler.tick();
+  assert.equal(
+    f.scheduler.view().routines.find((r) => r.id === job.id)?.nextRunAt,
+    "2026-10-21T16:07:00.000Z",
+  );
+  assert.deepEqual(
+    f.scheduler.view().routines.map((r) => r.id),
+    [job.id, later.id, paused.id],
+  );
+  f.reopen();
+  f.scheduler.readResetLimits = read;
+  f.now("2026-10-21T16:06:00Z");
+  resetsAt = "2026-10-21T21:05:00Z";
+  await f.scheduler.tick();
+  assert.equal(
+    f.scheduler.view().routines.find((r) => r.id === job.id)?.nextRunAt,
+    "2026-10-21T16:07:00.000Z",
+  );
+  f.now("2026-10-21T16:07:00Z");
+  await f.scheduler.tick();
+  await f.scheduler.tick();
+  assert.equal(f.calls.filter((run) => run.routineId === job.id).length, 1);
+  assert.equal(
+    f.scheduler.view().routines.find((r) => r.id === job.id)?.nextRunAt,
+    "2026-10-21T21:07:00.000Z",
+  );
+});
