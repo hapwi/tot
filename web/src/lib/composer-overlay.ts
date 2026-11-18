@@ -1,8 +1,10 @@
 // The composer can float over a native browser page only from a native view stacked above it. That
-// view loads this app with `?tot-composer-overlay=1` and renders the composer alone; the main window
+// view loads this app with `?tot-composer-overlay=1` and renders the floating chat; the main window
 // stops mounting its own, so exactly one composer writes the durable draft at a time.
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import type { MiniChatPosition } from "@/components/mini-chat-header";
+import { useStableCallback } from "@/hooks/use-stable-callback";
 import { machineStorageKey } from "@/lib/machines";
 import { hasCapability } from "@/lib/workbench-bridge";
 import { useDesktop } from "@/state/desktop-store";
@@ -14,13 +16,6 @@ export const isComposerOverlay = () =>
   (new URLSearchParams(location.search).has("tot-composer-overlay") ||
     document.documentElement.hasAttribute("data-tot-composer-overlay"));
 
-/** Transparent room inside the native view around the composer: its shadow and the bottom gap. */
-export const OVERLAY_PAD = { side: 12, top: 8, bottom: 16 } as const;
-/** Matches the docked composer's 46rem limit. */
-const COMPOSER_MAX_WIDTH = 736;
-const SIDE_MARGIN = 24;
-/** The work-area tab strip and browser toolbar stay uncovered however tall the composer grows. */
-const CHROME_RESERVE = 112;
 /** If the overlay never answers a hand-back, the window takes the composer back anyway. */
 const RELEASE_TIMEOUT_MS = 600;
 /** A claim the overlay never shows falls back to the docked composer; the next claim tries again.
@@ -39,6 +34,10 @@ type StateMessage = {
   active: boolean;
   width: number;
   maxHeight: number;
+  height: number;
+  minimized: boolean;
+  x: number;
+  y: number;
 };
 /** Main window → overlay. A state is the host's hello on connect and is always answered. */
 type HostMessage =
@@ -74,6 +73,8 @@ export type OverlayOpenRequest = {
 };
 type GuestMessage =
   | { type: "ready" }
+  | { type: "move"; lease: string; position: MiniChatPosition; finished: boolean }
+  | { type: "hide" | "toggle-size"; lease: string }
   | StatusMessage
   | { type: "open"; target: OverlayOpen; id?: string };
 /** Raised in the main window for each open the overlay hands over. */
@@ -98,26 +99,31 @@ const openChannel = () =>
     ? null
     : new BroadcastChannel(machineStorageKey("tot:composer-overlay:v2"));
 
-function composerLayout(area: Rect) {
-  const width = Math.max(0, Math.min(COMPOSER_MAX_WIDTH, area.width - 2 * SIDE_MARGIN));
-  const maxHeight = Math.max(
-    0,
-    area.height - CHROME_RESERVE - OVERLAY_PAD.top - OVERLAY_PAD.bottom,
-  );
-  return { width, maxHeight };
+const MINI_CHAT_POSITION_KEY = "tot:mini-chat-position:v1";
+function loadMiniChatPosition(): MiniChatPosition | null {
+  try {
+    const point = JSON.parse(localStorage.getItem(MINI_CHAT_POSITION_KEY) ?? "null");
+    return point && Number.isFinite(point.x) && Number.isFinite(point.y)
+      ? { x: point.x, y: point.y }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
-/** Compact: just around the composer, centred on the work area's bottom edge. Expanded: the whole
- *  work area, so an open menu is not clipped; the composer keeps the same place on screen. */
-function overlayBounds(area: Rect, width: number, height: number, expanded: boolean): Rect {
-  if (expanded) return area;
-  const outer = width + 2 * OVERLAY_PAD.side;
-  const tall = Math.min(height, area.height);
+/** Bounds relative to the work area. Leave its tab strip and message toggle reachable. */
+function miniChatLayout(area: Rect, position: MiniChatPosition | null, desiredHeight = 460): Rect {
+  const gap = 10;
+  const top = Math.min(58, area.height / 4);
+  const width = Math.max(0, Math.min(384, area.width - gap * 2));
+  const height = Math.max(0, Math.min(desiredHeight, area.height - top - gap));
+  const right = area.width - width - gap;
+  const bottom = area.height - height - gap;
   return {
-    x: Math.round(area.x + (area.width - outer) / 2),
-    y: area.y + area.height - tall,
-    width: outer,
-    height: tall,
+    width,
+    height,
+    x: Math.round(Math.max(gap, Math.min(position?.x ?? right, right))),
+    y: Math.round(Math.max(top, Math.min(position?.y ?? bottom, bottom))),
   };
 }
 
@@ -136,13 +142,26 @@ function measureArea(element: HTMLElement): Rect {
  * overlay above `areaId`. `domComposer` says whether this window may mount its own composer.
  */
 export function useComposerOverlayHost(
-  wanted: boolean,
+  visibleChat: boolean,
+  nativePage: boolean,
+  onHide: () => void,
   areaId: string,
   attachRef: RefObject<((files: File[]) => void) | null>,
 ) {
   const { bridge, snapshot } = useDesktop();
   const capable = Boolean(bridge?.setComposerOverlay) && hasCapability(snapshot, "composerOverlay");
-  const want = wanted && capable;
+  const want = visibleChat && nativePage && capable;
+  const [position, setPosition] = useState<MiniChatPosition | null>(loadMiniChatPosition);
+  const [minimized, setMinimized] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState(0);
+  const toggleSize = useStableCallback(() => {
+    setPosition({ x: frame.x, y: frame.y });
+    setMinimized(!minimized);
+  });
+  const hide = useRef(onHide);
+  useLayoutEffect(() => {
+    hide.current = onHide;
+  }, [onHide]);
   const [claim, setClaim] = useState({ want: false, lease: "" });
   if (claim.want !== want) setClaim({ want, lease: want ? newLease() : claim.lease });
   const [failedLease, setFailedLease] = useState<string | null>(null);
@@ -150,6 +169,7 @@ export function useComposerOverlayHost(
   const [owner, setOwner] = useState<"dom" | "native">("dom");
   const [peer, setPeer] = useState(NO_PEER);
   const [area, setArea] = useState<Rect | null>(null);
+  const panel = useRef<HTMLDivElement>(null);
   const channel = useRef<BroadcastChannel | null>(null);
   const latest = useRef<StateMessage>({
     type: "state",
@@ -157,6 +177,10 @@ export function useComposerOverlayHost(
     active: false,
     width: 0,
     maxHeight: 0,
+    height: 0,
+    minimized: false,
+    x: 0,
+    y: 0,
   });
   const acked = useRef(0);
   // This hook lives in the shell, so watching for overlays only while the composer floats keeps every
@@ -166,6 +190,36 @@ export function useComposerOverlayHost(
   useLayoutEffect(() => {
     activeNow.current = active;
   }, [active]);
+
+  // Moving the panel updates only its compositor transform or native view bounds. React
+  // receives the final position on drop, so dragging never re-renders the conversation.
+  const move = useStableCallback((target: MiniChatPosition, finished: boolean) => {
+    if (!area) return;
+    const next = miniChatLayout(area, target, frame.height);
+    if (active && shown && !peer.expanded && !menuOpen) {
+      void bridge
+        ?.setComposerOverlay?.({
+          visible: true,
+          bounds: { ...next, x: area.x + next.x, y: area.y + next.y },
+        })
+        .catch(() => setFailedLease(claim.lease));
+    } else if (!active && panel.current) {
+      panel.current.style.translate = `${next.x - frame.x}px ${next.y - frame.y}px`;
+      if (nativePage && bridge)
+        document
+          .getElementById(areaId)
+          ?.style.setProperty("--workbench-bottom", `${area.height - next.y}px`);
+    }
+    if (finished) {
+      const point = { x: next.x, y: next.y };
+      setPosition(point);
+      try {
+        localStorage.setItem(MINI_CHAT_POSITION_KEY, JSON.stringify(point));
+      } catch {
+        /* The position still lasts for this session if storage is unavailable. */
+      }
+    }
+  });
 
   useEffect(() => {
     if (!capable) return;
@@ -179,9 +233,32 @@ export function useComposerOverlayHost(
         acked.current = 0;
         setPeer({ ...NO_PEER, connected: true });
         port.postMessage(latest.current);
+      } else if (
+        message.type === "move" ||
+        message.type === "hide" ||
+        message.type === "toggle-size"
+      ) {
+        if (!activeNow.current || latest.current.lease !== message.lease) return;
+        if (message.type === "hide") hide.current();
+        else if (message.type === "toggle-size") toggleSize();
+        else if (
+          message.type === "move" &&
+          Number.isFinite(message.position.x) &&
+          Number.isFinite(message.position.y)
+        )
+          move(message.position, message.finished);
       } else if (message.type === "status") {
         const { type: _type, ...status } = message;
-        setPeer({ ...status, connected: true });
+        setPeer((previous) =>
+          previous.connected &&
+          previous.lease === status.lease &&
+          previous.active === status.active &&
+          previous.height === status.height &&
+          previous.expanded === status.expanded &&
+          previous.seq === status.seq
+            ? previous
+            : { ...status, connected: true },
+        );
         // A release answering a stale state must not hand back a composer this window still wants floating.
         if (!message.active && !activeNow.current) setOwner("dom");
       } else if (message.type === "open")
@@ -207,7 +284,7 @@ export function useComposerOverlayHost(
       port.close();
       channel.current = null;
     };
-  }, [capable]);
+  }, [capable, move, toggleSize]);
 
   // Claim only after this window's composer has unmounted and saved its draft.
   useEffect(() => {
@@ -224,8 +301,8 @@ export function useComposerOverlayHost(
     return () => clearTimeout(timer);
   }, [active, owner]);
 
-  useEffect(() => {
-    if (!active) return;
+  useLayoutEffect(() => {
+    if (!visibleChat) return;
     const element = document.getElementById(areaId);
     if (!element) return;
     let frame = 0;
@@ -254,7 +331,7 @@ export function useComposerOverlayHost(
       window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [active, areaId]);
+  }, [visibleChat, areaId]);
 
   const native = owner === "native" && active;
   const overlaySurface = useNativeOverlaySurface(native);
@@ -269,13 +346,40 @@ export function useComposerOverlayHost(
     );
     return () => clearTimeout(timer);
   }, [native, shown, lease, peer.connected]);
-  const { width, maxHeight } = area ? composerLayout(area) : { width: 0, maxHeight: 0 };
+  useLayoutEffect(() => {
+    const node = panel.current;
+    if (!visibleChat || !minimized || native || !node) return;
+    const measure = () => setMeasuredHeight(Math.ceil(node.getBoundingClientRect().height));
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [visibleChat, minimized, native]);
+  const maxHeight = area ? miniChatLayout(area, position).height : 0;
+  const desiredHeight = minimized
+    ? (native ? peer.height : measuredHeight) || maxHeight
+    : maxHeight;
+  const frame = area ? miniChatLayout(area, position, Math.min(desiredHeight, maxHeight)) : HIDDEN;
+  const { x, y, width, height } = frame;
+  useLayoutEffect(() => {
+    if (panel.current) panel.current.style.translate = "";
+  }, [position, visibleChat, native]);
   // Every claim is sent, even with unchanged dimensions, so a quick hand-back and reclaim mounts again.
   useEffect(() => {
     if (!native || !width) return;
-    latest.current = { type: "state", lease, active: true, width, maxHeight };
+    latest.current = {
+      type: "state",
+      lease,
+      active: true,
+      width,
+      maxHeight,
+      height,
+      minimized,
+      x,
+      y,
+    };
     channel.current?.postMessage(latest.current);
-  }, [native, lease, width, maxHeight]);
+  }, [native, lease, width, maxHeight, height, minimized, x, y]);
 
   // Shown once the overlay has painted the composer; hidden under this window's own menus. The first
   // request, even hidden, has the shell create and load the overlay; none is made before it is wanted,
@@ -290,7 +394,11 @@ export function useComposerOverlayHost(
     if (!bridge?.setComposerOverlay || (!native && !sent.current && !peer.connected)) return;
     const visible = Boolean(native && area && width && shown && !menuOpen);
     const bounds =
-      visible && area ? overlayBounds(area, width, peer.height, peer.expanded) : HIDDEN;
+      visible && area
+        ? peer.expanded
+          ? area
+          : { x: area.x + x, y: area.y + y, width, height }
+        : HIDDEN;
     const focus = visible && focusRequest !== focusHandled.current;
     const key = `${visible}:${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
     // A popup waits for its room: confirm once the shell has applied the bounds that include it.
@@ -340,6 +448,9 @@ export function useComposerOverlayHost(
     peer,
     area,
     width,
+    x,
+    y,
+    height,
     menuOpen,
     focusRequest,
     lease,
@@ -387,6 +498,13 @@ export function useComposerOverlayHost(
   return {
     /** The composer floats in the overlay; the work area need not reserve space for it. */
     floating: active,
+    frame,
+    maxHeight,
+    minimized,
+    toggleSize,
+    area,
+    move,
+    panel,
     /** This window may mount its own composer. */
     domComposer: owner === "dom" && !active,
     native,
@@ -475,7 +593,16 @@ export function useComposerOverlayGuest({
   onInsert: (text: string, replace: boolean) => void;
   onFocus: () => void;
 }) {
-  const [state, setState] = useState({ lease: "", active: false, width: 0, maxHeight: 0 });
+  const [state, setState] = useState({
+    lease: "",
+    active: false,
+    width: 0,
+    maxHeight: 0,
+    height: 0,
+    minimized: false,
+    x: 0,
+    y: 0,
+  });
   const channel = useRef<BroadcastChannel | null>(null);
   const openings = useRef(
     new Map<
@@ -529,6 +656,10 @@ export function useComposerOverlayGuest({
           active: message.active,
           width: message.width,
           maxHeight: message.maxHeight,
+          height: message.height,
+          minimized: message.minimized,
+          x: message.x,
+          y: message.y,
         });
       else if (message.type === "attach") handlers.current.onAttach(message.files);
       else if (message.type === "insert") handlers.current.onInsert(message.text, message.replace);
@@ -617,5 +748,22 @@ export function useComposerOverlayGuest({
     return () => observer.disconnect();
   }, [state.active, dock]);
 
-  return { ...state, navigation };
+  return {
+    ...state,
+    navigation,
+    move: (position: MiniChatPosition, finished: boolean) =>
+      channel.current?.postMessage({
+        type: "move",
+        lease: state.lease,
+        position,
+        finished,
+      } satisfies GuestMessage),
+    toggleSize: () =>
+      channel.current?.postMessage({
+        type: "toggle-size",
+        lease: state.lease,
+      } satisfies GuestMessage),
+    close: () =>
+      channel.current?.postMessage({ type: "hide", lease: state.lease } satisfies GuestMessage),
+  };
 }

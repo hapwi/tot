@@ -1,4 +1,4 @@
-import { useReducer } from "react";
+import { useReducer, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { WorkbenchPanel } from "../../web/src/components/workbench/workbench-panel";
 import { Launcher } from "../../web/src/components/workbench/launcher";
@@ -125,12 +125,19 @@ function Fixture() {
     </div>
   );
 }
+const MiniChatApp = lazy(() => import("../../web/src/app").then(({ App }) => ({ default: App })));
 createRoot(document.getElementById("root")!).render(
-  <TotStoreContext.Provider value={shell}>
-    <PreferencesProvider saved={{ theme: params.has("light") ? "light" : "dark", motion: false }}>
-      <TooltipProvider>
-        <Fixture />
-      </TooltipProvider>
-    </PreferencesProvider>
-  </TotStoreContext.Provider>,
+  location.pathname.endsWith("/mini-chat") ? (
+    <Suspense>
+      <MiniChatApp />
+    </Suspense>
+  ) : (
+    <TotStoreContext.Provider value={shell}>
+      <PreferencesProvider saved={{ theme: params.has("light") ? "light" : "dark", motion: false }}>
+        <TooltipProvider>
+          <Fixture />
+        </TooltipProvider>
+      </PreferencesProvider>
+    </TotStoreContext.Provider>
+  ),
 );

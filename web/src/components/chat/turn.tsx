@@ -49,18 +49,18 @@ export function TotTurn({
   const persona = usePersonas().find((item) => item.id === mark.persona);
   const name = mark.persona ? (persona?.name ?? mark.persona) : prefs.nickname || "Tot";
   return (
-    <div className="sm:pl-9" data-tot-turn={mark.head ? "head" : "continued"}>
+    <div className="sm:pl-7" data-tot-turn={mark.head ? "head" : "continued"}>
       {mark.head && (
         <>
-          <div className="flex min-h-7 items-center gap-2 pt-3 pb-1 sm:-ml-9">
+          <div className="flex min-h-7 items-center gap-2 pt-3 pb-1 sm:-ml-7">
             {mark.persona ? (
               <PersonaIcon
                 persona={persona ?? { id: mark.persona, icon: null, updatedAt: "" }}
-                className="size-7 rounded-lg text-xs"
+                className="size-5 rounded-md text-xs"
               />
             ) : (
               <Companion
-                className="size-7 shrink-0"
+                className="size-5 shrink-0"
                 mood={work?.running ? "working" : "idle"}
                 label={name}
               />

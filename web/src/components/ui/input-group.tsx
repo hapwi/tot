@@ -112,18 +112,26 @@ function InputGroupInput({ className, ...props }: React.ComponentProps<"input">)
   );
 }
 
+// Textareas always match :focus-visible, so remember whether focus arrived by Tab. A Tab pressed
+// while already focused (accepting a suggestion) must not light the keyboard indicator.
+let tabbing = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", (event) => (tabbing = event.key === "Tab"), true);
+  document.addEventListener("pointerdown", () => (tabbing = false), true);
+}
+
 function InputGroupTextarea({
   className,
-  onKeyUp,
+  onFocus,
   onPointerDown,
   onBlur,
   ...props
 }: React.ComponentProps<"textarea">) {
   return (
     <Textarea
-      onKeyUp={(event) => {
-        if (event.key === "Tab") event.currentTarget.setAttribute("data-keyboard-focus", "");
-        onKeyUp?.(event);
+      onFocus={(event) => {
+        if (tabbing) event.currentTarget.setAttribute("data-keyboard-focus", "");
+        onFocus?.(event);
       }}
       onPointerDown={(event) => {
         event.currentTarget.removeAttribute("data-keyboard-focus");

@@ -63,22 +63,9 @@ try {
     const editor = page.getByRole("textbox", { name: "Message" });
     await editor.fill("Retained draft");
     await page.evaluate(() => (window as any).connectionFixture.snapshot());
-    const sync = page.getByRole("status").filter({ hasText: "Syncing conversation" });
-    await sync.waitFor();
-    assert.equal(await sync.count(), 1, "one accessible sync announcement");
-    assert.equal(
-      await page.getByText("Syncing conversation", { exact: true }).count(),
-      0,
-      "no upper sync label",
-    );
-    assert.equal(
-      await page
-        .locator("form")
-        .getByRole("status")
-        .filter({ hasText: "Syncing conversation" })
-        .count(),
-      1,
-    );
+    // Once a snapshot is available, the outbox can accept a message during replay.
+    await page.getByRole("button", { name: "Send message", exact: true }).waitFor();
+    assert.equal(await editor.inputValue(), "Retained draft");
     await page.evaluate(() => (window as any).connectionFixture.synchronized());
     const own = page.getByRole("status", { name: "Tot: Tot is working" });
     await own.waitFor();
@@ -110,8 +97,15 @@ try {
       id: "worker-0",
       environmentId: "worker-env",
     });
+    if (!(await page.getByRole("dialog", { name: "Project 0 threads" }).isVisible()))
+      await project.click();
     await page.getByRole("button", { name: "Pause Project task 0", exact: true }).first().click();
-    await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('button[aria-label="Pause Project task 0"]')
+          ?.getAttribute("aria-busy") !== "true",
+    );
     assert.deepEqual(pauses.at(-1), {
       threadId: "worker-0",
       runId: "run-0",
@@ -144,29 +138,21 @@ try {
         el.scrollLeft = 0;
       });
     }
-    await page.evaluate(() => {
-      const thread = document.querySelector<HTMLElement>('[aria-label="Messages"]')!;
-      const dock = document.querySelector<HTMLElement>(".tot-composer-dock")!;
-      thread.style.flex = "1 1 0%";
-      thread.style.minHeight = "0";
-      thread.style.overflowY = "auto";
-      // Match the application's measured overlay inset when the row changes height.
-      thread.style.paddingBottom = `${Math.ceil(dock.getBoundingClientRect().height)}px`;
-      for (let i = 0; i < 30; i++) {
-        const message = document.createElement("p");
-        message.textContent = `Scrolling thread message ${i}`;
-        thread.append(message);
-      }
-      thread.scrollTop = thread.scrollHeight;
+    // Verify the actual virtualized transcript can scroll its last row above the dock.
+    await page.evaluate(() => (window as any).connectionFixture.history());
+    const lastMessage = page.getByText("Scrolling thread message 29", { exact: true });
+    await lastMessage.scrollIntoViewIfNeeded();
+    const list = page.locator('[data-timeline-surface="chat"] .overflow-x-hidden').first();
+    await list.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
     });
-    const lastMessage = await page
-      .getByText("Scrolling thread message 29", { exact: true })
-      .boundingBox();
-    const rowBox = await row.boundingBox();
-    assert.ok(
-      lastMessage && rowBox && lastMessage.y + lastMessage.height <= rowBox.y,
-      "scrolled thread clears the measured activity dock",
-    );
+    await page.waitForFunction(() => {
+      const last = [...document.querySelectorAll("p")].find(
+        (el) => el.textContent === "Scrolling thread message 29",
+      );
+      const row = document.querySelector('[data-slot="composer-activity-row"]');
+      return last && row && last.getBoundingClientRect().bottom <= row.getBoundingClientRect().top;
+    });
     assert.equal(
       await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),
       false,
@@ -188,14 +174,13 @@ try {
     assert.equal(await project.evaluate((el) => getComputedStyle(el).animationName), "none");
     await page.evaluate(() => (window as any).connectionFixture.offline());
     await page.getByRole("status", { name: "Tot: Connection lost" }).waitFor();
-    await page
-      .locator("form")
-      .getByRole("status")
-      .filter({ hasText: "Reconnecting to Tot" })
-      .waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "Send message", exact: true }).isEnabled(),
+      true,
+    );
     assert.equal(await editor.inputValue(), "Retained draft");
     console.log(
-      `PASS ${name}: single sync, bordered cards, scrolling, controls, errors, retained draft and reduced motion`,
+      `PASS ${name}: sendable draft during sync, activity cards, scrolling, controls, errors, retained draft and reduced motion`,
     );
   }
   assert.deepEqual(errors, []);

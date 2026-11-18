@@ -87,6 +87,7 @@ export function SharedBrowserView({
             Open a page here. Tot can use its other tabs in the background.
           </p>
           <Address
+            loading={busy}
             initial=""
             large
             onOpen={(url) => {
@@ -109,7 +110,6 @@ export function SharedBrowserView({
                 });
             }}
           />
-          {busy && <SurfaceState kind="loading" label="Opening page…" />}
         </>
       )}
     </section>
@@ -402,7 +402,18 @@ function useSharedPageController({
   };
   const key = (event: KeyboardEvent<HTMLCanvasElement>, action: "down" | "up") => {
     if (!canInput || (event.key === "Tab" && event.shiftKey)) return;
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") return;
+    if (event.ctrlKey || event.metaKey) {
+      const key = event.key.toLowerCase();
+      if (
+        key === "v" ||
+        (!event.altKey &&
+          ((key === "t" && !event.shiftKey) ||
+            (key === "m" &&
+              event.shiftKey &&
+              event.currentTarget.closest("#workbench[data-overlay]"))))
+      )
+        return;
+    }
     event.preventDefault();
     send({
       type: "key",
@@ -561,6 +572,7 @@ function SharedPageContent({ model }: { model: ReturnType<typeof useSharedPageCo
           <RotateCwIcon />
         </Button>
         <Address
+          loading={tab.navStatus._tag === "Loading" || (connected && !painted)}
           initial={address}
           onOpen={(url) => {
             if (!send({ type: "navigate", url }))
@@ -877,9 +889,9 @@ function SharedPageContentDetails2({
       {agentCursor && control?.controller !== "you" && control?.controller !== "another-viewer" && (
         <AgentBrowserCursor {...agentCursor} />
       )}
-      {!painted && (
+      {!painted && !connected && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-sm text-muted-foreground">
-          {connected ? "Loading page…" : "Connecting to browser…"}
+          Connecting to browser…
         </div>
       )}
     </div>

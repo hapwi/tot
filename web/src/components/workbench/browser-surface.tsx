@@ -1,3 +1,4 @@
+import { Spinner } from "@/components/ui/spinner";
 import {
   useEffect,
   useEffectEvent,
@@ -79,11 +80,13 @@ const hostOf = (value: string) => {
   }
 };
 export function Address({
+  loading = false,
   initial,
   onOpen,
   onEdit,
   large = false,
 }: {
+  loading?: boolean;
   initial: string;
   onOpen: (url: string) => void;
   onEdit?: (text: string) => void;
@@ -133,7 +136,7 @@ export function Address({
     <form onSubmit={submit} className="flex min-w-0 flex-1 flex-col">
       <InputGroup className="h-8 min-w-0">
         <InputGroupAddon>
-          <SearchIcon />
+          {loading ? <Spinner aria-label="Loading page" /> : <SearchIcon />}
         </InputGroupAddon>
         <InputGroupInput
           ref={input}
@@ -680,7 +683,7 @@ function BrowserToolbar({
         onReload: () => command({ type: tab.loading ? "stop" : "reload", tabId: tab.id }),
       }}
     >
-      <Address initial={tab.url} onOpen={onOpen} />
+      <Address loading={tab.loading} initial={tab.url} onOpen={onOpen} />
       <Button
         variant="ghost"
         size="icon-sm"
@@ -961,6 +964,7 @@ function PendingBrowser({
     <section className="flex h-full min-h-0 flex-col">
       <BrowserChrome>
         <Address
+          loading={opening}
           initial={session.address}
           onEdit={(text) => {
             session.manual = true;
@@ -971,7 +975,6 @@ function PendingBrowser({
           large
         />
       </BrowserChrome>
-      {opening && <SurfaceState kind="loading" label="Opening page…" />}
       {failure && <SurfaceState kind="error" message={failure} />}
       <NewTabPage onOpen={(url) => manualOpen(url)}>
         {project && (
@@ -1032,9 +1035,8 @@ function ClosedBrowser({
   return (
     <section className="flex h-full min-h-0 flex-col">
       <BrowserChrome>
-        <Address initial="" onOpen={(url) => void reopen.open(url)} />
+        <Address loading={reopen.opening} initial="" onOpen={(url) => void reopen.open(url)} />
       </BrowserChrome>
-      {reopen.opening && <SurfaceState kind="loading" label="Opening page…" />}
       {failure && <SurfaceState kind="error" message={failure} />}
       <NewTabPage onOpen={(url) => void reopen.open(url)} />
     </section>
@@ -1201,9 +1203,8 @@ function SharedBlankTab({
   return (
     <section className="flex h-full min-h-0 flex-col">
       <BrowserChrome>
-        <Address initial="" onOpen={open} large={surface.pending} />
+        <Address loading={busy} initial="" onOpen={open} large={surface.pending} />
       </BrowserChrome>
-      {busy && <SurfaceState kind="loading" label="Opening page…" />}
       {failure && <SurfaceState kind="error" message={failure} />}
       {surface.pending || state.connected ? (
         <NewTabPage
@@ -1301,9 +1302,8 @@ function LocalBrowserMigration({
           reloadDisabled: opening,
         }}
       >
-        <Address initial={initial} onOpen={(url) => void open(url)} large />
+        <Address loading={opening} initial={initial} onOpen={(url) => void open(url)} large />
       </BrowserChrome>
-      {opening && <SurfaceState kind="loading" label="Opening page…" />}
       {error && <SurfaceState kind="error" message={error} />}
       <BlankPage
         title="Open this page here"

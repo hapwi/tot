@@ -205,22 +205,28 @@ let window: BrowserWindow | null;
 let composerView: WebContentsView | null = null;
 let connectionScreen: ReturnType<typeof createServiceScreen> | null = null;
 let composerRequested = false;
+let miniChatShortcutEnabled = false;
 let annotationPicking = false;
 let composerRect = { x: 0, y: 0, width: 0, height: 0 };
 const annotationQueue = new Map<number, PreviewAnnotationPayload[]>();
-function interceptWorkbenchClose(event: Electron.Event, input: Electron.Input) {
-  if (
-    input.type !== "keyDown" ||
-    input.alt ||
-    input.shift ||
-    !(input.meta || input.control) ||
-    input.key.toLowerCase() !== "w"
-  )
-    return false;
-  // Consume both the renderer key and the native window-close accelerator.
+function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.Input) {
+  const key = input.key.toLowerCase();
+  if (input.type !== "keyDown" || input.alt || !(input.meta || input.control)) return false;
+  const shortcut = input.shift
+    ? key === "m"
+      ? "toggle-mini-chat"
+      : null
+    : key === "w"
+      ? "close-tab"
+      : key === "t"
+        ? "new-browser-tab"
+        : null;
+  if (!shortcut || (shortcut === "toggle-mini-chat" && !miniChatShortcutEnabled)) return false;
   event.preventDefault();
-  if (window && !window.isDestroyed())
-    window.webContents.send("tot:workbench-shortcut", "close-tab");
+  if (window && !window.isDestroyed() && !(input.isAutoRepeat && shortcut !== "close-tab")) {
+    if (shortcut === "new-browser-tab") window.webContents.focus();
+    window.webContents.send("tot:workbench-shortcut", shortcut);
+  }
   return true;
 }
 function syncComposerOverlay() {
@@ -291,7 +297,7 @@ async function setComposerOverlay(input: {
     });
     overlay.webContents.on("will-attach-webview", (event) => event.preventDefault());
     overlay.webContents.on("before-input-event", (event, input) => {
-      if (interceptWorkbenchClose(event, input)) return;
+      if (interceptWorkbenchTabShortcut(event, input)) return;
       if (input.type !== "keyDown" || input.alt || !(input.control || input.meta)) return;
       const key = input.key.toLowerCase();
       if (!(((key === "j" || key === "b") && !input.shift) || (key === "t" && input.shift))) return;
@@ -582,7 +588,7 @@ async function createTab(
       wc.navigationHistory.goForward();
   });
   wc.on("before-input-event", (event, input) => {
-    if (interceptWorkbenchClose(event, input)) return;
+    if (interceptWorkbenchTabShortcut(event, input)) return;
     if (
       input.type === "keyDown" &&
       (input.control || input.meta) &&
@@ -1202,7 +1208,7 @@ async function start() {
     fullscreen,
   });
   lifecycle.mainWindowOpened();
-  window.webContents.on("before-input-event", interceptWorkbenchClose);
+  window.webContents.on("before-input-event", interceptWorkbenchTabShortcut);
   if (process.platform === "darwin")
     window.webContents.on("dom-ready", () => {
       void window?.webContents.insertCSS(macWindowChromeCss).catch(() => {});
@@ -1267,6 +1273,10 @@ async function start() {
         setImmediate(() => {
           if (window && !window.isDestroyed()) window.close();
         });
+        return;
+      case "mini-chat-shortcut":
+        if (overlayCaller) throw new Error("Only the main window controls work-area shortcuts.");
+        miniChatShortcutEnabled = request.enabled === true;
         return;
       case "composer-overlay":
         if (overlayCaller) throw new Error("Only the main window positions the composer.");

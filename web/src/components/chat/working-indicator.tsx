@@ -91,9 +91,9 @@ export function WorkingCard({
         <div
           role={open ? "status" : undefined}
           aria-label={open ? `${name}: ${label}` : undefined}
-          className="inline-flex h-7 items-center gap-1.5 tot-card rounded-lg pr-2.5 pl-0.5 text-ui-xs whitespace-nowrap"
+          className="inline-flex h-7 items-center gap-1.5 tot-card rounded-lg pr-2.5 pl-[5px] text-ui-xs whitespace-nowrap"
         >
-          {avatar ?? <Companion className="size-6 shrink-0" mood={mood} label={name} />}
+          {avatar ?? <Companion className="size-4 shrink-0" mood={mood} label={name} />}
           <span
             className={cn(
               "truncate",

@@ -291,6 +291,7 @@ export function WorkbenchPanel({
       <div
         className={cn(
           "tot-workbench-content relative min-h-0 min-w-0 flex-1 overflow-hidden",
+          current.kind === "browser" && "p-0",
           overlay && composerReserved && composerInset > 0 && "mb-(--workbench-bottom)",
         )}
       >
@@ -553,8 +554,10 @@ function WorkbenchPanelDetails({
         <Button
           variant="floating"
           size="floating"
-          aria-label={composerHidden ? "Show composer" : "Hide composer"}
-          title={composerHidden ? "Show composer" : "Hide composer"}
+          aria-label={composerHidden ? "Show mini chat" : "Hide mini chat"}
+          data-mini-chat-toggle=""
+          aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
+          title={`${composerHidden ? "Show" : "Hide"} mini chat (${/mac/i.test(navigator.platform) ? "⌘⇧M" : "Ctrl+Shift+M"})`}
           aria-controls="tot-composer-dock"
           aria-expanded={!composerHidden}
           onClick={onToggleComposer}
