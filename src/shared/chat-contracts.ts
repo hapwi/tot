@@ -1,5 +1,5 @@
 // Generated from owned Tot Chat RPC schemas by scripts/generate-chat-contracts.ts.
-// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 5652f212ff91d6d57cd921e620043ae9649c1a58a5db36280573f38380ea1aef.
+// Upstream 16918b57d6754d6f145e9b6367c825aa31a740da; RPC source SHA256 fa3e13971a397b75f8541d50372363d697f98d8f8ada55914b4ae95f26333cda.
 import type { JsonValue } from "./json.ts";
 type ChatRecord0 = {
   [key: string]: unknown;
@@ -61,6 +61,7 @@ type ChatRecord1 = {
   totNativeProjectDispatch?: boolean;
   totManagedWorktreeCleanup?: boolean;
   totManagedWorktreeDiscard?: boolean;
+  totProjectStorageCleanup?: boolean;
 };
 type ChatRecord2 = {
   [key: string]: unknown;

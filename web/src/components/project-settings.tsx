@@ -5,6 +5,7 @@ import {
   ChevronRightIcon,
   DownloadIcon,
   FolderIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   TriangleAlertIcon,
 } from "@/components/icons";
@@ -14,11 +15,23 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Spinner } from "@/components/ui/spinner";
 import { SettingsRow, SettingsSection } from "@/components/settings-layout";
 import { AddProjectDialog } from "@/components/add-project-dialog";
 import { ProjectFavicon } from "@/components/agent-task";
 import { useKnownProjects } from "@/state/selectors";
 import type { EnvironmentsView } from "../../../src/shared/environments";
+import type {
+  ProjectInspection,
+  ProjectStorageCleanupResult,
+} from "../../../src/shared/project-management";
 
 type ImportResult = { imported: string[]; unavailable: { title: string; reason: string }[] };
 /** Mirrors `ProjectImportSource` in src/projects.ts. Older hosts omit `state` and `lastImport`. */
@@ -127,6 +140,7 @@ export function ProjectSettings({
     onImportChange?.(open);
   }
   const [endpoint, setEndpoint] = useState(DEFAULT_ENDPOINT);
+  const [managing, setManaging] = useState<ManageState | null>(null);
   const [authUrl, setAuthUrl] = useState<string | null>(null);
   useEffect(() => {
     const refresh = () => {
@@ -251,6 +265,18 @@ export function ProjectSettings({
         view?.projects.map((project) => (
           <SettingsRow
             key={project.id}
+            control={
+              !onboarding &&
+              project.location !== "remote" && (
+                <ProjectActions
+                  project={project}
+                  disabled={busy || !view?.ready}
+                  state={managing?.projectId === project.id ? managing : null}
+                  onChange={setManaging}
+                  onError={onError}
+                />
+              )
+            }
             title={
               <span className="flex min-w-0 items-center gap-3">
                 <span className="tot-card-tile size-8">
@@ -276,7 +302,16 @@ export function ProjectSettings({
                 </span>
               </span>
             }
-          />
+          >
+            {managing?.projectId === project.id && (
+              <ProjectManagePanel
+                project={project}
+                state={managing}
+                onChange={setManaging}
+                onError={onError}
+              />
+            )}
+          </SettingsRow>
         ))}
       {onboarding && (
         <div className="flex min-w-0 flex-col gap-4">
@@ -340,6 +375,206 @@ export function ProjectSettings({
         }
       />
     </>
+  );
+}
+
+type ManageState =
+  | { projectId: string; kind: "cleaning" }
+  | { projectId: string; kind: "cleaned"; result: ProjectStorageCleanupResult }
+  | { projectId: string; kind: "inspecting" }
+  | { projectId: string; kind: "confirm"; inspection: ProjectInspection }
+  | { projectId: string; kind: "deleting"; inspection: ProjectInspection }
+  | { projectId: string; kind: "failed"; message: string };
+
+const formatBytes = (bytes: number) => {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+};
+
+export function storageCleanupSummary(result: ProjectStorageCleanupResult) {
+  if (result.removed === 0 && result.failed === 0)
+    return result.kept
+      ? `Nothing to clean. ${plural(result.kept, "worktree")} kept by your retention rules.`
+      : "Nothing to clean.";
+  return [
+    result.removed > 0 &&
+      `Removed ${plural(result.removed, "worktree")}${result.bytesFreed ? `, freed ${formatBytes(result.bytesFreed)}` : ""}.`,
+    result.kept > 0 && `${result.kept} kept.`,
+    result.failed > 0 && `${result.failed} could not be removed.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function ProjectActions({
+  project,
+  disabled,
+  state,
+  onChange,
+  onError,
+}: {
+  project: Project;
+  disabled: boolean;
+  state: ManageState | null;
+  onChange: (state: ManageState | null) => void;
+  onError: (message: string) => void;
+}) {
+  const working =
+    state?.kind === "cleaning" || state?.kind === "inspecting" || state?.kind === "deleting";
+  async function clean() {
+    onChange({ projectId: project.id, kind: "cleaning" });
+    try {
+      const result = await post<ProjectStorageCleanupResult>("/api/projects/clean-storage", {
+        projectId: project.id,
+      });
+      onChange({ projectId: project.id, kind: "cleaned", result });
+    } catch (error) {
+      onChange({
+        projectId: project.id,
+        kind: "failed",
+        message: error instanceof Error ? error.message : "Storage was not cleaned.",
+      });
+    }
+  }
+  async function confirmDelete() {
+    onChange({ projectId: project.id, kind: "inspecting" });
+    try {
+      const inspection = await post<ProjectInspection>("/api/projects/inspect", {
+        projectId: project.id,
+      });
+      onChange({ projectId: project.id, kind: "confirm", inspection });
+    } catch (error) {
+      onChange(null);
+      onError(error instanceof Error ? error.message : "Tot could not check this project.");
+    }
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          disabled={disabled || working}
+          aria-label={`Manage ${project.title}`}
+        >
+          {working ? <Spinner /> : <MoreHorizontalIcon />}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => void clean()}>Clean storage</DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem variant="destructive" onSelect={() => void confirmDelete()}>
+          Delete project…
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Storage results, and the typed-name confirmation that deleting a project requires. */
+function ProjectManagePanel({
+  project,
+  state,
+  onChange,
+  onError,
+}: {
+  project: Project;
+  state: ManageState;
+  onChange: (state: ManageState | null) => void;
+  onError: (message: string) => void;
+}) {
+  const [typed, setTyped] = useState("");
+  if (state.kind === "cleaning")
+    return (
+      <p className="text-xs text-muted-foreground" role="status">
+        Cleaning this project’s finished worktrees…
+      </p>
+    );
+  if (state.kind === "cleaned" || state.kind === "failed")
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs" role="status">
+        <span className={state.kind === "failed" ? "text-destructive" : "text-muted-foreground"}>
+          {state.kind === "failed" ? state.message : storageCleanupSummary(state.result)}
+        </span>
+        <Button size="xs" variant="ghost" onClick={() => onChange(null)}>
+          Dismiss
+        </Button>
+      </div>
+    );
+  if (state.kind !== "confirm" && state.kind !== "deleting") return null;
+  const { inspection } = state;
+  const deleting = state.kind === "deleting";
+  const threads = inspection.threads + inspection.archivedThreads;
+  async function remove() {
+    onChange({ projectId: project.id, kind: "deleting", inspection });
+    try {
+      await post("/api/projects/delete", { projectId: project.id, confirmTitle: typed });
+      await loadSetting(settingsSources.projects);
+      onChange(null);
+    } catch (error) {
+      onChange({ projectId: project.id, kind: "confirm", inspection });
+      onError(error instanceof Error ? error.message : "The project was not deleted.");
+    }
+  }
+  return (
+    <div
+      className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/5 p-3"
+      role="group"
+      aria-label={`Delete ${inspection.title}`}
+    >
+      <p className="text-xs leading-relaxed text-muted-foreground">
+        Deletes <span className="font-medium text-foreground">{inspection.title}</span> from Tot
+        with {threads ? `all ${plural(threads, "thread")}` : "no threads"}
+        {inspection.archivedThreads > 0 && ` (${inspection.archivedThreads} archived)`}. This cannot
+        be undone. The folder and its files stay on disk.
+      </p>
+      {inspection.activeWork > 0 ? (
+        <p className="flex items-start gap-2 text-xs text-foreground" role="status">
+          <TriangleAlertIcon
+            aria-hidden
+            className="mt-0.5 size-3.5 shrink-0 text-(--tot-waiting)"
+          />
+          {plural(inspection.activeWork, "task")} still running. Stop the work before deleting.
+        </p>
+      ) : (
+        <Field>
+          <FieldLabel htmlFor={`delete-${project.id}`} className="text-xs font-normal">
+            Type <span className="font-medium">{inspection.title}</span> to confirm
+          </FieldLabel>
+          <Input
+            id={`delete-${project.id}`}
+            autoComplete="off"
+            value={typed}
+            disabled={deleting}
+            onChange={(event) => setTyped(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && typed === inspection.title && !deleting) void remove();
+            }}
+          />
+        </Field>
+      )}
+      <div className="flex gap-2">
+        <Button
+          size="sm"
+          variant="destructive"
+          disabled={deleting || inspection.activeWork > 0 || typed !== inspection.title}
+          onClick={() => void remove()}
+        >
+          {deleting && <Spinner data-icon="inline-start" />}
+          Delete project
+        </Button>
+        <Button size="sm" variant="ghost" disabled={deleting} onClick={() => onChange(null)}>
+          Cancel
+        </Button>
+      </div>
+    </div>
   );
 }
 

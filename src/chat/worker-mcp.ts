@@ -326,7 +326,7 @@ export class WorkerMcp {
       if (any) return any;
     }
     throw new Error(
-      "No connected computer is enabled for new work. Turn one on in Settings → Projects → Where work runs.",
+      "No connected computer is enabled for new work. Turn one on in Settings → Host & devices → Where work runs.",
     );
   }
   /** Answers the project list from every environment that can start work, tagged by environment. */

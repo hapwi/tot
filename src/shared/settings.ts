@@ -757,6 +757,8 @@ export interface Settings {
   "tot-project-import-source": { environmentId: string; projects: DiscoveryRecord["projects"] };
   "tot-project-import-connection": ConnectionRecord;
   "tot-project-import-pending-auth": PendingAuth;
+  /** Deleted Tot project ids. A creation id is never reused, since the backend replays its receipt. */
+  "tot-project-tombstones": string[];
   "tot-project-import-completed": {
     imported: string[];
     unavailable: { title: string; reason: string }[];

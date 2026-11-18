@@ -153,6 +153,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   totNativeProjectDispatch: Schema.optionalKey(Schema.Boolean),
   totManagedWorktreeCleanup: Schema.optionalKey(Schema.Boolean),
   totManagedWorktreeDiscard: Schema.optionalKey(Schema.Boolean),
+  /** server.runStorageCleanup accepts a projectId scope. Absent servers would sweep everything. */
+  totProjectStorageCleanup: Schema.optionalKey(Schema.Boolean),
 });
 export type ExecutionEnvironmentCapabilities = typeof ExecutionEnvironmentCapabilities.Type;
 

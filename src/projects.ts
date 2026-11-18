@@ -9,6 +9,10 @@ import type { ConnectionRecord, RuntimeRecord } from "./shared/settings.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
 import { localWorkerConnection } from "./provider/host-source.ts";
 import { PREVIOUS_T3_LABEL } from "./shared/environments.ts";
+import type {
+  ProjectInspection,
+  ProjectStorageCleanupResult,
+} from "./shared/project-management.ts";
 
 const execute = promisify(execFile);
 const hash = (value: string | NonSharedBuffer) => createHash("sha256").update(value).digest("hex");
@@ -48,6 +52,8 @@ export function assertExternalProjectIdle(store: Store, projectId: string, envir
       );
 }
 
+const ACTIVE_THREAD = ["preparing", "queued", "starting", "running", "waiting"];
+
 export interface ProjectImportSource {
   connected: boolean;
   endpoint: string | null;
@@ -61,6 +67,8 @@ export interface ProjectImportSource {
     unavailable: { title: string; reason: string }[];
   } | null;
 }
+
+class DeletedProjectId extends Error {}
 
 /** Projects execute in Tot's installed backend. Regular T3 is only a legacy source. */
 export class TotProjects {
@@ -309,6 +317,129 @@ export class TotProjects {
     }
   }
 
+  /** Deleted project ids. Their creation command ids replay a tombstoned registration. */
+  private tombstones() {
+    return new Set(this.store.get("tot-project-tombstones", []));
+  }
+  private tombstone(projectId: string) {
+    const ids = this.tombstones();
+    if (!ids.has(projectId))
+      this.store.set("tot-project-tombstones", [...ids, projectId].slice(-1000));
+  }
+
+  /** The current registration, refusing Tot's private conversation and scratch folders. */
+  private async owned(projectId: string) {
+    if (this.client.connection()?.owner !== "tot")
+      throw new Error("Tot project execution is not ready yet.");
+    const snapshot = await this.rpc.shellSnapshot();
+    const project = snapshot.projects.find((row) => row.id === projectId && !row.deletedAt);
+    if (project && !settingsProjects([project], this.rpc.runtime()).length)
+      throw new Error("Tot's private workspace is not a project and cannot be changed here.");
+    return { snapshot, project };
+  }
+
+  private activeWork(
+    projectId: string,
+    threads: { projectId: string; status: string; activeRunId: string | null }[],
+  ) {
+    const environmentId = this.rpc.runtime().environmentId;
+    let count = threads.filter(
+      (thread) =>
+        thread.projectId === projectId &&
+        (thread.activeRunId !== null || ACTIVE_THREAD.includes(thread.status)),
+    ).length;
+    for (const work of this.store.all("work"))
+      for (const worker of this.store.get(`workers:${work.id}`, []))
+        if (
+          worker.projectId === projectId &&
+          (!worker.environmentId || worker.environmentId === environmentId) &&
+          ACTIVE_THREAD.includes(worker.status)
+        )
+          count++;
+    return count;
+  }
+
+  async inspect(projectId: string): Promise<ProjectInspection> {
+    const { snapshot, project } = await this.owned(projectId);
+    if (!project) throw new Error("This project is no longer registered in Tot.");
+    const all = [...snapshot.threads, ...snapshot.archivedThreads];
+    return {
+      projectId,
+      title: project.title,
+      workspaceRoot: project.workspaceRoot,
+      threads: snapshot.threads.filter((thread) => thread.projectId === projectId).length,
+      archivedThreads: snapshot.archivedThreads.filter((thread) => thread.projectId === projectId)
+        .length,
+      activeWork: this.activeWork(projectId, all),
+    };
+  }
+
+  /**
+   * Deletes one Tot project and every active and archived thread in it. The folder stays on disk.
+   * The caller confirms with the exact project name, and running work must stop first.
+   */
+  async delete(input: { projectId: string; confirmTitle: string }) {
+    const { snapshot, project } = await this.owned(input.projectId);
+    if (!project) {
+      // A retry after a delete that committed converges instead of failing.
+      if (this.tombstones().has(input.projectId)) {
+        await this.client.discover();
+        return { projectId: input.projectId, deletedThreads: 0 };
+      }
+      throw new Error("This project is no longer registered in Tot.");
+    }
+    if (input.confirmTitle !== project.title)
+      throw new Error(`Type “${project.title}” exactly to delete this project.`);
+    const threads = [...snapshot.threads, ...snapshot.archivedThreads];
+    if (this.activeWork(input.projectId, threads))
+      throw new Error(
+        "Work is still running in this project. Stop it before deleting the project. Nothing was deleted.",
+      );
+    // Recorded first, so a later re-add never reuses this creation id even if Tot stops mid-delete.
+    this.tombstone(input.projectId);
+    await this.rpc.request(
+      "projects.mutate",
+      {
+        type: "project.delete",
+        commandId: `tot-project-delete:${hash(input.projectId)}`,
+        projectId: input.projectId,
+        force: true,
+      },
+      { mutation: true },
+    );
+    await this.client.discover();
+    return {
+      projectId: input.projectId,
+      deletedThreads: threads.filter((thread) => thread.projectId === input.projectId).length,
+    };
+  }
+
+  /**
+   * Removes this project's eligible Tot-managed worktrees under the existing retention and ownership
+   * rules. Never falls back to a host-wide sweep: older backends would ignore the project scope.
+   */
+  async cleanStorage(projectId: string): Promise<ProjectStorageCleanupResult> {
+    const { project } = await this.owned(projectId);
+    if (!project) throw new Error("This project is no longer registered in Tot.");
+    const descriptor = await this.rpc.descriptor();
+    if (descriptor.capabilities?.totProjectStorageCleanup !== true)
+      throw new Error("Update the Tot host to clean one project's storage. Nothing was removed.");
+    const report = await this.rpc.request(
+      "server.runStorageCleanup",
+      { projectId },
+      { mutation: true, timeoutMs: 300000 },
+    );
+    const entries = report.entries.map(({ path, outcome, reason }) => ({ path, outcome, reason }));
+    return {
+      projectId,
+      removed: entries.filter((entry) => entry.outcome === "removed").length,
+      kept: entries.filter((entry) => entry.outcome === "kept").length,
+      failed: entries.filter((entry) => entry.outcome === "failed").length,
+      bytesFreed: report.bytesFreed ?? 0,
+      entries,
+    };
+  }
+
   async add(input: { workspaceRoot: string; title?: string; projectId?: string }) {
     if (this.client.connection()?.owner !== "tot")
       throw new Error("Tot project execution is not ready yet.");
@@ -331,22 +462,66 @@ export class TotProjects {
       (project) => project.workspaceRoot === workspaceRoot && !project.deletedAt,
     );
     if (existing) return existing;
-    const projectId = input.projectId ?? `tot-project:${hash(workspaceRoot).slice(0, 32)}`;
-    if (projects.some((project) => project.id === projectId))
-      throw new Error("This project identifier already belongs to another folder.");
     const title = (input.title?.trim() || basename(workspaceRoot)).slice(0, 160);
-    const project = await this.rpc.request(
-      "projects.mutate",
-      {
-        type: "project.create",
-        commandId: `tot-project-create:${hash(projectId)}`,
-        projectId,
-        title,
-        workspaceRoot,
-        createWorkspaceRootIfMissing: false,
-      },
-      { mutation: true },
-    );
+    const tombstones = this.tombstones();
+    if (input.projectId && !tombstones.has(input.projectId)) {
+      if (projects.some((project) => project.id === input.projectId))
+        throw new Error("This project identifier already belongs to another folder.");
+      try {
+        return await this.create(input.projectId, title, workspaceRoot, projects);
+      } catch (error) {
+        if (!(error instanceof DeletedProjectId)) throw error;
+        this.tombstone(input.projectId);
+        tombstones.add(input.projectId);
+      }
+    }
+    // A deleted id stays reserved in the backend, so a re-added folder takes the next derived id.
+    // Each id is deterministic, so a retried add converges on the same registration.
+    for (let generation = 0; generation < 64; generation++) {
+      const projectId = `tot-project:${hash(generation ? `${workspaceRoot}\0${generation}` : workspaceRoot).slice(0, 32)}`;
+      if (tombstones.has(projectId) || projects.some((project) => project.id === projectId))
+        continue;
+      try {
+        // react-doctor-disable-next-line react-doctor/async-await-in-loop
+        return await this.create(projectId, title, workspaceRoot, projects);
+      } catch (error) {
+        // A deletion Tot did not record still reserves its id. Skip it and use the next one.
+        if (!(error instanceof DeletedProjectId)) throw error;
+        this.tombstone(projectId);
+        tombstones.add(projectId);
+      }
+    }
+    throw new Error("Tot could not find a free project identifier for this folder.");
+  }
+
+  private async create(
+    projectId: string,
+    title: string,
+    workspaceRoot: string,
+    projects: Awaited<ReturnType<T3ChatClient["projectSnapshot"]>>,
+  ) {
+    const project = await this.rpc
+      .request(
+        "projects.mutate",
+        {
+          type: "project.create",
+          commandId: `tot-project-create:${hash(projectId)}`,
+          projectId,
+          title,
+          workspaceRoot,
+          createWorkspaceRootIfMissing: false,
+        },
+        { mutation: true },
+      )
+      .catch((error: unknown) => {
+        if (
+          error instanceof Error &&
+          /already exists and cannot be created twice/.test(error.message)
+        )
+          throw new DeletedProjectId();
+        throw error;
+      });
+    if (project.deletedAt) throw new DeletedProjectId();
     if (project.id !== projectId || project.workspaceRoot !== workspaceRoot)
       throw new Error(
         "Tot returned a different project registration. Reconcile the saved folder before retrying.",

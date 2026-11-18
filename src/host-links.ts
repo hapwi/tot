@@ -57,7 +57,7 @@ async function responseJson(response: Response) {
   if (!response.ok) {
     if ([401, 403].includes(response.status))
       throw new Error(
-        "This Tot host grant expired, was revoked or lacks access. Pair the host again in Settings → Projects.",
+        "This Tot host grant expired, was revoked or lacks access. Pair the host again in Settings → Host & devices.",
       );
     const detail =
       isRecord(result) && typeof result.error === "string"
@@ -108,7 +108,7 @@ export class TotHostLinks {
       (record.expiresAt !== null && record.expiresAt <= Date.now())
     )
       throw new Error(
-        "This Tot host link is unavailable or expired. Pair it again in Settings → Projects.",
+        "This Tot host link is unavailable or expired. Pair it again in Settings → Host & devices.",
       );
     return record;
   }
@@ -149,7 +149,7 @@ export class TotHostLinks {
       invitation.origin !== this.origin()
     )
       throw new Error(
-        "Create the invitation on the other Tot host for this host's exact address shown in Settings → Projects.",
+        "Create the invitation on the other Tot host for this host's exact address shown in Settings → Host & devices.",
       );
     if (
       invitation.instanceId === this.store.get("pairing:instanceId") ||

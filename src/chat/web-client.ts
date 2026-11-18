@@ -22,6 +22,9 @@ export const isNativeRequest = (path: string) =>
     "/api/projects/import",
     "/api/projects/import/connect",
     "/api/projects/import/disconnect",
+    "/api/projects/inspect",
+    "/api/projects/delete",
+    "/api/projects/clean-storage",
   ].includes(path) &&
   (path === "/ws" ||
     /^(?:\/api\/(?:auth|orchestration|projects|pull-requests|assets|attachments|preview-stream|device-stream|t3-connect|observability)(?:\/|$)|\/api\/connect\/|\/\.well-known\/|\/oauth\/|\/mcp(?:\/|$))/.test(

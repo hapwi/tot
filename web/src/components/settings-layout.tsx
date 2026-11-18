@@ -22,7 +22,7 @@ export function SettingsSection({
   bare?: boolean;
 }) {
   return (
-    <section className={cn("flex min-w-0 flex-col gap-3", className)}>
+    <section className={cn("flex min-w-0 flex-col gap-2.5", className)}>
       {(title || action) && (
         <SettingsSectionHeader title={title} description={description} action={action} />
       )}
@@ -42,10 +42,14 @@ export function SettingsSectionHeader({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-7 items-end justify-between gap-4">
-      <div className="flex min-w-0 flex-col gap-0.5">
+    <div className="flex min-h-7 flex-wrap items-end justify-between gap-x-4 gap-y-2">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         {title && <h3 className="truncate text-sm font-medium text-foreground">{title}</h3>}
-        {description && <p className="text-xs text-pretty text-muted-foreground">{description}</p>}
+        {description && (
+          <p className="max-w-[68ch] text-xs leading-relaxed text-pretty text-muted-foreground">
+            {description}
+          </p>
+        )}
       </div>
       {action && <div className="flex shrink-0 items-center gap-1.5">{action}</div>}
     </div>
@@ -78,12 +82,12 @@ export function SettingsRow({
   children?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col gap-3 px-4 py-4">
+    <div className="flex flex-col gap-3 px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
         <div className="flex min-w-[min(100%,8rem)] flex-1 flex-col gap-0.5">
           <div className="text-sm font-medium text-foreground">{title}</div>
           {description && (
-            <div className="text-xs leading-relaxed break-words text-muted-foreground">
+            <div className="max-w-[68ch] text-xs leading-relaxed text-pretty break-words text-muted-foreground">
               {description}
             </div>
           )}

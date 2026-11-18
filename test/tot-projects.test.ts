@@ -18,6 +18,9 @@ test("Tot project-list and registration routes reach its own authenticated handl
     "/api/projects/import",
     "/api/projects/import/connect",
     "/api/projects/import/disconnect",
+    "/api/projects/inspect",
+    "/api/projects/delete",
+    "/api/projects/clean-storage",
   ])
     assert.equal(isNativeRequest(path), false, path);
   for (const path of ["/ws", "/api/projects/mutate", "/api/projects/snapshot", "/api/auth/session"])
@@ -51,21 +54,67 @@ async function fixture(t: test.TestContext) {
     baseDir: directory,
   };
   const projects: { id: string; title: string; workspaceRoot: string; deletedAt: null }[] = [];
+  // Mirrors the backend: deleted rows keep their id, and a command id replays its first receipt.
+  const deleted: { id: string; title: string; workspaceRoot: string; deletedAt: string }[] = [];
+  const receipts = new Map<string, unknown>();
+  type Thread = { id: string; projectId: string; status: string; activeRunId: string | null };
+  const threads: Thread[] = [];
+  const archivedThreads: Thread[] = [];
+  const capabilities: Record<string, boolean> = { totProjectWorkers: true };
+  const cleanups: unknown[] = [];
   const mutations: unknown[] = [];
   const rpc = {
     runtime: () => runtime,
-    descriptor: async () => ({
-      environmentId: "tot-env",
-      capabilities: { totProjectWorkers: true },
-    }),
+    descriptor: async () => ({ environmentId: "tot-env", capabilities: { ...capabilities } }),
     provisionAuthorization: async () => {},
     projectSnapshot: async () => [...projects],
+    shellSnapshot: async () => ({
+      projects: [...projects],
+      threads: [...threads],
+      archivedThreads: [...archivedThreads],
+    }),
     request: async (
       tag: string,
-      command: { projectId: string; title: string; workspaceRoot: string },
+      command: {
+        type?: string;
+        commandId: string;
+        projectId: string;
+        title: string;
+        workspaceRoot: string;
+        force?: boolean;
+      },
     ) => {
+      if (tag === "server.runStorageCleanup") {
+        cleanups.push(command);
+        return {
+          entries: [{ path: "/worktrees/done", outcome: "removed", reason: "Merged" }],
+          bytesFreed: 42,
+        };
+      }
       assert.equal(tag, "projects.mutate");
       mutations.push(command);
+      // A replayed command returns the project's current row, including a deleted one.
+      if (receipts.has(command.commandId))
+        return (
+          [...projects, ...deleted].find((row) => row.id === command.projectId) ??
+          receipts.get(command.commandId)
+        );
+      if (command.type === "project.delete") {
+        const index = projects.findIndex((row) => row.id === command.projectId);
+        if (index < 0) throw new Error("Project not found.");
+        if (!command.force) throw new Error("Project is not empty.");
+        const [row] = projects.splice(index, 1);
+        const gone = { ...row!, deletedAt: new Date().toISOString() };
+        deleted.push(gone);
+        for (const list of [threads, archivedThreads])
+          list.splice(0, list.length, ...list.filter((t) => t.projectId !== command.projectId));
+        receipts.set(command.commandId, gone);
+        return gone;
+      }
+      if ([...projects, ...deleted].some((row) => row.id === command.projectId))
+        throw new Error(
+          `Project command invariant failed (project.create): Project '${command.projectId}' already exists and cannot be created twice.`,
+        );
       const project = {
         id: command.projectId,
         title: command.title,
@@ -73,6 +122,7 @@ async function fixture(t: test.TestContext) {
         deletedAt: null,
       };
       projects.push(project);
+      receipts.set(command.commandId, project);
       return project;
     },
   };
@@ -133,6 +183,11 @@ async function fixture(t: test.TestContext) {
     roles,
     rpc,
     projects,
+    deleted,
+    threads,
+    archivedThreads,
+    capabilities,
+    cleanups,
     mutations,
     service: new TotProjects(store, roles.worker, rpc as unknown as T3ChatClient),
   };
@@ -474,4 +529,164 @@ test("project settings hide only the runtime workspace and scratch folder, prese
   );
   assert.equal(rows.length, 3);
   assert.equal(settingsProjects(rows, null), rows);
+});
+
+test("deleting a project needs its exact name, waits for running work and removes all its threads", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  const root = join(f.directory, "doomed");
+  await mkdir(root);
+  const other = join(f.directory, "kept");
+  await mkdir(other);
+  const project = await f.service.add({ workspaceRoot: root, title: "Doomed" });
+  const keep = await f.service.add({ workspaceRoot: other, title: "Kept" });
+  f.threads.push(
+    { id: "a", projectId: project.id, status: "running", activeRunId: "run" },
+    { id: "b", projectId: keep.id, status: "idle", activeRunId: null },
+  );
+  f.archivedThreads.push({
+    id: "c",
+    projectId: project.id,
+    status: "completed",
+    activeRunId: null,
+  });
+  assert.deepEqual(
+    { ...(await f.service.inspect(project.id)), workspaceRoot: "" },
+    {
+      projectId: project.id,
+      title: "Doomed",
+      workspaceRoot: "",
+      threads: 1,
+      archivedThreads: 1,
+      activeWork: 1,
+    },
+  );
+  await assert.rejects(
+    f.service.delete({ projectId: project.id, confirmTitle: "doomed" }),
+    /exactly/,
+  );
+  await assert.rejects(
+    f.service.delete({ projectId: project.id, confirmTitle: "Doomed" }),
+    /still running/,
+  );
+  f.threads[0]!.status = "idle";
+  f.threads[0]!.activeRunId = null;
+  f.store.put("work", {
+    id: "w1",
+    project_id: project.id,
+    coordinator_id: "tot",
+    request: "Work",
+    prompt: "",
+    status: "running",
+    created_at: "2026-11-18",
+    updated_at: "2026-11-18",
+  });
+  f.store.set("workers:w1", [
+    { projectId: project.id, environmentId: "tot-env", status: "waiting" },
+  ] as never);
+  await assert.rejects(
+    f.service.delete({ projectId: project.id, confirmTitle: "Doomed" }),
+    /still running/,
+  );
+  f.store.set("workers:w1", [
+    { projectId: project.id, environmentId: "tot-env", status: "completed" },
+  ] as never);
+  const before = f.mutations.length;
+  assert.deepEqual(await f.service.delete({ projectId: project.id, confirmTitle: "Doomed" }), {
+    projectId: project.id,
+    deletedThreads: 2,
+  });
+  assert.deepEqual(f.mutations.slice(before), [
+    {
+      type: "project.delete",
+      commandId: `tot-project-delete:${createHash("sha256").update(project.id).digest("hex")}`,
+      projectId: project.id,
+      force: true,
+    },
+  ]);
+  assert.deepEqual(
+    [...f.threads, ...f.archivedThreads].map((thread) => thread.id),
+    ["b"],
+  );
+  assert.deepEqual(
+    f.projects.map((row) => row.id),
+    [keep.id],
+  );
+  const { stat } = await import("node:fs/promises");
+  assert.ok((await stat(root)).isDirectory(), "the folder stays on disk");
+  // A retry after the delete committed converges without another mutation.
+  await f.service.delete({ projectId: project.id, confirmTitle: "Doomed" });
+  assert.equal(f.mutations.length, before + 1);
+});
+
+test("a deleted folder can be added again under a fresh id, also when the tombstone was lost", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  const root = join(f.directory, "again");
+  await mkdir(root);
+  const first = await f.service.add({ workspaceRoot: root, title: "Again" });
+  await f.service.delete({ projectId: first.id, confirmTitle: "Again" });
+  const second = await f.service.add({ workspaceRoot: root, title: "Again" });
+  assert.notEqual(second.id, first.id);
+  assert.deepEqual(
+    f.projects.map((row) => row.id),
+    [second.id],
+  );
+  // The same derived id after a retry: registration converges instead of creating twice.
+  assert.equal((await f.service.add({ workspaceRoot: root })).id, second.id);
+  await f.service.delete({ projectId: second.id, confirmTitle: "Again" });
+  f.store.set("tot-project-tombstones", []);
+  const third = await f.service.add({ workspaceRoot: root, title: "Again" });
+  assert.ok(![first.id, second.id].includes(third.id));
+  assert.deepEqual(
+    f.projects.map((row) => row.id),
+    [third.id],
+  );
+  // An import naming a deleted id falls back to a fresh registration for its folder.
+  await f.service.delete({ projectId: third.id, confirmTitle: "Again" });
+  const imported = await f.service.importProjects([
+    { id: first.id, title: "Again", workspaceRoot: root },
+  ] as DiscoveryRecord["projects"]);
+  assert.equal(imported.unavailable.length, 0);
+  assert.ok(![first.id, second.id, third.id].includes(imported.imported[0]!));
+});
+
+test("project storage cleanup is scoped to one project and never sweeps on an older backend", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  const root = join(f.directory, "storage");
+  await mkdir(root);
+  const project = await f.service.add({ workspaceRoot: root, title: "Storage" });
+  await assert.rejects(f.service.cleanStorage(project.id), /Update the Tot host/);
+  assert.equal(f.cleanups.length, 0, "an unscoped sweep is never sent");
+  f.capabilities.totProjectStorageCleanup = true;
+  assert.deepEqual(await f.service.cleanStorage(project.id), {
+    projectId: project.id,
+    removed: 1,
+    kept: 0,
+    failed: 0,
+    bytesFreed: 42,
+    entries: [{ path: "/worktrees/done", outcome: "removed", reason: "Merged" }],
+  });
+  assert.deepEqual(f.cleanups, [{ projectId: project.id }]);
+  await assert.rejects(f.service.cleanStorage("unknown"), /no longer registered/);
+});
+
+test("Tot's private workspace cannot be deleted or cleaned", async (t) => {
+  const f = await fixture(t);
+  await f.service.initialize();
+  f.projects.push({
+    id: "tot-chat-project:tot-env",
+    title: "Tot Chat",
+    workspaceRoot: f.rpc.runtime().workspace,
+    deletedAt: null,
+  });
+  f.capabilities.totProjectStorageCleanup = true;
+  await assert.rejects(
+    f.service.delete({ projectId: "tot-chat-project:tot-env", confirmTitle: "Tot Chat" }),
+    /private workspace/,
+  );
+  await assert.rejects(f.service.cleanStorage("tot-chat-project:tot-env"), /private workspace/);
+  assert.equal(f.mutations.length, 0);
+  assert.equal(f.cleanups.length, 0);
 });

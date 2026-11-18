@@ -204,6 +204,8 @@ export class StorageCleanup extends Context.Service<
   {
     readonly runNow: Effect.Effect<StorageCleanupReport, ServerSettingsError>;
     readonly runWorktree: (target: ManagedWorktreeCleanup) => Effect.Effect<StorageCleanupReport, ServerSettingsError>;
+    /** The regular retention rules, applied only to one project's managed worktrees. */
+    readonly runProject: (projectId: ProjectId) => Effect.Effect<StorageCleanupReport, ServerSettingsError>;
     readonly latestReport: Effect.Effect<StorageCleanupReport | null>;
     readonly reports: Stream.Stream<StorageCleanupReport | null>;
     readonly drain: Effect.Effect<void>;
@@ -586,6 +588,7 @@ const make = Effect.gen(function* () {
     now: number,
     entries: StorageCleanupReportEntry[],
     target?: ManagedWorktreeCleanup,
+    scopeProjectId?: ProjectId,
   ) {
     if (!target && !anyWorktreePolicy(serverSettings, worktreeCleanupEnabled)) return;
     const journalPath =
@@ -843,6 +846,7 @@ const make = Effect.gen(function* () {
     const projectsById = new Map([...snapshot.projects].reverse().map(entry => [entry.id, entry]));
     for (const thread of candidates) {
       if (target && (thread.projectId !== target.projectId || path.resolve(thread.worktreePath!) !== target.path)) continue;
+      if (scopeProjectId !== undefined && thread.projectId !== scopeProjectId) continue;
       const originalSettings = resolveWorktreeCleanup(serverSettings, thread.projectId);
       const settings = target ? managedWorktreeRules(originalSettings) : originalSettings;
       if (!target && !worktreeCleanupEnabled(settings)) continue;
@@ -1210,7 +1214,7 @@ const make = Effect.gen(function* () {
     if (target && entries.length === 0)
       entries.push({ kind: "worktree", outcome: "kept", reason: "No exact managed checkout binding matches this closeout.",
         path: target.path, threadId: null, threadTitle: null, bytes: null, files: null });
-    if (!target) yield* reportOrphanWorktrees(
+    if (!target && scopeProjectId === undefined) yield* reportOrphanWorktrees(
       roots,
       yield* projectStore.list({ includeDeleted: true }),
       entries,
@@ -1257,12 +1261,13 @@ const make = Effect.gen(function* () {
   const sweep = Effect.fn("StorageCleanup.sweep")(function* (
     trigger: StorageCleanupReport["trigger"],
     target?: ManagedWorktreeCleanup,
+    scopeProjectId?: ProjectId,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
-    yield* cleanWorktrees(serverSettings, now, entries, target).pipe(
+    yield* cleanWorktrees(serverSettings, now, entries, target, scopeProjectId).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           entries.push({
@@ -1293,7 +1298,7 @@ const make = Effect.gen(function* () {
         label: "rotated logs",
       },
     ]) {
-      if (target || category.days === null) continue;
+      if (target || scopeProjectId !== undefined || category.days === null) continue;
       const removed = { files: 0, bytes: 0 };
       yield* cleanFiles(category.root, category.days, now, category.kind === "logs", removed).pipe(
         Effect.map(({ files, bytes }) =>
@@ -1435,6 +1440,7 @@ const make = Effect.gen(function* () {
   return StorageCleanup.of({
     runNow,
     runWorktree: target => sweep("manual", target),
+    runProject: projectId => sweep("manual", undefined, projectId),
     latestReport: SubscriptionRef.get(reportRef),
     reports: SubscriptionRef.changes(reportRef),
     drain: worker.drain,

@@ -7,6 +7,7 @@ import {
   ArrowLeftIcon,
   CalendarClockIcon,
   ChevronDownIcon,
+  PenLineIcon,
   PlusIcon,
   RefreshCwIcon,
   Trash2Icon,
@@ -21,6 +22,8 @@ import {
   type RoutinesResponse,
 } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { settingsSources, useSetting } from "@/lib/settings-data";
+import { RoutineEditor } from "@/components/routine-editor";
 import { cadence } from "@/lib/routine-presentation";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -29,15 +32,25 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 
-/** A routine that runs in an Act As persona's own thread. */
-function RunsAs({ id }: { id: string }) {
-  const persona = usePersonas().find((item) => item.id === id);
-  return (
-    <span className="flex w-fit items-center gap-1.5 text-xs text-muted-foreground">
-      {persona && <PersonaIcon persona={persona} className="size-4 rounded" />}
-      Runs as <span className="font-medium text-foreground/80">{persona?.name ?? `/${id}`}</span>
-    </span>
-  );
+/** Who runs a routine: an Act As persona, a project worker, or Tot itself. */
+function Owner({ task, projects }: { task: Routine; projects: Project[] }) {
+  const persona = usePersonas().find((item) => item.id === task.actAs);
+  if (task.actAs)
+    return (
+      <span className="inline-flex min-w-0 items-center gap-1.5">
+        {persona && <PersonaIcon persona={persona} className="size-4 rounded" />}
+        <span className="truncate">{persona?.name ?? `/${task.actAs}`}</span>
+      </span>
+    );
+  if (task.projectId)
+    return (
+      <span className="truncate">
+        {projects.find((project) => project.id === task.projectId)?.title ??
+          task.projectTarget?.title ??
+          task.projectId}
+      </span>
+    );
+  return <span>Tot</span>;
 }
 
 /** "in 12 min", "Today 9:00 AM", "Tomorrow 9:00 AM", or a date. */
@@ -100,10 +113,12 @@ function RefreshButton({
 function RoutineGroups({
   data,
   projects,
+  canEdit,
   onChange,
 }: {
   data: RoutinesResponse;
   projects: Project[];
+  canEdit: boolean;
   onChange: () => Promise<void>;
 }) {
   if (!data.routines.length)
@@ -130,12 +145,13 @@ function RoutineGroups({
       </SettingsEmpty>
     );
   return (
-    <ul className="flex flex-col gap-2.5">
+    <ul className="divide-y divide-border/60 overflow-hidden rounded-xl border bg-card">
       {data.routines.map((task) => (
         <RoutineRow
           key={task.id}
           task={task}
           projects={projects}
+          canEdit={canEdit}
           history={data.histories?.[task.id]}
           onChange={onChange}
         />
@@ -206,6 +222,9 @@ export function Routines({
     return () => clearInterval(timer);
   }, [load]);
   const refresh = () => void load(true);
+  const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
+  // The host accepts routine edits only from devices with full control access.
+  const canEdit = machines?.host.canManageDevices ?? false;
 
   return (
     // In Settings it reads like every other page there: the section header and the dialog's own surface.
@@ -248,7 +267,7 @@ export function Routines({
       <div className={cn(embedded ? "" : "min-h-0 flex-1 overflow-y-auto px-5 sm:px-6")}>
         <div
           className={cn(
-            "mx-auto flex w-full max-w-3xl flex-col gap-6",
+            "mx-auto flex w-full max-w-3xl flex-col gap-4",
             embedded ? "" : "pt-24 pb-8",
           )}
         >
@@ -284,110 +303,230 @@ export function Routines({
             </div>
           )}
 
-          {data && <RoutineGroups data={data} projects={projects} onChange={() => load(true)} />}
+          {data && (
+            <RoutineGroups
+              data={data}
+              projects={projects}
+              canEdit={canEdit}
+              onChange={() => load(true)}
+            />
+          )}
         </div>
       </div>
     </div>
   );
 }
 
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 function RoutineRow({
   task,
   projects,
+  canEdit,
   history,
   onChange,
 }: {
   task: Routine;
   projects: Project[];
+  canEdit: boolean;
   history?: import("../../../src/routines").RoutineRun[];
   onChange: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  async function remove() {
+  const [panel, setPanel] = useState<"history" | "edit" | "delete" | null>(null);
+  async function act(fields: Record<string, unknown>, fallback: string) {
     setBusy(true);
     setError(null);
     try {
-      await post("/api/routines", { id: task.id, action: "delete" });
+      await post("/api/routines", { ...fields, id: task.id });
       await onChange();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "The routine could not be deleted.");
-      setBusy(false);
-    }
-  }
-  async function toggle() {
-    setBusy(true);
-    setError(null);
-    try {
-      await post("/api/routines", { id: task.id, action: task.enabled ? "pause" : "resume" });
-      await onChange();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "The routine could not be changed.");
+      if (fields.action !== "pause" && fields.action !== "resume") setPanel(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : fallback);
     } finally {
       setBusy(false);
     }
   }
-  const next = deriveRoutineRowNext(task);
-  const ran = task.lastRunStatus !== "never";
+  const next = task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
   const finishedOnce = deriveRoutineRowFinishedOnce(task);
+  const ran = task.lastRunStatus !== "never";
+  const owner = <Owner task={task} projects={projects} />;
+  const persona = usePersonas().find((item) => item.id === task.actAs);
   return (
-    <li className="tot-card min-w-0">
-      <div className="flex min-w-0 items-start gap-3 p-4">
-        <span
-          className={cn(
-            "flex size-10 shrink-0 items-center justify-center rounded-xl [&_svg]:size-5",
-            "bg-muted text-muted-foreground",
-          )}
-        >
-          <CalendarClockIcon />
-        </span>
+    <li className="flex min-w-0 flex-col gap-3 px-4 py-3.5" data-routine={task.id}>
+      <div className="flex min-w-0 items-start gap-3">
+        {persona ? (
+          <PersonaIcon persona={persona} className="mt-0.5 size-8 rounded-lg max-sm:hidden" />
+        ) : (
+          <span
+            aria-hidden
+            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground max-sm:hidden [&_svg]:size-4"
+          >
+            <CalendarClockIcon />
+          </span>
+        )}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <p
-            className={cn("truncate text-sm font-medium", !task.enabled && "text-muted-foreground")}
+            className={cn(
+              "text-sm leading-snug font-medium [overflow-wrap:anywhere]",
+              !task.enabled && !finishedOnce && "text-muted-foreground",
+            )}
           >
             {task.title}
           </p>
-          {task.actAs && <RunsAs id={task.actAs} />}
-          {task.projectId && (
-            <span className="text-xs text-muted-foreground">
-              Project ·{" "}
-              <span className="font-medium text-foreground/80">
-                {projects.find((project) => project.id === task.projectId)?.title ??
-                  task.projectTarget?.title ??
-                  task.projectId}
+          {/* Each separator travels with the item after it, so wrapped lines never end on a dot. */}
+          <p className="flex min-w-0 flex-wrap items-center gap-y-0.5 text-xs text-muted-foreground [&>*+*]:before:px-1.5 [&>*+*]:before:content-['·']">
+            <span className="text-foreground/80">{cadence(task.schedule, task.timeZone)}</span>
+            {next && task.schedule.type !== "once" && !Number.isNaN(next.getTime()) ? (
+              <time
+                dateTime={task.nextRunAt!}
+                title={next.toLocaleString([], { timeZone: task.timeZone })}
+              >
+                Next {upcoming(next, task.timeZone).replace(/^In /, "in ")}
+              </time>
+            ) : (
+              !task.enabled && !finishedOnce && <span>Paused</span>
+            )}
+            {task.timeZone !== localZone && <span>{task.timeZone}</span>}
+            <span className="min-w-0">
+              <span className="inline-flex min-w-0 items-center gap-1 align-bottom">
+                {task.projectId ? "Project" : "Runs as"} {owner}
               </span>
             </span>
-          )}
-          {!task.actAs && !task.projectId && (
-            <span className="text-xs text-muted-foreground">Runs with Tot</span>
-          )}
-          <RoutineRowDetails3 sectionState={{ task, next, finishedOnce }} />
-          <p className="line-clamp-2 pt-0.5 text-xs leading-relaxed text-muted-foreground">
-            {task.prompt}
           </p>
+          {panel !== "edit" && (
+            <p className="line-clamp-2 max-w-[68ch] text-xs leading-relaxed text-muted-foreground/90">
+              {task.prompt}
+            </p>
+          )}
           {task.apps?.length ? <AppMentionChips apps={task.apps} /> : null}
-          {task.lastError && <p className="text-xs text-destructive">{task.lastError}</p>}
+          {task.lastError && (
+            <p className="text-xs text-destructive [overflow-wrap:anywhere]">{task.lastError}</p>
+          )}
         </div>
         {!finishedOnce && (
           <Switch
+            className="mt-1"
             checked={task.enabled}
             disabled={busy}
-            onCheckedChange={() => void toggle()}
+            onCheckedChange={() =>
+              void act(
+                { action: task.enabled ? "pause" : "resume" },
+                "The routine could not be changed.",
+              )
+            }
             aria-label={`${task.enabled ? "Pause" : "Resume"} ${task.title}`}
           />
         )}
       </div>
-      <RoutineRowDetails2
-        sectionState={{ task, confirmDelete, busy, remove, setConfirmDelete, ran, open, setOpen }}
-      />
-      {error && (
-        <p role="alert" className="px-4 pb-2 text-xs text-destructive">
+
+      {panel !== "edit" && (
+        <div className="-my-1 flex min-w-0 items-center gap-2 text-xs sm:pl-11">
+          <span
+            className={cn(
+              "tot-status-chip",
+              statusTone[task.lastRunStatus] ?? "text-muted-foreground before:hidden",
+            )}
+          >
+            {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
+          </span>
+          {task.lastRunAt && (
+            <time dateTime={task.lastRunAt} className="truncate text-muted-foreground">
+              {relativeTime(task.lastRunAt)}
+            </time>
+          )}
+          <span className="ml-auto flex shrink-0 items-center gap-0.5">
+            {panel === "delete" ? (
+              <>
+                <span className="mr-1 text-muted-foreground">Delete this routine?</span>
+                <Button size="xs" variant="ghost" disabled={busy} onClick={() => setPanel(null)}>
+                  Keep
+                </Button>
+                <Button
+                  size="xs"
+                  variant="destructive"
+                  disabled={busy}
+                  onClick={() =>
+                    void act({ action: "delete" }, "The routine could not be deleted.")
+                  }
+                >
+                  Delete
+                </Button>
+              </>
+            ) : (
+              <>
+                {ran && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-expanded={panel === "history"}
+                    className="text-muted-foreground"
+                    onClick={() => setPanel(panel === "history" ? null : "history")}
+                  >
+                    History
+                    <ChevronDownIcon
+                      data-icon="inline-end"
+                      className={cn("transition-transform", panel === "history" && "rotate-180")}
+                    />
+                  </Button>
+                )}
+                {canEdit && (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    aria-label={`Edit ${task.title}`}
+                    title="Edit routine"
+                    disabled={busy}
+                    onClick={() => {
+                      setError(null);
+                      setPanel("edit");
+                    }}
+                  >
+                    <PenLineIcon />
+                  </Button>
+                )}
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className="text-muted-foreground hover:text-destructive"
+                  aria-label={`Delete ${task.title}`}
+                  title="Delete routine"
+                  disabled={busy}
+                  onClick={() => {
+                    setError(null);
+                    setPanel("delete");
+                  }}
+                >
+                  <Trash2Icon />
+                </Button>
+              </>
+            )}
+          </span>
+        </div>
+      )}
+      {error && panel !== "edit" && (
+        <p role="alert" className="text-xs text-destructive sm:pl-11">
           {error}
         </p>
       )}
-      {open && <RoutineRowDetails sectionState={{ task, history, onChange }} />}
+      {panel === "edit" && (
+        <RoutineEditor
+          routine={task}
+          busy={busy}
+          error={error}
+          owner={owner}
+          cancel={() => {
+            setError(null);
+            setPanel(null);
+          }}
+          save={(fields) =>
+            void act({ action: "update", ...fields }, "The routine could not be saved.")
+          }
+        />
+      )}
+      {panel === "history" && <RoutineHistory task={task} history={history} onChange={onChange} />}
     </li>
   );
 }
@@ -400,23 +539,18 @@ function deriveRoutineRowFinishedOnce(task: Routine): boolean {
   );
 }
 
-function deriveRoutineRowNext(task: Routine): Date | null {
-  return task.nextRunAt && task.enabled ? new Date(task.nextRunAt) : null;
-}
-
-function RoutineRowDetails({
-  sectionState,
+function RoutineHistory({
+  task,
+  history,
+  onChange,
 }: {
-  sectionState: {
-    task: Parameters<typeof RoutineRow>[0]["task"];
-    history: Parameters<typeof RoutineRow>[0]["history"];
-    onChange: Parameters<typeof RoutineRow>[0]["onChange"];
-  };
+  task: Routine;
+  history?: import("../../../src/routines").RoutineRun[];
+  onChange: () => Promise<void>;
 }) {
-  const { task, history, onChange } = sectionState;
   return (
-    <div className="border-t border-border/50 px-4 py-3 text-xs">
-      <p className="mb-2 text-muted-foreground">
+    <div className="rounded-lg bg-muted/40 px-3 py-2.5 text-xs sm:ml-11">
+      <p className="mb-2 max-w-[68ch] text-muted-foreground">
         {task.projectId
           ? "Tot coordinates a separate project worker for each occurrence. Run finished means its result reached Tot chat; read the outcome for review or delivery work still needed."
           : "Run finished means the provider completed. Read its outcome for blocked or unfinished work."}
@@ -479,107 +613,5 @@ function RoutineRowDetails({
         </ol>
       )}
     </div>
-  );
-}
-
-function RoutineRowDetails2({
-  sectionState,
-}: {
-  sectionState: {
-    task: Parameters<typeof RoutineRow>[0]["task"];
-    confirmDelete: boolean;
-    busy: boolean;
-    remove: () => Promise<void>;
-    setConfirmDelete: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-    ran: boolean;
-    open: boolean;
-    setOpen: import("react").Dispatch<import("react").SetStateAction<boolean>>;
-  };
-}) {
-  const { task, confirmDelete, busy, remove, setConfirmDelete, ran, open, setOpen } = sectionState;
-  return (
-    <div className="flex min-w-0 items-center gap-2 border-t border-border/50 px-4 py-2 text-xs">
-      <span
-        className={cn(
-          "tot-status-chip",
-          statusTone[task.lastRunStatus] ?? "text-muted-foreground before:hidden",
-        )}
-      >
-        {lastRun[task.lastRunStatus] ?? task.lastRunStatus}
-      </span>
-      <span className="truncate text-muted-foreground">{task.timeZone}</span>
-      <span className="ml-auto flex items-center gap-1">
-        {confirmDelete ? (
-          <>
-            <span className="text-muted-foreground">Delete this routine?</span>
-            <Button size="xs" variant="destructive" disabled={busy} onClick={() => void remove()}>
-              Delete
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={busy}
-              onClick={() => setConfirmDelete(false)}
-            >
-              Keep
-            </Button>
-          </>
-        ) : (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            className="text-muted-foreground hover:text-destructive"
-            aria-label={`Delete ${task.title}`}
-            title="Delete routine"
-            onClick={() => setConfirmDelete(true)}
-          >
-            <Trash2Icon />
-          </Button>
-        )}
-        {ran && !confirmDelete && (
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() => {
-              const next = !open;
-              setOpen(next);
-            }}
-            className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            History
-            <ChevronDownIcon
-              className={cn("size-3.5 transition-transform", open && "rotate-180")}
-            />
-          </button>
-        )}
-      </span>
-    </div>
-  );
-}
-
-function RoutineRowDetails3({
-  sectionState,
-}: {
-  sectionState: {
-    task: Parameters<typeof RoutineRow>[0]["task"];
-    next: ReturnType<typeof deriveRoutineRowNext>;
-    finishedOnce: ReturnType<typeof deriveRoutineRowFinishedOnce>;
-  };
-}) {
-  const { task, next, finishedOnce } = sectionState;
-  return (
-    <p className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-      <span className="text-foreground/80">{cadence(task.schedule, task.timeZone)}</span>
-      {next && task.schedule.type !== "once" && !Number.isNaN(next.getTime()) ? (
-        <time
-          dateTime={task.nextRunAt!}
-          title={next.toLocaleString([], { timeZone: task.timeZone })}
-        >
-          Next: {upcoming(next, task.timeZone)}
-        </time>
-      ) : (
-        !task.enabled && !finishedOnce && <span>Paused</span>
-      )}
-    </p>
   );
 }

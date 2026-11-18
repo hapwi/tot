@@ -1421,6 +1421,27 @@ const server = createServer(async (req, res) => {
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
+      if (url.pathname === "/api/projects/inspect") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Managing projects requires control access." });
+        return json(res, 200, await projects.inspect(strings(input, ["projectId"]).projectId));
+      }
+      if (url.pathname === "/api/projects/delete") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Deleting a project requires control access." });
+        const result = await projects.delete(strings(input, ["projectId", "confirmTitle"]));
+        notify(["discovery", "agents"]);
+        return json(res, 200, result);
+      }
+      if (url.pathname === "/api/projects/clean-storage") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Cleaning project storage requires control access." });
+        return json(
+          res,
+          200,
+          await projects.cleanStorage(strings(input, ["projectId"]).projectId),
+        );
+      }
       if (url.pathname === "/api/projects/import/disconnect") {
         if (!deviceControls)
           return json(res, 403, { error: "Disconnecting T3 Code requires control access." });

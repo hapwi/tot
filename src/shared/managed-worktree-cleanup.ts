@@ -10,4 +10,6 @@ export interface ManagedWorktreeCleanup {
 
 export interface ManagedWorktreeCleanupReport {
   entries: { path: string | null; outcome: "removed" | "kept" | "failed"; reason: string }[];
+  /** Absent on reports from servers without size measurement. */
+  bytesFreed?: number;
 }

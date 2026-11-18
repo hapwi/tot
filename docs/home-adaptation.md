@@ -26,7 +26,7 @@ Delegated status and cancellation reads select exact task IDs in their owning th
 
 ## Paired Tot hosts and ordinary questions
 
-Settings → Projects → Linked Tot hosts pairs one host to another through Tot's existing invitation and device-grant flow. Create the invitation on the peer for the primary host's exact displayed address. Credentials remain in private host state; the desktop's existing saved-device credentials are not copied or replaced. Removal revokes the grant at the peer before dropping the local link.
+Settings → Host & devices → Linked Tot hosts pairs one host to another through Tot's existing invitation and device-grant flow. Create the invitation on the peer for the primary host's exact displayed address. Credentials remain in private host state; the desktop's existing saved-device credentials are not copied or replaced. Removal revokes the grant at the peer before dropping the local link.
 
 `tot_hosts` lists the local host and saved peer identities. `tot_host_thread` provides a fixed set of project/thread reads, ordinary pending-question reads/answers and thread organization. Each call pins the peer instance and native environment; failed or changed identities never fall back to local operations. The receiver validates the current pairing grant and filters private coordinator workspaces. Read grants cannot write. Coordinator changes also check the actual access/Plan mode and the target thread's access ceiling.
 

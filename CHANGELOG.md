@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Projects Settings lets you clean retained storage for one project or delete the project and its Tot threads after confirmation. Its repository folder stays on disk. Linked hosts and work routing are under Host & devices.
+- Edit schedules directly in Routines Settings. Persona descriptions wrap, long instructions keep Save within reach, and the Settings sidebar shows a centered version number.
+
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.27.0 - 2026-11-18

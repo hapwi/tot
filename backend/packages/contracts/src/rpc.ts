@@ -745,7 +745,11 @@ const WsServerCommitDesktopUpdateRpc = Rpc.make(WS_METHODS.serverCommitDesktopUp
 });
 
 const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
-  payload: Schema.Struct({ worktree: Schema.optional(ManagedWorktreeCleanup) }),
+  payload: Schema.Struct({
+    worktree: Schema.optional(ManagedWorktreeCleanup),
+    /** Requires the totProjectStorageCleanup capability; older servers ignore it and sweep everything. */
+    projectId: Schema.optional(ProjectId),
+  }),
   success: StorageCleanupReport,
   error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
 });

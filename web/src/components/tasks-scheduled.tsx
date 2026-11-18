@@ -120,7 +120,8 @@ export function ScheduledTasks({
       setBusy(null);
     }
   }
-  const message = error ?? loadError;
+  // An edit's failure shows inside its editor, beside Save.
+  const message = (editing ? null : error) ?? loadError;
   return (
     <div className="flex flex-col gap-3">
       {message && (
@@ -226,7 +227,11 @@ export function ScheduledTasks({
               <RoutineEditor
                 routine={routine}
                 busy={busy !== null}
-                cancel={() => setEditing(null)}
+                error={error}
+                cancel={() => {
+                  setEditing(null);
+                  setError(null);
+                }}
                 save={(fields) => void change(routine.id, "update", fields)}
               />
             )}
