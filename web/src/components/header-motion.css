@@ -36,19 +36,30 @@
     opacity 1s ease-in-out;
 }
 .tot-astral-mist {
-  animation: tot-astral-drift 14s ease-in-out infinite;
+  animation: var(--mist-animation, tot-astral-drift 14s ease-in-out) infinite;
 }
 .tot-astral[data-header-motion="working"] {
+  --mist-animation: tot-astral-spin 4s linear;
   --fold: rotate(58deg) scale(0.88, 1.08);
   --luminosity: 1;
 }
 .tot-astral[data-header-motion="waiting"] {
+  --mist-animation: tot-astral-drift 25s ease-in-out;
   --fold: rotate(-52deg) scale(0.9);
   --luminosity: 0.72;
 }
 .tot-astral[data-header-motion="settled"] {
+  --mist-animation: tot-astral-drift 18s ease-in-out;
   --fold: rotate(142deg) scale(1.18);
   --luminosity: 1;
+}
+@keyframes tot-astral-spin {
+  from {
+    transform: rotate(0turn);
+  }
+  to {
+    transform: rotate(1turn);
+  }
 }
 @keyframes tot-astral-drift {
   0%,

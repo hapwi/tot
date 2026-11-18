@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef } from "react";
+import { useId } from "react";
 import type { CompanionMood } from "@/lib/companion-mood";
 import "./header-motion.css";
 
@@ -8,22 +8,14 @@ const labels = {
   waiting: "Waiting for you",
   settled: "Finished",
 };
-const speeds = { idle: 1, working: 2.1, waiting: 0.55, settled: 0.76 };
-
 export function HeaderMotion({ mood, animate }: { mood: CompanionMood; animate: boolean }) {
   const prefix = useId();
-  const cloud = useRef<SVGGElement>(null);
-  useEffect(() => {
-    for (const animation of cloud.current?.getAnimations() ?? []) {
-      animation.updatePlaybackRate(speeds[mood]);
-    }
-  }, [mood, animate]);
   const paint = (name: string) => `url(#${prefix}-${name})`;
   return (
     <svg
       width="48"
-      height="32"
-      viewBox="0 0 48 32"
+      height="40"
+      viewBox="4 0 40 32"
       className="tot-astral"
       role="img"
       aria-label={labels[mood]}
@@ -59,7 +51,7 @@ export function HeaderMotion({ mood, animate }: { mood: CompanionMood; animate: 
       <g clipPath={paint("shape")}>
         <circle cx="24" cy="16" r="10.8" fill={paint("body")} />
         <g className="tot-astral-fold">
-          <g className="tot-astral-mist" ref={cloud}>
+          <g className="tot-astral-mist">
             <ellipse
               cx="21"
               cy="12.5"
