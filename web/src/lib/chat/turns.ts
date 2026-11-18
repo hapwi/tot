@@ -142,12 +142,11 @@ export function turnWork(
     else if (item.type === "dynamic_tool") counts.tools++;
     if (failed(item)) counts.failed++;
   }
-  const start = (run: (typeof own)[number]) =>
-    String(run.workStartedAt ?? run.startedAt ?? run.requestedAt);
   const running = own.some((run) => UNFINISHED.has(String(run.status)));
   let elapsedMs = 0;
   for (const run of own) {
-    const ms = Date.parse(String(run.completedAt ?? "")) - Date.parse(start(run));
+    // Background wakes inherit workStartedAt from earlier runs, including the idle gap.
+    const ms = Date.parse(String(run.completedAt ?? "")) - Date.parse(String(run.startedAt ?? ""));
     if (Number.isFinite(ms) && ms > 0) elapsedMs += ms;
   }
   return {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The chat’s “Worked for” time now excludes idle gaps before scheduled runs and time spent waiting to start.
+
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.25.0 - 2026-11-18
