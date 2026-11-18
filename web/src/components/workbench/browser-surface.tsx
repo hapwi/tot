@@ -1,4 +1,5 @@
 import { Spinner } from "@/components/ui/spinner";
+import { Companion } from "@/components/companion";
 import {
   useEffect,
   useEffectEvent,
@@ -513,13 +514,7 @@ function NewTabPage({
     <div className="min-h-0 flex-1 overflow-y-auto bg-background">
       <div className="mx-auto flex w-full max-w-[38rem] flex-col gap-7 px-5 pt-[clamp(2rem,13dvh,7rem)] pb-9 sm:px-7">
         <div className="mx-auto flex w-full max-w-[30rem] flex-col items-center gap-5 pb-2">
-          <img
-            src="/assets/tot-marble.png"
-            alt=""
-            width={64}
-            height={64}
-            className="size-16 object-contain"
-          />
+          <Companion className="size-16" />
           <div className="w-full">
             <Address startPage initial={initial} loading={loading} onEdit={onEdit} onOpen={onOpen} />
           </div>
