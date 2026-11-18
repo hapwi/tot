@@ -2,24 +2,17 @@
 
 ## Unreleased
 
-- The chat header shows a small glass marble with luminous gas inside: violet when idle, blue while working, amber while waiting for you and jade when finished. The gas curls and folds, turning quickly while Tot works and rising slowly while it waits, and a soft reflection travels around the glass the other way. A new state's color rolls across the marble. The marble is larger on desktop. Tot, persona and worker activity share one header marble. A pending thread question keeps “Waiting for you” visible until it clears. The header fades into the conversation on phones and larger screens.
-
-- Desktop and host updates refresh the available release when you act. Provider updates keep a known offer visible while its version check finishes.
-- Appearance adds Tot Bot and the six T3 palettes with separate light and dark selections. The marble replaces the companion figures and their Settings page. Assistant name is in General and motion is in Appearance. Hapstack lists the contents of the installed workflow bundle.
-- Projects shows T3 import history and lets you disconnect the import source. Linked Tot hosts show their permissions and pairing steps. Providers groups enabled tools first.
-- Chat shows routines with edit and pause controls and a more compact calendar. The composer has a softer surface, and next-message suggestions are on by default for users who have not chosen a preference.
-- Persona editing keeps Save within reach while long instructions scroll. Routine schedules use weekday buttons, empty task tabs stay aligned, and keyboard focus indicators use a thinner line.
-
-- Tot chooses cards for everyday questions such as calendar, weather and build status. Score and standings cards try league artwork if a supplied team logo fails.
-
-- Sports score requests default to a card for each verified game, including scores from feeds that supply no game link.
-
-- Opening chat now moves from the desktop connection screen into the conversation. You can draft while history loads.
-- Scheduled routines use compact rows with schedule icons, one timing line, and aligned edit, delete and pause controls.
-
-- Settings shows the current host update step and a download bar when the host reports a percentage. Repeated status checks keep the card steady.
-
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.27.0 - pending publication
+
+- One glass marble shows activity across Tot, personas and workers. It turns blue while work runs, amber when a thread needs your input, jade when work finishes and violet at idle.
+- Appearance includes Tot Bot and six T3 themes. Choose light and dark palettes independently. Motion lives in Appearance, and the assistant name lives in General.
+- Ask about routines to edit or pause them directly in chat. Calendar answers use a compact agenda. Sports scores and standings can show team artwork, and Tot uses cards for weather and build status.
+- Scheduled tasks have compact rows with aligned controls. Empty task tabs stay aligned, and Save stays within reach when editing long persona instructions.
+- Projects shows T3 import history, disconnect controls and linked-host permissions. Providers lists enabled tools first. Hapstack shows the installed workflow bundle.
+- Desktop and host updates refresh the release offer before installation. Settings shows the current update step and download progress. Provider update offers stay available while a version check finishes.
+- The composer has a softer surface and accepts drafts while chat history loads. Next-message suggestions are on by default for users who have not chosen a preference. Keyboard focus indicators use a thinner line.
 
 ## 0.26.0 - 2026-11-18
 
