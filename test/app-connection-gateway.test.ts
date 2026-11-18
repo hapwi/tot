@@ -137,6 +137,11 @@ test("project gateway preserves native tools and enforces signed environment, pr
     (await request("tools/call", "native_tool")).result.content[0].text,
     "native result",
   );
+  assert.deepEqual(
+    nativeCalls,
+    ["tools/list", "tools/call"],
+    "native operations authenticate in their own RPC",
+  );
   assert.equal(
     (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
     "app result",

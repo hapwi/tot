@@ -79,7 +79,26 @@ interface McpResult {
   structuredContent?: unknown;
   content?: { type: string; text?: string }[];
   tools?: McpTool[];
+  nextCursor?: string;
   isError?: boolean;
+}
+/** Fetch one credential's entire MCP catalog. A failed page never yields a partial list. */
+export async function listMcpTools(client: Pick<T3, "rpc">): Promise<McpTool[]> {
+  const tools: McpTool[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await client.rpc("tools/list", cursor ? { cursor } : {}, 10000);
+    if (!Array.isArray(page.tools)) throw new Error("T3 did not advertise its MCP tools.");
+    tools.push(...page.tools);
+    cursor = page.nextCursor;
+    if (cursor != null) {
+      if (typeof cursor !== "string" || !cursor || seen.has(cursor))
+        throw new Error("T3 returned an invalid or repeated tool catalog cursor.");
+      seen.add(cursor);
+    }
+  } while (cursor);
+  return tools;
 }
 interface RpcEnvelope {
   id?: string | number;
@@ -445,6 +464,7 @@ export class T3 {
     const c = this.connection();
     if (!c) throw new Error("Connect T3 Code to continue.");
     const sentSession = this.sessionId;
+    const requestId = ++this.serial;
     const response = await this.fetch(`${c.endpoint}/mcp`, {
       method: "POST",
       redirect: "error",
@@ -458,7 +478,7 @@ export class T3 {
       },
       body: JSON.stringify({
         jsonrpc: "2.0",
-        id: ++this.serial,
+        id: requestId,
         method,
         params,
       }),
@@ -506,7 +526,10 @@ export class T3 {
               .join("\n");
             if (payload) {
               const parsed = rpcEnvelope(JSON.parse(payload));
-              if (parsed.id) data = parsed;
+              if (parsed.id === requestId && ("result" in parsed || "error" in parsed)) {
+                data = parsed;
+                break;
+              }
             }
           }
         }
@@ -514,11 +537,13 @@ export class T3 {
         await reader.cancel();
       }
     } else data = rpcEnvelope(await response.json());
+    if (data && data.id !== requestId && !(data.id == null && data.error))
+      throw new Error("T3 returned a response for a different request.");
     if (!data || data.error) {
       const error = new T3Error(data?.error?.message ?? "T3 returned no MCP response.");
       // JSON-RPC invalid params is returned before a tool handler is invoked. Transport,
       // handler and malformed-response errors do not establish nonacceptance.
-      if (method === "tools/call" && data?.error?.code === -32602) {
+      if (method === "tools/call" && data?.id === requestId && data.error?.code === -32602) {
         error.nonAccepted = true;
         error.rpcCode = -32602;
       }

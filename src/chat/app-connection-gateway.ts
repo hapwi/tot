@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { AppSession } from "../shared/app-connections.ts";
 import type { AppConnections } from "../app-connections.ts";
+import { listMcpTools } from "../t3.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
 import { browserOperation, totBrowserTools } from "./tot-browser.ts";
 import { isRecord } from "../shared/json.ts";
@@ -114,8 +115,16 @@ export async function appConnectionGateway(
       providerInstanceId: claims.providerInstanceId,
     };
     const native = chat.nativeMcp.client(claims);
-    // The original scoped bearer remains the authority, including after credential revocation.
-    await native.rpc("ping", {});
+    // Native lists and calls authenticate at the backend themselves. Local handlers
+    // still need a live credential check before using any session or app grants.
+    const name = body.method === "tools/call" && isRecord(body.params) ? body.params.name : null;
+    const nativeCall =
+      typeof name === "string" &&
+      !name.startsWith("app_") &&
+      name !== BROWSER_ACT &&
+      !browserOperation(name);
+    if (body.id == null || (body.method !== "tools/list" && !nativeCall))
+      await native.rpc("ping", {});
     const currentSession = async () => {
       const [projection, config] = await Promise.all([
         chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
@@ -148,16 +157,9 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      const [listing, { compatible }] = await Promise.all([
-        native.rpc("tools/list", {}),
-        currentSession(),
-      ]);
+      const [tools, { compatible }] = await Promise.all([listMcpTools(native), currentSession()]);
       result = {
-        ...listing,
-        tools: [
-          ...totBrowserTools(listing.tools ?? []),
-          ...(compatible ? apps.tools(identity) : []),
-        ],
+        tools: [...totBrowserTools(tools), ...(compatible ? apps.tools(identity) : [])],
       };
     } else if (
       body.method === "tools/call" &&

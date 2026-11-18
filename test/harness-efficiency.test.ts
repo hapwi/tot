@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { listMcpTools } from "../src/t3.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
@@ -70,11 +71,17 @@ test("25 concurrent native calls share one credential-scoped tool catalog; expir
   const claims = { nativeAuthorizationHeader: "private" };
   await Promise.all(Array.from({ length: 25 }, () => f.chat.nativeMcp.tools(claims)));
   assert.equal(lists, 1);
+  const catalog = await f.chat.nativeMcp.catalog(claims);
+  const advertised = await f.chat.nativeMcp.advertised(claims);
+  assert.equal(await f.chat.nativeMcp.catalog(claims), catalog);
+  assert.equal(await f.chat.nativeMcp.advertised(claims), advertised);
+  assert.equal(lists, 1);
   at += 30001;
   fail = true;
   await assert.rejects(f.chat.nativeMcp.tools(claims), /Offline/);
   fail = false;
   await f.chat.nativeMcp.tools(claims);
+  assert.notEqual(await f.chat.nativeMcp.advertised(claims), advertised);
   assert.equal(lists, 3);
   t.mock.method(f.chat.nativeMcp, "client", () => ({ rpc: client.rpc }));
   await f.chat.nativeMcp.tools(claims);
@@ -195,4 +202,26 @@ test("compact memory retrieval builds one profile and skips discarded conversati
   await f.chat.tool("session", "tot_context", { kind: "memory", query: "release" });
   assert.equal(queries.filter((sql) => sql.includes("SELECT * FROM memory_facts")).length, 1);
   assert.equal(queries.filter((sql) => sql.includes("JOIN messages m")).length, 0);
+});
+
+test("tool discovery includes later pages and fails a repeated cursor without returning a partial catalog", async () => {
+  const seen: object[] = [];
+  const list = await listMcpTools({
+    async rpc(method, params = {}) {
+      assert.equal(method, "tools/list");
+      seen.push(params);
+      return "cursor" in params
+        ? { tools: [{ name: "second" }] }
+        : { tools: [{ name: "first" }], nextCursor: "next" };
+    },
+  });
+  assert.deepEqual(seen, [{}, { cursor: "next" }]);
+  assert.deepEqual(
+    list.map((tool) => tool.name),
+    ["first", "second"],
+  );
+  await assert.rejects(
+    listMcpTools({ rpc: async () => ({ tools: [], nextCursor: "loop" }) }),
+    /repeated/,
+  );
 });

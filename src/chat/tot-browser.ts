@@ -88,13 +88,13 @@ export const totBrowserText = (text: string) =>
     .replace(/\bbrowser preview\b/g, "Tot browser");
 
 const routing =
-  "Independent jobs use separate owned tabs; never reuse or navigate another active job's page. Related follow-ups retain their original task and tab. Close your own agent-created tabs with tot_browser_close tabId once no longer needed; reopen the URL next time. Preserve user tabs, active work, pending approvals and requests to leave a page open. Runs in Tot's own browser, never the user's regular T3 app. Desktop requests use that desktop's native browser and local logins, even when another computer hosts Tot's backend. Phone/PWA/web requests use a connected desktop browser in the background, preferring the main workstation's hosting app, then another connected desktop. Standalone hosts without desktop registration use their host browser profile. Localhost means the selected browser's computer. Personas and private children keep the selected machine for the request. An explicit desktop binding or an already-selected background browser never changes machines after disconnection. Use the tools to observe the selected browser and sign-in state; do not tell phone/PWA users to resend from a desktop just because they sent from a phone.";
+  "Independent jobs use separate tabs. Keep each task on its selected computer. Close owned tabs when done; preserve user tabs, pending approvals and active work. Desktop requests use that desktop’s profile. Web and phone requests prefer the hosting desktop, then another connected desktop; standalone hosts use the host profile. Check the selected browser’s sign-in state. A disconnected bound browser never falls back to another machine.";
 
 const descriptions: Record<string, string> = {
   preview_status:
     "List this conversation's Tot browser tabs on the bound browser computer with url, title, loading state, control owner, dialog and attached. attached=false means the page exists but its debugger link is not connected yet; it does not mean the page is blank. visible is not reported for device tabs because the backend cannot see which tab is in front. Pass tabId for one tab; omit it for the most recent attached tab.",
   preview_open:
-    "Open a page in a background Tot browser tab, or reuse the latest tab for this conversation (pass tabId to pick one, reuseExistingTab=false for a new tab). Pass url to load it. Keep browsing in the background; set open=true only when the user asks to see the page. Desktop requests use that exact desktop's local browser profile and logins. A web request uses its separate host profile.",
+    "Open a new background Tot browser tab. Pass tabId or explicitly request reuse to continue an existing tab. Pass url to load it. Keep browsing in the background; set open=true only when the user asks to see the page. Each independent job needs its own tab.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:
@@ -135,7 +135,9 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
         return {
           ...definition,
           name: totName(tool.name),
-          description: `${descriptions[tool.name] ?? totBrowserText(tool.description ?? "")} ${routing}`,
+          description:
+            (descriptions[tool.name] ?? totBrowserText(tool.description ?? "")) +
+            (tool.name === "preview_open" ? " " + routing : ""),
           inputSchema,
           ...(annotations
             ? {

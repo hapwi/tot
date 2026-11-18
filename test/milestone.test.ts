@@ -999,3 +999,28 @@ test("workspace results persist project facts only for authorized project IDs", 
   assert.equal(f.store.all("knowledge", "project_id=?", "p2")[0].text, "Project two facts.");
   assert.equal(f.store.all("knowledge", "project_id=?", "forbidden").length, 0);
 });
+
+test("MCP uses the matching response when a stream carries other messages", async (t) => {
+  const f = fixture(t);
+  f.store.set("connection", {
+    credentialId: "cred",
+    endpoint: "http://127.0.0.1:3773",
+    token: "fixture",
+    expiresAt: Date.now() + 60000,
+    environmentId: "env",
+  });
+  const client = new T3(f.store, {
+    fetchImpl: async (_url, options) => {
+      const { id } = JSON.parse(String(options?.body));
+      const frames = [
+        { id: "server-request", method: "ping" },
+        { id, result: { structuredContent: "matched" } },
+        { id: id + 1, result: { structuredContent: "other" } },
+      ]
+        .map((message) => "data: " + JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n\n")
+        .join("");
+      return new Response(frames, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  assert.equal((await client.request("tools/call", {}, 1000)).structuredContent, "matched");
+});
