@@ -2,12 +2,17 @@
 
 ## Unreleased
 
-- Searching from the browser toolbar or new-tab page works after switching tabs, and a browser view failure can be retried in place.
-- Minimized mini chat shows the first attachment above the editor and keeps the rest available in the draft menu. Its composer stays clear of scrollbars.
-- The Work area launcher groups its actions in one panel with clearer labels and keyboard shortcuts.
-- The new-tab search field keeps a single rounded focus outline when you click or tab into it.
-- In Tot Desktop, choose Video picture-in-picture from the browser’s More menu to float a playing video. The video and its audio continue while you fold away the work area.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.30.0 - pending publication
+
+Float videos while you work, with steadier browser search and mini-chat attachments.
+
+- Choose **Video picture-in-picture** from the desktop browser’s More menu. A playing video and its audio stay with you when you hide the work area.
+- Fixed a blank-tab error that could block the address bar and new-tab search. **Retry browser view** reopens the tab’s view in place.
+- The new-tab search field shows one rounded outline when you click or tab into it.
+- Minimized mini chat shows the first attachment above the editor. Open the draft menu for additional files and references.
+- The Work area launcher groups Project and Browser in a compact panel with clearer descriptions and keyboard shortcuts.
 
 ## 0.29.0 - 2026-11-18
 
