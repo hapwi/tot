@@ -1,0 +1,71 @@
+.tot-chat-header-fade {
+  position: absolute;
+  inset: calc(-1 * var(--tot-safe-top)) 0 auto;
+  height: calc(var(--tot-safe-top) + 4.5rem);
+  border-radius: 17px 17px 0 0;
+  background: linear-gradient(to bottom, var(--background) 55%, transparent);
+  pointer-events: none;
+  z-index: -1;
+}
+@media (width < 40rem) {
+  .tot-chat-header-fade {
+    /* Keep the iOS status area solid while chat fades below the toolbar. */
+    position: fixed;
+    top: 0;
+    border-radius: 0;
+    background: linear-gradient(
+      to bottom,
+      var(--background) calc(var(--tot-safe-top) + 3rem),
+      transparent
+    );
+  }
+}
+.tot-astral {
+  --fold: rotate(-14deg) scale(1);
+  --luminosity: 0.92;
+}
+.tot-astral-fold,
+.tot-astral-mist {
+  transform-origin: 24px 16px;
+}
+.tot-astral-fold {
+  transform: var(--fold);
+  opacity: var(--luminosity);
+  transition:
+    transform 1.2s ease-in-out,
+    opacity 1s ease-in-out;
+}
+.tot-astral-mist {
+  animation: tot-astral-drift 14s ease-in-out infinite;
+}
+.tot-astral[data-header-motion="working"] {
+  --fold: rotate(58deg) scale(0.88, 1.08);
+  --luminosity: 1;
+}
+.tot-astral[data-header-motion="waiting"] {
+  --fold: rotate(-52deg) scale(0.9);
+  --luminosity: 0.72;
+}
+.tot-astral[data-header-motion="settled"] {
+  --fold: rotate(142deg) scale(1.18);
+  --luminosity: 1;
+}
+@keyframes tot-astral-drift {
+  0%,
+  100% {
+    transform: rotate(-26deg) translate(-0.6px, 0.3px) scale(1.03, 0.96);
+  }
+  52% {
+    transform: rotate(42deg) translate(1px, -0.7px) scale(0.91, 1.13);
+  }
+}
+.tot-astral[data-motion="off"] g {
+  animation: none;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tot-astral g {
+    animation: none;
+    transition: none;
+  }
+}

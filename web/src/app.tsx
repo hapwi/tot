@@ -71,7 +71,7 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
-import { Companion } from "@/components/companion";
+import { HeaderMotion } from "@/components/header-motion";
 import { SettingsButton } from "@/components/settings-menu";
 import { Composer, type ReplyTarget } from "@/components/composer";
 import { Conversation } from "@/components/conversation";
@@ -1123,7 +1123,7 @@ function ShellHeader({
   onOpenProviderSettings: () => void;
   onOpenChanges: (projectId: string) => void;
 }) {
-  const { showWelcome, stage } = useShellFrame();
+  const { stage } = useShellFrame();
   // Before T3 connects, projects, routines and the work area have nothing to show; only Settings applies.
   const disconnected = stage === "connect";
   // The Mac desktop window draws its traffic lights over the header's leading edge.
@@ -1137,30 +1137,9 @@ function ShellHeader({
       )}
     >
       <h1 className="sr-only">Conversation with {name}</h1>
-      {/* Phones: a navigation bar from the screen's top edge to just below the controls. Fixed and
-          opaque so iOS Safari treats it as the page's top bar and extends its color behind the
-          status bar, instead of drawing its own scroll-edge blur over the controls. */}
-      <span
-        aria-hidden
-        className="fixed inset-x-0 top-0 -z-10 h-[calc(var(--tot-safe-top)+3.25rem)] border-b border-border bg-background sm:hidden"
-      />
-      {/* Wider windows: the conversation fades out under the header, so neither the companion nor
-          the controls sit on top of scrolled text. */}
-      <span
-        aria-hidden
-        className="absolute inset-x-0 top-[calc(-1*var(--tot-safe-top))] -z-10 h-[calc(var(--tot-safe-top)+4.5rem)] rounded-t-[17px] bg-linear-to-b from-background from-55% to-transparent max-sm:hidden"
-      />
-      {/* Floats above the chat with a localized, faded backdrop; hidden on welcome, which shows the companion large. */}
-      <div
-        aria-hidden
-        className={cn(
-          // Phones lack room for a centered companion beside the controls, so it sits at the leading edge.
-          "pointer-events-none absolute top-2.5 left-[var(--tot-conversation-center,50%)] isolate flex select-none -translate-x-1/2 items-center gap-2 max-sm:top-1 max-sm:left-2 max-sm:translate-x-0 max-sm:flex-row max-sm:gap-1.5",
-          showWelcome && "invisible",
-        )}
-      >
+      <span aria-hidden className="tot-chat-header-fade" />
+      <div className="pointer-events-none absolute left-[var(--tot-conversation-center,50%)] flex -translate-x-1/2 select-none items-center max-sm:left-3 max-sm:translate-x-0">
         <HeaderCompanion working={working} />
-        <span className="text-sm font-medium">{name}</span>
       </div>
       {/* Work buttons first, app controls at the edge; the transient update button grows outward. */}
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
@@ -1213,7 +1192,8 @@ function ShellHeader({
 
 /** Its own component, so mood timers re-render only the companion. */
 function HeaderCompanion({ working }: { working: boolean }) {
-  return <Companion className="size-9 max-sm:size-10" mood={useCompanionMood(working)} />;
+  const { animate } = usePreferences();
+  return <HeaderMotion mood={useCompanionMood(working)} animate={animate} />;
 }
 
 function ShellStage({

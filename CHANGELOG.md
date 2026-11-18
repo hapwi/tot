@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The chat header shows a softly animated orb that changes with Tot’s activity. The header fades into the conversation on phones and larger screens.
+
 - Desktop and host updates refresh the available release when you act. Provider updates keep a known offer visible while its version check finishes.
 - Appearance adds Tot Bot and the six T3 palettes with separate light and dark selections. Companion has its own page with Pebble, Loop and Drop. Hapstack lists the contents of the installed workflow bundle.
 - Projects shows T3 import history and lets you disconnect the import source. Linked Tot hosts show their permissions and pairing steps. Providers groups enabled tools first.
