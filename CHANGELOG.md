@@ -2,13 +2,13 @@
 
 ## Unreleased
 
-- Tot’s new-tab orb uses the same idle animation as chat and respects your motion settings.
-- Tot’s browser start page pairs a centered search field with favorites that show each site’s favicon above your chosen name and up to three recent pages.
-- Tot’s browser new tab puts favorites first and shows up to three recent pages. Use the address-bar star to save, name, rename, or remove a favorite.
-- Mini chat shows its minimize control without a filled background when idle.
-- Fullscreen mini chat prepares its conversation as soon as you open the desktop browser, so showing it can reuse a loaded thread.
-- Tot, workers, and personas can find and claim the selected tab you opened in Tot Desktop. A browser that connects just after a message can still be associated with that same window.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.29.0 - pending publication
+
+- The browser start page has a centered search field, Tot’s animated purple orb, and up to three recent pages. Favorites show each site’s favicon above your chosen name. Use the address-bar star to save, rename, or remove a favorite.
+- Fullscreen mini chat prepares its conversation while the browser page is open, so the thread is ready to show. The minimize control matches the close icon at rest.
+- Tot, workers, and personas can identify and work with the selected tab you opened in Tot Desktop. A browser that connects just after a message can still be associated with the originating window.
 
 ## 0.28.1 - 2026-11-18
 
