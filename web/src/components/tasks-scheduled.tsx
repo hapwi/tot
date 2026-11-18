@@ -92,11 +92,14 @@ export function ScheduledTasks({
   data,
   onChange,
   loadError,
+  readOnly = false,
 }: {
   onAdd: () => void;
   data: RoutinesResponse | null;
   onChange: (data: RoutinesResponse) => void;
   loadError: string | null;
+  /** A captured list shown before live routines load; changes wait for the live data. */
+  readOnly?: boolean;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -175,41 +178,45 @@ export function ScheduledTasks({
               </span>
             </button>
             <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`Edit ${routine.title}`}
-                title="Edit routine"
-                disabled={busy !== null}
-                onClick={() => {
-                  setEditing(editing === routine.id ? null : routine.id);
-                  setRemoving(null);
-                  setError(null);
-                }}
-              >
-                <PenLineIcon />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`Delete ${routine.title}`}
-                title="Delete routine"
-                disabled={busy !== null}
-                onClick={() => {
-                  setRemoving(routine.id);
-                  setEditing(null);
-                  setError(null);
-                }}
-              >
-                <Trash2Icon />
-              </Button>
+              {!readOnly && (
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Edit ${routine.title}`}
+                    title="Edit routine"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setEditing(editing === routine.id ? null : routine.id);
+                      setRemoving(null);
+                      setError(null);
+                    }}
+                  >
+                    <PenLineIcon />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={`Delete ${routine.title}`}
+                    title="Delete routine"
+                    disabled={busy !== null}
+                    onClick={() => {
+                      setRemoving(routine.id);
+                      setEditing(null);
+                      setError(null);
+                    }}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </>
+              )}
               <Switch
                 className="ml-1.5"
                 aria-label={`${routine.enabled ? "Pause" : "Resume"} ${routine.title}`}
                 checked={routine.enabled}
-                disabled={busy !== null}
+                disabled={readOnly || busy !== null}
                 onCheckedChange={() =>
                   void change(routine.id, routine.enabled ? "pause" : "resume")
                 }
@@ -244,9 +251,9 @@ export function ScheduledTasks({
                 </Button>
               </div>
             )}
-            {routine.schedule.type === "event" && routine.schedule.event === "webhook" && (
-              <WebhookSetup id={routine.id} />
-            )}
+            {!readOnly &&
+              routine.schedule.type === "event" &&
+              routine.schedule.event === "webhook" && <WebhookSetup id={routine.id} />}
           </li>
         ))}
       </ul>

@@ -158,6 +158,7 @@ export function HostUpdateSettings({
           "/api/host-app-update",
           {
             version: offered,
+            latest: true,
             instanceId: view.instanceId,
           },
           AbortSignal.timeout(15000),
@@ -214,7 +215,7 @@ export function HostUpdateSettings({
               onClick={() => void action()}
             >
               {busy && <Spinner aria-hidden="true" />}
-              {offered ? `Update to ${offered}` : busy ? "Checking…" : "Check for updates"}
+              {offered ? "Update to latest" : busy ? "Checking…" : "Check for updates"}
             </Button>
           ) : null
         }
@@ -257,7 +258,7 @@ function DesktopOfferCheck({ offered }: { offered: string | null }) {
   useEffect(() => {
     if (!offered || !supported || !state || !hostedHere() || asked.current === offered) return;
     if (state.version === offered && state.phase !== "error") return;
-    if (!["idle", "current", "error", "available"].includes(state.phase)) return;
+    if (!["idle", "current", "error", "available", "ready"].includes(state.phase)) return;
     asked.current = offered;
     void run("check");
   }, [offered, supported, state, run]);

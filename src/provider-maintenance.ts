@@ -112,6 +112,16 @@ export class ProviderMaintenance {
   private snapshotError: string | undefined;
   settingsChanging = 0;
   private manualChecks = new Map<string, Pick<Native, "driver" | "version" | "versionAdvisory">>();
+  /**
+   * The last advisory that resolved a latest version, per instance. A forced native refresh publishes the
+   * probed snapshot first and resolves the latest version afterwards, so for a moment the same installed
+   * version reports no latest version. Showing or gating on that moment would call an outdated provider
+   * current, which made the first Update click after a notice fail with "already up to date".
+   */
+  private resolvedAdvisories = new Map<
+    string,
+    Pick<Native, "driver" | "version" | "versionAdvisory">
+  >();
   async installedSnapshot() {
     if (this.reading) return this.reading;
     this.reading = (async () => {
@@ -180,11 +190,11 @@ export class ProviderMaintenance {
     const settings = record(configured?.config);
     const manual = this.manualChecks.get(provider.instanceId);
     const advisory =
-      config.settings?.enableProviderUpdateChecks === false &&
-      manual?.driver === provider.driver &&
-      manual.version === provider.version
-        ? manual.versionAdvisory
-        : provider.versionAdvisory;
+      config.settings?.enableProviderUpdateChecks === false
+        ? manual?.driver === provider.driver && manual.version === provider.version
+          ? manual.versionAdvisory
+          : provider.versionAdvisory
+        : this.resolvedAdvisory(provider);
     const compatibility = provider.compatibilityAdvisory;
     const repair = ["graceful", "unsupported", "broken"].includes(compatibility?.status ?? "");
     const recommended = repair ? compatibility?.recommendedVersion : null;
@@ -258,6 +268,27 @@ export class ProviderMaintenance {
       managedBy: null,
       inUse: this.host.inUse().includes(provider.instanceId),
     };
+  }
+  /** The native advisory, or the last resolved one while a fresh probe of the same install is unenriched. */
+  private resolvedAdvisory(provider: Native) {
+    const advisory = provider.versionAdvisory;
+    if (advisory?.latestVersion) {
+      this.resolvedAdvisories.set(provider.instanceId, {
+        driver: provider.driver,
+        version: provider.version,
+        versionAdvisory: advisory,
+      });
+      return advisory;
+    }
+    const known = this.resolvedAdvisories.get(provider.instanceId);
+    return known &&
+      provider.enabled &&
+      provider.installed &&
+      known.driver === provider.driver &&
+      known.version === provider.version &&
+      (!advisory || advisory.status === "unknown")
+      ? known.versionAdvisory
+      : advisory;
   }
   async view(config?: Config): Promise<ProviderMaintenanceView> {
     try {

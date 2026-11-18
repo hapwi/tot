@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { PlusIcon, RefreshCwIcon } from "@/components/icons";
+import { PlusIcon, RefreshCwIcon, ServerIcon } from "@/components/icons";
 import { ApiError, getJson, post } from "@/lib/api";
 import { desktopBridge } from "@/lib/workbench-bridge";
 import { machineEpoch, subscribeMachines } from "@/lib/machines";
@@ -303,7 +303,7 @@ function WorkerEnvironmentsContent({
 }: ReturnType<typeof useWorkerEnvironmentsController>) {
   if (unsupported)
     return (
-      <SettingsSection title="Worker computers">
+      <SettingsSection title="Where work runs">
         <SettingsRow
           title="Not supported by this host"
           description="Update Tot on the host computer to run work on other computers."
@@ -311,16 +311,24 @@ function WorkerEnvironmentsContent({
       </SettingsSection>
     );
 
-  const remotes = view?.environments.filter((env) => env.kind === "remote") ?? [];
-  const known = new Set(remotes.map((env) => env.key));
-  const pending = view?.pending.filter((entry) => !known.has(entry.slot)) ?? [];
+  // Earlier external T3 work is history, shown with the T3 Code import, never as a worker.
+  const owned = view?.projectExecution === "tot";
+  const remotes =
+    view?.environments.filter((env) => env.kind === "remote" && !env.historical) ?? [];
+  const hidden = new Set(view?.environments.map((env) => env.key));
+  const pending = view?.pending.filter((entry) => !hidden.has(entry.slot)) ?? [];
   const local = view?.local;
   const localEnv = view?.environments.find((env) => env.kind === "local");
   const readyRemotes = deriveWorkerEnvironmentsContentReadyRemotes(remotes);
 
   return (
     <SettingsSection
-      title="Worker computers"
+      title="Where work runs"
+      description={
+        owned
+          ? "New project work runs on this Tot host with Tot’s own backend."
+          : "Computers running T3 that Tot can send project work to."
+      }
       action={
         <div className="flex items-center gap-1">
           <Button
@@ -337,17 +345,19 @@ function WorkerEnvironmentsContent({
           >
             <RefreshCwIcon />
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            aria-label="Add computer"
-            disabled={!manage}
-            title={manage ? undefined : READ_ONLY}
-            onClick={() => setAdding((value) => !value)}
-          >
-            <PlusIcon data-icon="inline-start" />
-            Add
-          </Button>
+          {!owned && (
+            <Button
+              size="sm"
+              variant="outline"
+              aria-label="Add computer"
+              disabled={!manage}
+              title={manage ? undefined : READ_ONLY}
+              onClick={() => setAdding((value) => !value)}
+            >
+              <PlusIcon data-icon="inline-start" />
+              Add
+            </Button>
+          )}
         </div>
       }
     >
@@ -355,11 +365,11 @@ function WorkerEnvironmentsContent({
 
       {local && (
         <WorkerEnvironmentsContentSettingsRow
-          sectionState={{ local, localEnv, readyRemotes, busy, manage, action, load }}
+          sectionState={{ local, localEnv, readyRemotes, owned, busy, manage, action, load }}
         />
       )}
 
-      {adding && manage && (
+      {adding && manage && !owned && (
         <form className="flex flex-col gap-3 px-4 py-4" onSubmit={submit}>
           <div className="grid gap-3 sm:grid-cols-2">
             <Field>
@@ -400,37 +410,47 @@ function WorkerEnvironmentsContent({
       )}
 
       {!view && <SettingsRow title="Loading…" />}
-      {view && !remotes.length && !pending.length && (
+      {view && owned && (
+        <SettingsRow
+          title="Other computers"
+          description="Sending new project work to another computer isn’t supported yet. To follow another computer’s work, link its Tot host below."
+        />
+      )}
+      {view && !owned && !remotes.length && !pending.length && (
         <SettingsRow
           title="No other computers"
           description="Add a computer running T3 to send project work there. Chat stays in this one Tot conversation."
         />
       )}
 
-      {pending.map((entry) => (
-        <SettingsRow
-          key={entry.slot}
-          title={entry.label}
-          description={`${hostName(entry.endpoint)} · ${entry.expired ? "Approval expired" : "Needs approval"}`}
-          control={
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy || !manage}
-              title={manage ? undefined : READ_ONLY}
-              onClick={() => void action(() => authorize(entry.slot))}
-            >
-              Authorize
-            </Button>
-          }
-        >
-          {approvalHint(entry.slot, entry.label)}
-        </SettingsRow>
-      ))}
+      {!owned &&
+        pending.map((entry) => (
+          <SettingsRow
+            key={entry.slot}
+            title={entry.label}
+            description={`${hostName(entry.endpoint)} · ${entry.expired ? "Approval expired" : "Needs approval"}`}
+            control={
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy || !manage}
+                title={manage ? undefined : READ_ONLY}
+                onClick={() => void action(() => authorize(entry.slot))}
+              >
+                Authorize
+              </Button>
+            }
+          >
+            {approvalHint(entry.slot, entry.label)}
+          </SettingsRow>
+        ))}
 
       {remotes.map((env) => {
-        const state = status(env, now);
-        const needsApproval = state.text !== "Connected";
+        const state = owned
+          ? { text: "Existing runs only", tone: "warn" as const }
+          : status(env, now);
+        const needsApproval =
+          status(env, now).text !== "Connected" && (!owned || env.workCount > 0);
         const confirming = removing === env.key;
         return (
           <SettingsRow
@@ -447,7 +467,7 @@ function WorkerEnvironmentsContent({
               env.version && `T3 ${env.version}`,
               env.stream?.authenticated && "Live updates on",
               env.workCount > 0 && plural(env.workCount, "saved run"),
-              !env.enabled && "Off for new work",
+              !owned && !env.enabled && "Off for new work",
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -464,26 +484,34 @@ function WorkerEnvironmentsContent({
                     {env.authorized ? "Reauthorize" : "Authorize"}
                   </Button>
                 )}
-                <Switch
-                  aria-label={`Run new project work on ${env.label}`}
-                  checked={env.enabled}
-                  disabled={busy || !manage}
-                  title={manage ? undefined : READ_ONLY}
-                  onCheckedChange={(enabled) =>
-                    void action(async () => {
-                      await post("/api/environments/enable", { slot: env.key, enabled });
-                      await load();
-                    })
-                  }
-                />
+                {!owned && (
+                  <Switch
+                    aria-label={`Run new project work on ${env.label}`}
+                    checked={env.enabled}
+                    disabled={busy || !manage}
+                    title={manage ? undefined : READ_ONLY}
+                    onCheckedChange={(enabled) =>
+                      void action(async () => {
+                        await post("/api/environments/enable", { slot: env.key, enabled });
+                        await load();
+                      })
+                    }
+                  />
+                )}
               </>
             }
           >
             {needsApproval && approvalHint(env.key, env.label)}
-            {env.unavailable && <p className="text-xs text-destructive">{env.unavailable}</p>}
-            {env.authorized && env.connected && env.stream && !env.stream.authenticated && (
-              <LiveUpdates env={env} manage={manage} busy={busy} send={sendStream} />
+            {!owned && env.unavailable && (
+              <p className="text-xs text-destructive">{env.unavailable}</p>
             )}
+            {!owned &&
+              env.authorized &&
+              env.connected &&
+              env.stream &&
+              !env.stream.authenticated && (
+                <LiveUpdates env={env} manage={manage} busy={busy} send={sendStream} />
+              )}
             {manage &&
               (env.workCount > 0 ? (
                 <p className="text-xs text-muted-foreground">
@@ -543,23 +571,50 @@ function WorkerEnvironmentsContentSettingsRow({
     local: NonNullable<Parameters<typeof WorkerEnvironmentsContent>[0]["view"]>["local"];
     localEnv: EnvironmentView | undefined;
     readyRemotes: ReturnType<typeof deriveWorkerEnvironmentsContentReadyRemotes>;
+    owned: boolean;
     busy: Parameters<typeof WorkerEnvironmentsContent>[0]["busy"];
     manage: Parameters<typeof WorkerEnvironmentsContent>[0]["manage"];
     action: Parameters<typeof WorkerEnvironmentsContent>[0]["action"];
     load: Parameters<typeof WorkerEnvironmentsContent>[0]["load"];
   };
 }) {
-  const { local, localEnv, readyRemotes, busy, manage, action, load } = sectionState;
+  const { local, localEnv, readyRemotes, owned, busy, manage, action, load } = sectionState;
   if (!local) return null;
   return (
     <SettingsRow
-      title="Tot host"
+      title={
+        <span className="flex min-w-0 items-center gap-3">
+          <span className="tot-card-tile size-8">
+            <ServerIcon className="size-4" />
+          </span>
+          <span className="flex min-w-0 flex-col gap-0.5">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate">This Tot host</span>
+              <Badge variant={local.enabled ? "secondary" : "outline"}>
+                {local.enabled ? "Runs new work" : "Paused"}
+              </Badge>
+            </span>
+            <span className="truncate text-xs font-normal text-muted-foreground">
+              {[
+                localEnv && plural(localEnv.projectCount, "project"),
+                localEnv?.version && `${owned ? "Tot backend" : "T3"} ${localEnv.version}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </span>
+          </span>
+        </span>
+      }
       description={
         local.enabled
-          ? `Runs new project work here${localEnv ? ` (${plural(localEnv.projectCount, "project")})` : ""}. Turn off to use only the computers below; existing runs stay here.`
-          : readyRemotes.length
-            ? "Off. New project work runs only on the computers below. Tot Chat and existing runs stay here."
-            : "Off. Turn on a connected computer below before starting new project work."
+          ? owned
+            ? undefined
+            : "Turn off to use only the computers below; existing runs stay here."
+          : owned
+            ? "New project work is paused. Turn this back on to start project work; existing runs stay here."
+            : readyRemotes.length
+              ? "Off. New project work runs only on the computers below. Tot Chat and existing runs stay here."
+              : "Off. Turn on a connected computer below before starting new project work."
       }
       control={
         <Switch

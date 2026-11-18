@@ -8,24 +8,16 @@ import {
   FolderIcon,
   GlobeIcon,
   LayoutGridIcon,
-  MonitorIcon,
-  MoonIcon,
   NetworkIcon,
   PaletteIcon,
   SearchIcon,
   SlidersHorizontalIcon,
   MaskTheaterIcon,
+  SmileIcon,
   SunIcon,
 } from "@/components/icons";
 
-import {
-  getJson,
-  post,
-  relativeTime,
-  type HapstackInfo,
-  type Preferences,
-  type Theme,
-} from "@/lib/api";
+import { getJson, post, relativeTime, type Preferences } from "@/lib/api";
 import { appearances, colors, companionArt, companionColors, devLook } from "@/lib/companion";
 import { settingsSources, useSetting } from "@/lib/settings-data";
 import { resolveCompanionChoices, type CompanionChoices } from "../../../src/shared/companion.ts";
@@ -46,7 +38,7 @@ import { ActAsSettings } from "@/components/act-as";
 import { mobileWorkbenchQuery } from "@/lib/workbench";
 import type { Meta } from "@/state/tot-store";
 import { Companion } from "@/components/companion";
-import type { CompanionMood } from "@/lib/companion-mood";
+import { HapstackSettings } from "@/components/hapstack-settings";
 import { HostConnections } from "@/components/host-connections";
 import { ProjectSettings } from "@/components/project-settings";
 import { WorkerEnvironments } from "@/components/worker-environments";
@@ -54,6 +46,7 @@ import { TotHostLinksSettings } from "@/components/tot-host-links";
 import { HostUpdateSettings } from "@/components/host-update-settings";
 import { ModelPicker } from "@/components/model-picker";
 import { CustomStyleSettings } from "@/components/custom-style-settings";
+import { ThemeLibrary, ThemeModePicker } from "@/components/theme-picker";
 import { usePreferences } from "@/components/preferences";
 import { ProviderCoordinatorSettings } from "@/components/provider-coordinator-settings";
 import { PushSettings } from "@/components/push-settings";
@@ -96,6 +89,7 @@ const BrowserLoginSettings = lazy(() =>
 export type SettingsTab =
   | "instructions"
   | "tot"
+  | "companion"
   | "providers"
   | "apps"
   | "connection"
@@ -129,8 +123,16 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "tot",
         label: "Appearance",
-        keywords: "theme dark light system companion color colour name motion pebble loop drop",
+        keywords:
+          "theme themes dark light system mode palette colors colours tot bot t3 code chat grove ocean ember iris custom style css customize",
         icon: PaletteIcon,
+      },
+      {
+        tab: "companion",
+        label: "Companion",
+        keywords:
+          "name nickname shape design pebble loop bloom drop color colour motion animation breathing",
+        icon: SmileIcon,
       },
     ],
   },
@@ -140,7 +142,8 @@ const settingsGroups: { label: string; pages: SettingsPage[] }[] = [
       {
         tab: "workers",
         label: "Projects",
-        keywords: "repositories repos folders import worker computers environments",
+        keywords:
+          "repositories repos folders import t3 code worker computers environments linked tot hosts pairing",
         icon: FolderIcon,
       },
       {
@@ -209,12 +212,6 @@ const settingsPages = settingsGroups.flatMap((group) => group.pages);
 
 const navTriggerClass =
   "h-8 flex-none justify-start gap-2.5 rounded-lg border-0 px-2.5 text-ui font-normal text-muted-foreground shadow-none hover:bg-accent/70 hover:text-foreground data-active:bg-accent data-active:font-medium data-active:text-foreground data-active:shadow-none dark:data-active:border-transparent dark:data-active:bg-accent [&_svg]:size-4 [&_svg]:opacity-80 data-active:[&_svg]:opacity-100";
-
-const themes: { value: Theme; label: string; icon: typeof SunIcon }[] = [
-  { value: "light", label: "Light", icon: SunIcon },
-  { value: "dark", label: "Dark", icon: MoonIcon },
-  { value: "system", label: "System", icon: MonitorIcon },
-];
 
 const INSTRUCTIONS_MAX = 6000;
 
@@ -444,14 +441,10 @@ export function SettingsDialog({
             </div>
           </nav>
           {page("instructions", <GeneralPage open={open} save={save} />)}
+          {page("tot", <AppearancePage refresh={refresh} save={save} />)}
           {page(
-            "tot",
-            <AppearancePage
-              editingVisible={open && tab === "tot"}
-              refresh={refresh}
-              save={save}
-              choices={resolveCompanionChoices(state.companionChoices)}
-            />,
+            "companion",
+            <CompanionPage save={save} choices={resolveCompanionChoices(state.companionChoices)} />,
           )}
           {page(
             "providers",
@@ -486,7 +479,7 @@ export function SettingsDialog({
           {page("workers", <ProjectsPage onError={onError} />)}
           {page(
             "hapstack",
-            <HapstackPage hapstack={state.hapstack} save={save} onError={onError} />,
+            <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
           )}
           {page("updates", <UpdatesPage active={open && tab === "updates"} onError={onError} />)}
         </Tabs>
@@ -495,14 +488,14 @@ export function SettingsDialog({
   );
 }
 
-/** Repository folders, then the computers that run their work. */
+/** Repository folders and their T3 Code source, where work runs, then other Tot hosts. */
 function ProjectsPage({ onError }: { onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
   return (
     <>
       <ProjectSettings onError={onError} />
-      <TotHostLinksSettings manage={machines?.host.canManageDevices ?? false} onError={onError} />
       <WorkerEnvironments manage={machines?.host.canManageDevices ?? false} onError={onError} />
+      <TotHostLinksSettings manage={machines?.host.canManageDevices ?? false} onError={onError} />
     </>
   );
 }
@@ -882,18 +875,46 @@ function validName(name: string) {
 
 function AppearancePage({
   save,
-  choices,
-  editingVisible,
   refresh,
 }: {
   save: SavePreferences;
-  choices: CompanionChoices;
-  editingVisible: boolean;
   refresh: () => Promise<void>;
 }) {
+  const { prefs, saved } = usePreferences();
+  const palettes = { light: prefs.lightPalette, dark: prefs.darkPalette };
+  return (
+    <>
+      <SettingsSection title="Mode" bare>
+        <ThemeModePicker
+          value={prefs.theme}
+          palettes={palettes}
+          onChange={(theme) => void save({ theme })}
+        />
+      </SettingsSection>
+
+      <SettingsSection
+        title="Theme"
+        description="Choose a theme for light and dark, or one of its swatches for that mode only."
+        bare
+      >
+        <ThemeLibrary
+          value={palettes}
+          onChange={(next) => void save({ lightPalette: next.light, darkPalette: next.dark })}
+        />
+      </SettingsSection>
+
+      <CustomStyleSettings
+        css={saved.themeCss ?? ""}
+        canUndo={saved.themeCssCanUndo}
+        refresh={refresh}
+      />
+    </>
+  );
+}
+
+function CompanionPage({ save, choices }: { save: SavePreferences; choices: CompanionChoices }) {
   const { prefs, saved, reducedMotion } = usePreferences();
   const [name, setName] = useState(saved.nickname);
-  const [previewMood, setPreviewMood] = useState<CompanionMood>("idle");
   useEffect(() => setName(saved.nickname), [saved.nickname]);
   const nameValid = validName(name.trim());
   function commitName() {
@@ -917,7 +938,6 @@ function AppearancePage({
         <Companion
           className="size-16"
           color={prefs.color}
-          mood={previewMood}
           shadow
           label={`Preview of ${name || "Tot"}`}
         />
@@ -946,29 +966,7 @@ function AppearancePage({
         </div>
       </div>
 
-      <SettingsSection title="Companion">
-        <SettingsRow title="Preview expression">
-          <ToggleGroup
-            type="single"
-            size="sm"
-            value={previewMood}
-            aria-label="Preview expression"
-            onValueChange={(value) => value && setPreviewMood(value as CompanionMood)}
-          >
-            {(
-              [
-                ["idle", "Idle"],
-                ["working", "Working"],
-                ["waiting", "Waiting"],
-                ["settled", "Done"],
-              ] as const
-            ).map(([value, label]) => (
-              <ToggleGroupItem key={value} value={value}>
-                {label}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </SettingsRow>
+      <SettingsSection title="Shape and color">
         <div className="p-3">
           <ToggleGroup
             type="single"
@@ -1045,74 +1043,7 @@ function AppearancePage({
           }
         />
       </SettingsSection>
-
-      <SettingsSection title="Theme" bare>
-        <ToggleGroup
-          type="single"
-          spacing={3}
-          value={prefs.theme}
-          onValueChange={(value) => value && void save({ theme: value as Theme })}
-          aria-label="Theme"
-          className="grid w-full grid-cols-3"
-        >
-          {themes.map(({ value, label, icon: Icon }) => (
-            <ToggleGroupItem
-              key={value}
-              value={value}
-              aria-label={label}
-              className="tot-card tot-card-interactive h-auto flex-col items-stretch gap-0 overflow-hidden rounded-xl! p-0 hover:bg-card data-[state=on]:border-primary data-[state=on]:bg-card data-[state=on]:ring-1 data-[state=on]:ring-primary"
-            >
-              <ThemePreview theme={value} />
-              <span className="flex items-center gap-1.5 border-t px-3 py-2 text-ui-xs font-medium">
-                <Icon className="size-3.5 text-muted-foreground" />
-                {label}
-              </span>
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </SettingsSection>
-
-      {editingVisible && (
-        <CustomStyleSettings
-          css={saved.themeCss ?? ""}
-          canUndo={saved.themeCssCanUndo}
-          refresh={refresh}
-        />
-      )}
     </>
-  );
-}
-
-/** A miniature of the app in each theme: canvas, a message and the composer. System is split. */
-function ThemePreview({ theme }: { theme: Theme }) {
-  const pane = (dark: boolean) => (
-    <span
-      className={cn(
-        "flex flex-1 flex-col justify-end gap-1.5 p-2.5",
-        dark ? "bg-[#1c1c1c]" : "bg-[#fafafa]",
-      )}
-    >
-      <span className={cn("h-1.5 w-3/5 rounded-full", dark ? "bg-white/25" : "bg-black/15")} />
-      <span className={cn("ml-auto h-3 w-2/5 rounded-md", dark ? "bg-white/15" : "bg-black/10")} />
-      <span
-        className={cn(
-          "h-4 rounded-md border",
-          dark ? "border-white/15 bg-[#1b1b1b]" : "border-black/10 bg-[#fbfbfb]",
-        )}
-      />
-    </span>
-  );
-  return (
-    <span aria-hidden className="flex h-20 w-full">
-      {theme === "system" ? (
-        <>
-          {pane(false)}
-          {pane(true)}
-        </>
-      ) : (
-        pane(theme === "dark")
-      )}
-    </span>
   );
 }
 
@@ -1153,72 +1084,6 @@ function ProvidersPage({
   );
 }
 
-function hapstackStatusText(update: HapstackInfo["update"]) {
-  if (!update) return null;
-  const checked = update.lastChecked ? ` · checked ${relativeTime(update.lastChecked)}` : "";
-  if (update.status === "checking") return "Checking for updates…";
-  if (update.status === "up_to_date") return `Up to date${checked}`;
-  if (update.status === "check_failed") return `Couldn’t check for updates${checked}`;
-  if (update.status === "incompatible")
-    return `${update.availableVersion ?? "A newer version"} needs a newer Tot${checked}`;
-  return "Not checked yet";
-}
-
-/** New requests use the active bundle; running work keeps the one it started with. */
-function HapstackPage({
-  hapstack,
-  save,
-  onError,
-}: {
-  hapstack?: HapstackInfo;
-  save: SavePreferences;
-  onError: (message: string) => void;
-}) {
-  const { prefs } = usePreferences();
-  const [requesting, setRequesting] = useState(false);
-  const update = hapstack?.update;
-  const checking = requesting || update?.status === "checking";
-  const status = hapstackStatusText(update);
-  async function check() {
-    setRequesting(true);
-    try {
-      await post("/api/hapstack/check", {});
-    } catch (error) {
-      onError(error instanceof Error ? error.message : "The update check could not start.");
-    } finally {
-      setRequesting(false);
-    }
-  }
-  return (
-    <SettingsSection title="Workflow bundle">
-      <SettingsRow
-        title={<label htmlFor="hapstack">Use Hapstack</label>}
-        description="Supplies pinned workflow guidance to project workers. Ordinary chat does not run an engineering workflow."
-        control={
-          <Switch
-            id="hapstack"
-            checked={prefs.hapstack}
-            onCheckedChange={(value) => void save({ hapstack: value })}
-          />
-        }
-      />
-      {hapstack?.version && (
-        <HapstackPageSettingsRow sectionState={{ hapstack, update, status, checking, check }} />
-      )}
-      {hapstack?.usage && (
-        <SettingsRow
-          title="Worker guidance"
-          description={
-            hapstack.usage.workerCount > 0
-              ? `Supplied to ${hapstack.usage.workerCount} project ${hapstack.usage.workerCount === 1 ? "worker" : "workers"}${hapstack.usage.lastVersion ? `; last supplied version ${hapstack.usage.lastVersion}` : ""}. This confirms delivery of guidance, not completion of every workflow step.`
-              : "No accepted project worker has received Hapstack guidance yet."
-          }
-        />
-      )}
-    </SettingsSection>
-  );
-}
-
 function deriveAppUpdateSectionStatus(
   error: string | null,
   state: import("../../../desktop/updates.ts").UpdateState,
@@ -1255,62 +1120,4 @@ function deriveSettingsDialogVisiblePages(mobile: boolean, terms: string[]): Set
 
 function deriveSettingsDialogTab(mobile: boolean, requestedTab: SettingsTab): SettingsTab {
   return mobile && requestedTab === "browser" ? "instructions" : requestedTab;
-}
-
-function HapstackPageSettingsRow({
-  sectionState,
-}: {
-  sectionState: {
-    hapstack: Parameters<typeof HapstackPage>[0]["hapstack"];
-    update: NonNullable<Parameters<typeof HapstackPage>[0]["hapstack"]>["update"];
-    status: ReturnType<typeof hapstackStatusText>;
-    checking: boolean;
-    check: () => Promise<void>;
-  };
-}) {
-  const { hapstack, update, status, checking, check } = sectionState;
-  if (!hapstack) return null;
-  return (
-    <SettingsRow
-      title={
-        <span className="flex items-baseline gap-2">
-          Version
-          <span className="font-normal text-muted-foreground tabular-nums">
-            {hapstack.version}
-            {hapstack.commit && (
-              <code className="ml-1.5 font-mono text-xs" title={hapstack.commit}>
-                {hapstack.commit.slice(0, 7)}
-              </code>
-            )}
-          </span>
-        </span>
-      }
-      description={
-        <>
-          <span
-            role="status"
-            className={update?.status === "check_failed" ? "text-destructive" : undefined}
-          >
-            {status ?? (hapstack.source === "app-managed" ? "Updated by Tot" : "Bundled")}
-          </span>
-          {update?.status === "check_failed" && update.error && (
-            <span className="block">{update.error}</span>
-          )}
-          {update?.automatic && (
-            <span className="block">
-              Checks every {Math.round(update.checkIntervalMs / 3600000) || 1} hours.
-            </span>
-          )}
-        </>
-      }
-      control={
-        update && (
-          <Button size="sm" variant="outline" disabled={checking} onClick={() => void check()}>
-            {checking && <Spinner data-icon="inline-start" />}
-            {update.status === "check_failed" ? "Retry" : "Check now"}
-          </Button>
-        )
-      }
-    />
-  );
 }

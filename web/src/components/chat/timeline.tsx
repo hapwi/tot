@@ -53,6 +53,8 @@ import { ChatAttachment } from "./assets";
 import { PublishedVisual } from "./visual";
 import { UsageLimitsVisual } from "./usage-visual";
 import { isUsageVisualItem } from "@/lib/chat/usage-visual";
+import { RoutinesVisual } from "./routine-visual";
+import { isRoutineVisualItem } from "@/lib/chat/routine-visual";
 import type { Projection, TurnItem } from "@/lib/chat/projection";
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
@@ -833,6 +835,8 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
     case "visual":
       content = isUsageVisualItem(row.row.item) ? (
         <UsageLimitsVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
+      ) : isRoutineVisualItem(row.row.item) ? (
+        <RoutinesVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
       ) : (
         <PublishedVisual item={row.row.item} sourceThreadId={row.row.sourceThreadId} />
       );

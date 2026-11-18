@@ -85,10 +85,7 @@ test("update authorization survives app replacement but cannot follow a differen
   await clearUpdateIntent(file, intent);
   assert.equal(await readUpdateIntent(file), null);
 });
-const view = (
-  phase: "queued" | "installing" | "completed",
-  version = target,
-): HostUpdateView => ({
+const view = (phase: "queued" | "installing" | "completed", version = target): HostUpdateView => ({
   instanceId: "same-host",
   backendVersion: version,
   appVersion: version,
@@ -361,4 +358,13 @@ test("the exact app/backend pair cannot complete an update while execution remai
   assert.equal(restarted.controller({ id: "new", version: target }).request?.phase, "installing");
   ready = true;
   assert.equal(restarted.controller({ id: "new", version: target }).request?.phase, "completed");
+});
+
+test("a latest-release request pins the fresh host offer while an exact request stays exact", async (t) => {
+  const f = await fixture(t);
+  f.controller();
+  await assert.rejects(f.host.request(old), /offered Tot version changed/);
+  const accepted = await f.host.request(old, true);
+  assert.equal(accepted.request?.version, target);
+  assert.equal((await f.host.request(old, true)).request?.id, accepted.request?.id);
 });

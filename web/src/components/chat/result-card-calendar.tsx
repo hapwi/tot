@@ -1,6 +1,5 @@
 import { keyedEntries } from "@/lib/keyed-entries";
 import { Badge } from "@/components/ui/badge";
-import { Separator } from "@/components/ui/separator";
 import { cn } from "@/lib/utils";
 import { ResultEmpty, ResultFrame as Frame } from "./result-card-frame";
 import type {
@@ -10,16 +9,17 @@ import type {
 } from "../../../../backend/packages/shared/src/totResultCard.ts";
 
 type CalendarCard = Extract<TotResultCard, { type: "event" | "agenda" }>;
+type EventCard = Extract<CalendarCard, { type: "event" }>;
 type UnconfirmedEvent = Extract<EventEntry, { allDay: null }>;
+
+// Date-only values are calendar days, never instants: format them in UTC so they never shift.
 const dateValue = (value: string) => new Date(`${value}T00:00:00Z`);
-const dayLabel = (value: string, long = false) =>
-  dateValue(value).toLocaleDateString([], {
-    weekday: long ? "long" : "short",
-    month: long ? "long" : "short",
-    day: "numeric",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+const dayFormat = (value: string, options: Intl.DateTimeFormatOptions) =>
+  dateValue(value).toLocaleDateString([], { ...options, timeZone: "UTC" });
+const fullDay = (value: string) =>
+  dayFormat(value, { weekday: "long", month: "long", day: "numeric", year: "numeric" });
+const shortDay = (value: string) =>
+  dayFormat(value, { weekday: "short", month: "short", day: "numeric" });
 const localDay = (value: string, timeZone: string) => {
   const parts = new Intl.DateTimeFormat("en", {
     year: "numeric",
@@ -48,46 +48,67 @@ const endDay = (event: ConfirmedEventTime, zone: string) =>
       : localDay(event.end, zone);
 const clock = (value: string, timeZone: string) =>
   new Date(value).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone });
+/** One short zone name for the card ("MST"), with the IANA name kept for the tooltip. */
+const zoneName = (timeZone: string, at: string) =>
+  new Intl.DateTimeFormat([], { timeZone, timeZoneName: "short" })
+    .formatToParts(new Date(at))
+    .find((part) => part.type === "timeZoneName")?.value ?? timeZone;
 const cancelled = (event: EventEntry) => event.cancelled || event.status === "cancelled";
 const eventColor = (event: EventEntry) => event.color ?? event.calendar?.color;
-const timeRange = (event: ConfirmedEventTime, timeZone: string) => {
-  if (event.allDay) return "All day";
-  const endDate =
-    event.end && startDay(event, timeZone) !== endDay(event, timeZone)
-      ? `${new Date(event.end).toLocaleDateString([], { month: "short", day: "numeric", timeZone })}, `
-      : "";
-  return `${clock(event.start, timeZone)}${event.end ? ` – ${endDate}${clock(event.end, timeZone)}` : ""}`;
-};
+const endLabel = (event: ConfirmedEventTime, timeZone: string, crosses: boolean) =>
+  crosses
+    ? new Date(event.end!).toLocaleString([], {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZone,
+      })
+    : clock(event.end!, timeZone);
 const reportedTime = (value: string) => {
-  const date = dateValue(value.slice(0, 10)).toLocaleDateString([], {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
+  const date = dayFormat(value.slice(0, 10), { month: "short", day: "numeric" });
   if (value.length === 10) return date;
   const hour = Number(value.slice(11, 13)),
     minute = value.slice(14, 16);
   const offset = value.match(/(Z|[+-]\d{2}:\d{2})$/)?.[1];
   return `${date}, ${hour % 12 || 12}:${minute} ${hour < 12 ? "AM" : "PM"}${offset ? ` ${offset === "Z" ? "UTC" : `UTC${offset}`}` : ""}`;
 };
+const reportedRange = (event: UnconfirmedEvent) =>
+  [event.start, event.end]
+    .filter((value): value is string => Boolean(value))
+    .map(reportedTime)
+    .join(" – ");
+const dayRange = (first: string, last: string) =>
+  last > first ? `${shortDay(first)} – ${shortDay(last)}` : shortDay(first);
 
-function CalendarDatePlate({ date }: { date: string }) {
-  const value = dateValue(date);
-  // The red-and-white dateplate is calendar branding requested by the user, not event/source color.
-  const red = "#b92e24";
+/** A small neutral month/day tile; the full date stays available to assistive technology. */
+function DateTile({ date }: { date: string }) {
   return (
     <time
       dateTime={date}
-      aria-label={dayLabel(date, true)}
-      data-slot="calendar-date-plate"
-      className="flex w-14 shrink-0 flex-col overflow-hidden rounded-lg border text-center"
-      style={{ backgroundColor: "#fff", borderColor: red, color: red }}
+      aria-label={fullDay(date)}
+      title={fullDay(date)}
+      data-slot="calendar-date"
+      className="flex size-10 shrink-0 flex-col items-center justify-center rounded-lg bg-muted leading-none"
     >
-      <span className="py-1 text-xs font-medium" style={{ backgroundColor: red, color: "#fff" }}>
-        {value.toLocaleDateString([], { weekday: "short", timeZone: "UTC" }).toUpperCase()}
+      <span className="text-ui-2xs font-medium text-muted-foreground uppercase">
+        {dayFormat(date, { month: "short" })}
       </span>
-      <span className="py-1 text-2xl font-medium leading-8 tabular-nums">{value.getUTCDate()}</span>
+      <span className="mt-0.5 text-body leading-none font-medium tabular-nums">
+        {dateValue(date).getUTCDate()}
+      </span>
     </time>
+  );
+}
+
+function Marker({ event, className }: { event: EventEntry; className?: string }) {
+  const color = eventColor(event);
+  return (
+    <span
+      aria-hidden
+      className={cn("w-0.5 shrink-0 self-stretch rounded-full bg-muted-foreground/30", className)}
+      style={color ? { backgroundColor: color } : undefined}
+    />
   );
 }
 
@@ -99,29 +120,33 @@ function EventStatus({ event }: { event: EventEntry }) {
   ) : null;
 }
 
-function UnconfirmedTime({
-  event,
-  showLabel = true,
-}: {
-  event: UnconfirmedEvent;
-  showLabel?: boolean;
-}) {
-  const reported = [event.start, event.end]
-    .filter((value): value is string => Boolean(value))
-    .map(reportedTime)
-    .join(" – ");
+function EventTitle({ event }: { event: EventEntry }) {
   return (
-    <div className="flex flex-col gap-1">
-      {showLabel && <p className="text-sm text-(--tot-waiting)">Time unconfirmed</p>}
-      {reported && <p className="break-words text-sm tabular-nums">Reported: {reported}</p>}
-      {event.timeNote && (
-        <p className="text-xs leading-relaxed text-muted-foreground">{event.timeNote}</p>
-      )}
-    </div>
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <span
+        className={cn(
+          "min-w-0 text-ui font-medium",
+          cancelled(event) && "text-muted-foreground line-through",
+        )}
+      >
+        {event.title}
+      </span>
+      <EventStatus event={event} />
+    </span>
   );
 }
 
-function CalendarRow({
+function Meta({ parts }: { parts: (string | false | undefined)[] }) {
+  const text = parts.filter(Boolean).join(" · ");
+  return text ? (
+    <span className="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]">
+      {text}
+    </span>
+  ) : null;
+}
+
+/** All-day entries and holidays sit above the timeline as compact, tinted rows. */
+function AllDayRow({
   event,
   timeZone,
   showDate,
@@ -134,172 +159,130 @@ function CalendarRow({
   const first = startDay(event, timeZone),
     last = endDay(event, timeZone);
   return (
-    <li className="flex min-w-0 gap-4 py-3 first:pt-0 last:pb-0">
-      {!event.allDay && (
-        <div className="w-20 shrink-0 text-xs tabular-nums">
-          <time dateTime={event.start} className="font-medium">
-            {clock(event.start, timeZone)}
-          </time>
-          {event.end && (
-            <div className="mt-1 text-muted-foreground">
-              <span className="sr-only">Ends </span>
-              {last !== first && (
-                <span className="block">
-                  {new Date(event.end).toLocaleDateString([], {
-                    month: "short",
-                    day: "numeric",
-                    timeZone,
-                  })}
-                </span>
-              )}
-              <time dateTime={event.end}>{clock(event.end, timeZone)}</time>
-            </div>
-          )}
-        </div>
-      )}
-      <div
-        className="min-w-0 flex-1 border-l-2 border-muted-foreground/40 pl-3"
-        style={color ? { borderColor: color } : undefined}
-      >
-        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <p
-            className={cn(
-              "min-w-0 font-medium",
-              cancelled(event) && "text-muted-foreground line-through",
-            )}
-          >
-            {event.title}
-          </p>
-          <EventStatus event={event} />
-        </div>
-        {event.allDay && (showDate || last > first) && (
-          <p className="mt-1 text-xs text-muted-foreground">
-            {dayLabel(first)}
-            {last > first ? ` – ${dayLabel(last)}` : ""}
-          </p>
-        )}
-        {event.location && (
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{event.location}</p>
-        )}
-      </div>
-    </li>
-  );
-}
-
-function UnconfirmedCalendarRow({ event }: { event: UnconfirmedEvent }) {
-  const color = eventColor(event);
-  return (
     <li
-      className="min-w-0 border-l-2 border-muted-foreground/40 py-1 pl-3"
-      style={color ? { borderColor: color } : undefined}
-    >
-      <div className="mb-2 flex flex-wrap items-baseline gap-2">
-        <p className={cn("font-medium", cancelled(event) && "text-muted-foreground line-through")}>
-          {event.title}
-        </p>
-        <EventStatus event={event} />
-      </div>
-      <UnconfirmedTime event={event} showLabel={false} />
-      {event.location && <p className="mt-2 text-xs text-muted-foreground">{event.location}</p>}
-    </li>
-  );
-}
-
-function HolidayBand({
-  event,
-  timeZone,
-  showDate,
-  showTitle = true,
-}: {
-  event: EventEntry;
-  timeZone: string;
-  showDate: boolean;
-  showTitle?: boolean;
-}) {
-  const color = eventColor(event);
-  return (
-    <div
-      data-slot="calendar-holiday"
-      className="min-w-0 rounded-lg border-l-4 border-muted-foreground/40 bg-muted/50 p-3"
+      data-slot={event.holiday ? "calendar-holiday" : undefined}
+      className="flex min-w-0 items-start gap-2.5 rounded-md bg-muted/60 px-2.5 py-1.5"
       style={
-        color
-          ? { borderColor: color, backgroundColor: `color-mix(in srgb, ${color} 8%, var(--card))` }
-          : undefined
+        color ? { backgroundColor: `color-mix(in srgb, ${color} 10%, var(--card))` } : undefined
       }
     >
-      {showTitle && (
-        <div className="mb-2 flex flex-wrap items-baseline gap-2">
-          <p
-            className={cn("font-medium", cancelled(event) && "text-muted-foreground line-through")}
-          >
-            {event.title}
-          </p>
-          <EventStatus event={event} />
-        </div>
-      )}
-      {event.allDay === null ? (
-        <UnconfirmedTime event={event} />
-      ) : (
-        <>
-          <p className="text-sm tabular-nums">{timeRange(event, timeZone)}</p>
-          {!showTitle && !event.allDay && (
-            <p className="mt-1 text-xs text-muted-foreground">{timeZone}</p>
-          )}
-          {showDate && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {dayLabel(startDay(event, timeZone))}
-              {endDay(event, timeZone) > startDay(event, timeZone)
-                ? ` – ${dayLabel(endDay(event, timeZone))}`
-                : ""}
-            </p>
-          )}
-        </>
-      )}
-      {event.location && <p className="mt-2 text-xs text-muted-foreground">{event.location}</p>}
-    </div>
+      <Marker event={event} />
+      <span className="min-w-0 flex-1">
+        <EventTitle event={event} />
+        <Meta
+          parts={[
+            event.holiday && "Holiday",
+            !event.allDay &&
+              `${clock(event.start, timeZone)}${event.end ? ` – ${endLabel(event, timeZone, last !== first)}` : ""}`,
+            (showDate || last > first) && dayRange(first, last),
+            event.location,
+          ]}
+        />
+      </span>
+    </li>
   );
 }
 
-function SingleCalendarResult({ card }: { card: Extract<CalendarCard, { type: "event" }> }) {
-  const date = deriveSingleCalendarResultDate(card);
+function TimedRow({ event, timeZone }: { event: ConfirmedEventTime; timeZone: string }) {
+  const crosses = Boolean(event.end) && endDay(event, timeZone) !== startDay(event, timeZone);
+  return (
+    <li className="flex min-w-0 items-stretch gap-3 py-1.5">
+      <time
+        dateTime={event.start}
+        className="w-16 shrink-0 pt-px text-ui text-muted-foreground tabular-nums"
+      >
+        {clock(event.start, timeZone)}
+      </time>
+      <Marker event={event} />
+      <span className="min-w-0 flex-1">
+        <EventTitle event={event} />
+        <Meta
+          parts={[event.end && `Until ${endLabel(event, timeZone, crosses)}`, event.location]}
+        />
+      </span>
+    </li>
+  );
+}
+
+function UnconfirmedRow({ event }: { event: UnconfirmedEvent }) {
+  const reported = reportedRange(event);
+  return (
+    <li className="flex min-w-0 items-stretch gap-3 py-1.5">
+      <span className="w-16 shrink-0 pt-px text-ui text-(--tot-waiting)">
+        <span aria-hidden>?</span>
+        <span className="sr-only">Time unconfirmed</span>
+      </span>
+      <Marker event={event} />
+      <span className="min-w-0 flex-1">
+        <EventTitle event={event} />
+        <Meta
+          parts={[event.holiday && "Holiday", reported && `Reported ${reported}`, event.location]}
+        />
+        {event.timeNote && (
+          <span className="mt-0.5 block text-xs text-muted-foreground">{event.timeNote}</span>
+        )}
+      </span>
+    </li>
+  );
+}
+
+function SectionLabel({ children, waiting }: { children: string; waiting?: boolean }) {
+  return (
+    <p
+      className={cn(
+        "mb-1 text-ui-xs font-medium text-muted-foreground",
+        waiting && "text-(--tot-waiting)",
+      )}
+    >
+      {children}
+    </p>
+  );
+}
+
+function SingleCalendarResult({ card }: { card: EventCard }) {
+  const date =
+    card.date || (card.allDay === null ? card.start?.slice(0, 10) : startDay(card, card.timeZone));
   const last = card.allDay === null ? undefined : endDay(card, card.timeZone);
-  const range = deriveSingleCalendarResultRange(date, last);
-  const color = eventColor(card);
-  const exceptionalStatus = cancelled(card) || card.status === "tentative";
+  const weekday = date ? dayFormat(date, { weekday: "long" }) : undefined;
+  const when =
+    card.allDay === null
+      ? "Time unconfirmed"
+      : card.allDay
+        ? last && date && last > date
+          ? `All day, through ${shortDay(last)}`
+          : "All day"
+        : `${clock(card.start, card.timeZone)}${
+            card.end ? ` – ${endLabel(card, card.timeZone, last !== date)}` : ""
+          } ${zoneName(card.timeZone, card.start)}`;
+  const reported = card.allDay === null ? reportedRange(card) : "";
   return (
     <Frame
       title={card.title}
       source={card.source}
       details={card.details}
-      leading={date ? <CalendarDatePlate date={date} /> : undefined}
+      leading={date ? <DateTile date={date} /> : undefined}
       action={
-        card.holiday || exceptionalStatus ? (
+        card.holiday || cancelled(card) || card.status === "tentative" ? (
           <div className="flex flex-wrap gap-2">
             {card.holiday && <Badge variant="secondary">Holiday</Badge>}
             <EventStatus event={card} />
           </div>
         ) : undefined
       }
-      description={date ? `${dayLabel(date, true)}${range}` : undefined}
+      description={
+        <span title={card.allDay === false ? card.timeZone : undefined}>
+          {[weekday, when].filter(Boolean).join(" · ")}
+        </span>
+      }
     >
-      {card.holiday ? (
-        <HolidayBand event={card} timeZone={card.timeZone} showDate={false} showTitle={false} />
-      ) : (
-        <div
-          className="border-l-2 border-muted-foreground/40 pl-3"
-          style={color ? { borderColor: color } : undefined}
-        >
-          {card.allDay === null ? (
-            <UnconfirmedTime event={card} />
-          ) : (
-            <>
-              <p className="text-xl font-medium tabular-nums">{timeRange(card, card.timeZone)}</p>
-              {!card.allDay && (
-                <p className="mt-1 text-xs text-muted-foreground">{card.timeZone}</p>
-              )}
-            </>
-          )}
-          {card.location && <p className="mt-3 text-sm text-muted-foreground">{card.location}</p>}
+      {(card.location || reported || card.timeNote) && (
+        <div className="flex min-w-0 gap-3">
+          <Marker event={card} />
+          <div className="min-w-0 flex-1 text-ui">
+            {reported && <p className="tabular-nums">Reported {reported}</p>}
+            {card.timeNote && <p className="text-xs text-muted-foreground">{card.timeNote}</p>}
+            {card.location && <p className="text-muted-foreground">{card.location}</p>}
+          </div>
         </div>
       )}
     </Frame>
@@ -308,242 +291,90 @@ function SingleCalendarResult({ card }: { card: Extract<CalendarCard, { type: "e
 
 export function CalendarResultCard({ card }: { card: CalendarCard }) {
   if (card.type === "event") return <SingleCalendarResult card={card} />;
+  const zone = card.timeZone;
   const events = card.events;
   const known = events.filter((event): event is ConfirmedEventTime => event.allDay !== null);
-  const holidays = events.filter((event) => event.holiday);
   const allDay = known
-    .filter((event) => event.allDay && !event.holiday)
-    .sort((a, b) => a.start.localeCompare(b.start));
+    .filter((event) => event.allDay || event.holiday)
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.holiday)) - Number(Boolean(a.holiday)) ||
+        startDay(a, zone).localeCompare(startDay(b, zone)),
+    );
   const timed = known
     .filter((event) => !event.allDay && !event.holiday)
     .sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
-  const unconfirmed = events.filter(
-    (event): event is UnconfirmedEvent => event.allDay === null && !event.holiday,
-  );
-  const dates = known
-    .flatMap((event) => [startDay(event, card.timeZone), endDay(event, card.timeZone)])
-    .sort();
+  const unconfirmed = events.filter((event): event is UnconfirmedEvent => event.allDay === null);
+  const dates = known.flatMap((event) => [startDay(event, zone), endDay(event, zone)]).sort();
   const reportedDates = events
     .filter((event) => event.allDay === null && event.start)
     .map((event) => event.start!.slice(0, 10))
     .sort();
-  const first = deriveCalendarResultCardFirst(card, dates, reportedDates);
+  const first = card.date || dates[0] || reportedDates[0];
   const last = dates.at(-1);
-  const multipleDays = deriveCalendarResultCardMultipleDays(first, dates, last);
+  // Day labels appear only when entries start on another day; an overnight end is not a new day.
+  const multipleDays = Boolean(first && known.some((event) => startDay(event, zone) !== first));
   const groups = new Map<string, ConfirmedEventTime[]>();
   for (const event of timed) {
-    const day = startDay(event, card.timeZone);
+    const day = startDay(event, zone);
     groups.set(day, [...(groups.get(day) ?? []), event]);
   }
+  const firstTimed = timed[0]?.start;
+  const summary = [
+    first &&
+      (multipleDays && !card.date ? dayRange(first, last!) : dayFormat(first, { weekday: "long" })),
+    events.length > 0 && `${events.length} ${events.length === 1 ? "event" : "events"}`,
+    firstTimed && zoneName(zone, firstTimed),
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     <Frame
       title={card.title}
       source={card.source}
       details={card.details}
-      leading={first ? <CalendarDatePlate date={first} /> : undefined}
-      description={
-        <>
-          <span className="block">
-            {first &&
-              `${dayLabel(first, true)}${multipleDays && !card.date ? ` – ${dayLabel(last!, true)}` : ""}`}
-          </span>
-          {known.length > 0 && <span className="text-xs">{card.timeZone}</span>}
-        </>
-      }
+      leading={first ? <DateTile date={first} /> : undefined}
+      description={<span title={zone}>{summary}</span>}
     >
       {!events.length ? (
         <ResultEmpty>No events in this period</ResultEmpty>
       ) : (
-        <CalendarResultCardDetails
-          sectionState={{ holidays, card, multipleDays, allDay, timed, groups, unconfirmed }}
-        />
-      )}
-    </Frame>
-  );
-}
-
-function deriveCalendarResultCardMultipleDays(
-  first: string,
-  dates: string[],
-  last: string | undefined,
-): boolean {
-  return Boolean(first && dates.length && (dates[0] !== first || last !== first));
-}
-
-function deriveCalendarResultCardFirst(
-  card: {
-    type: "agenda";
-    title: string;
-    date?: string;
-    timeZone: string;
-    events: EventEntry[];
-    source: import("../../../../backend/packages/shared/src/totResultCard.ts").ResultSource;
-  } & {
-    details?: {
-      title?: string;
-      fields: import("../../../../backend/packages/shared/src/totResultCard.ts").ResultField[];
-    };
-  },
-  dates: string[],
-  reportedDates: string[],
-): string {
-  return card.date || dates[0] || reportedDates[0];
-}
-
-function deriveSingleCalendarResultRange(
-  date: string | undefined,
-  last: string | undefined,
-): string {
-  return date && last && last > date ? ` – ${dayLabel(last, true)}` : "";
-}
-
-function deriveSingleCalendarResultDate(
-  card:
-    | ({
-        title: string;
-        location?: string;
-        cancelled?: boolean;
-        holiday?: boolean;
-        calendar?: { name: string; color?: string };
-        color?: string;
-        status?: "confirmed" | "tentative" | "cancelled";
-      } & { allDay: boolean; start: string; end?: string; timeNote?: string } & {
-        type: "event";
-        date?: string;
-        timeZone: string;
-        source: import("../../../../backend/packages/shared/src/totResultCard.ts").ResultSource;
-      } & {
-        details?: {
-          title?: string;
-          fields: import("../../../../backend/packages/shared/src/totResultCard.ts").ResultField[];
-        };
-      })
-    | ({
-        title: string;
-        location?: string;
-        cancelled?: boolean;
-        holiday?: boolean;
-        calendar?: { name: string; color?: string };
-        color?: string;
-        status?: "confirmed" | "tentative" | "cancelled";
-      } & { allDay: null; start?: string; end?: string; timeNote?: string } & {
-        type: "event";
-        date?: string;
-        timeZone: string;
-        source: import("../../../../backend/packages/shared/src/totResultCard.ts").ResultSource;
-      } & {
-        details?: {
-          title?: string;
-          fields: import("../../../../backend/packages/shared/src/totResultCard.ts").ResultField[];
-        };
-      }),
-): string | undefined {
-  return (
-    card.date || (card.allDay === null ? card.start?.slice(0, 10) : startDay(card, card.timeZone))
-  );
-}
-
-function CalendarResultCardDetails({
-  sectionState,
-}: {
-  sectionState: {
-    holidays: EventEntry[];
-    card: Parameters<typeof CalendarResultCard>[0]["card"];
-    multipleDays: ReturnType<typeof deriveCalendarResultCardMultipleDays>;
-    allDay: ({
-      title: string;
-      location?: string;
-      cancelled?: boolean;
-      holiday?: boolean;
-      calendar?: { name: string; color?: string };
-      color?: string;
-      status?: "confirmed" | "tentative" | "cancelled";
-    } & { allDay: boolean; start: string; end?: string; timeNote?: string })[];
-    timed: ({
-      title: string;
-      location?: string;
-      cancelled?: boolean;
-      holiday?: boolean;
-      calendar?: { name: string; color?: string };
-      color?: string;
-      status?: "confirmed" | "tentative" | "cancelled";
-    } & { allDay: boolean; start: string; end?: string; timeNote?: string })[];
-    groups: Map<
-      string,
-      ({
-        title: string;
-        location?: string;
-        cancelled?: boolean;
-        holiday?: boolean;
-        calendar?: { name: string; color?: string };
-        color?: string;
-        status?: "confirmed" | "tentative" | "cancelled";
-      } & { allDay: boolean; start: string; end?: string; timeNote?: string })[]
-    >;
-    unconfirmed: ({
-      title: string;
-      location?: string;
-      cancelled?: boolean;
-      holiday?: boolean;
-      calendar?: { name: string; color?: string };
-      color?: string;
-      status?: "confirmed" | "tentative" | "cancelled";
-    } & { allDay: null; start?: string; end?: string; timeNote?: string })[];
-  };
-}) {
-  const { holidays, card, multipleDays, allDay, timed, groups, unconfirmed } = sectionState;
-  return (
-    <div className="flex flex-col gap-4">
-      {holidays.length > 0 && (
-        <section aria-label="Holidays" className="flex flex-col gap-3">
-          <p className="text-xs text-muted-foreground">Holidays</p>
-          {keyedEntries(holidays).map(({ value: event, key }) => (
-            <HolidayBand key={key} event={event} timeZone={card.timeZone} showDate={multipleDays} />
-          ))}
-        </section>
-      )}
-      {allDay.length > 0 && (
-        <section aria-label="All day events">
-          <p className="mb-3 text-xs text-muted-foreground">All day</p>
-          <ol className="flex flex-col">
-            {keyedEntries(allDay).map(({ value: event, key }) => (
-              <CalendarRow
-                key={key}
-                event={event}
-                timeZone={card.timeZone}
-                showDate={multipleDays}
-              />
-            ))}
-          </ol>
-        </section>
-      )}
-      {(holidays.length > 0 || allDay.length > 0) && timed.length > 0 && <Separator />}
-      {timed.length > 0 && (
-        <section aria-label="Timed events" className="flex flex-col gap-4">
-          <p className="text-xs text-muted-foreground">Schedule</p>
-          {[...groups].map(([day, entries]) => (
-            <div key={day}>
-              {multipleDays && <p className="mb-3 text-xs font-medium">{dayLabel(day)}</p>}
+        <div className="flex flex-col gap-3">
+          {allDay.length > 0 && (
+            <section aria-label="All day">
+              <ul className="flex flex-col gap-1">
+                {keyedEntries(allDay).map(({ value: event, key }) => (
+                  <AllDayRow key={key} event={event} timeZone={zone} showDate={multipleDays} />
+                ))}
+              </ul>
+            </section>
+          )}
+          {timed.length > 0 && (
+            <section aria-label="Schedule" className="flex flex-col gap-2">
+              {[...groups].map(([day, entries]) => (
+                <div key={day}>
+                  {multipleDays && <SectionLabel>{shortDay(day)}</SectionLabel>}
+                  <ol className="flex flex-col">
+                    {keyedEntries(entries).map(({ value: event, key }) => (
+                      <TimedRow key={key} event={event} timeZone={zone} />
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </section>
+          )}
+          {unconfirmed.length > 0 && (
+            <section aria-label="Time unconfirmed">
+              <SectionLabel waiting>Time unconfirmed</SectionLabel>
               <ol className="flex flex-col">
-                {keyedEntries(entries).map(({ value: event, key }) => (
-                  <CalendarRow key={key} event={event} timeZone={card.timeZone} showDate={false} />
+                {keyedEntries(unconfirmed).map(({ value: event, key }) => (
+                  <UnconfirmedRow key={key} event={event} />
                 ))}
               </ol>
-            </div>
-          ))}
-        </section>
+            </section>
+          )}
+        </div>
       )}
-      {unconfirmed.length > 0 && (
-        <section aria-label="Events with unconfirmed times" className="flex flex-col gap-3">
-          {(holidays.length > 0 || allDay.length > 0 || timed.length > 0) && <Separator />}
-          <p className="text-sm text-(--tot-waiting)">Time unconfirmed</p>
-          <ol className="flex flex-col gap-4">
-            {keyedEntries(unconfirmed).map(({ value: event, key }) => (
-              <UnconfirmedCalendarRow key={key} event={event} />
-            ))}
-          </ol>
-        </section>
-      )}
-    </div>
+    </Frame>
   );
 }

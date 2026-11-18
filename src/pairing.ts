@@ -57,6 +57,8 @@ const writes: Record<string, string> = {
   "/api/projects/add": "settings:write",
   "/api/projects/browse": "settings:write",
   "/api/projects/import": "settings:write",
+  "/api/projects/import/connect": "settings:write",
+  "/api/projects/import/disconnect": "settings:write",
   "/api/chat/catalog": "settings:write",
   "/api/chat/selection": "settings:write",
   "/api/chat/prepare": "work:manage",

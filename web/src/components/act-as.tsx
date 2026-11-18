@@ -1,3 +1,5 @@
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PersonaGlyph } from "@/components/persona-glyph";
 // Act As personas: Tot-only skills invoked with /<command>. Chat can create and edit them; so can this page.
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -338,92 +340,108 @@ function Editor({
     />
   );
   return (
-    <div className="tot-card flex flex-col">
-      <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
-        <h3 className="text-sm font-medium">{persona ? `Edit ${persona.name}` : "New persona"}</h3>
-        <span className="text-xs text-muted-foreground">
-          {busy ? "Saving…" : changed ? "Unsaved changes" : persona ? "Editing" : "Draft"}
-        </span>
-      </div>
-      <div className="flex flex-col gap-5 p-5">
-        <div className="flex items-start gap-4">
-          <Popover>
-            <PopoverTrigger asChild>
-              <button
-                type="button"
-                aria-label="Choose icon"
-                className="group/tile relative size-[4.5rem] shrink-0 overflow-hidden rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {tile}
-                <span className="absolute inset-x-0 bottom-0 bg-black/55 py-0.5 text-center text-[0.65rem] font-medium text-white opacity-0 transition-opacity group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100">
-                  Change
-                </span>
-              </button>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-auto p-3">
-              <IconPicker draft={draft} set={set} />
-            </PopoverContent>
-          </Popover>
-          <div className="grid min-w-0 flex-1 items-start gap-4 sm:grid-cols-2">
-            <Field label="Name">
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onDone(false);
+      }}
+    >
+      <DialogContent
+        showCloseButton={false}
+        aria-describedby={undefined}
+        className="flex h-[min(32rem,calc(var(--tot-viewport-height,100dvh)-3rem))] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 px-5 pt-5 pb-3">
+          <DialogTitle className="truncate text-base">
+            {persona ? `Edit ${persona.name}` : "New persona"}
+          </DialogTitle>
+          {changed && (
+            <span className="shrink-0 text-xs text-muted-foreground">Unsaved changes</span>
+          )}
+        </div>
+        <Tabs defaultValue="profile" className="min-h-0 flex-1 gap-0">
+          <TabsList className="mx-5 mb-2 shrink-0">
+            <TabsTrigger value="profile">Profile</TabsTrigger>
+            <TabsTrigger value="instructions">Instructions</TabsTrigger>
+          </TabsList>
+          <TabsContent value="profile" className="min-h-0 space-y-4 overflow-y-auto px-5 pt-2 pb-4">
+            <div className="flex items-start gap-4">
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label="Choose icon"
+                    className="group/tile relative size-12 shrink-0 overflow-hidden rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {tile}
+                    <span className="absolute inset-x-0 bottom-0 bg-black/55 py-0.5 text-center text-[0.65rem] font-medium text-white opacity-0 transition-opacity group-hover/tile:opacity-100 group-focus-visible/tile:opacity-100">
+                      Change
+                    </span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-auto p-3">
+                  <IconPicker draft={draft} set={set} />
+                </PopoverContent>
+              </Popover>
+              <div className="grid min-w-0 flex-1 items-start gap-4 sm:grid-cols-2">
+                <Field label="Name">
+                  <Input
+                    value={draft.name}
+                    placeholder="Fantasy Manager"
+                    onChange={(event) =>
+                      set({
+                        name: event.target.value,
+                        ...(commandEdited.current ? {} : { id: commandFor(event.target.value) }),
+                      })
+                    }
+                    className="h-9"
+                    aria-label="Persona name"
+                  />
+                </Field>
+                <Field label="Command" hint="Type it in chat to call it.">
+                  <div className="flex h-9 items-center rounded-md border border-input bg-transparent pl-3 text-sm transition-[color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
+                    <span className="text-muted-foreground">/</span>
+                    <input
+                      value={draft.id}
+                      placeholder="fantasy-manager"
+                      aria-label="Command"
+                      onChange={(event) => {
+                        commandEdited.current = true;
+                        set({
+                          id: event.target.value
+                            .toLowerCase()
+                            .replace(/[^a-z0-9-]/g, "-")
+                            .slice(0, 40),
+                        });
+                      }}
+                      className="h-full min-w-0 flex-1 bg-transparent pr-3 outline-none"
+                    />
+                  </div>
+                </Field>
+              </div>
+            </div>
+
+            <Field
+              label="Description"
+              hint="What it does and when to call it. Shown in suggestions."
+            >
               <Input
-                value={draft.name}
-                placeholder="Fantasy Manager"
-                onChange={(event) =>
-                  set({
-                    name: event.target.value,
-                    ...(commandEdited.current ? {} : { id: commandFor(event.target.value) }),
-                  })
-                }
+                value={draft.description}
+                placeholder="Checks my lineup, watches the waiver wire and suggests trades"
+                aria-label="Persona description"
+                maxLength={300}
+                onChange={(event) => set({ description: event.target.value })}
                 className="h-9"
-                aria-label="Persona name"
               />
             </Field>
-            <Field label="Command" hint="Type it in chat to call it.">
-              <div className="flex h-9 items-center rounded-md border border-input bg-transparent pl-3 text-sm transition-[color,box-shadow] focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50 dark:bg-input/30">
-                <span className="text-muted-foreground">/</span>
-                <input
-                  value={draft.id}
-                  placeholder="fantasy-manager"
-                  aria-label="Command"
-                  onChange={(event) => {
-                    commandEdited.current = true;
-                    set({
-                      id: event.target.value
-                        .toLowerCase()
-                        .replace(/[^a-z0-9-]/g, "-")
-                        .slice(0, 40),
-                    });
-                  }}
-                  className="h-full min-w-0 flex-1 bg-transparent pr-3 outline-none"
-                />
-              </div>
-            </Field>
-          </div>
-        </div>
-
-        <Field label="Description" hint="What it does and when to call it. Shown in suggestions.">
-          <Input
-            value={draft.description}
-            placeholder="Checks my lineup, watches the waiver wire and suggests trades"
-            aria-label="Persona description"
-            maxLength={300}
-            onChange={(event) => set({ description: event.target.value })}
-            className="h-9"
-          />
-        </Field>
-
-        <Field
-          label="Instructions"
-          hint="Its role, responsibilities, boundaries and how it should report back."
-        >
-          <div className="relative">
+          </TabsContent>
+          <TabsContent value="instructions" className="relative mx-5 mb-4 min-h-0 flex-1">
             <Textarea
               value={draft.instructions}
               placeholder="How this persona works…"
               aria-label="Persona instructions"
               onChange={(event) => set({ instructions: event.target.value })}
-              className="min-h-60 font-mono text-xs leading-relaxed"
+              className="h-full min-h-0 resize-none overflow-y-auto [field-sizing:fixed] p-3 text-sm leading-relaxed"
             />
             {!draft.instructions && (
               <Button
@@ -435,27 +453,27 @@ function Editor({
                 Start from an outline
               </Button>
             )}
-          </div>
-        </Field>
+          </TabsContent>
+        </Tabs>
 
         {error && (
           <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
         )}
-      </div>
-      <div className="flex items-center justify-between gap-3 rounded-b-2xl border-t border-border/70 bg-muted/30 px-5 py-3">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">
-          Changes apply to the persona’s next request.
-        </p>
-        <div className="flex shrink-0 gap-2">
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDone(false)}>
-            Cancel
-          </Button>
-          <EditorButton sectionState={{ busy, ready, persona, changed, save }} />
+        <div className="flex shrink-0 items-center justify-between gap-3 rounded-b-2xl border-t border-border/70 bg-muted/30 px-5 py-3">
+          <p className="min-w-0 truncate text-xs text-muted-foreground">
+            Changes apply to the persona’s next request.
+          </p>
+          <div className="flex shrink-0 gap-2">
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => onDone(false)}>
+              Cancel
+            </Button>
+            <EditorButton sectionState={{ busy, ready, persona, changed, save }} />
+          </div>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -475,16 +493,14 @@ function PersonaRow({
   return (
     <li
       data-persona-state={status.state}
-      className="group/persona flex flex-col gap-3 tot-card p-4"
+      className="group/persona flex flex-col gap-2 px-3 py-3 sm:px-4"
     >
       <div className="flex items-start gap-3">
-        <PersonaIcon persona={persona} className="size-11" />
+        <PersonaIcon persona={persona} className="size-9" />
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <span className="truncate text-sm font-medium">{persona.name}</span>
-            <code className="rounded bg-muted px-2 py-1 text-xs text-muted-foreground">
-              /{persona.id}
-            </code>
+            <code className="text-xs text-muted-foreground">/{persona.id}</code>
           </p>
           <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
             {persona.description || "No description yet."}
@@ -494,27 +510,29 @@ function PersonaRow({
               <AppMentionChips apps={persona.apps} />
             </div>
           ) : null}
-          <p className="mt-1.5 flex flex-wrap gap-x-3 text-ui-2xs text-muted-foreground">
-            <span
-              role="status"
-              className={cn(
-                "inline-flex items-center gap-2",
-                status.state === "attention" && "text-(--tot-waiting)",
-              )}
-            >
+          <p className="mt-1 flex flex-wrap gap-x-3 empty:hidden text-ui-2xs text-muted-foreground">
+            {status.state !== "ready" && (
               <span
-                aria-hidden
+                role="status"
                 className={cn(
-                  "size-1.5 rounded-full",
-                  status.state === "attention"
-                    ? "bg-(--tot-waiting)"
-                    : status.state === "working"
-                      ? "bg-foreground/60"
-                      : "bg-muted-foreground/40",
+                  "inline-flex items-center gap-2",
+                  status.state === "attention" && "text-(--tot-waiting)",
                 )}
-              />
-              {status.label}
-            </span>
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    status.state === "attention"
+                      ? "bg-(--tot-waiting)"
+                      : status.state === "working"
+                        ? "bg-foreground/60"
+                        : "bg-muted-foreground/40",
+                  )}
+                />
+                {status.label}
+              </span>
+            )}
             {status.detail && <span>{status.detail}</span>}
             {persona.routineIds.length > 0 && (
               <span>
@@ -577,8 +595,8 @@ function PersonaRow({
           </span>
         </div>
       ) : (
-        <div className="flex gap-2">
-          <Button size="xs" variant="outline" onClick={() => compose(`/${persona.id} `)}>
+        <div className="ml-12 flex gap-2">
+          <Button size="xs" variant="secondary" onClick={() => compose(`/${persona.id} `)}>
             <MessageCircleIcon data-icon="inline-start" /> Chat with persona
           </Button>
           <Button
@@ -655,31 +673,29 @@ export function ActAsSettings() {
           </div>
         )
       ) : personas.length ? (
-        <ul className="flex flex-col gap-2">
-          {personas.map((persona) =>
-            editing?.persona?.id === persona.id ? null : (
-              <PersonaRow
-                key={persona.id}
-                persona={persona}
-                onChange={load}
-                onEdit={() =>
-                  setEditing({
-                    persona,
-                    draft: {
-                      previousId: persona.id,
-                      id: persona.id,
-                      name: persona.name,
-                      description: persona.description,
-                      icon: persona.icon ?? "hi:acting",
-                      color: persona.color,
-                      instructions: persona.instructions,
-                      picture: null,
-                    },
-                  })
-                }
-              />
-            ),
-          )}
+        <ul className="tot-card divide-y divide-border/70">
+          {personas.map((persona) => (
+            <PersonaRow
+              key={persona.id}
+              persona={persona}
+              onChange={load}
+              onEdit={() =>
+                setEditing({
+                  persona,
+                  draft: {
+                    previousId: persona.id,
+                    id: persona.id,
+                    name: persona.name,
+                    description: persona.description,
+                    icon: persona.icon ?? "hi:acting",
+                    color: persona.color,
+                    instructions: persona.instructions,
+                    picture: null,
+                  },
+                })
+              }
+            />
+          ))}
         </ul>
       ) : (
         !editing && (

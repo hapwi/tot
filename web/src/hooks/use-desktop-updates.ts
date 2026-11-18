@@ -105,10 +105,10 @@ export function useDesktopUpdates() {
     };
   }, [bridge]);
   const run = useCallback(
-    async (action: UpdateAction) => {
+    async (action: UpdateAction, expectedVersion?: string) => {
       try {
         setActionError(null);
-        const next = await bridge!.updates!(action);
+        const next = await bridge!.updates!(action, expectedVersion);
         setState((previous) => share(previous, next));
       } catch (cause) {
         setActionError(cause instanceof Error ? cause.message : "The update failed. Try again.");

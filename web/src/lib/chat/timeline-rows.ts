@@ -10,6 +10,7 @@ import { internalBackgroundItem, mainConversationNotice } from "./background-vis
 import { imageGenerationState, type ImageGenerationState } from "./image-generation";
 import { isActivityItem } from "./activity";
 import { isUsageVisualItem } from "./usage-visual";
+import { isRoutineVisualItem } from "./routine-visual";
 export type ProjectedItem = Projection["visibleTurnItems"][number];
 export type Row =
   | { key: string; kind: "optimistic"; message: PendingMessage }
@@ -105,7 +106,8 @@ export function directTimelineRows(
       (item.type === "dynamic_tool" &&
         /(?:^|[_.:/-])html_render$/.test(item.toolName ?? "") &&
         item.status === "completed") ||
-      isUsageVisualItem(item)
+      isUsageVisualItem(item) ||
+      isRoutineVisualItem(item)
     ) {
       rows.push({ key: `visual:${row.sourceThreadId}:${row.sourceItemId}`, kind: "visual", row });
     } else if (

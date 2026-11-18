@@ -3,6 +3,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { defaultPreferences, type Preferences } from "@/lib/api";
 import { devLook } from "@/lib/companion";
 import { applyThemeCss } from "@/lib/theme-css";
+import { resolveThemePair, themeBackground } from "../../../src/shared/app-themes.ts";
 import { normalizeAppearance, normalizeColor } from "../../../src/shared/companion.ts";
 import { useMediaQuery, useReducedMotion } from "@/hooks/use-media-query";
 
@@ -33,10 +34,13 @@ export function PreferencesProvider({
   // Older saved or served values (including retired appearance IDs) become a current choice at this boundary.
   const saved = useMemo(() => {
     const merged = { ...defaultPreferences, ...savedInput };
+    const palettes = resolveThemePair(savedInput);
     return {
       ...merged,
       appearance: normalizeAppearance(merged.appearance),
       color: normalizeColor(merged.color),
+      lightPalette: palettes.light,
+      darkPalette: palettes.dark,
     };
   }, [savedInput]);
   // Saves merge into `saved`, so the development name is shown but never stored.
@@ -48,10 +52,13 @@ export function PreferencesProvider({
   const dark = prefs.theme === "dark" || (prefs.theme !== "light" && systemDark);
 
   const phone = useMediaQuery("(max-width: 639px)");
+  const { lightPalette, darkPalette } = prefs;
   useEffect(() => {
     const apply = () => {
       const root = document.documentElement;
-      const background = dark ? "#1c1c1c" : phone ? "#fafafa" : "#f5f5f5";
+      const background = themeBackground(dark ? darkPalette : lightPalette, dark, phone);
+      root.dataset.totLightTheme = lightPalette;
+      root.dataset.totDarkTheme = darkPalette;
       root.classList.toggle("dark", dark);
       root.style.colorScheme = dark ? "dark" : "light";
       // iOS's translucent status bar samples the page behind the fixed shell.
@@ -75,15 +82,21 @@ export function PreferencesProvider({
       window.removeEventListener("pageshow", apply);
       document.removeEventListener("visibilitychange", apply);
     };
-  }, [dark, phone]);
+  }, [dark, phone, lightPalette, darkPalette]);
 
   // index.html reads this before React loads, so a reload paints the saved look without a flash.
   useEffect(() => {
     localStorage.setItem(
       BOOT_KEY,
-      JSON.stringify({ theme: saved.theme, color: saved.color, appearance: saved.appearance }),
+      JSON.stringify({
+        theme: saved.theme,
+        lightPalette: saved.lightPalette,
+        darkPalette: saved.darkPalette,
+        color: saved.color,
+        appearance: saved.appearance,
+      }),
     );
-  }, [saved.theme, saved.color, saved.appearance]);
+  }, [saved.theme, saved.lightPalette, saved.darkPalette, saved.color, saved.appearance]);
 
   useEffect(() => {
     document.documentElement.dataset.totColor = devLook?.accent ?? prefs.color;

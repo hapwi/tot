@@ -127,6 +127,7 @@ export type DesktopBridge = {
   subscribeBrowserFocus?(listener: () => void): () => void;
   updates?(
     action: "state" | "check" | "download" | "install" | "release" | "host",
+    expectedVersion?: string,
   ): Promise<import("../../../desktop/updates.ts").UpdateState>;
   subscribeUpdates?(
     listener: (state: import("../../../desktop/updates.ts").UpdateState) => void,

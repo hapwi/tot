@@ -760,6 +760,9 @@ export interface Settings {
   "tot-project-import-completed": {
     imported: string[];
     unavailable: { title: string; reason: string }[];
+    /** Absent on imports recorded before Tot kept import details. */
+    at?: number;
+    endpoint?: string | null;
   };
   "runtime-migration": RuntimeMigration;
   [key: `runtime-handoff:${string}`]: RuntimeHandoff;

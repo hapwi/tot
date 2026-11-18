@@ -3069,6 +3069,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.notify();
     return this.store.get(`stop:${id}`)?.completed ? "interrupted" : "waiting";
   }
+  promptSuggestion(threadId?: string | null) {
+    const saved = this.store.get("chat-prompt-suggestion");
+    return saved && saved.threadId === threadId ? saved : null;
+  }
+
   /**
    * The backend's predicted next prompt for this chat thread. It is never persisted there, so it
    * lives here only until replaced; the composer offers it while the setting is on.
@@ -3076,11 +3081,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   followPromptSuggestion(threadId: string) {
     this.suggestionThread = threadId;
     this.store.set("chat-prompt-suggestion", null);
-    // The preference is Tot's; keep a reset or replaced backend generating when it is on.
-    if (this.store.get("preferences")?.promptSuggestions)
-      void this.rpc
-        .request("server.updateSettings", { patch: { promptSuggestionsEnabled: true } })
-        .catch(() => {});
+    // Reapply the saved choice when connecting to a reset or replaced backend.
+    void this.rpc
+      .request("server.updateSettings", {
+        patch: { promptSuggestionsEnabled: this.store.get("preferences")?.promptSuggestions ?? true },
+      })
+      .catch(() => {});
     void this.rpc
       .request(
         "orchestration.subscribePromptSuggestion",
@@ -3775,6 +3781,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     return {
       backend: "tot-t3",
       nativeClient: this.active(),
+      promptSuggestion: this.promptSuggestion(session?.threadId),
       resultPreviews: resultPreviewView(this.store, this.worker.connection()?.environmentId),
       providerAccess: this.store.get("chat-catalog")?.providers.map((provider) => ({
         instanceId: provider.instanceId,

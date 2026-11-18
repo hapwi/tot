@@ -3,6 +3,7 @@ import { projectIconVersion } from "./project-icons.ts";
 import type { Coordinators } from "./chat/coordinators.ts";
 import {
   environmentLabel,
+  isHistoricalEnvironment,
   isLoopbackEndpoint,
   validateRemoteEndpoint,
   type EnvironmentRegistry,
@@ -231,9 +232,12 @@ export class Connections {
       this.worker.connection()?.endpoint === endpoint
     )
       throw new Error("That address is already connected to Tot.");
+    const label = environmentLabel(input.label);
+    if (isHistoricalEnvironment({ label }))
+      throw new Error("Choose another name for this computer.");
     const entry: RemoteEnvironmentEntry = {
       slot: `env-${randomBytes(8).toString("hex")}`,
-      label: environmentLabel(input.label),
+      label,
       endpoint,
       enabled: true,
       addedAt: Date.now(),
@@ -252,7 +256,10 @@ export class Connections {
   }
   setEnvironmentEnabled(slot: string, enabled: boolean) {
     if (typeof enabled !== "boolean") throw new Error("Choose on or off.");
-    this.entry(slot);
+    if (enabled && isHistoricalEnvironment(this.entry(slot)))
+      throw new Error(
+        "Previous T3 work is kept so earlier runs stay readable. It can't take new project work.",
+      );
     const registry = this.registry();
     this.saveRegistry({
       ...registry,
@@ -442,12 +449,12 @@ export class Connections {
       );
     if (client === this.worker && this.localClient() && !this.localEnabled())
       throw new Error(
-        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Projects → Worker computers.",
+        "Local work is turned off. Use an enabled remote computer, or turn local work back on in Settings → Projects → Where work runs.",
       );
     const entry = this.registry().remotes.find((item) => this.remotes.get(item.slot) === client);
     if (entry && !entry.enabled)
       throw new Error(
-        `${entry.label} is turned off for new work. Turn it on in Settings → Projects → Worker computers.`,
+        `${entry.label} is turned off for new work. Turn it on in Settings → Projects → Where work runs.`,
       );
     return client;
   }
@@ -574,14 +581,16 @@ export class Connections {
     for (const entry of this.registry().remotes) {
       const client = this.remotes.get(entry.slot);
       if (client)
-        environments.push(
-          row(client, entry.slot, "remote", entry.label, entry.endpoint, entry.enabled),
-        );
+        environments.push({
+          ...row(client, entry.slot, "remote", entry.label, entry.endpoint, entry.enabled),
+          ...(isHistoricalEnvironment(entry) && { historical: true }),
+        });
     }
     return {
       host: {
         chatEnvironmentId: this.store.get("chat-t3-runtime")?.environmentId ?? null,
       },
+      projectExecution: this.worker.connection()?.owner === "tot" ? "tot" : null,
       local: local
         ? {
             enabled: this.localEnabled(),

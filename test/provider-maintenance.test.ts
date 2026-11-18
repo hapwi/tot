@@ -5,6 +5,7 @@ import type { ProviderMaintenanceHost } from "../src/provider-maintenance.ts";
 import {
   noticeRows,
   noticeTitle,
+  providerGroups,
   rememberDismissed,
   updateKey,
   updateOutcome,
@@ -282,6 +283,42 @@ test("Update refuses stale, busy, unsupported and incompatible requests without 
   );
 });
 
+test("a forced refresh whose latest version is still resolving cannot make the first Update click report current", async () => {
+  const provider = native("claudeAgent");
+  provider.compatibilityAdvisory.status = "supported";
+  const enriched = provider.versionAdvisory!;
+  const unenriched = {
+    ...enriched,
+    status: "unknown",
+    latestVersion: null,
+    updateCommand: null,
+    canUpdate: false,
+  };
+  const { maintenance, calls } = fixture([provider]);
+  // The launch notice saw the resolved advisory.
+  assert.equal(ready(await maintenance.view()).providers[0]!.behindLatest, true);
+  // The native refresh publishes the probed snapshot before its latest-version lookup finishes.
+  const original = maintenance.host.rpc.request;
+  maintenance.host.rpc.request = async (...args) => {
+    if (args[0] === "server.refreshProviders") provider.versionAdvisory = unenriched as never;
+    return original(...args);
+  };
+  const during = ready(await maintenance.check(false)).providers[0]!;
+  assert.equal(during.behindLatest, true);
+  assert.equal(during.latestVersion, "2.1.308");
+  await maintenance.update("claudeAgent", "2.1.308");
+  await Promise.all(maintenance.inflight.values());
+  assert.equal(calls.filter((c) => c.tag === "server.updateProvider").length, 1);
+  assert.deepEqual(calls.at(-1)!.payload, { provider: "claudeAgent", instanceId: "claudeAgent" });
+
+  // A different installed version never inherits the old advisory.
+  provider.version = "2.1.308";
+  const after = ready(await maintenance.view()).providers[0]!;
+  assert.equal(after.behindLatest, false);
+  assert.equal(after.latestVersion, null);
+  await assert.rejects(() => maintenance.update("claudeAgent", "2.1.308"), /already up to date/);
+});
+
 test("a provider the running chat uses waits for the turn", async () => {
   const { maintenance, calls } = fixture([native("codex")], { busy: true });
   await assert.rejects(() => maintenance.update("codex", "2.1.308"), /working with this provider/);
@@ -528,4 +565,24 @@ test("a failed background status probe reports that the visible provider status 
   assert.equal(view.refreshing, false);
   assert.match(view.refreshError!, /Saved status is shown/);
   assert.doesNotMatch(view.refreshError!, /private native failure/);
+});
+
+test("settings list enabled providers first, installed ahead of missing, and keep disabled ones apart", () => {
+  const row = (instanceId: string, enabled: boolean, installed = true) =>
+    ({ instanceId, enabled, installed }) as ProviderRow;
+  const groups = providerGroups([
+    row("cursor", false),
+    row("pi", true, false),
+    row("claudeAgent", true),
+    row("grok", false, false),
+    row("codex", true),
+  ]);
+  assert.deepEqual(
+    groups.enabled.map((r) => r.instanceId),
+    ["claudeAgent", "codex", "pi"],
+  );
+  assert.deepEqual(
+    groups.disabled.map((r) => r.instanceId),
+    ["cursor", "grok"],
+  );
 });

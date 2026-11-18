@@ -151,3 +151,39 @@ test("a stale or wrong-channel host offer cannot initialize an installer", async
     assert.equal((await app.check()).error, "The Tot host returned an invalid release identity.");
   }
 });
+
+test("one install click supersedes a downloaded offer and installs only the latest release", async () => {
+  let target = "0.8.1";
+  const downloaded: string[] = [];
+  const installed: string[] = [];
+  const app = new DesktopUpdates({
+    version: "0.8.0",
+    origin: "http://fixture",
+    automatic: false,
+    emit: () => {},
+    createUpdater: async () => assert.fail("using Mac installer"),
+    mac: {
+      unavailable: null,
+      create: (version) => ({
+        download: async () => {
+          downloaded.push(version);
+        },
+        install: async () => {
+          installed.push(version);
+        },
+      }),
+    },
+    fetch: async () =>
+      Response.json({
+        available: true,
+        version: target,
+        releaseUrl: `https://github.com/hapwi/tot/releases/tag/v${target}`,
+      }),
+  });
+  await app.check();
+  await app.download();
+  target = "0.8.3";
+  await app.applyOffer("install");
+  assert.deepEqual(downloaded, ["0.8.1", "0.8.3"]);
+  assert.deepEqual(installed, ["0.8.3"]);
+});

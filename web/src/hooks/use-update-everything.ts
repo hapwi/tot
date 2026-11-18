@@ -46,11 +46,11 @@ export function useUpdatePlan() {
 export async function startUpdateEverything(version: string, instanceId: string) {
   const next = await post<HostUpdateView>(
     "/api/host-app-update",
-    { version, instanceId },
+    { version, instanceId, latest: true },
     AbortSignal.timeout(15000),
   );
   if (!next.request) throw new Error("The host did not accept the update.");
-  savePlan({ version, instanceId, requestId: next.request.id, startedAt: Date.now() });
+  savePlan({ version: next.request.version, instanceId, requestId: next.request.id, startedAt: Date.now() });
 }
 
 /**
@@ -104,7 +104,7 @@ export function useUpdateEverythingRunner() {
     acted.current = key;
     if (action === "check") savePlan({ ...plan, checked: true });
     if (action === "release") savePlan(null);
-    void run(action);
+    void run(action, plan.version);
   }, [plan, host, state, run]);
 }
 

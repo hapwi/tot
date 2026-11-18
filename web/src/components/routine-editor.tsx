@@ -1,8 +1,12 @@
+import { FieldSet, FieldLegend } from "@/components/ui/field";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useState } from "react";
 import type { Routine, RoutineSchedule } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function RoutineEditor({
   routine,
@@ -91,29 +95,31 @@ export function RoutineEditor({
               onChange={(e) => setSchedule({ ...schedule, timeOfDay: e.target.value })}
             />
           </label>
-          <fieldset className="flex flex-wrap gap-2">
-            <legend className="mb-1">Repeat on</legend>
-            {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day, index) => {
-              const days = schedule.weekdays ?? [0, 1, 2, 3, 4, 5, 6];
-              return (
-                <label key={day}>
-                  <input
-                    type="checkbox"
-                    checked={days.includes(index)}
-                    onChange={(e) =>
-                      setSchedule({
-                        ...schedule,
-                        weekdays: e.target.checked
-                          ? [...days, index]
-                          : days.filter((d) => d !== index),
-                      })
-                    }
-                  />{" "}
+          <FieldSet>
+            <FieldLegend variant="label">Repeat on</FieldLegend>
+            <ToggleGroup
+              type="multiple"
+              aria-label="Repeat on"
+              variant="selection"
+              size="sm"
+              spacing={1}
+              className="max-w-full flex-wrap"
+              value={(schedule.weekdays ?? WEEKDAYS.map((_, index) => index)).map(String)}
+              onValueChange={(selected) => {
+                if (selected.length)
+                  setSchedule({
+                    ...schedule,
+                    weekdays: selected.map(Number).sort((a, b) => a - b),
+                  });
+              }}
+            >
+              {WEEKDAYS.map((day, index) => (
+                <ToggleGroupItem key={day} value={String(index)}>
                   {day}
-                </label>
-              );
-            })}
-          </fieldset>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </FieldSet>
         </>
       )}
       {schedule.type === "provider_reset" && (
