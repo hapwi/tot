@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Browser annotation keeps mini chat in place. In compact mini chat, open attachments and references from the composer toolbar.
 - Tot’s new-tab orb uses the same idle animation as chat and respects your motion settings.
 - Tot’s browser start page pairs a centered search field with favorites that show each site’s favicon above your chosen name and up to three recent pages.
 - Tot’s browser new tab puts favorites first and shows up to three recent pages. Use the address-bar star to save, name, rename, or remove a favorite.

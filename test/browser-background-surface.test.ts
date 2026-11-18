@@ -87,8 +87,9 @@ test("covering a page preserves its bounds and emulation without selecting or sh
     "window",
     "AUTOMATION_VIEWPORT",
     "applyViewport",
+    "cancelBrowserAnnotation",
     `${code};return hide`,
-  )(window, AUTOMATION_VIEWPORT, () => calls.push(["emulation"]));
+  )(window, AUTOMATION_VIEWPORT, () => calls.push(["emulation"]), () => {});
   for (const viewport of [undefined, { width: 1920, height: 1080 }]) {
     calls.length = 0;
     const view = {
@@ -225,7 +226,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
       setVisible: (value: boolean) => calls.push(["visible", value]),
     },
   };
-  const hide = new Function(`${code}; return hide`)();
+  const hide = new Function("cancelBrowserAnnotation", `${code}; return hide`)(() => {});
   const start = source.indexOf("async function bounds(");
   const fn = source.slice(start, source.indexOf("async function start()", start));
   const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
@@ -292,14 +293,50 @@ test("unchanged composer overlays do not rebuild native layers on browser update
     "window",
     "composerView",
     "composerRequested",
-    "annotationPicking",
     "connectionScreen",
     "composerRect",
     "previewBounds",
     `${fn};return syncComposerOverlay`,
-  )(window, composer, true, false, null, rect, () => rect);
+  )(window, composer, true, null, rect, () => rect);
   for (let i = 0; i < 10; i++) sync();
   assert.deepEqual(calls, []);
+});
+
+test("browser annotation starts in the page and delivers the result without toggling mini chat", async () => {
+  const calls: unknown[] = [];
+  const wc = { id: 1 };
+  const composer = {
+    id: 2,
+    isDestroyed: () => false,
+    send: (...args: unknown[]) => calls.push(args),
+    focus: () => calls.push("focus"),
+  };
+  const annotation = { id: "annotation" };
+  const pending = new Map();
+  const start = source.indexOf('case "pick":');
+  const pick = source.slice(start, source.indexOf('case "updates":', start));
+  const invoke = new Function(
+    "current",
+    "pickBrowserAnnotation",
+    "window",
+    "composerView",
+    "composerRequested",
+    "annotationQueue",
+    `return async request => { switch (request.action) { ${pick} } }`,
+  )(
+    () => ({ view: { webContents: wc, getBounds: () => ({ width: 400, height: 300 }) }, state: {} }),
+    async (...args: unknown[]) => {
+      calls.push(args);
+      return annotation;
+    },
+    { isDestroyed: () => false },
+    { webContents: composer },
+    true,
+    pending,
+  );
+  assert.equal(await invoke({ action: "pick", input: { tabId: "page" } }), annotation);
+  assert.deepEqual(calls, [[wc, undefined, 1], ["tot:browser-annotation"], "focus"]);
+  assert.deepEqual(pending.get(composer.id), [annotation]);
 });
 
 test("closing the hosting window closes native pages and starts a new work-area session", () => {

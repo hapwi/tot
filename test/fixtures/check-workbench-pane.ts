@@ -367,6 +367,7 @@ try {
   if (process.env.TOT_PANE_BASELINE !== "1") {
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
+    page.setDefaultTimeout(8000);
     await context.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
       if (path === "/api/state")
@@ -410,6 +411,18 @@ try {
           },
         });
       if (path === "/api/state/delta") return route.fulfill({ status: 404 });
+      if (path === "/api/photos")
+        return route.fulfill({
+          status: 201,
+          json: {
+            id: "compact-photo",
+            name: "compact.png",
+            type: "image",
+            mimeType: "image/png",
+            sizeBytes: Buffer.from(png, "base64").length,
+            url: `data:image/png;base64,${png}`,
+          },
+        });
       return route.fulfill({
         json: {
           agents: [],
@@ -454,6 +467,26 @@ try {
     const compact = (await chat.boundingBox())!;
     assert.ok(compact.height < expanded.height / 2);
     assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
+    const checkCompactAttachment = async (target: typeof page, mini: typeof chat) => {
+      const frame = await mini.boundingBox();
+      await mini.getByLabel("Upload photos or files").setInputFiles({
+        name: "compact.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(png, "base64"),
+      });
+      const details = mini.getByRole("button", { name: "View attachments and references" });
+      await details.waitFor();
+      assert.deepEqual(await mini.boundingBox(), frame, "adding an attachment preserves the frame");
+      await details.click();
+      await target
+        .getByRole("dialog", { name: "Draft attachments and references" })
+        .getByRole("list", { name: "Attachments" })
+        .getByRole("button", { name: /^Remove / })
+        .click();
+      await details.waitFor({ state: "hidden" });
+      assert.deepEqual(await mini.boundingBox(), frame, "removing an attachment preserves the frame");
+    };
+    await checkCompactAttachment(page, chat);
     await moveHandle.press("ArrowUp");
     assert.equal(await editor.inputValue(), "Draft to keep");
     await chat.getByRole("button", { name: "Expand mini chat" }).click();
@@ -542,6 +575,15 @@ try {
     assert.equal(await guestEditor.inputValue(), "Draft from the native overlay");
     assert.equal(await stage.getAttribute("data-original-stage"), "");
     assert.ok((await native.evaluate(placements)).includes(true), "the native overlay was revealed");
+    const guestChat = guest.getByRole("region", { name: "Mini chat" });
+    const guestExpanded = (await guestChat.boundingBox())!;
+    await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
+    await guestChat.getByRole("button", { name: "Expand mini chat" }).waitFor();
+    await guest.waitForFunction((bottom) => {
+      const compact = document.querySelector(".tot-mini-chat[data-minimized]");
+      return compact && Math.abs(compact.getBoundingClientRect().bottom - bottom) <= 2;
+    }, guestExpanded.y + guestExpanded.height);
+    await checkCompactAttachment(guest, guestChat);
     await context.close();
     console.log(
       "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
