@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Tot’s browser start page pairs a centered search field with compact favorites and recent pages.
 - Tot’s browser new tab puts favorites first and shows up to three recent pages. Use the address-bar star to save, name, rename, or remove a favorite.
 - Mini chat shows its minimize control without a filled background when idle.
 - Fullscreen mini chat prepares its conversation as soon as you open the desktop browser, so showing it can reuse a loaded thread.
