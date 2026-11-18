@@ -201,6 +201,7 @@ test("hidden manual tabs emulate the default canvas, while visible manual tabs r
 
 test("repeated menu cover/reveal keeps a scaled page stable without reparenting", async () => {
   const calls: unknown[] = [];
+  const radii: number[] = [];
   const rectangle = { x: 40, y: 100, width: 640, height: 400 };
   const wc = {
     setAudioMuted() {},
@@ -218,6 +219,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     state: { id: "tab", viewport: AUTOMATION_VIEWPORT },
     view: {
       webContents: wc,
+      setBorderRadius: (radius: number) => radii.push(radius),
       getBounds: () => rectangle,
       setBounds: (value: unknown) => calls.push(["bounds", value]),
       setVisible: (value: boolean) => calls.push(["visible", value]),
@@ -256,8 +258,9 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
   );
   for (let i = 0; i < 3; i++) {
     await update({ tabId: "tab", visible: false, bounds: rectangle });
-    await update({ tabId: "tab", visible: true, bounds: rectangle });
+    await update({ tabId: "tab", visible: true, bounds: rectangle, cornerRadius: 12 });
   }
+  assert.deepEqual(radii, [12]);
   assert.deepEqual(
     calls,
     Array.from({ length: 3 }, () => [
