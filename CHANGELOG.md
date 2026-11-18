@@ -4,7 +4,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.27.0 - pending publication
+## 0.27.0 - 2026-11-18
+
+Published as [`v0.27.0`](https://github.com/hapwi/tot/releases/tag/v0.27.0) from `afb6b4341c177d123a38f674c51ce4b5f2d1c941`. GitHub release `449661652` was marked Latest stable with twelve verified assets.
 
 - One glass marble shows activity across Tot, personas and workers. It turns blue while work runs, amber when a thread needs your input, jade when work finishes and violet at idle.
 - Appearance includes Tot Bot and six T3 themes. Choose light and dark palettes independently. Motion lives in Appearance, and the assistant name lives in General.
