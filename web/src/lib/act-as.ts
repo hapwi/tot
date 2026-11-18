@@ -3,7 +3,7 @@ import { getJson } from "@/lib/api";
 import type { Persona } from "@/components/act-as";
 import { machineEpoch, subscribeMachines } from "./machines";
 import { createPersonaCatalog } from "./persona-catalog";
-import { addressesTot, personaInvocation } from "./persona-routing";
+import { addressesTot, customizeRequest, personaInvocation } from "./persona-routing";
 export { actAsReply } from "./persona-routing";
 import type { ActiveImageGeneration } from "./chat/image-generation";
 
@@ -92,6 +92,7 @@ export function withActAs(
   list: readonly PersonaSummary[],
   invoked: string | null = null,
 ) {
+  if (customizeRequest(text) !== null) return text;
   const json = (value: unknown) => JSON.stringify(value).replaceAll("<", "\\u003c");
   const tag = (value: unknown) => `${text}\n\n<tot-act-as>${json(value)}</tot-act-as>`;
   const invocation = personaInvocation(text, list, invoked);

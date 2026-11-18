@@ -397,7 +397,13 @@ type ChatRecord27 = {
 export type TotToolArguments = {
   tot_routine: ChatRecord2;
   tot_act_as: ChatRecord3;
-  tot_ui_theme: { action: "read" | "set" | "undo" | "reset"; css?: string; evidence?: string };
+  tot_ui_theme: {
+    action: "read" | "append" | "set" | "undo" | "reset";
+    offset?: number;
+    revision?: string;
+    css?: string;
+    evidence?: string;
+  };
   tot_run: { projectId: string; command: string; waitFor?: string; waitSeconds?: number };
   tot_process: { action: "list" | "read" | "stop"; id?: string };
   tot_agent_control: ChatRecord4;

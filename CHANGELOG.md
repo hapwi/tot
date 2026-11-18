@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In chat, `/customize` takes a plain-language style request directly to Tot, including while a persona is selected. Tot can add a focused change to a long stylesheet and detect edits made in Settings before saving.
+
 - Edit interface CSS in Settings → Appearance. Preview on this device, save to update connected web and desktop clients live, and undo or remove a style from a paired device. Opening Tot with `?defaultStyle=1` temporarily uses the default styling for recovery.
 
 - Automatic follow-ups across Tot, personas and workers keep their message when the provider is waiting or compacting. Concurrent commands verify their thread before acknowledging a retry. Claude can receive eligible delegated results at its next tool boundary. Live persona updates read the affected thread and catch up on changes received during a refresh. Rolled-back runs leave the working state across chat, personas and project workers.

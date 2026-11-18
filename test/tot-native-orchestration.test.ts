@@ -4,6 +4,7 @@ import { createHmac } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "../src/shared/json.ts";
+import { providerInstructions } from "../src/provider/instructions.ts";
 import { ActAs } from "../src/act-as.ts";
 import { EventEmitter, once } from "node:events";
 import { spawn } from "node:child_process";
@@ -238,6 +239,41 @@ function fixture(t: test.TestContext) {
     directory,
   };
 }
+
+test("a /customize chat request reads, edits and undoes the live host style through Tot's native tools", async (t) => {
+  const f = fixture(t);
+  const policy = providerInstructions(f.store);
+  assert.match(
+    policy.text,
+    /\/customize changes Tot’s own interface\. Use tot_ui_theme in the current chat/,
+  );
+  assert.ok(Buffer.byteLength(policy.text) <= 12000);
+  const request = "/customize make chat text larger";
+  f.store.put("work", { ...f.chat.work("input")!, request });
+  const listed = await f.invoke();
+  assert.ok(listed.result.tools.some((tool: { name: string }) => tool.name === "tot_ui_theme"));
+  const call = async (args: Record<string, unknown>) => {
+    const { result } = await f.invoke("tot_ui_theme", args);
+    assert.notEqual(result.isError, true, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  const read = await call({ action: "read" });
+  const css = '[data-slot="message-content"] { font-size: 18px; }';
+  const denied = await f.invoke("tot_ui_theme", {
+    action: "append",
+    css,
+    revision: read.revision,
+    evidence: "a different request",
+  });
+  assert.equal(denied.result.isError, true);
+  assert.equal(f.store.get("ui-theme"), null);
+  await call({ action: "append", css, revision: read.revision, evidence: request });
+  assert.equal((await call({ action: "read" })).css, css);
+  const undo = "/customize undo the last change";
+  f.store.put("work", { ...f.chat.work("input")!, request: undo });
+  await call({ action: "undo", evidence: undo });
+  assert.equal((await call({ action: "read" })).css, "");
+});
 
 function projectFixture(t: test.TestContext) {
   const f = fixture(t);
