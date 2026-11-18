@@ -88,3 +88,69 @@ test("chat renders fractional scores and keeps malformed result payloads out of 
     await rm(cacheDir, { recursive: true, force: true });
   }
 });
+
+test("calendar cards render a compact day agenda that keeps all-day, timed and unconfirmed rows apart", async () => {
+  const cacheDir = await mkdtemp(join(tmpdir(), "tot-calendar-render-"));
+  const server = await createServer({
+    cacheDir,
+    optimizeDeps: { noDiscovery: true, entries: [] },
+    configFile: false,
+    root: fileURLToPath(new URL("../web", import.meta.url)),
+    resolve: { alias: { "@": fileURLToPath(new URL("../web/src", import.meta.url)) } },
+    server: { middlewareMode: true, watch: null, ws: false },
+    oxc: { jsx: { runtime: "automatic" } },
+  });
+  try {
+    const { CalendarResultCard } = await server.ssrLoadModule(
+      "/src/components/chat/result-card-calendar.tsx",
+    );
+    const { resultCardFixtures } = await import("./fixtures/result-card-data.ts");
+    const agenda = {
+      ...resultCardFixtures.agenda,
+      events: [
+        ...resultCardFixtures.agenda.events,
+        { title: "Dentist", allDay: null, start: "2026-11-11T15:00:00", timeNote: "No zone" },
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(CalendarResultCard, { card: agenda }));
+    assert.doesNotMatch(html, /calendar-date-plate/);
+    // The date tile names the requested day without shifting it to the host zone.
+    assert.match(html, /aria-label="Wednesday, November 11, 2026"/);
+    assert.match(html, /Wednesday · 5 events · MST/);
+    assert.equal(html.match(/America\/Phoenix/g)?.length, 1, "the IANA zone appears once");
+    const section = (label: string) =>
+      html.match(new RegExp(`<section aria-label="${label}"[^>]*>[\\s\\S]*?</section>`))?.[0] ?? "";
+    assert.match(section("All day"), /Veterans Day/);
+    assert.doesNotMatch(section("All day"), /Dentist|Planning session/);
+    const schedule = section("Schedule");
+    assert.ok(
+      schedule.indexOf("Midnight check-in") < schedule.indexOf("Planning session") &&
+        schedule.indexOf("Planning session") < schedule.indexOf("Project review"),
+      "timed events are chronological",
+    );
+    assert.match(schedule, /Until 10:00 AM · Studio/);
+    assert.match(
+      section("Time unconfirmed"),
+      /Dentist[\s\S]*Reported Nov 11, 3:00 PM[\s\S]*No zone/,
+    );
+    assert.doesNotMatch(schedule, /Dentist/);
+    const allDay = renderToStaticMarkup(
+      createElement(CalendarResultCard, {
+        card: {
+          type: "event",
+          title: "Offsite",
+          start: "2026-11-11",
+          end: "2026-11-13",
+          allDay: true,
+          timeZone: "Pacific/Kiritimati",
+          source: { label: "Calendar" },
+        },
+      }),
+    );
+    assert.match(allDay, /aria-label="Wednesday, November 11, 2026"/);
+    assert.match(allDay, /Wednesday · All day, through Thu, Nov 12/);
+  } finally {
+    await server.close();
+    await rm(cacheDir, { recursive: true, force: true });
+  }
+});

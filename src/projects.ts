@@ -8,6 +8,7 @@ import type { Store } from "./store.ts";
 import type { ConnectionRecord, RuntimeRecord } from "./shared/settings.ts";
 import type { T3ChatClient } from "./chat/t3-client.ts";
 import { localWorkerConnection } from "./provider/host-source.ts";
+import { PREVIOUS_T3_LABEL } from "./shared/environments.ts";
 
 const execute = promisify(execFile);
 const hash = (value: string | NonSharedBuffer) => createHash("sha256").update(value).digest("hex");
@@ -47,6 +48,20 @@ export function assertExternalProjectIdle(store: Store, projectId: string, envir
       );
 }
 
+export interface ProjectImportSource {
+  connected: boolean;
+  endpoint: string | null;
+  projectCount: number;
+  /** `never`: no link and nothing imported. `disconnected`: imported before, no grant now. */
+  state: "connected" | "expired" | "pending" | "disconnected" | "never";
+  lastImport: {
+    at: number | null;
+    endpoint: string | null;
+    imported: number;
+    unavailable: { title: string; reason: string }[];
+  } | null;
+}
+
 /** Projects execute in Tot's installed backend. Regular T3 is only a legacy source. */
 export class TotProjects {
   private initializing: Promise<void> | null = null;
@@ -73,13 +88,47 @@ export class TotProjects {
     );
   }
 
-  importSource() {
+  /** What Settings shows about T3 Code as a folder source. Never includes credentials. */
+  importSource(): ProjectImportSource {
     const saved = this.importClient.connection();
+    const pending = this.store.get("tot-project-import-pending-auth");
+    const source = this.store.get("tot-project-import-source");
+    const last = this.store.get("tot-project-import-completed");
+    const connected = Boolean(saved && saved.expiresAt > Date.now());
     return {
-      connected: Boolean(saved && saved.expiresAt > Date.now()),
+      connected,
       endpoint: saved?.endpoint ?? null,
-      projectCount: this.store.get("tot-project-import-source")?.projects.length ?? 0,
+      projectCount: source?.projects.length ?? 0,
+      state: connected
+        ? "connected"
+        : saved
+          ? "expired"
+          : pending
+            ? "pending"
+            : source || last
+              ? "disconnected"
+              : "never",
+      lastImport: last
+        ? {
+            at: last.at ?? null,
+            endpoint: last.endpoint ?? null,
+            imported: last.imported.length,
+            unavailable: last.unavailable,
+          }
+        : null,
     };
+  }
+
+  /**
+   * Forgets Tot's read-only T3 Code grant. Imported projects stay registered, the cached folder
+   * list and the previous worker identity stay for history, and no run reference changes.
+   */
+  disconnectImport() {
+    this.store.transaction(() => {
+      this.store.set("tot-project-import-connection", null);
+      this.store.set("tot-project-import-pending-auth", null);
+    });
+    return this.importSource();
   }
   async beginImport(endpoint: string, redirect: string) {
     const url = new URL(endpoint);
@@ -219,9 +268,10 @@ export class TotProjects {
           registry.remotes.push({
             slot,
             endpoint: previous.endpoint,
-            label: "Previous T3 work",
+            label: PREVIOUS_T3_LABEL,
             enabled: false,
             addedAt: Date.now(),
+            historical: true,
           });
         this.store.set("environment-registry", registry);
         this.store.set("tot-project-import-source", {
@@ -371,6 +421,11 @@ export class TotProjects {
       }
     }
     if (imported.length) await this.client.discover();
-    return { imported, unavailable };
+    return {
+      imported,
+      unavailable,
+      at: Date.now(),
+      endpoint: this.importClient.connection()?.endpoint ?? null,
+    };
   }
 }

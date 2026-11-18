@@ -1,3 +1,4 @@
+import { newerVersion } from "../../../desktop/release-version.ts";
 import { completedHostUpdate } from "./host-update-status.ts";
 import type { HostUpdateView } from "../../../desktop/host-update-client.ts";
 import type { UpdateState } from "../../../desktop/updates.ts";
@@ -39,11 +40,14 @@ export function planStep(
   if (host.request?.id === plan.requestId && host.request.phase === "error")
     return { kind: "host-failed", error: host.request.error ?? "The host update failed." };
   const step = app ? updateStep(app) : null;
-  if (step && ["download", "install", "release"].includes(step) && app?.version !== plan.version)
+  if (step && ["download", "install", "release"].includes(step) && app?.version !== plan.version) {
+    if (!plan.checked && app?.version && newerVersion(plan.version, app.version))
+      return { kind: "app", action: "check" };
     return {
       kind: "host-failed",
       error: "The desktop update offer changed. Check for updates before continuing.",
     };
+  }
   const request = host.request;
   const hostReady =
     completedHostUpdate(host, plan.requestId, plan.instanceId) && request?.version === plan.version;

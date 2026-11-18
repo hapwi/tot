@@ -13,7 +13,6 @@ import {
   CirclePauseIcon,
   ListChecksIcon,
   MessageCircleQuestionIcon,
-  SparklesIcon,
 } from "@/components/icons";
 
 import {
@@ -290,25 +289,26 @@ function TabCount({ value }: { value: number | null }) {
 const TAB_EMPTY = {
   Active: {
     title: "All clear",
-    description:
-      "Nothing is running or waiting for you. Completed work leaves Tasks automatically.",
+    description: "Nothing is running or waiting for you.",
   },
   "Up next": {
     title: "Nothing queued",
-    description: "Accepted work waiting to start appears here.",
+    description: "Accepted tasks waiting to start.",
   },
   Done: {
     title: "Nothing finished recently",
-    description: "Finished tasks stay here until you clear them.",
+    description: "Finished tasks appear here.",
   },
 };
 function TaskTabEmpty({ tab, onAdd }: { tab: keyof typeof TAB_EMPTY; onAdd: () => void }) {
   const copy = TAB_EMPTY[tab];
+  const Icon =
+    tab === "Done" ? CircleCheckIcon : tab === "Active" ? ListChecksIcon : CirclePauseIcon;
   return (
     <Empty className="h-full min-h-56 gap-4 border-0 p-6">
       <EmptyHeader className="gap-1.5">
         <EmptyMedia variant="icon" className="mb-1 size-10 rounded-xl text-muted-foreground">
-          <SparklesIcon aria-hidden className="size-4" />
+          <Icon aria-hidden className="size-4" />
         </EmptyMedia>
         <EmptyTitle className="text-sm">{copy.title}</EmptyTitle>
         <EmptyDescription className="max-w-72 text-ui">{copy.description}</EmptyDescription>

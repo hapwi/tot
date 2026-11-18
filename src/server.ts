@@ -122,6 +122,7 @@ import { EnvironmentStreams } from "./environment-streams.ts";
 import { TotHostLinks } from "./host-links.ts";
 import { TotHostFleet } from "./host-fleet.ts";
 import { serveHostWatch } from "./host-watch-stream.ts";
+import { resolveThemePairSave } from "./shared/app-themes.ts";
 import { resolveCompanionSave } from "./shared/companion.ts";
 import {
   readMedia,
@@ -1174,7 +1175,7 @@ const server = createServer(async (req, res) => {
           return json(res, 409, {
             error: "The selected Tot host changed. Recheck its update before continuing.",
           });
-        return json(res, 200, await hostAppUpdates.request(input.version));
+        return json(res, 200, await hostAppUpdates.request(input.version, input.latest === true));
       }
       if (url.pathname === "/api/host-app-update-policy") {
         if (!deviceControls)
@@ -1420,6 +1421,11 @@ const server = createServer(async (req, res) => {
         notify(["discovery", "agents"]);
         return json(res, 200, result);
       }
+      if (url.pathname === "/api/projects/import/disconnect") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Disconnecting T3 Code requires control access." });
+        return json(res, 200, projects.disconnectImport());
+      }
       if (url.pathname === "/api/projects/import/connect") {
         if (!deviceControls)
           return json(res, 403, { error: "Importing projects requires control access." });
@@ -1465,13 +1471,16 @@ const server = createServer(async (req, res) => {
         const theme = p.theme ?? store.get("preferences")?.theme ?? "system";
         if (!["system", "light", "dark"].includes(theme))
           throw new Error("Choose System, Light or Dark appearance.");
+        // A saved theme this host no longer knows shows Tot Bot; a bad request is still rejected.
+        const palettes = resolveThemePairSave(stored, input);
+        if (!palettes) throw new Error("Choose one of Tot's themes.");
         const customInstructions =
           p.customInstructions ?? store.get("preferences")?.customInstructions ?? "";
         if (typeof customInstructions !== "string" || customInstructions.length > 6000)
           throw new Error("Custom instructions must be at most 6,000 characters.");
         const detailedReplies = p.detailedReplies ?? false;
         const progressUpdates = p.progressUpdates ?? true;
-        const promptSuggestions = p.promptSuggestions ?? false;
+        const promptSuggestions = p.promptSuggestions ?? true;
         if (
           typeof detailedReplies !== "boolean" ||
           typeof progressUpdates !== "boolean" ||
@@ -1479,7 +1488,7 @@ const server = createServer(async (req, res) => {
         )
           throw new Error("Choose whether to enable detailed replies and progress updates.");
         // The backend generates suggestions only while its setting is on; save it there first.
-        if (promptSuggestions !== (stored?.promptSuggestions ?? false))
+        if (promptSuggestions !== (stored?.promptSuggestions ?? true))
           await chatProvider.rpc.request("server.updateSettings", {
             patch: { promptSuggestionsEnabled: promptSuggestions },
           });
@@ -1522,6 +1531,8 @@ const server = createServer(async (req, res) => {
           nickname: p.nickname,
           motion: p.motion,
           theme,
+          lightPalette: palettes.light,
+          darkPalette: palettes.dark,
           customInstructions,
           detailedReplies,
           progressUpdates,

@@ -13,7 +13,7 @@ test("the chat thread's predicted next message is kept for its thread and re-ena
     store.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  store.set("preferences", { promptSuggestions: true } as never);
+  // The first connection on a fresh install enables suggestions.
   const requests: [string, unknown][] = [];
   let push: ((item: unknown) => void) | undefined;
   let end: (() => void) | undefined;
@@ -44,6 +44,14 @@ test("the chat thread's predicted next message is kept for its thread and re-ena
     text: "Go ahead and implement it.",
   });
   assert.deepEqual(notified, [["connection"]]);
+  assert.equal(
+    T3ChatCoordinator.prototype.promptSuggestion.call(coordinator as never, "chat-thread")?.text,
+    "Go ahead and implement it.",
+  );
+  assert.equal(
+    T3ChatCoordinator.prototype.promptSuggestion.call(coordinator as never, "other"),
+    null,
+  );
   push!(null);
   assert.equal(store.get("chat-prompt-suggestion"), null);
 

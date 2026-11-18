@@ -1339,9 +1339,8 @@ async function start() {
             }
             return updates.state;
           case "download":
-            return updates.download();
           case "install":
-            return updates.install();
+            return updates.applyOffer(request.input, request.expectedVersion);
           case "release":
             if (updates.state.releaseUrl) await shell.openExternal(updates.state.releaseUrl);
             return updates.state;

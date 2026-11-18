@@ -44,7 +44,7 @@ const bridge: DesktopBridge = {
     ipcRenderer.on("tot:browser-focus-address", handler);
     return () => ipcRenderer.removeListener("tot:browser-focus-address", handler);
   },
-  updates: (input) => invoke({ action: "updates", input }),
+  updates: (input, expectedVersion) => invoke({ action: "updates", input, expectedVersion }),
   subscribeUpdates: (listener) => {
     const handler = (
       _event: Electron.IpcRendererEvent,

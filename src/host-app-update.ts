@@ -67,18 +67,25 @@ export class HostAppUpdates {
       request: state.request ?? null,
     };
   }
-  async request(version: unknown): Promise<ReturnType<HostAppUpdates["view"]>> {
-    if (typeof version !== "string" || !releaseVersion(version))
+  async request(requested: unknown, latest = false): Promise<ReturnType<HostAppUpdates["view"]>> {
+    if (typeof requested !== "string" || !releaseVersion(requested))
       reject(400, "Choose an exact Tot release.");
     const state = this.state();
     if (active(state)) {
-      if (state.request!.version !== version)
+      if (
+        state.request!.version !== requested &&
+        !(latest && newerVersion(state.request!.version, requested))
+      )
         reject(409, "Another Tot update is already in progress.");
       return this.view();
     }
     if (!this.view().available)
       reject(409, "Open Tot on the hosting computer to enable its coordinated updater.");
     const offered = await this.latest();
+    const version =
+      latest && offered.version && newerVersion(offered.version, requested)
+        ? offered.version
+        : requested;
     if (
       offered.version !== version ||
       newerVersion(this.version, version) ||
@@ -86,7 +93,7 @@ export class HostAppUpdates {
     )
       reject(409, changedUpdateOffer);
     // Another request may have arrived while the release catalog was refreshing.
-    if (active(this.state())) return this.request(version);
+    if (active(this.state())) return this.request(requested, latest);
     this.store.set("host-app-update", {
       ...this.state(),
       request: { id: randomUUID(), version, phase: "queued" },

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Desktop and host updates refresh the available release when you act. Provider updates keep a known offer visible while its version check finishes.
+- Appearance adds Tot Bot and the six T3 palettes with separate light and dark selections. Companion has its own page with Pebble, Loop and Drop. Hapstack lists the contents of the installed workflow bundle.
+- Projects shows T3 import history and lets you disconnect the import source. Linked Tot hosts show their permissions and pairing steps. Providers groups enabled tools first.
+- Chat shows routines with edit and pause controls and a more compact calendar. The composer has a softer surface, and next-message suggestions are on by default for users who have not chosen a preference.
+- Persona editing keeps Save within reach while long instructions scroll. Routine schedules use weekday buttons, empty task tabs stay aligned, and keyboard focus indicators use a thinner line.
+
 - Tot chooses cards for everyday questions such as calendar, weather and build status. Score and standings cards try league artwork if a supplied team logo fails.
 
 - Sports score requests default to a card for each verified game, including scores from feeds that supply no game link.

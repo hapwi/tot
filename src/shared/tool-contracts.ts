@@ -17,6 +17,7 @@ type ChatRecord1 = {
 type ChatRecord2 = {
   action: "list" | "history" | "create" | "update" | "pause" | "resume" | "delete";
   id?: string;
+  show?: boolean;
   clientRequestId?: string;
   evidence?: string;
   title?: string;

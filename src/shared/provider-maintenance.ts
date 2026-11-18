@@ -152,3 +152,18 @@ export function updateOutcome(row: ProviderRow | undefined, since: number): Upda
     ? state.status
     : "waiting";
 }
+
+/**
+ * Enabled providers first, in host order with installed ones ahead of missing installs; disabled ones
+ * follow as their own group. Settings shows the two groups differently.
+ */
+export function providerGroups(rows: readonly ProviderRow[]) {
+  const enabled = rows.filter((row) => row.enabled);
+  return {
+    enabled: [
+      ...enabled.filter((row) => row.installed),
+      ...enabled.filter((row) => !row.installed),
+    ],
+    disabled: rows.filter((row) => !row.enabled),
+  };
+}

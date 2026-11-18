@@ -40,7 +40,14 @@ function firstPaint(saved: unknown) {
 }
 
 test("retired and unknown appearances resolve to Pebble without dropping valid choices", () => {
-  assert.equal(normalizeAppearance("orbit"), "pebble");
+  assert.deepEqual(appearances, ["pebble", "bloom", "drop"]);
+  for (const retired of ["orbit", "seed", "cushion", "sprout", "comet", "fold", "bean"]) {
+    assert.equal(normalizeAppearance(retired), "pebble");
+    assert.deepEqual(resolveCompanionSave({ appearance: retired, color: "rose" }, {}), {
+      appearance: "pebble",
+      color: "rose",
+    });
+  }
   assert.equal(normalizeAppearance("bloom"), "bloom");
   assert.equal(normalizeAppearance("drop"), "drop");
   for (const bad of ["unknown", "constructor", 3, null, undefined])
@@ -56,7 +63,7 @@ test("first paint matches the shared palette and artwork", () => {
       firstPaint({ appearance, color: "blue" }).href,
       `/assets/${companionBodies[appearance]}`,
     );
-  for (const appearance of ["orbit", "unknown", "constructor"])
+  for (const appearance of ["orbit", "seed", "bean", "unknown", "constructor"])
     assert.equal(firstPaint({ appearance }).href, `/assets/${companionBodies.pebble}`);
   for (const color of companionColors) assert.equal(firstPaint({ color }).color, color);
   assert.equal(firstPaint({ color: "magenta" }).color, "blue");

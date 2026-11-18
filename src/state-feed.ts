@@ -260,7 +260,7 @@ export class StateProjector {
       customInstructions: "",
       detailedReplies: false,
       progressUpdates: true,
-      promptSuggestions: false,
+      promptSuggestions: true,
       favoriteModels: [],
       hapstack: true,
       motion: true,

@@ -15,6 +15,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Store } from "./store.ts";
+import { hapstackContents } from "./hapstack-contents.ts";
 
 const execute = promisify(execFile);
 export const HAPSTACK_REPOSITORY = "https://github.com/hapwi/hapstack";
@@ -270,6 +271,7 @@ export class HapstackUpdates {
       update.lastSuccessfulAt ?? (update.status === "up_to_date" ? update.lastChecked : null);
     return {
       ...active,
+      contents: hapstackContents(this.active),
       usage: this.usage(),
       update: {
         status: "unchecked",

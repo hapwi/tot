@@ -33,7 +33,11 @@ export type DesktopRequest =
       };
     }
   | { action: "composer-overlay-size"; input: { height: number } }
-  | { action: "updates"; input: "state" | "check" | "download" | "install" | "release" | "host" }
+  | {
+      action: "updates";
+      input: "state" | "check" | "download" | "install" | "release" | "host";
+      expectedVersion?: string;
+    }
   | { action: "state" }
   | { action: "create"; input?: CreatePreview }
   | { action: "command"; input: DesktopCommand }

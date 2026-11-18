@@ -493,10 +493,14 @@ function useDirectComposerController({
     (store) => store.meta?.coordinator?.promptSuggestion ?? null,
   );
   const [dismissedSuggestion, setDismissedSuggestion] = useState<string | null>(null);
+  const suggestionRun = promptSuggestion
+    ? state.projection?.runs.findLast((run) => run.status !== "cancelled" || run.startedAt != null)
+    : undefined;
   const suggestion =
     prefs.promptSuggestions &&
     promptSuggestion &&
-    promptSuggestion.runId === state.projection?.runs.at(-1)?.id &&
+    suggestionRun?.status === "completed" &&
+    promptSuggestion.runId === suggestionRun.id &&
     dismissedSuggestion !== promptSuggestion.runId &&
     !working &&
     !busy &&

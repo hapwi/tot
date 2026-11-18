@@ -18,7 +18,16 @@ export interface RemoteEnvironmentEntry {
   /** Off: no new work routes here. Existing work stays visible and controllable. */
   enabled: boolean;
   addedAt: number;
+  /** Kept only so earlier external T3 runs stay readable. Never a worker for new project work. */
+  historical?: true;
 }
+
+/** The label Tot gave the earlier external T3 connection when it took over project execution. */
+export const PREVIOUS_T3_LABEL = "Previous T3 work";
+/** Entries saved before `historical` existed are recognized by their migration label. */
+export const isHistoricalEnvironment = (
+  entry: Pick<RemoteEnvironmentEntry, "label" | "historical">,
+) => entry.historical === true || entry.label === PREVIOUS_T3_LABEL;
 
 export interface EnvironmentRegistry {
   version: 1;
@@ -50,11 +59,15 @@ export interface EnvironmentView {
   stream?: { authenticated: boolean; phase: string; reason: string | null } | null;
   /** A connected environment that new work cannot use, with the plain reason. */
   unavailable: string | null;
+  /** Earlier external T3 work kept for history. Not configurable as a worker. */
+  historical?: boolean;
 }
 
 export interface EnvironmentsView {
   /** The one Tot conversation host. Informational: it is not toggled here. */
   host: { chatEnvironmentId: string | null };
+  /** `tot` once Tot's own backend runs project work; remote T3 entries are then history only. */
+  projectExecution?: "tot" | null;
   /** The primary worker T3 is on this host's loopback. Null when it is not (nothing to toggle). */
   local: {
     enabled: boolean;

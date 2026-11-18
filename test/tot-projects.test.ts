@@ -12,7 +12,13 @@ import type { T3ChatClient } from "../src/chat/t3-client.ts";
 import type { DiscoveryRecord } from "../src/shared/settings.ts";
 
 test("Tot project-list and registration routes reach its own authenticated handlers", () => {
-  for (const path of ["/api/projects", "/api/projects/add", "/api/projects/import"])
+  for (const path of [
+    "/api/projects",
+    "/api/projects/add",
+    "/api/projects/import",
+    "/api/projects/import/connect",
+    "/api/projects/import/disconnect",
+  ])
     assert.equal(isNativeRequest(path), false, path);
   for (const path of ["/ws", "/api/projects/mutate", "/api/projects/snapshot", "/api/auth/session"])
     assert.equal(isNativeRequest(path), true, path);
@@ -288,6 +294,75 @@ test("imports twenty existing repositories into Tot without moving code or exter
   assert.throws(() => f.roles.forNewWork("regular-t3"), /belongs to Tot/);
   await f.service.initialize();
   assert.equal(f.mutations.length, 20, "Restarts do not import twice");
+});
+
+test("previous T3 work is history, not a configurable worker, and disconnecting T3 Code keeps projects and run references", async (t) => {
+  const f = await fixture(t);
+  const old = {
+    endpoint: "http://127.0.0.1:3773",
+    environmentId: "regular-t3",
+    token: "external-secret",
+    expiresAt: Date.now() + 3600000,
+    credentialId: "external",
+  };
+  const root = join(f.directory, "repository");
+  await mkdir(root);
+  f.store.set("connection", old);
+  f.store.set("discovery", {
+    projects: [{ id: "project-0", title: "Project 0", workspaceRoot: root }],
+    environmentId: old.environmentId,
+    providers: [],
+  } as unknown as DiscoveryRecord);
+  const run = { threadId: "external-thread", runId: "external-run", environmentId: "regular-t3" };
+  f.store.set("workers:original", [run]);
+  f.store.put("work", {
+    id: "original",
+    project_id: "project-0",
+    coordinator_id: "tot",
+    request: "Retained work",
+    prompt: "",
+    status: "done",
+    created_at: "2026-10-25",
+    updated_at: "2026-10-25",
+  });
+  f.store.set("work-worker-environment:original", "regular-t3");
+  assert.equal(f.service.importSource().state, "never");
+  await f.service.initialize();
+
+  const view = f.roles.environmentsView();
+  assert.equal(view.projectExecution, "tot");
+  const previous = view.environments.find((env) => env.kind === "remote")!;
+  assert.equal(previous.historical, true);
+  assert.equal(previous.enabled, false);
+  assert.equal(previous.workCount, 1, "earlier runs still resolve to the previous environment");
+  assert.throws(() => f.roles.setEnvironmentEnabled(previous.key, true), /kept so earlier runs/);
+  assert.throws(
+    () =>
+      f.roles.addEnvironment({ endpoint: "https://mac.example.ts.net", label: "Previous T3 work" }),
+    /another name/,
+  );
+
+  const imported = f.service.importSource();
+  assert.equal(imported.state, "disconnected");
+  assert.equal(imported.lastImport?.imported, 1);
+  assert.equal(typeof imported.lastImport?.at, "number");
+
+  f.store.set("tot-project-import-connection", {
+    ...old,
+    environmentId: "source",
+    scope: "orchestration:read",
+  });
+  assert.equal(f.service.importSource().state, "connected");
+  const projects = structuredClone(f.projects);
+  const source = f.store.get("tot-project-import-source");
+  const after = f.service.disconnectImport();
+  assert.equal(after.state, "disconnected");
+  assert.equal(after.connected, false);
+  assert.equal(f.store.get("tot-project-import-connection"), null);
+  assert.deepEqual(f.projects, projects, "imported projects stay registered");
+  assert.deepEqual(f.store.get("tot-project-import-source"), source);
+  assert.deepEqual(f.store.get("workers:original"), [run]);
+  assert.deepEqual([...f.roles.remotes.values()][0].connection(), old);
 });
 
 test("project import refuses another computer and an expired source before registering folders", async (t) => {

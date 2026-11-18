@@ -216,9 +216,28 @@ export class DesktopUpdates {
         (this.state.phase === "error" && this.state.errorContext === "install"))
     );
   }
-  async check(options: { background?: boolean } = {}) {
-    // Checking would discard a retained download; focus and polling checks must not undo "Restart failed".
-    if (["checking", "downloading", "ready"].includes(this.state.phase) || this.installable)
+  private checking: Promise<UpdateState> | null = null;
+  private backgroundCheck = false;
+  check(options: { background?: boolean } = {}): Promise<UpdateState> {
+    if (this.checking) {
+      if (!options.background && this.backgroundCheck)
+        return this.checking.then(() => this.check(options));
+      return this.checking;
+    }
+    this.backgroundCheck = Boolean(options.background);
+    this.checking = this.readOffer(options).finally(() => {
+      this.checking = null;
+    });
+    return this.checking;
+  }
+  private async readOffer(options: { background?: boolean }) {
+    if (
+      this.state.phase === "downloading" ||
+      this.installing ||
+      this.recovering ||
+      this.installCommitted ||
+      this.state.installStage
+    )
       return this.state;
     if (options.background) {
       const now = (this.options.now ?? Date.now)();
@@ -229,19 +248,9 @@ export class DesktopUpdates {
       )
         return this.state;
     }
-    this.updater = null;
-    this.installer = null;
-    this.downloaded = false;
-    this.set({
-      phase: "checking",
-      installStage: undefined,
-      error: undefined,
-      errorContext: undefined,
-      version: undefined,
-      releaseUrl: undefined,
-      notes: undefined,
-      releases: undefined,
-    });
+    const retained = this.installable;
+    if (!retained && this.state.phase !== "available")
+      this.set({ phase: "checking", error: undefined, errorContext: undefined });
     try {
       const response = await (this.options.fetch ?? fetch)(
         `${this.options.origin}/api/desktop-updates?current=${encodeURIComponent(this.options.version)}${options.background ? "" : "&refresh=1"}`,
@@ -253,12 +262,21 @@ export class DesktopUpdates {
         );
       const release = await response.json();
       const checkedAt = (this.options.now ?? Date.now)();
-      if (!release.available)
+      if (!release.available) {
+        this.clearOffer();
         return this.set({
           phase: "current",
+          version: undefined,
+          progress: undefined,
+          releaseUrl: undefined,
+          notes: undefined,
+          releases: undefined,
+          error: undefined,
+          errorContext: undefined,
           checkedAt,
           confirmedCurrentAt: options.background ? undefined : checkedAt,
         });
+      }
       if (
         typeof release.version !== "string" ||
         !releaseVersion(release.version) ||
@@ -266,6 +284,19 @@ export class DesktopUpdates {
         release.releaseUrl !== `https://github.com/hapwi/tot/releases/tag/v${release.version}`
       )
         throw new Error("The Tot host returned an invalid release identity.");
+      if (release.version === this.state.version && (retained || this.state.phase === "available"))
+        return this.set({ checkedAt });
+      this.clearOffer();
+      if (this.state.phase !== "checking")
+        this.set({
+          phase: "checking",
+          version: undefined,
+          progress: undefined,
+          error: undefined,
+          errorContext: undefined,
+          installStage: undefined,
+          downloadStage: undefined,
+        });
       if (this.options.automatic) {
         const updater = await this.options.createUpdater(release.version);
         updater.autoDownload = false;
@@ -321,12 +352,29 @@ export class DesktopUpdates {
         ),
       });
     } catch (error) {
-      this.updater = null;
-      this.installer = null;
+      if (retained && this.installable) {
+        if (options.background) return this.state;
+        throw error;
+      }
+      this.clearOffer();
       return this.fail(error, "check");
     }
   }
-  async download() {
+  private clearOffer() {
+    this.updater = null;
+    this.installer = null;
+    this.downloaded = false;
+    this.prepared = null;
+  }
+  private downloading: Promise<UpdateState> | null = null;
+  download(): Promise<UpdateState> {
+    this.downloading ??= this.fetchDownload().finally(() => {
+      this.downloading = null;
+    });
+    return this.downloading;
+  }
+  private async fetchDownload() {
+    if (this.checking) await this.checking;
     const retry = this.state.phase === "error" && this.state.errorContext === "download";
     if (
       (this.state.phase !== "available" && !retry) ||
@@ -360,6 +408,22 @@ export class DesktopUpdates {
     } catch (error) {
       return this.fail(error, "download");
     }
+    return this.state;
+  }
+  /** A click on a general update offer follows the latest release. An accepted host plan stays exact. */
+  async applyOffer(action: "download" | "install", expectedVersion?: string) {
+    if (this.downloading) await this.downloading;
+    if (this.installCommitted || this.installing) return this.installing ?? this.state;
+    const state =
+      expectedVersion && expectedVersion === this.state.version ? this.state : await this.check();
+    if (expectedVersion && expectedVersion !== state.version) throw new ChangedUpdateOffer();
+    if (
+      state.phase === "available" ||
+      (state.phase === "error" && state.errorContext === "download")
+    )
+      await this.download();
+    if (this.downloading) await this.downloading;
+    if (action === "install" && this.installable) return this.install();
     return this.state;
   }
   install(): UpdateState | Promise<UpdateState> {

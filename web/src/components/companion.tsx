@@ -36,12 +36,7 @@ export function Companion({
   const tone = deriveCompanionTone(color, prefs);
   const dev = deriveCompanionDev(color);
   const filter = dev ? dev.filter : companionColors[tone].filter;
-  const flatInk = deriveCompanionFlatInk(dev, tone);
-  const faceTone = art.flat
-    ? { eye: flatInk, mouth: flatInk, glow: "none" }
-    : dev
-      ? undefined
-      : companionFaces[tone];
+  const faceTone = dev ? undefined : companionFaces[tone];
   const eyeStyle = faceTone && { background: faceTone.eye, boxShadow: faceTone.glow };
   const { face } = art;
   const moving = !reducedMotion && (motion ?? animate);
@@ -52,7 +47,6 @@ export function Companion({
       className={cn("tot-companion size-10", className)}
       data-motion={moving ? "on" : "off"}
       data-mood={mood}
-      data-art={art.flat ? "flat" : "classic"}
       style={{ "--tot-phase": phase } as CSSProperties}
       role={label ? "img" : undefined}
       aria-label={label}
@@ -99,25 +93,6 @@ export function Companion({
       </span>
     </span>
   );
-}
-
-function deriveCompanionFlatInk(
-  dev: { nickname: string; filter: string; accent: CompanionColor } | null,
-  tone:
-    | "orange"
-    | "amber"
-    | "green"
-    | "teal"
-    | "blue"
-    | "violet"
-    | "sky"
-    | "plum"
-    | "rose"
-    | "coral"
-    | "silver"
-    | "graphite",
-): "#f5f7ff" | "#101b40" {
-  return !dev && tone === "graphite" ? "#f5f7ff" : "#101b40";
 }
 
 function deriveCompanionDev(
@@ -172,17 +147,7 @@ function deriveCompanionTone(
 }
 
 function deriveCompanionArt(
-  appearance:
-    | "seed"
-    | "cushion"
-    | "sprout"
-    | "comet"
-    | "fold"
-    | "bean"
-    | "pebble"
-    | "bloom"
-    | "drop"
-    | undefined,
+  appearance: "pebble" | "bloom" | "drop" | undefined,
   prefs: import("@/lib/api").Preferences,
 ): {
   label: string;
@@ -196,7 +161,6 @@ function deriveCompanionArt(
     h: number;
     mouthW: number;
   };
-  flat?: boolean;
 } {
   return companionArt[appearance ?? prefs.appearance] ?? companionArt[defaultAppearance];
 }

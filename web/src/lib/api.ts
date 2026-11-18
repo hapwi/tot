@@ -75,6 +75,7 @@ export type Selection = {
 };
 export type { Appearance, CompanionColor } from "../../../src/shared/companion.ts";
 export type Theme = "system" | "light" | "dark";
+export type { AppThemeId } from "../../../src/shared/app-themes.ts";
 export type Preferences = {
   hapstack: boolean;
   appearance: Appearance;
@@ -82,6 +83,11 @@ export type Preferences = {
   nickname: string;
   motion: boolean;
   theme: Theme;
+  /** Colour themes for each appearance; the light, dark or system choice above picks which shows. */
+  lightPalette: import("../../../src/shared/app-themes.ts").AppThemeId;
+  darkPalette: import("../../../src/shared/app-themes.ts").AppThemeId;
+  /** One theme for both appearances, saved by earlier builds. Read only; see resolveThemePair. */
+  palette?: import("../../../src/shared/app-themes.ts").AppThemeId;
   /** Standing guidance from the user that supplements Tot's built-in role. */
   customInstructions: string;
   detailedReplies: boolean;
@@ -221,7 +227,10 @@ export type RoutinesResponse = ReturnType<
   import("../../../src/routines.ts").RoutineScheduler["view"]
 >;
 /** The Hapstack bundle Tot pins for new requests, and its automatic update check. */
+export type HapstackItem = { name: string; title: string; description: string };
 export type HapstackInfo = {
+  /** What the active bundle's files contain; absent from hosts that predate it. */
+  contents?: { skills: HapstackItem[]; playbooks: HapstackItem[]; principles: HapstackItem[] };
   usage?: {
     workerCount: number;
     lastSuppliedAt: string | null;
@@ -638,10 +647,12 @@ export const defaultPreferences: Preferences = {
   nickname: "Tot",
   motion: true,
   theme: "system",
+  lightPalette: "tot-bot",
+  darkPalette: "tot-bot",
   customInstructions: "",
   detailedReplies: false,
   progressUpdates: true,
-  promptSuggestions: false,
+  promptSuggestions: true,
   favoriteModels: [],
 };
 
