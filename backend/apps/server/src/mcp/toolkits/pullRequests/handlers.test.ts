@@ -224,6 +224,36 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
 });
 
 describe("pull request toolkit handlers", () => {
+  it.effect("links a stack once and removes only links with matching known state", () =>
+    Effect.gen(function* () {
+      const first = makeLink(1, { headBranch: "first" });
+      const second = makeLink(2);
+      const harness = yield* makeHarness({ thread: makeThread([first, second]) });
+      const url = "https://github.com/t3tools/t3code/pull/3";
+      const linked = yield* harness.call("link_pull_requests", {
+        urls: [first.url, url, url, "invalid"],
+      });
+      expect(linked).toEqual({
+        linked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [3] }],
+        alreadyLinked: [{ host: "github.com", repository: "t3tools/t3code", numbers: [1] }],
+        linkedCount: 1,
+        invalidUrls: ["invalid"],
+      });
+      const removed = yield* harness.call("unlink_pull_requests", { states: ["open"] });
+      expect(removed).toEqual({
+        unlinked: [
+          { host: "github.com", repository: "t3tools/t3code", state: "open", numbers: [1] },
+        ],
+        unlinkedCount: 1,
+        remaining: 1,
+      });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.link", number: 3 },
+        { type: "thread.pull-request.unlink", number: 1 },
+      ]);
+    }),
+  );
+
   it.effect("refuses a credential without the pull-requests capability", () =>
     Effect.gen(function* () {
       const harness = yield* makeHarness();

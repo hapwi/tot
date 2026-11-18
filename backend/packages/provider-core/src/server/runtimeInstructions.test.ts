@@ -6,8 +6,8 @@ describe("buildRuntimeInstructions", () => {
     const instructions = buildRuntimeInstructions({ harness: "Codex" });
     expect(instructions).toContain("When the t3-code MCP server exposes link_pull_request");
     expect(instructions).toContain("with the full PR URL immediately after creating a PR");
-    expect(instructions).toContain("For a stack, call it for every layer");
-    expect(instructions).toContain("call list_thread_pull_requests and link any PR");
+    expect(instructions).toContain("For a stack, use link_pull_requests once");
+    expect(instructions).toContain("Only check list_thread_pull_requests when registration is uncertain");
   });
 
   it("keeps known model and effort metadata on one line", () => {

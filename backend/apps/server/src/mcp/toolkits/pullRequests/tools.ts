@@ -297,6 +297,52 @@ const UnlinkPullRequestTool = Tool.make("unlink_pull_request", {
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false);
 
+const numberGroup = {
+  host: Schema.String,
+  repository: Schema.String,
+  numbers: Schema.Array(PositiveInt),
+};
+const LinkPullRequestsTool = Tool.make("link_pull_requests", {
+  description:
+    "Register all PR URLs for this thread in one call, including each layer of a stack. Reports existing links and invalid URLs.",
+  parameters: Schema.Struct({
+    threadId: PullRequestTargetInput.fields.threadId,
+    urls: Schema.Array(TrimmedNonEmptyString).check(Schema.isMinLength(1)),
+  }),
+  success: Schema.Struct({
+    linked: Schema.Array(Schema.Struct(numberGroup)),
+    alreadyLinked: Schema.Array(Schema.Struct(numberGroup)),
+    linkedCount: Schema.Int,
+    invalidUrls: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  failure: PullRequestToolError,
+  dependencies,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
+const UnlinkPullRequestsTool = Tool.make("unlink_pull_requests", {
+  description:
+    "Remove this thread's PR links with one of the selected last-known states. PRs with unknown state stay linked.",
+  parameters: Schema.Struct({
+    threadId: PullRequestTargetInput.fields.threadId,
+    states: Schema.Array(PullRequestState).check(Schema.isMinLength(1)),
+  }),
+  success: Schema.Struct({
+    unlinked: Schema.Array(Schema.Struct({ ...numberGroup, state: PullRequestState })),
+    unlinkedCount: Schema.Int,
+    remaining: Schema.Int,
+  }),
+  failure: PullRequestToolError,
+  dependencies,
+})
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
+
 const ListThreadPullRequestsTool = Tool.make("list_thread_pull_requests", {
   description: `List the pull requests linked to a thread (omit threadId for this thread) with their last known host state, and how they chain into stacks (bottom to top). ${REGISTER_EVERY_PR}`,
   parameters: Schema.Struct({
@@ -329,8 +375,7 @@ const WatchPullRequestTool = Tool.make("watch_pull_request", {
   .annotate(Tool.OpenWorld, false);
 
 const UnwatchPullRequestTool = Tool.make("unwatch_pull_request", {
-  description:
-    "Stop watching a PR for this thread. It stays linked.",
+  description: "Stop watching a PR for this thread. It stays linked.",
   parameters: PullRequestTargetInput,
   success: WatchPullRequestResult,
   failure: PullRequestToolError,
@@ -407,7 +452,9 @@ const ReadPullRequestGuideTool = Tool.make("read_pull_request_guide", {
 
 export const PullRequestsToolkit = Toolkit.make(
   LinkPullRequestTool,
+  LinkPullRequestsTool,
   UnlinkPullRequestTool,
+  UnlinkPullRequestsTool,
   ListThreadPullRequestsTool,
   WatchPullRequestTool,
   UnwatchPullRequestTool,

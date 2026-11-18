@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project threads can link a stack of pull requests in one tool call and remove links by their last known PR state.
+
 - File project issues in Tot Tasks from chat. Local issues support comments, open and closed states, labels, assignees, and thread links. Filed items appear in Up next, ready to discuss without starting a worker.
 
 - Tool discovery reads every catalog page and reuses browser schemas across repeated lookups. Project tools avoid a redundant network round trip, and the MCP client matches streamed replies to the call that sent them.
