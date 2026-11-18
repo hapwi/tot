@@ -12,9 +12,9 @@ import { promisify } from "node:util";
 export async function smokeDesktopEntry(executable: string, desktop: string) {
   const directory = await mkdtemp(join(tmpdir(), "tot-desktop-entry-"));
   const server = createServer((req, res) => {
-    if (req.url === "/api/workbench/capabilities") {
+    if (req.url === "/api/workbench/capabilities?view=readiness") {
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ preview: "desktop-only", authorizedProjectIds: [] }));
+      res.end(JSON.stringify({ service: "tot-workbench", ready: true }));
     } else if (req.url === "/") {
       res.setHeader("content-type", "text/html");
       res.end("<!doctype html><title>Tot startup fixture</title><body>Tot startup fixture</body>");
