@@ -74,6 +74,19 @@ html[data-tot-hidden] .tot-image-generation-sweep {
 :where([data-slot="input-group"], [class*="focus-within:ring-"]) :focus-visible {
   box-shadow: none;
 }
+
+/* The rounded search bar owns focus. The square text input stays transparent. */
+.tot-start-page-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+.tot-start-page-search:has(input[aria-invalid="false"]:focus) {
+  border-color: var(--border);
+  box-shadow: var(--tw-shadow);
+  outline: 1px solid color-mix(in srgb, var(--ring) 60%, transparent);
+  outline-offset: -1px;
+}
+
 :where([aria-pressed="true"], [aria-checked="true"], [data-state="on"]):where(
   [class*=":border-primary"]
 ) {

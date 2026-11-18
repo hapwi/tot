@@ -148,7 +148,7 @@ export function Address({
       <InputGroup
         className={
           startPage
-            ? "h-12 min-w-0 rounded-2xl border-border bg-card shadow-xs has-disabled:bg-card has-disabled:opacity-100 dark:bg-card dark:has-disabled:bg-card"
+            ? "tot-start-page-search h-12 min-w-0 rounded-2xl border-border bg-card shadow-xs has-disabled:bg-card has-disabled:opacity-100 dark:bg-card dark:has-disabled:bg-card"
             : "h-8 min-w-0"
         }
       >
