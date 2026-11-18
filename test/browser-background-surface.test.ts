@@ -90,19 +90,23 @@ test("covering a page preserves its bounds and emulation without selecting or sh
     "cancelBrowserAnnotation",
     `${code};return hide`,
   )(window, AUTOMATION_VIEWPORT, () => calls.push(["emulation"]), () => {});
-  for (const viewport of [undefined, { width: 1920, height: 1080 }]) {
+  for (const [viewport, videoPictureInPicture] of [
+    [undefined, false],
+    [{ width: 1920, height: 1080 }, false],
+    [undefined, true],
+  ]) {
     calls.length = 0;
     const view = {
       setVisible: (value: boolean) => calls.push(["visible", value]),
       setBounds: (value: unknown) => calls.push(["bounds", value]),
       webContents: { setAudioMuted: (value: boolean) => calls.push(["muted", value]) },
     };
-    const tab = { view, state: { viewport }, attached: true };
+    const tab = { view, state: { viewport, videoPictureInPicture }, attached: true };
     hide(tab);
     assert.equal(tab.attached, false);
     assert.deepEqual(calls, [
       ["visible", false],
-      ["muted", true],
+      ["muted", !videoPictureInPicture],
     ]);
     calls.length = 0;
     hide({ ...tab, painting: true });

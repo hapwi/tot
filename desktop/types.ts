@@ -22,6 +22,7 @@ export type DesktopRequest =
       };
     }
   | { action: "cancel-pick"; input: { tabId: string } }
+  | { action: "video-picture-in-picture"; input: { tabId: string } }
   | { action: "annotations" }
   | { action: "close-window" }
   | { action: "browser-client-id" }
@@ -52,6 +53,7 @@ export type NativePreview = {
   view: WebContentsView;
   browserKey?: import("../src/shared/browser-transport.ts").DesktopBrowserKey;
   attached: boolean;
+  toggleVideoPictureInPicture?: (canOpen: () => boolean) => Promise<void>;
   environmentId: string | null;
   state: PreviewTab;
 };

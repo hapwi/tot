@@ -577,12 +577,14 @@ export function BrowserMenu({
   unavailable,
   command,
   onToggleDeviceToolbar,
+  onToggleVideoPictureInPicture,
 }: {
   tab: PreviewTab;
   web: boolean;
   unavailable: (capability: BridgeCapability) => boolean;
   command: (input: PreviewCommand) => void;
   onToggleDeviceToolbar?: () => void;
+  onToggleVideoPictureInPicture?: () => void;
 }) {
   const control = (capability: BridgeCapability) => ({
     disabled: unavailable(capability),
@@ -596,6 +598,13 @@ export function BrowserMenu({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-52">
+        {onToggleVideoPictureInPicture && web && (
+          <DropdownMenuItem onSelect={onToggleVideoPictureInPicture}>
+            {tab.videoPictureInPicture
+              ? "Close video picture-in-picture"
+              : "Video picture-in-picture"}
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           {...control("deviceToolbar")}
           disabled={unavailable("deviceToolbar") || !onToggleDeviceToolbar}
@@ -798,6 +807,14 @@ function BrowserToolbar({
         unavailable={unavailable}
         command={command}
         onToggleDeviceToolbar={onToggleDeviceToolbar}
+        onToggleVideoPictureInPicture={
+          unavailable("videoPictureInPicture")
+            ? undefined
+            : () =>
+                void run(async (api) => {
+                  await api.toggleVideoPictureInPicture?.({ tabId: tab.id });
+                }, tab.id)
+        }
       />
     </BrowserChrome>
   );

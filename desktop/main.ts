@@ -7,6 +7,7 @@ import {
 } from "./browser-passkeys.ts";
 import { macPasskeyBackend } from "./browser-passkey-mac.ts";
 import { cancelBrowserAnnotation, pickBrowserAnnotation } from "./browser-annotation.ts";
+import { videoPictureInPicture } from "./video-picture-in-picture.ts";
 import type { PreviewAnnotationPayload } from "./browser-annotation-types.ts";
 import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import { AUTOMATION_VIEWPORT, browserViewport, applyBrowserViewport } from "./browser-viewport.ts";
@@ -347,6 +348,7 @@ let previewHost: DesktopSnapshot["previewHost"] = null;
 const capabilities: BridgeCapability[] = [
   "deviceToolbar",
   "annotate",
+  "videoPictureInPicture",
   "composerOverlay",
   "stop",
   "hardReload",
@@ -388,7 +390,7 @@ const hide = (tab: NativePreview) => {
   tab.attached = false;
   // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
   // as displayed so a second overlay cannot capture a resized or reflowed page.
-  tab.view.webContents.setAudioMuted(true);
+  tab.view.webContents.setAudioMuted(!tab.state.videoPictureInPicture);
 };
 function closeWorkArea() {
   for (const tab of tabs.values()) {
@@ -576,6 +578,12 @@ async function createTab(
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   window.contentView.addChildView(view);
   const wc = view.webContents;
+  tab.toggleVideoPictureInPicture = videoPictureInPicture(wc, (active) => {
+    if (tabs.get(id) !== tab || wc.isDestroyed()) return;
+    tab.state.videoPictureInPicture = active;
+    wc.setAudioMuted(!tab.attached && !active);
+    emit();
+  });
   if (passkeyConfiguration.browserPasskeys) browserPasskeys.attach(wc, () => window);
   // Initialize an inert renderer, then configure metrics before the first site's scripts
   // choose a responsive layout. Applying renderer-local emulation after load is too late.
@@ -1359,6 +1367,13 @@ async function start() {
       case "cancel-pick":
         cancelBrowserAnnotation(current(request.input.tabId).view.webContents);
         return;
+      case "video-picture-in-picture": {
+        if (overlayCaller) throw new Error("Use the browser menu to open a floating video.");
+        const tab = current(request.input.tabId);
+        const canOpen = () => activeTabId === tab.state.id && /^https?:\/\//i.test(tab.state.url);
+        if (canOpen()) await tab.toggleVideoPictureInPicture?.(canOpen);
+        return;
+      }
       case "pick": {
         const tab = current(request.input.tabId);
         const viewport = tab.state.viewport;

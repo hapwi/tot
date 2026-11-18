@@ -9,6 +9,7 @@ import type { BrowserViewport } from "../../../desktop/browser-viewport.ts";
 export type BridgeCapability =
   | "deviceToolbar"
   | "annotate"
+  | "videoPictureInPicture"
   | "composerOverlay"
   | "stop"
   | "hardReload"
@@ -41,6 +42,7 @@ export type PreviewTab = {
   requestId?: string | null;
   creationKey?: string | null;
   viewport?: BrowserViewport | null;
+  videoPictureInPicture?: boolean;
 };
 
 export type DesktopSnapshot = {
@@ -123,6 +125,7 @@ export type DesktopBridge = {
     theme?: DesktopPreviewAnnotationTheme;
   }): Promise<PreviewAnnotationPayload | null>;
   cancelPreviewAnnotation?(input: { tabId: string }): Promise<void>;
+  toggleVideoPictureInPicture?(input: { tabId: string }): Promise<void>;
   closeWindow?(): Promise<void>;
   getBrowserClientId?(): Promise<string | undefined>;
   setMiniChatShortcut?(enabled: boolean): Promise<void>;
