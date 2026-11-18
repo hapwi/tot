@@ -100,6 +100,14 @@ function hostLabel(url: string) {
   }
 }
 
+function siteFavicon(url: string) {
+  try {
+    return safeFavicon(new URL("/favicon.ico", url).href);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Star in the address bar. Opens a small editor to name, rename, or remove the favorite. */
 export function FavoriteButton({ page }: { page: Favorite }) {
   const favorites = useFavorites();
@@ -190,20 +198,26 @@ export function FavoriteButton({ page }: { page: Favorite }) {
 }
 
 function FavoriteGlyph({ favorite }: { favorite: Favorite }) {
-  const [broken, setBroken] = useState(false);
-  if (favorite.favicon && !broken)
+  const [failed, setFailed] = useState<string[]>([]);
+  const source = [safeFavicon(favorite.favicon), siteFavicon(favorite.url)].find(
+    (url) => url && !failed.includes(url),
+  );
+  if (source)
     return (
       <img
-        src={favorite.favicon}
+        src={source}
         alt=""
-        className="size-5"
+        className="size-8 object-contain"
         referrerPolicy="no-referrer"
-        onError={() => setBroken(true)}
+        onError={() => setFailed((previous) => [...previous, source])}
       />
     );
   return (
-    <span aria-hidden="true" className="text-sm font-medium uppercase">
-      {(favorite.title.trim() || hostLabel(favorite.url)).charAt(0)}
+    <span
+      aria-hidden="true"
+      className="grid size-8 place-items-center rounded-full bg-muted text-sm font-medium text-muted-foreground uppercase"
+    >
+      {hostLabel(favorite.url).charAt(0)}
     </span>
   );
 }
@@ -216,27 +230,20 @@ export function FavoritesGrid({
   onOpen: (url: string) => void;
 }) {
   return (
-    <section aria-label="Favorites" className="flex flex-col gap-2">
+    <section aria-label="Favorites" className="flex flex-col items-center gap-2">
       <h3 className="text-ui-xs font-medium text-muted-foreground">Favorites</h3>
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-2">
+      <ul className="flex w-full flex-wrap justify-center gap-x-2 gap-y-3">
         {favorites.map((favorite) => (
-          <li key={favorite.url} className="group/favorite relative">
+          <li key={favorite.url} className="group/favorite relative w-24 max-w-full">
             <button
               type="button"
               title={`${favorite.title}\n${favorite.url}`}
-              className="focus-ring flex min-h-14 w-full min-w-0 items-center gap-2 rounded-xl border border-border/65 bg-card px-2.5 py-2 pr-6 text-left hover:bg-accent/55"
+              className="focus-ring flex w-full flex-col items-center gap-2 rounded-xl px-1 py-2 text-center hover:bg-accent/55"
               onClick={() => onOpen(favorite.url)}
             >
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground group-hover/favorite:text-foreground">
-                <FavoriteGlyph favorite={favorite} />
-              </span>
-              <span className="flex min-w-0 flex-col">
-                <span className="line-clamp-2 text-ui leading-tight font-medium wrap-anywhere">
-                  {favorite.title}
-                </span>
-                <span className="truncate text-ui-xs text-muted-foreground">
-                  {hostLabel(favorite.url)}
-                </span>
+              <FavoriteGlyph key={favorite.favicon} favorite={favorite} />
+              <span className="line-clamp-2 w-full text-ui-xs leading-snug font-medium wrap-anywhere">
+                {favorite.title}
               </span>
             </button>
             <Button
@@ -244,7 +251,7 @@ export function FavoritesGrid({
               size="icon-xs"
               aria-label={`Remove ${favorite.title} from favorites`}
               title="Remove"
-              className="absolute top-1/2 right-1 size-5 -translate-y-1/2 text-muted-foreground opacity-0 group-focus-within/favorite:opacity-100 group-hover/favorite:opacity-100 hover:text-foreground focus-visible:opacity-100 [&_svg]:size-3"
+              className="absolute top-0 right-0 size-5 text-muted-foreground opacity-0 group-focus-within/favorite:opacity-100 group-hover/favorite:opacity-100 hover:text-foreground focus-visible:opacity-100 [&_svg]:size-3"
               onClick={() => removeFavorite(favorite.url)}
             >
               <XIcon />
