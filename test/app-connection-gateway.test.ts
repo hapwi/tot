@@ -46,13 +46,25 @@ test("project gateway preserves native tools and enforces signed environment, pr
   const nativeCalls: string[] = [];
   const browserCalls: string[] = [];
   let browserCatalog = false;
+  let queueCatalog = false;
+  const queueCalls: unknown[] = [];
   const native = {
-    rpc: async (method: string) => {
+    rpc: async (method: string, params?: { name?: string }) => {
       nativeCalls.push(method);
+      if (queueCatalog && method === "tools/call") queueCalls.push(params);
       if (!nativeValid) throw new Error("revoked");
       return method === "tools/list"
         ? {
-            tools: [{ name: "native_tool" }, ...(browserCatalog ? [{ name: "preview_open" }] : [])],
+            tools: [
+              { name: "native_tool" },
+              ...(browserCatalog ? [{ name: "preview_open" }] : []),
+              ...(queueCatalog
+                ? ["list", "read", "edit", "cancel", "reorder", "promote_to_steer"].map((op) => ({
+                    name: "t3_queue_" + op,
+                    inputSchema: { type: "object", properties: {} },
+                  }))
+                : []),
+            ],
           }
         : { content: [{ type: "text", text: "native result" }] };
     },
@@ -106,7 +118,12 @@ test("project gateway preserves native tools and enforces signed environment, pr
       return { content: [{ type: "text", text: "app result" }] };
     },
   } as unknown as AppConnections;
-  async function request(method: string, name?: string, changes = {}) {
+  async function request(
+    method: string,
+    name?: string,
+    changes = {},
+    args: Record<string, unknown> = {},
+  ) {
     const claims = Buffer.from(JSON.stringify({ ...original, ...changes })).toString("base64url");
     const req = {
       method: "POST",
@@ -127,7 +144,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     await appConnectionGateway(chat, apps, req, res, {
       id: 1,
       method,
-      ...(name ? { params: { name, arguments: {} } } : {}),
+      ...(name ? { params: { name, arguments: args } } : {}),
     });
     return { status, ...result };
   }
@@ -154,6 +171,22 @@ test("project gateway preserves native tools and enforces signed environment, pr
     { issues: [], nextOffset: null },
   );
   assert.equal((await request("tools/call", "create_issue")).result.isError, true);
+  queueCatalog = true;
+  const queueList = await request("tools/list");
+  assert.ok(queueList.result.tools.some((tool: { name: string }) => tool.name === "t3_queue"));
+  await request(
+    "tools/call",
+    "t3_queue",
+    {},
+    { action: "promote_to_steer", queuedRunId: "queued", targetRunId: "active" },
+  );
+  assert.deepEqual(queueCalls, [
+    {
+      name: "t3_queue_promote_to_steer",
+      arguments: { queuedRunId: "queued", targetRunId: "active" },
+    },
+  ]);
+  queueCatalog = false;
   browserCatalog = true;
   const browserNames = (await request("tools/list")).result.tools.map(
     (tool: { name: string }) => tool.name,
