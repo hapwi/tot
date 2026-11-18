@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Chat shows a failure in the turn summary when a run fails. A tool call that succeeds on retry keeps its attempt history in the activity details.
+- Browser drag actions now use the remaining timeout when locating and moving an item.
+
 - Ask Tot about one provider’s limits or all of them to see the remaining quota and reset windows as bars directly in chat. The card records the reading and can open live Usage.
 
 - Scheduled tasks show the next runs first and paused routines last. Edit or delete a routine from its row, or select several as cards in a chat draft and add your own question.

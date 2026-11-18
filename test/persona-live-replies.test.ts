@@ -51,6 +51,7 @@ test("a persona's reply is checked the moment its thread changes, not on the nex
   const sent = await threads.send("designer", "Draw the logo", "main-request");
   assert.equal(streams.mock.callCount(), 1, "one live stream while a reply is pending");
   const other = await threads.send("writer", "Draft the notes", "other-request");
+  assert.ok(sent.threadId && other.threadId);
   const before = reads.length;
   onItem!({
     kind: "thread.updated",

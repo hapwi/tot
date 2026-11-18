@@ -1,4 +1,4 @@
-import type { Projection, TurnItem } from "./projection";
+import type { Projection } from "./projection";
 import type { Row } from "./timeline-rows";
 import { isActivityItem } from "./activity.ts";
 import { internalBackgroundItem } from "./background-visibility.ts";
@@ -13,7 +13,8 @@ export type TurnWork = {
   /** When the turn's first run was asked for. */
   at: string;
   running: boolean;
-  counts: { commands: number; files: number; searches: number; tools: number; failed: number };
+  failedRuns: number;
+  counts: { commands: number; files: number; searches: number; tools: number };
 };
 
 /** Where a timeline row sits in the turn it belongs to. */
@@ -108,15 +109,6 @@ const leadText = (text: string) => {
   return trimmed.length > 0 && trimmed.length <= LEAD_LENGTH && !/\n\s*\n|^\s*[-*#>|`]/m.test(trimmed);
 };
 
-function failed(item: TurnItem) {
-  return (
-    item.status === "failed" ||
-    (item.type === "error" && !item.retry) ||
-    (item.type === "command_execution" &&
-      (item.outputIndicatesFailure === true || (item.exitCode ?? 0) !== 0))
-  );
-}
-
 /** Summarizes the visible work of a turn's runs. Internal bookkeeping never counts as work. */
 export function turnWork(
   runIds: ReadonlySet<string>,
@@ -134,15 +126,25 @@ export function turnWork(
         isActivityItem(item) &&
         !internalBackgroundItem(item),
     );
-  const counts = { commands: 0, files: 0, searches: 0, tools: 0, failed: 0 };
+  const counts = { commands: 0, files: 0, searches: 0, tools: 0 };
   for (const item of work) {
     if (item.type === "command_execution") counts.commands++;
     else if (item.type === "file_change") counts.files += Math.max(item.changes?.length ?? 0, 1);
     else if (item.type === "file_search" || item.type === "web_search") counts.searches++;
     else if (item.type === "dynamic_tool") counts.tools++;
-    if (failed(item)) counts.failed++;
   }
   const running = own.some((run) => UNFINISHED.has(String(run.status)));
+  const ownById = new Map(own.map((run) => [run.id, run]));
+  const recovered = new Set<string>();
+  for (const run of own) {
+    if (run.status !== "completed") continue;
+    let previous = run.restartContinuationOfRunId;
+    while (previous && !recovered.has(previous)) {
+      recovered.add(previous);
+      previous = ownById.get(previous)?.restartContinuationOfRunId;
+    }
+  }
+  const failedRuns = own.filter((run) => run.status === "failed" && !recovered.has(run.id)).length;
   let elapsedMs = 0;
   for (const run of own) {
     // Background wakes inherit workStartedAt from earlier runs, including the idle gap.
@@ -153,6 +155,7 @@ export function turnWork(
     at: own.map((run) => String(run.requestedAt)).sort()[0]!,
     elapsedMs,
     running,
+    failedRuns,
     counts,
   };
 }

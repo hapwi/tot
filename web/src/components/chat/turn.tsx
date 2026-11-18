@@ -17,13 +17,13 @@ function duration(ms: number) {
  * already shows the live step, so the turn does not repeat it. */
 function TurnWorkLine({ work }: { work: TurnWork }) {
   const summary = turnWorkSummary(work);
-  if (work.running || (!summary && work.elapsedMs < 60_000)) return null;
+  if (work.running || (!summary && !work.failedRuns && work.elapsedMs < 60_000)) return null;
   return (
     <p className="mb-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
       Worked for {duration(work.elapsedMs)}
       {summary && ` · ${summary}`}
-      {work.counts.failed > 0 && (
-        <span className="text-destructive/90"> · {work.counts.failed} failed</span>
+      {work.failedRuns > 0 && (
+        <span className="text-destructive/90"> · {work.failedRuns === 1 ? "Run failed" : `${work.failedRuns} runs failed`}</span>
       )}
     </p>
   );

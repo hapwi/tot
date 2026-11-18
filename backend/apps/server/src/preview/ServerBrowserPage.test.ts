@@ -41,7 +41,7 @@ describe("server browser element refs", () => {
     await context.close();
   });
 
-  const takeSnapshot = (includeImage = false) =>
+  const takeSnapshot = (captureImage = false) =>
     ServerBrowserPage.snapshot({
       page,
       cdp,
@@ -49,7 +49,7 @@ describe("server browser element refs", () => {
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
-      includeImage,
+      captureImage,
     });
   const locators = (tree: unknown) => {
     expect(typeof tree).toBe("string");
@@ -370,6 +370,7 @@ describe("server browser drag", () => {
     const box = { x: 0, y: 0, width: 20, height: 20 };
     const targetBox = Promise.withResolvers<typeof box>();
     const page = {
+      viewportSize: () => ({ width: 100, height: 100 }),
       locator: (selector: string) =>
         selector === "#card"
           ? {
