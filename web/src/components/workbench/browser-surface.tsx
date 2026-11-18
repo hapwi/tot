@@ -1415,7 +1415,7 @@ function OpenBrowserDetails({
       style={layout ? { width: layout.width, height: layout.height } : undefined}
       aria-label="Native page preview"
     >
-      {blank && <NewTabPage onOpen={navigate} loading={tab.loading} />}
+      {blank && <NewTabPage onOpen={navigate} />}
       {frozen && (
         <img
           src={frozen}

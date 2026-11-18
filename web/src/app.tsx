@@ -999,7 +999,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   );
   const surfaceBody = useCallback(
     (surface: Surface) => (
-      <PanelLoadBoundary key={surface.id}>
+      <PanelLoadBoundary key={surface.id} retryView={surface.kind === "browser"}>
         <ShellSurface surface={surface} context={surfaceContext} />
       </PanelLoadBoundary>
     ),

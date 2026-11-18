@@ -411,18 +411,21 @@ try {
           },
         });
       if (path === "/api/state/delta") return route.fulfill({ status: 404 });
-      if (path === "/api/photos")
+      if (path === "/api/photos") {
+        const name = decodeURIComponent(route.request().headers()["x-tot-file-name"] ?? "compact.png");
+        const mimeType = route.request().headers()["content-type"] ?? "image/png";
         return route.fulfill({
           status: 201,
           json: {
-            id: "compact-photo",
-            name: "compact.png",
-            type: "image",
-            mimeType: "image/png",
-            sizeBytes: Buffer.from(png, "base64").length,
-            url: `data:image/png;base64,${png}`,
+            id: name,
+            name,
+            type: mimeType.startsWith("image/") ? "image" : "file",
+            mimeType,
+            sizeBytes: route.request().postDataBuffer()?.length,
+            url: mimeType.startsWith("image/") ? `data:image/png;base64,${png}` : "/fixture/notes.txt",
           },
         });
+      }
       return route.fulfill({
         json: {
           agents: [],
@@ -468,23 +471,51 @@ try {
     assert.ok(compact.height < expanded.height / 2);
     assert.ok(Math.abs(compact.y + compact.height - expanded.y - expanded.height) <= 1);
     const checkCompactAttachment = async (target: typeof page, mini: typeof chat) => {
-      const frame = await mini.boundingBox();
-      await mini.getByLabel("Upload photos or files").setInputFiles({
+      const frame = (await mini.boundingBox())!;
+      const upload = mini.getByLabel("Upload photos or files");
+      const editor = mini.locator("[data-mini-chat-input] textarea");
+      await upload.setInputFiles({
         name: "compact.png",
         mimeType: "image/png",
         buffer: Buffer.from(png, "base64"),
       });
+      const attachment = mini.getByRole("list", { name: "Attachments" });
+      const image = attachment.getByRole("img", { name: "compact.png" });
+      await image.waitFor();
+      const waitForAnchor = () =>
+        target.waitForFunction((bottom) => {
+          const panel = document.querySelector(".tot-mini-chat[data-minimized]");
+          return panel && Math.abs(panel.getBoundingClientRect().bottom - bottom) <= 1;
+        }, frame.y + frame.height);
+      await waitForAnchor();
+      const withAttachment = (await mini.boundingBox())!;
+      assert.ok(withAttachment.height > frame.height, "compact PiP makes room for the image");
+      assert.ok((await image.boundingBox())!.y < (await editor.boundingBox())!.y);
+      assert.equal(await editor.evaluate((element) => getComputedStyle(element).scrollbarWidth), "none");
+      assert.equal(
+        await mini.locator(".tot-composer-stack").evaluate((element) => getComputedStyle(element).overflowY),
+        "visible",
+      );
+      await upload.setInputFiles({
+        name: "notes.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("notes"),
+      });
       const details = mini.getByRole("button", { name: "View attachments and references" });
       await details.waitFor();
-      assert.deepEqual(await mini.boundingBox(), frame, "adding an attachment preserves the frame");
+      assert.deepEqual(await mini.boundingBox(), withAttachment, "additional files use the same row");
       await details.click();
       await target
         .getByRole("dialog", { name: "Draft attachments and references" })
         .getByRole("list", { name: "Attachments" })
-        .getByRole("button", { name: /^Remove / })
+        .getByRole("button", { name: "Remove notes.txt" })
         .click();
       await details.waitFor({ state: "hidden" });
-      assert.deepEqual(await mini.boundingBox(), frame, "removing an attachment preserves the frame");
+      assert.deepEqual(await mini.boundingBox(), withAttachment);
+      await attachment.getByRole("button", { name: "Remove compact.png" }).click();
+      await attachment.waitFor({ state: "hidden" });
+      await waitForAnchor();
+      assert.deepEqual(await mini.boundingBox(), frame, "removing the last file restores the footprint");
     };
     await checkCompactAttachment(page, chat);
     await moveHandle.press("ArrowUp");
@@ -511,7 +542,7 @@ try {
 
     const native = await context.newPage();
     await native.addInitScript(() => {
-      const snapshot = {
+      let snapshot = {
         version: 2,
         revision: 1,
         platform: "linux",
@@ -523,7 +554,7 @@ try {
             id: "native",
             origin: "popup",
             projectId: null,
-            url: "https://example.test",
+            url: "about:blank",
             title: "Native fixture",
             loading: false,
             canGoBack: false,
@@ -537,7 +568,16 @@ try {
         totDesktop: {
           getState: async () => snapshot,
           subscribe: () => () => {},
-          command: async () => snapshot,
+          command: async (input: { type: string; url?: string }) => {
+            if (input.type === "navigate" && input.url) {
+              snapshot = {
+                ...snapshot,
+                revision: snapshot.revision + 1,
+                tabs: [{ ...snapshot.tabs[0], url: input.url }],
+              };
+            }
+            return snapshot;
+          },
           setPreviewBounds: async () => {},
           setComposerOverlay: async ({ visible }: { visible: boolean }) => {
             composerPlacements.push(visible);
@@ -549,6 +589,16 @@ try {
       (window as unknown as { composerPlacements: boolean[] }).composerPlacements;
     const url = "http://127.0.0.1:5201/__pane/mini-chat";
     await native.goto(url);
+    const centerSearch = native.getByRole("textbox", { name: "Search the web or enter an address" });
+    const addressBar = native.getByRole("textbox", { name: "Search or enter address" });
+    await centerSearch.waitFor();
+    await addressBar.fill("fixture toolbar search");
+    await addressBar.press("Enter");
+    await centerSearch.waitFor({ state: "hidden" });
+    assert.equal(
+      await addressBar.inputValue(),
+      "https://search.brave.com/search?q=fixture%20toolbar%20search",
+    );
     await native.getByRole("button", { name: "Expand over the conversation" }).click();
     await native.waitForFunction(() =>
       (window as unknown as { composerPlacements: boolean[] }).composerPlacements.length > 0,

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Searching from the browser toolbar or new-tab page works after switching tabs, and a browser view failure can be retried in place.
+- Minimized mini chat shows the first attachment above the editor and keeps the rest available in the draft menu. Its composer stays clear of scrollbars.
+- The Work area launcher groups its actions in one panel with clearer labels and keyboard shortcuts.
 - The new-tab search field keeps a single rounded focus outline when you click or tab into it.
 - In Tot Desktop, choose Video picture-in-picture from the browser’s More menu to float a playing video. The video and its audio continue while you fold away the work area.
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.

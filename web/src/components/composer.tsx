@@ -206,7 +206,7 @@ export function ComposerAttachments({
         className="m-0 flex w-full min-w-0 list-none flex-nowrap items-start gap-2 overflow-x-auto overflow-y-hidden overscroll-contain p-0"
       >
         {photos.map((item) => (
-          <li key={item.id} className="shrink-0">
+          <li key={item.id} className="max-w-full shrink-0">
             {isDraftImage(item) ? (
               <ComposerImage
                 item={item}
@@ -1105,6 +1105,18 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         )}
       >
         <ComposerDropTarget dragging={dragging} />
+        {compact && (
+          <ComposerAttachments
+            photos={photos.slice(0, 1)}
+            sending={sending}
+            onRemove={(id) => {
+              removePhoto(id);
+              ref.current?.focus({ preventScroll: true });
+            }}
+            onRetry={retry}
+            onOpen={setViewing}
+          />
+        )}
         <label htmlFor="composer" className="sr-only">
           {`Message ${name}`}
         </label>
@@ -1148,7 +1160,7 @@ export const Composer = forwardRef<HTMLTextAreaElement, ComposerProps>(function 
         <ComposerNotice notice={notice} overBudget={overBudget} />
         <ComposerToolbar
           draftDetails={
-            compact && (photos.length > 0 || replyTo?.goalWorkId) ? (
+            compact && (photos.length > 1 || replyTo?.goalWorkId) ? (
               <CompactDraftDetails>{previews}</CompactDraftDetails>
             ) : undefined
           }

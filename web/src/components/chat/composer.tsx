@@ -1387,7 +1387,7 @@ function DirectComposerContent(
           viewState={viewState}
           draftDetails={
             viewState.compact &&
-            (viewState.photos.length > 0 || viewState.records.length > 0 || viewState.tasks.length > 0)
+            (viewState.photos.length > 1 || viewState.records.length > 0 || viewState.tasks.length > 0)
               ? (
                   <CompactDraftDetails>
                     <ComposerPreviews viewState={viewState} />
@@ -1411,7 +1411,7 @@ function ComposerInput({
   viewState,
   draftDetails,
 }: {
-  viewState: ReturnType<typeof useDirectComposerController>;
+  viewState: ReturnType<typeof useDirectComposerController> & { compact?: boolean };
   draftDetails?: ReactNode;
 }) {
   const {
@@ -1451,6 +1451,7 @@ function ComposerInput({
       className="tot-composer-main rounded-2xl border-border bg-card has-disabled:opacity-100 has-disabled:bg-card dark:has-disabled:bg-card"
     >
       <ComposerDropTarget dragging={dragging} />
+      {viewState.compact && <ComposerPreviews viewState={viewState} compact />}
       <ComposerEditor viewState={viewState} />
       <ComposerToolbar
         draftDetails={draftDetails}
@@ -1499,8 +1500,10 @@ function ComposerInput({
 
 function ComposerPreviews({
   viewState,
+  compact = false,
 }: {
   viewState: ReturnType<typeof useDirectComposerController>;
+  compact?: boolean;
 }) {
   const {
     busy,
@@ -1523,6 +1526,31 @@ function ComposerPreviews({
     setViewing,
     tasks,
   } = viewState;
+  const files = photos.filter((photo) => !linkedScreenshots.has(photo.id));
+  const attachments = (
+    <ComposerAttachments
+      photos={compact ? files.slice(0, 1) : files}
+      sending={busy}
+      onRemove={(id) => {
+        removeAttachment(id);
+        if (compact) editorRef.current?.focus({ preventScroll: true });
+      }}
+      onRetry={retry}
+      onOpen={setViewing}
+    />
+  );
+  const browserCards = (
+    <BrowserReferences
+      references={compact ? references.slice(0, 1) : references}
+      sending={busy}
+      onRemove={(reference) => {
+        removeReference(reference);
+        if (compact) editorRef.current?.focus({ preventScroll: true });
+      }}
+      onRetry={retry}
+    />
+  );
+  if (compact) return files.length ? attachments : browserCards;
 
   return (
     <div data-slot="composer-previews" className="tot-composer-previews">
@@ -1671,19 +1699,8 @@ function ComposerPreviews({
           ))}
         </div>
       )}
-      <ComposerAttachments
-        photos={photos.filter((photo) => !linkedScreenshots.has(photo.id))}
-        sending={busy}
-        onRemove={removeAttachment}
-        onRetry={retry}
-        onOpen={setViewing}
-      />
-      <BrowserReferences
-        references={references}
-        sending={busy}
-        onRemove={removeReference}
-        onRetry={retry}
-      />
+      {attachments}
+      {browserCards}
     </div>
   );
 }
