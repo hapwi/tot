@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tool discovery reads every catalog page and reuses browser schemas across repeated lookups. Project tools avoid a redundant network round trip, and the MCP client matches streamed replies to the call that sent them.
+
 - Tot loads a shorter default chat prompt. Personal settings and the pinned skill location follow the shared instructions, and Tot consults the worker and delivery guides for SSH delegation and post-merge cleanup.
 
 - In chat, `/customize` takes a plain-language style request directly to Tot, including while a persona is selected. Tot can add a focused change to a long stylesheet and detect edits made in Settings before saving.

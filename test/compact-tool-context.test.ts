@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { stripTypeScriptTypes } from "node:module";
 import { compactCatalog, backendCatalogArgs } from "../src/chat/compact-catalog.ts";
 import { coordinatorTool, projectTool } from "../src/chat/tool-routing.ts";
+import { isReadTool, nativeToolAllowed, projectToolAllowed } from "../src/tool-boundaries.ts";
 import { CatalogMemory, withFreshCatalog } from "../src/chat/catalog-memory.ts";
 
 const models = Array.from({ length: 100 }, (_, index) => ({
@@ -132,6 +133,12 @@ test("private-child and project routing preserve input contracts and ownership r
   assert.match(coordinatorTool(tool).description!, /no project needed/);
   assert.match(coordinatorTool(tool).description!, /no catalog lookup needed/);
   assert.match(coordinatorTool(tool).description!, /Do not substitute spawn_agent/);
+  for (const classify of [nativeToolAllowed, projectToolAllowed, isReadTool]) {
+    assert.equal(classify("read_pull_request_guide"), true);
+    assert.equal(classify("write_pull_request_guides"), false);
+  }
+  const launch = projectTool({ ...tool, name: "t3_thread_launch" });
+  assert.match(launch.description!, /normally get an isolated worktree/);
   const followup = projectTool({ ...tool, name: "t3_thread_send" });
   assert.equal(followup.name, "worker_t3_thread_send");
   assert.equal(followup.inputSchema, tool.inputSchema);

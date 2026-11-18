@@ -6,7 +6,7 @@ import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { ChatProjection, ChatSubagent } from "./contracts.ts";
 import type { Store } from "../store.ts";
 import { isRecord } from "../shared/json.ts";
-import { T3 } from "../t3.ts";
+import { T3, listMcpTools } from "../t3.ts";
 import { CATALOG_TOOL, CatalogMemory, withFreshCatalog } from "./catalog-memory.ts";
 import { backendCatalogArgs } from "./compact-catalog.ts";
 import { coordinatorTool, projectRegistrationTool } from "./tool-routing.ts";
@@ -77,6 +77,8 @@ export class NativeMcp {
     string,
     { sessionId: string; status: string; taskId: string; runId: string | null }
   >();
+  private catalogViews = new WeakMap<McpTool[], McpTool[]>();
+  private coordinatorViews = new WeakMap<McpTool[], McpTool[]>();
   private toolCatalogs = new WeakMap<
     Pick<T3, "rpc">,
     { expiresAt: number; result: Promise<McpTool[]> }
@@ -131,11 +133,7 @@ export class NativeMcp {
     if (cached && cached.expiresAt > Date.now()) return cached.result;
     const entry = {
       expiresAt: Date.now() + 30000,
-      result: client.rpc("tools/list", {}, 10000).then((result) => {
-        if (!Array.isArray(result.tools))
-          throw new Error("Tot Code did not advertise its native tools.");
-        return result.tools;
-      }),
+      result: listMcpTools(client),
     };
     this.toolCatalogs.set(client, entry);
     try {
@@ -147,18 +145,25 @@ export class NativeMcp {
   }
   /** Backend tools as the provider sees them: browser operations use Tot browser names. */
   async catalog(claims: unknown) {
-    return totBrowserTools(
-      (await this.tools(claims))
-        .filter((tool) => nativeToolAllowed(tool.name))
-        .map(projectRegistrationTool),
-    );
+    const tools = await this.tools(claims);
+    let catalog = this.catalogViews.get(tools);
+    if (!catalog) {
+      catalog = totBrowserTools(
+        tools.filter((tool) => nativeToolAllowed(tool.name)).map(projectRegistrationTool),
+      );
+      this.catalogViews.set(tools, catalog);
+    }
+    return catalog;
   }
-  /** The parent conversation's tools, with the catalog recovery flag declared. Children keep the plain catalog. */
+  /** Children keep the plain catalog. Coordinator-only schemas never enter that view. */
   async advertised(claims: unknown) {
-    return (await this.catalog(claims))
-      .map(coordinatorTool)
-      .map(withFreshCatalog)
-      .map(withSpecialist);
+    const catalog = await this.catalog(claims);
+    let advertised = this.coordinatorViews.get(catalog);
+    if (!advertised) {
+      advertised = catalog.map(coordinatorTool).map(withFreshCatalog).map(withSpecialist);
+      this.coordinatorViews.set(catalog, advertised);
+    }
+    return advertised;
   }
   /** Local generation checks survive async gaps; this closure is never cached across calls. */
   invocationGuard(claims: unknown) {

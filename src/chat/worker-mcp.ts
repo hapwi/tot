@@ -3,7 +3,7 @@ import { controlAgent } from "../job-control.ts";
 import { canIsolateProject, isLocalEnvironment } from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { assertExternalProjectIdle } from "../projects.ts";
-import type { T3 } from "../t3.ts";
+import { listMcpTools, type T3 } from "../t3.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import {
   verifyFreshTaskResume,
@@ -269,10 +269,8 @@ export class WorkerMcp {
           )
             continue;
           try {
-            const result = await client.rpc("tools/list", {}, 10000);
-            if (!Array.isArray(result.tools))
-              throw new Error("Regular T3 did not advertise its MCP tools.");
-            const tools = result.tools.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
+            const catalog = await listMcpTools(client);
+            const tools = catalog.filter((tool: McpTool) => !isT3RoutineTool(tool.name));
             this.unreachable.delete(identity);
             this.catalog = { identity, tools, checkedAt: Date.now() };
             return tools;
@@ -317,7 +315,9 @@ export class WorkerMcp {
     }
     // Reads may use any ready computer. A mutation never lands on an environment turned off for new work.
     const open = roles.launchTargets().map((target) => target.client);
-    const mutating = !/(_read|_list|_status|_capabilities|_search)$/.test(name);
+    const mutating =
+      name !== "read_pull_request_guide" &&
+      !/(_read|_list|_status|_capabilities|_search)$/.test(name);
     if (open.length === 1 || (open.length && !mutating)) return open[0];
     if (open.length > 1)
       throw new Error("Several computers are enabled. Name the environmentId for this call.");
@@ -612,7 +612,11 @@ export class WorkerMcp {
     if (selectedBrief?.environmentId && selectedBrief.environmentId !== environmentId)
       throw new Error("The worker environment differs from the prepared task contract.");
     const ordered = store.get(`ordered-control:${sourceWorkId}`);
-    if (ordered && (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name)))
+    if (
+      ordered &&
+      name !== "read_pull_request_guide" &&
+      (launch || send || !/(_read|_list|_status|_capabilities)$/.test(name))
+    )
       assertOrderedContinuation(store, sourceWorkId);
     if (
       freshChange &&
@@ -1161,10 +1165,7 @@ export class WorkerMcp {
             const cached =
               this.catalog?.identity ===
               hash([connection?.environmentId, connection?.credentialId]);
-            const tools =
-              args.search && !cached
-                ? (await worker.rpc("tools/list", {}, 10000)).tools
-                : this.catalog?.tools;
+            const tools = args.search && !cached ? await listMcpTools(worker) : this.catalog?.tools;
             return worker.rpc("tools/call", {
               name,
               arguments: backendCatalogArgs(
