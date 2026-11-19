@@ -42,7 +42,7 @@ struct UserMessageView: View {
                     if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
                         let bodyText = Text(content.attributed)
-                            .font(.tot(.subheadline)).textSelection(.enabled)
+                            .modifier(TranscriptBodyStyle()).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                         if collapsible && !expanded {
                             bodyText.frame(maxHeight: 176, alignment: .top).clipped()

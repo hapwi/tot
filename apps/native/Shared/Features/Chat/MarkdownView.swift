@@ -7,7 +7,7 @@ struct MarkdownView: View {
     @Environment(TotStore.self) private var store
     let text: String
     var resultDetails = false
-    @ScaledMetric(relativeTo: .subheadline) private var paragraphLineHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var paragraphLineHeight: CGFloat = 24
     @ScaledMetric(relativeTo: .footnote) private var tableLineHeight: CGFloat = 22
 
     var body: some View {
@@ -16,7 +16,7 @@ struct MarkdownView: View {
             VStack(alignment: .leading, spacing: resultDetails ? 8 : 12) {
                 ForEach(paragraphs.indices, id: \.self) { index in
                     Text(verbatim: String(paragraphs[index]))
-                        .font(.tot(.subheadline)).lineSpacing(max(0, paragraphLineHeight - TotTypography.uiFont(.subheadline, size: 15).lineHeight))
+                        .modifier(TranscriptBodyStyle())
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -32,12 +32,12 @@ struct MarkdownView: View {
     private var richText: some View {
         EnrichedMarkdownText(text)
             .markdownTheme {
-                Paragraph().lineHeight(paragraphLineHeight).font(.tot(.subheadline)).foregroundStyle(theme.foreground).marginBottom(resultDetails ? 8 : 12)
+                Paragraph().lineHeight(paragraphLineHeight).font(.tot(.body)).foregroundStyle(theme.foreground).marginBottom(resultDetails ? 8 : 12)
                 Heading(1).font(.tot(.title3)).foregroundStyle(theme.foreground)
                 Heading(2).font(.tot(.headline)).foregroundStyle(theme.foreground)
                 Heading(3).font(.tot(.subheadline, weight: .medium)).foregroundStyle(theme.foreground)
                 EnrichedMarkdown.Table().lineHeight(tableLineHeight)
-                Blockquote().font(.tot(.subheadline)).lineHeight(paragraphLineHeight)
+                Blockquote().font(.tot(.body)).lineHeight(paragraphLineHeight)
                     .foregroundStyle(theme.foreground).background(theme.muted)
                     .border(theme.border, width: 3).gapWidth(12).marginBottom(resultDetails ? 8 : 12)
                 if resultDetails {

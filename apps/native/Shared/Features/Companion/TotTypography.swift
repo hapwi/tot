@@ -32,3 +32,14 @@ enum TotTypography {
         return UIFontMetrics(forTextStyle: style).scaledFont(for: font)
     }
 }
+
+
+/// Message prose shares a type size and line spacing across both sides of the transcript.
+struct TranscriptBodyStyle: ViewModifier {
+    @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 24
+
+    func body(content: Content) -> some View {
+        content.font(.tot(.body))
+            .lineSpacing(max(0, lineHeight - TotTypography.uiFont(.body, size: 17).lineHeight))
+    }
+}

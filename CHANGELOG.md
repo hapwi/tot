@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Your iPhone message bubbles use the same body text size and line spacing as Tot’s replies.
+
+- The iPhone down arrow stops a history scroll and returns to the latest message as earlier rows finish loading.
+
 - On iPhone, messages sent directly to a persona show its icon and name above the bubble. On iPhone and desktop, the persona’s working timer appears with its card.
 
 - Desktop places the Tab hint immediately after the suggested reply.

@@ -260,7 +260,7 @@ struct WorkerThreadView: View {
                 HStack(spacing: 0) {
                     Spacer(minLength: 32)
                     VStack(alignment: .trailing, spacing: 10) {
-                        Text(verbatim: text).font(.tot(.subheadline)).lineSpacing(4).textSelection(.enabled)
+                        Text(verbatim: text).modifier(TranscriptBodyStyle()).textSelection(.enabled)
                             .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
                         if item.isTaskUpdate && (text.count > 300 || text.split(separator: "\n").count > 6) {
                             Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
