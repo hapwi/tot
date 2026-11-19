@@ -1,6 +1,6 @@
 import Foundation
 
-/// Each destination opens the same settings component that desktop uses.
+/// Native destinations backed by the paired Tot host.
 enum HostPanel: String, CaseIterable, Identifiable {
     case projects = "workers", routines, personas = "actas", hapstack
     case review

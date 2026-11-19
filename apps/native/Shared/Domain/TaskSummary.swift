@@ -116,6 +116,7 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
         let number: Int
         let title: String?
         let state: String?
+        var headCommit: String? = nil
         let isDraft: Bool?
         let checks: Checks?
         struct Checks: Decodable, Sendable { let total: Int; let passed: Int; let failed: Int; let pending: Int }

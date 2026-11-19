@@ -24,9 +24,12 @@ const reads = new Set([...pairing.slice(pairing.indexOf('const reads')).split(']
 const writes = Object.fromEntries([...pairing.slice(0, pairing.indexOf('const reads')).matchAll(/["'](\/api\/[^"']+)["']:\s*["']([^"']+)["']/g)].map(m => [m[1], m[2]]));
 const scopes = new Set([...pairing.slice(pairing.indexOf('PAIRING_SCOPES'), pairing.indexOf('];', pairing.indexOf('PAIRING_SCOPES'))).matchAll(/["']([^"']+)["']/g)].map(m => m[1]));
 
+const environmentApi = existsTs('src/environment-api.ts') ? read('src/environment-api.ts') : '';
+const environmentActions = new Set([...environmentApi.matchAll(/case "([a-z-]+)":/g)].map(m => '/api/environments/' + m[1]));
 const calls = [];
 for (const [path, text] of sources) {
   for (const m of text.matchAll(/\.(get|getData|post|postResult|events)\(\s*"(\/api\/[A-Za-z0-9/_-]+)/g)) calls.push([m[1].startsWith('post') ? 'POST' : 'GET', m[2], path]);
+  for (const m of text.matchAll(/model\.change\("(\/api\/providers\/[a-z-]+)"/g)) calls.push(['POST', m[1], path]);
   if (/\.events\s*\{|api\.events/.test(text)) calls.push(['GET', '/api/events', path]);
   if (path.endsWith('/ComposerDraft.swift')) {
     for (const match of text.matchAll(/"(\/api\/(?:message(?:\/context)?|act-as\/(?:photo-)?message))"/g))
@@ -38,7 +41,9 @@ for (const [path, text] of sources) {
 }
 const unique = new Map(calls.map(([method, route, file]) => [`${method} ${route}`, [method, route, file]]));
 for (const [method, route] of unique.values()) {
-  if (!server.includes(`"${route}"`) && !server.includes(`'${route}'`)) fail(`${method} ${route} has no route in the Tot server`);
+  const environmentRoute = server.includes('handleEnvironmentRequest(') &&
+    (method === 'POST' ? environmentActions.has(route) : environmentApi.includes(`pathname === "${route}"`));
+  if (!environmentRoute && !server.includes(`"${route}"`) && !server.includes(`'${route}'`)) fail(`${method} ${route} has no route in the Tot server`);
   if (method === 'GET' && !reads.has(route)) fail(`GET ${route} is not on the paired-device read allowlist`);
   if (method === 'POST') {
     if (!writes[route]) fail(`POST ${route} is not on the paired-device write allowlist`);
