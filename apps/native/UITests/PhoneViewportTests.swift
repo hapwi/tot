@@ -161,6 +161,42 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, draft)
     }
 
+    func testPairedHistoryKeepsPlaceAcrossKeyboard() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["tot.composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 40))
+        let transcript = app.scrollViews["tot.transcript"]
+        let jump = app.buttons["tot.jump-to-latest"]
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
+        let messages = transcript.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'"))
+        let y = app.frame.height * 0.32
+        let visible = messages.allElementsBoundByIndex.filter {
+            $0.frame.maxY > 110 && $0.frame.minY < y + 100
+        }
+        let id = try XCTUnwrap(visible.min {
+            abs($0.frame.midY - y) < abs($1.frame.midY - y)
+        }?.identifier)
+        let anchor = messages.matching(identifier: id).firstMatch
+        let before = anchor.frame.minY
+        capture("history-before-keyboard")
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        capture("history-keyboard-open")
+        XCTAssertEqual(anchor.frame.minY, before, accuracy: 2)
+        XCTAssertTrue(jump.isHittable)
+        app.totMenu.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        capture("history-keyboard-closed")
+        XCTAssertEqual(anchor.frame.minY, before, accuracy: 2)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.6)).tap()
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 4))
+    }
+
     private func scrollToLatest(_ app: XCUIApplication) {
         let jump = app.buttons["tot.jump-to-latest"]
         if jump.exists { jump.tap() }
