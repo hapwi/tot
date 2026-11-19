@@ -221,8 +221,10 @@ private struct ConversationTranscript: View {
                     if new.atEnd {
                         following = true
                         returning = false
-                    } else if following && !userScrolling && old.height != new.height {
-                        position.scrollTo(edge: .bottom)
+                    } else if following && !returning && !userScrolling && old.height != new.height {
+                        // The keyboard already animates the viewport. Correct a missed inset in
+                        // that frame without starting a second SwiftUI scroll or realizing a row.
+                        scroller.moveToBottom(animated: false)
                     }
                 }
                 .onScrollPhaseChange { _, phase in
@@ -300,10 +302,7 @@ private struct ConversationTranscript: View {
                                 following = true
                                 if let view = scroller.view {
                                     view.stopScrollingAndZooming()
-                                    view.layoutIfNeeded()
-                                    let bottom = max(-view.adjustedContentInset.top,
-                                                     view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
-                                    view.setContentOffset(CGPoint(x: view.contentOffset.x, y: bottom), animated: !reduceMotion)
+                                    scroller.moveToBottom(animated: !reduceMotion)
                                 } else {
                                     position.scrollTo(edge: .bottom)
                                 }
@@ -406,6 +405,14 @@ private struct ConversationTranscript: View {
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
 @MainActor private final class TranscriptScroller {
     weak var view: UIScrollView?
+
+    func moveToBottom(animated: Bool) {
+        guard let view else { return }
+        let y = max(-view.adjustedContentInset.top,
+                    view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+        guard abs(view.contentOffset.y - y) > 0.5 else { return }
+        view.setContentOffset(CGPoint(x: view.contentOffset.x, y: y), animated: animated)
+    }
 
     /// A history row's rich text renders after the row appears (the Markdown SDK starts every new text
     /// view empty) and cards finish loading late, so a row realized at the top edge while scrolling up
