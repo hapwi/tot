@@ -79,6 +79,8 @@ final class TotStore {
     private var older: [ChatMessage] = []
     private var personaWorking = false
     private var personaWaiting = false
+    private var personaRevision: String?
+    private var activePersonas: [PersonaActivity] = []
     var selectedPersona: String?
     private var loadedPersonas = false
     private var personaNames: [String: String] = [:]
@@ -265,10 +267,20 @@ final class TotStore {
     /// project activity are not repeated.
     var delegatedChildren: [ConversationWindow.Child] {
         guard phase == "Connected", threadCurrent, let children = threadWindow?.children, !children.isEmpty else { return [] }
-        let shown = Set(ProjectActivity.groups(agents).flatMap(\.agents).map(\.threadId))
+        let shown = Set(projectActivity.flatMap(\.agents)
+            .filter { ($0.environmentId ?? personaEnvironment) == personaEnvironment }.map(\.threadId))
         return children.filter { child in child.childThreadId.map { !shown.contains($0) } ?? true }
     }
-    var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
+    var personaActivity: [PersonaActivity] { phase == "Connected" ? activePersonas : [] }
+    var personaEnvironment: String? { state?.coordinator?.session?.environmentId }
+    var projectActivity: [ProjectActivity] {
+        let agents = agents
+        guard !personaActivity.isEmpty, let environment = personaEnvironment else { return ProjectActivity.groups(agents) }
+        let personaThreads = Set(personaActivity.flatMap { persona in
+            persona.threads.map(\.id) + persona.children(in: agents, environment: environment).map(\.threadId)
+        })
+        return ProjectActivity.groups(agents.filter { $0.environmentId != environment || !personaThreads.contains($0.threadId) })
+    }
     var coordinatorActivityLabel: String? {
         if conversationTarget != nil {
             guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
@@ -437,7 +449,7 @@ final class TotStore {
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]; knownOrder = []
         draft.parkSubmission()
         for message in draft.outbox { publish(message) }
-        workByID = [:]; loadedPersonas = false; personaNames = [:]; personaSummaries = []; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+        workByID = [:]; resetPersonas(); rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         restoreCachedConversation()
         phase = "Connecting"
@@ -492,7 +504,7 @@ final class TotStore {
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; loadedPersonas = false; personaNames = [:]; personaSummaries = []; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+            workByID = [:]; resetPersonas(); rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -689,7 +701,7 @@ final class TotStore {
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-        let readPersonas = personaWorking || personaWaiting || !loadedPersonas || state?.personasRevision != next.personasRevision
+        let readPersonas = personaWorking || personaWaiting || !loadedPersonas || personaRevision != next.personasRevision
         // The first host state, or one replacing a restored copy, is projected in the same update so the
         // transcript never shows an empty frame between the handshake and its history.
         let firstProjection = state == nil || restoredSnapshot || messages.isEmpty
@@ -737,22 +749,31 @@ final class TotStore {
         }
         reconcileOutbox(next.messages)
         if readPersonas {
-            struct Activity: Decodable, Sendable { let working: Bool?; let attention: String? }
             struct Persona: Decodable, Sendable {
-                let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [Activity]?
+                let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [PersonaActivity.Thread]?
                 let icon: String?; let color: String?; let updatedAt: String?
                 let description: String?; let threadId: String?
-                var activeThreads: [Activity] {
-                    if let threads, !threads.isEmpty { return threads }
-                    return [Activity(working: working, attention: attention)]
+                let startedAt: String?
+                var activeThreads: [PersonaActivity.Thread] {
+                    let candidates: [PersonaActivity.Thread]
+                    if let threads, !threads.isEmpty { candidates = threads }
+                    else if let threadId {
+                        candidates = [.init(threadId: threadId, title: "Main conversation", working: working, startedAt: startedAt, attention: attention)]
+                    } else { candidates = [] }
+                    return candidates.filter { $0.isWorking || $0.needsInput }
                 }
             }
             struct Catalog: Decodable, Sendable { let personas: [Persona] }
             if let catalog: Catalog = try? await api.get("/api/act-as"), self.api === api {
                 if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-                let threads = catalog.personas.flatMap(\.activeThreads)
-                personaWaiting = threads.contains { ["question", "approval"].contains($0.attention ?? "") }
-                personaWorking = threads.contains { $0.working == true && $0.attention == nil }
+                activePersonas = catalog.personas.compactMap { persona in
+                    let threads = persona.activeThreads
+                    return threads.isEmpty ? nil : PersonaActivity(id: persona.id, name: persona.name, threads: threads)
+                }
+                personaWaiting = activePersonas.contains(where: \.needsInput)
+                personaWorking = activePersonas.contains { $0.threads.contains(where: \.isWorking) } ||
+                    catalog.personas.contains { $0.threadId == nil && $0.working == true && $0.attention == nil }
+                personaRevision = next.personasRevision
                 loadedPersonas = true
                 personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
                 personaSummaries = catalog.personas.map {
@@ -765,6 +786,18 @@ final class TotStore {
             }
             guard self.api === api else { return }
         }
+    }
+
+    private func resetPersonas() {
+        loadedPersonas = false
+        personaRevision = nil
+        activePersonas = []
+        personaNames = [:]
+        personaSummaries = []
+        personaProfiles = [:]
+        selectedPersona = nil
+        personaWorking = false
+        personaWaiting = false
     }
 
     private func retireEchoes(in messages: [ChatMessage]) {

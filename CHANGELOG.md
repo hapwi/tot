@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Active personas now appear above the iPhone composer with their avatar, work status, and time in progress. Tap a card to see their conversations and workers. Project worker cards now appear as workers start and show when approval is needed.
 - Typing `/` in the iPhone composer now shows matching commands and saved personas. Choosing a persona attaches a removable chip with their name and avatar, and sends the message to them.
 
 - iPhone now shows Tot's result cards the way desktop does. A reply with sourced results, such as Fantasy Manager's injury update, shows a native card between its paragraphs instead of a block of raw JSON. This applies to new and saved replies, to persona and worker results and to project threads. iPhone supports the same card types as desktop: scores, events and agendas, facts, tables, weather, flights, deliveries, email, quotes and work status. A card that is still streaming or has invalid data stays hidden, as on desktop. Other code blocks, links and the reply order don't change.

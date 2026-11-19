@@ -6,6 +6,7 @@ struct Agent: Decodable, Identifiable, Sendable {
     let driverKind: String?
     let startedAt: String?
     let threadId: String
+    let parentThreadId: String?
     let title: String
     let status: String
     let projectTitle: String?

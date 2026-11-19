@@ -5,14 +5,16 @@ struct AgentsBar: View {
     @Environment(TotStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selected: ProjectActivity?
+    @State private var selectedPersona: PersonaActivity?
     @State private var action: Agent?
     var maxListHeight: CGFloat = 256
 
     var body: some View {
         let groups = store.projectActivity
+        let personas = store.personaActivity
         // The parent animates arrival and removal together with the transcript inset.
         let children = store.delegatedChildren
-        DockSlot(present: !groups.isEmpty || store.coordinatorActivityLabel != nil || !children.isEmpty) {
+        DockSlot(present: !groups.isEmpty || !personas.isEmpty || store.coordinatorActivityLabel != nil || !children.isEmpty) {
             GlassEffectContainer(spacing: 8) {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -26,6 +28,9 @@ struct AgentsBar: View {
                             .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("tot.coordinator-working")
+                        }
+                        ForEach(personas) { persona in
+                            personaCard(persona)
                         }
                         // Delegated work Tot started keeps its own pill until that child's run ends.
                         ForEach(children) { child in
@@ -51,7 +56,7 @@ struct AgentsBar: View {
                                         if group.agents.count > 1 {
                                             Text("\(group.agents.count)").font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
                                         }
-                                        if group.needsAnswer {
+                                        if group.needsAnswer || group.needsApproval {
                                             Image(systemName: "questionmark.circle.fill").foregroundStyle(theme.waiting)
                                         }
                                     }
@@ -93,6 +98,45 @@ struct AgentsBar: View {
                 Text("The worker keeps its existing thread and edits. Host permissions and pending approvals still apply.")
             }
         }
+        .sheet(item: $selectedPersona) { persona in
+            if let environment = store.personaEnvironment {
+                NavigationStack { PersonaActivityView(persona: persona, environment: environment) }.sheetSizing(expandable: true)
+            }
+        }
+    }
+
+    private func personaCard(_ persona: PersonaActivity) -> some View {
+        let profile = store.personaProfiles[persona.id]
+        let workers = store.personaEnvironment.map { persona.children(in: store.agents, environment: $0).count } ?? 0
+        let count = persona.threads.count + workers
+        let label = persona.needsInput ? "\(persona.name) needs you" : "\(persona.name) is working"
+        return Button { selectedPersona = persona } label: {
+            HStack(spacing: 8) {
+                PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                            updatedAt: profile?.updatedAt ?? "", size: 23)
+                Text(label).font(.tot(.footnote, weight: .medium))
+                    .foregroundStyle(persona.needsInput ? theme.waiting : theme.foreground)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : 200)
+                if !persona.needsInput, let start = persona.startedAt, start <= .now {
+                    Text(timerInterval: start ... .distantFuture, countsDown: false)
+                        .font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
+                        .fixedSize().accessibilityHidden(true)
+                }
+                if count > 1 {
+                    Text(count.formatted()).font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
+                }
+            }
+            .padding(.leading, 7).padding(.trailing, 12)
+            .frame(minHeight: 44)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .disabled(store.personaEnvironment == nil)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityIdentifier("tot.persona-activity.\(persona.id)")
+        .accessibilityLabel(label + (count > 1 ? ", \(count) threads" : ""))
+        .accessibilityHint("Shows persona conversations and workers")
     }
 }
 
