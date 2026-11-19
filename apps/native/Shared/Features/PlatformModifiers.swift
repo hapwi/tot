@@ -153,3 +153,66 @@ extension PhoneToggle where Label == Text {
         self.init(isOn: isOn) { Text(title) }
     }
 }
+
+/// A docked card above the composer that leaves by closing toward its own centerline: no slide,
+/// no fade. While it closes, an invisible stand-in keeps its room so neither the outgoing card nor
+/// the stack around it reflows; the room is released once the card is gone.
+struct DockSlot<Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let present: Bool
+    var insertion: AnyTransition = .move(edge: .bottom).combined(with: .opacity)
+    @ViewBuilder let content: Content
+    @State private var height: CGFloat = 0
+
+    var body: some View {
+        if present {
+            content
+                .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+                .transition(.asymmetric(insertion: insertion, removal: .dockContraction))
+        } else if !reduceMotion, height > 0 {
+            Color.clear.frame(height: height)
+                .accessibilityHidden(true).allowsHitTesting(false)
+                .transition(.identity)
+                .task {
+                    try? await Task.sleep(for: .seconds(DockContraction.duration))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.smooth(duration: DockContraction.duration)) { height = 0 }
+                }
+        }
+    }
+}
+
+extension AnyTransition {
+    /// Removal for docked cards: closes in place toward the card's center.
+    static var dockContraction: AnyTransition { AnyTransition(DockContraction()) }
+}
+
+/// The card settles slightly smaller while a clip closes from its top and bottom edges onto its
+/// centerline. Opacity is untouched, so nothing ghosts, and nothing is offset.
+struct DockContraction: Transition {
+    static let duration: Double = 0.22
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let closed = !phase.isIdentity
+        content
+            .scaleEffect(closed ? 0.96 : 1, anchor: .center)
+            .clipShape(CenterClosingClip(progress: closed ? 1 : 0))
+    }
+}
+
+/// At rest it reaches past the card so glass shadows are not cut; closing, it shrinks to a line.
+private struct CenterClosingClip: Shape {
+    var progress: CGFloat
+    var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let outset: CGFloat = 24
+        let open = 1 - min(max(progress, 0), 1)
+        let reach = outset * max(0, 1 - progress * 4)
+        let height = rect.height * open + reach * 2
+        return Path(CGRect(x: rect.minX - outset, y: rect.midY - height / 2, width: rect.width + outset * 2, height: height))
+    }
+}

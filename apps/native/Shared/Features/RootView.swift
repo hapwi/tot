@@ -43,9 +43,10 @@ struct RootView: View {
                                 .onTapGesture { }
                                 .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
                         }.sharedBackgroundVisibility(.hidden)
+                        // Hide the bar's automatic capsule so the button's own circle is the only glass.
                         ToolbarItem(placement: .topBarTrailing) {
                             moreMenu
-                        }
+                        }.sharedBackgroundVisibility(.hidden)
                     }
             }
         }
@@ -111,6 +112,7 @@ struct RootView: View {
         #if canImport(UIKit)
         MoreMenuButton { section = $0 }
             .frame(width: 44, height: 44)
+            .glassEffect(.regular.interactive(), in: .circle)
         #else
         Menu {
             Button("Tasks", systemImage: "checklist") { section = .tasks }
@@ -121,8 +123,11 @@ struct RootView: View {
                 .accessibilityIdentifier("tot.settings")
         } label: {
             Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
+                .font(.system(size: 15, weight: .medium))
         }
         .tint(.primary).accessibilityIdentifier("tot.menu")
+        .frame(width: 44, height: 44)
+        .glassEffect(.regular.interactive(), in: .circle)
         #endif
     }
 
@@ -183,6 +188,7 @@ private struct MoreMenuButton: UIViewRepresentable {
     func makeUIView(context: Context) -> UIButton {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: "ellipsis")
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
         configuration.baseForegroundColor = .label
         configuration.contentInsets = .zero
         let button = UIButton(configuration: configuration)

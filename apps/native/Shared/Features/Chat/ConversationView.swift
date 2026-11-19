@@ -302,8 +302,8 @@ private struct ConversationTranscript: View {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
                 AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
-                if !docked.isEmpty {
-                    // Bounded by the room above the keyboard; the transcript keeps a readable strip.
+                // Bounded by the room above the keyboard; the transcript keeps a readable strip.
+                DockSlot(present: !docked.isEmpty) {
                     RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),
                                 openThread: { worker, key in workerQuestion = key; openWorker = worker },
                                 focus: $dockFocus)
