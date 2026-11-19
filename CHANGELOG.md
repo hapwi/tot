@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Desktop shows a small Tab hint when the composer offers a suggested reply.
+- Tot can recover from a persona handoff rejected for missing or mismatched user evidence. The tool explains how to correct the call using the current message.
+
 - On iPhone, the reconnecting notice sits above the composer and the saved chat stays in place. Tot keeps retrying the saved host while the app is open and retries right away when the network changes or you return to the app.
 
 - Chat result cards on desktop and iPhone now show full values. On narrow screens, each value wraps below its label. Wider cards line up labels and values in columns.

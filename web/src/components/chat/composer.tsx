@@ -72,6 +72,7 @@ import { PromptStash, type StashedPrompt } from "./prompt-stash";
 import { ListChecksIcon, MaskTheaterIcon, PaletteIcon, ReplyIcon, XIcon } from "@/components/icons";
 import { cn } from "@/lib/utils";
 import { InputGroup, InputGroupTextarea } from "@/components/ui/input-group";
+import { Kbd } from "@/components/ui/kbd";
 import { Button } from "@/components/ui/button";
 import { isPasteAsTextShortcut } from "@/lib/text-paste";
 import { PastedTextViewer } from "@/components/pasted-text-viewer";
@@ -1948,31 +1949,41 @@ function ComposerEditor({
       <label htmlFor="composer" className="sr-only">
         Message {prefs.nickname || "Tot"}
       </label>
-      <InputGroupTextarea
-        id="composer"
-        data-testid="composer-editor"
-        ref={editorRef}
-        value={draft}
-        readOnly={busy}
-        onChange={(event) => {
-          update(event.target.value);
-          setCaret(event.target.selectionStart);
-        }}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-        onBlur={flushDraft}
-        rows={1}
-        enterKeyHint={mobile ? "enter" : "send"}
-        maxLength={30000}
-        placeholder={suggestion ?? `Ask ${prefs.nickname || "Tot"} anything`}
-        aria-description={
-          suggestion
-            ? "Suggested next message. Press Tab to use it or Escape to dismiss it."
-            : undefined
-        }
-        className="max-h-[min(12rem,32dvh)] min-h-12 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
-        onKeyDown={handleKeyDown}
-        onPaste={handlePaste}
-      />
+      <div className="flex w-full min-w-0 items-start">
+        <InputGroupTextarea
+          id="composer"
+          data-testid="composer-editor"
+          ref={editorRef}
+          value={draft}
+          readOnly={busy}
+          onChange={(event) => {
+            update(event.target.value);
+            setCaret(event.target.selectionStart);
+          }}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onBlur={flushDraft}
+          rows={1}
+          enterKeyHint={mobile ? "enter" : "send"}
+          maxLength={30000}
+          placeholder={suggestion ?? `Ask ${prefs.nickname || "Tot"} anything`}
+          aria-description={
+            suggestion
+              ? "Suggested next message. Press Tab to use it or Escape to dismiss it."
+              : undefined
+          }
+          className="max-h-[min(12rem,32dvh)] min-h-12 min-w-0 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
+          onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
+        />
+        {suggestion && !mobile && (
+          <Kbd
+            aria-hidden
+            className="mt-3 mr-3 shrink-0 border border-border bg-transparent px-1.5"
+          >
+            Tab
+          </Kbd>
+        )}
+      </div>
       {/* Phones have no Tab key, so the suggestion gets a tap target there. */}
       {suggestion && mobile && (
         <button

@@ -74,7 +74,11 @@ export const actAsTools = [
           description:
             "send: start an independent authorized job in another private thread; never relaunch existing work.",
         },
-        evidence: string,
+        evidence: {
+          type: "string",
+          description:
+            "Required for send (including ordinary handoffs and follow-ups), save, and delete. Copy a contiguous, verbatim excerpt of the current user message that authorizes the action. Keep it separate from the message to the persona. If rejected, correct evidence and retry the same action before reporting a blocker.",
+        },
         name: string,
         description: string,
         instructions: string,

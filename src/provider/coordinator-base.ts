@@ -365,13 +365,13 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
         return this.actAs.command(rawArgs, continuation.sourceWorkId, continuation.id);
       }
       if (!["list", "get", "read"].includes(String(rawArgs.action))) {
-        if (
-          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
-          typeof rawArgs.evidence !== "string" ||
-          !rawArgs.evidence.trim() ||
-          !work.request.includes(rawArgs.evidence)
-        )
-          throw new Error("Act As changes need the exact current user's instruction.");
+        if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("This background turn cannot authorize an Act As change.");
+        const evidence = typeof rawArgs.evidence === "string" ? rawArgs.evidence.trim() : "";
+        if (!evidence || !work.request.includes(evidence))
+          throw new Error(
+            `Act As did not run the action because evidence ${evidence ? "does not match the current user message" : "is missing"}. If the current user message authorizes this action, retry with a contiguous quote from that message in the evidence field. Keep the other fields the same.`,
+          );
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();
