@@ -1003,6 +1003,153 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     }),
   );
 
+  // iPhone direct sends: `tot-ios:<messageId>` commands with automatic delivery. A follow-up
+  // tapped before the first turn runs is queued once, survives a resent frame, and steers into
+  // the first turn rather than starting another.
+  it.effect("keeps an early iPhone follow-up to one message and steers it into the first turn", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const threadId = ThreadId.make("runtime-ios-follow-up");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("runtime-ios-follow-up-create"),
+        threadId,
+        projectId: ProjectId.make("runtime-ios-follow-up-project"),
+        title: "iPhone follow-up",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+      });
+      const send = (messageId: string, text: string) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "mobile",
+          commandId: CommandId.make(`tot-ios:${messageId}`),
+          threadId,
+          messageId: MessageId.make(messageId),
+          text,
+          attachments: [],
+          deliveryIntent: "auto",
+          preserveActiveModel: true,
+          dispatchMode: { type: "start_immediately" },
+        });
+      yield* send("ios-first", "Start work.");
+      const started = yield* orchestrator.getThreadProjection(threadId);
+      assert.lengthOf(started.runs, 1);
+      const run = started.runs[0]!;
+      assert.notEqual(run.status, "running");
+
+      const followUpId = MessageId.make("ios-follow-up");
+      yield* send(followUpId, "Also include this.");
+      // A reconnect may resend the same frame; the command receipt keeps one message.
+      yield* send(followUpId, "Also include this.").pipe(Effect.ignore);
+      const queued = yield* orchestrator.getThreadProjection(threadId);
+      assert.deepEqual(
+        queued.messages.filter((message) => message.role === "user").map((message) => message.id),
+        [MessageId.make("ios-first"), followUpId],
+      );
+      assert.lengthOf(queued.runs, 2);
+      const queuedRun = queued.runs.find((candidate) => candidate.userMessageId === followUpId)!;
+      assert.equal(queuedRun.status, "queued");
+
+      const providerThread = queued.providerThreads[0]!;
+      const now = yield* DateTime.now;
+      const providerSession = {
+        id: providerThread.providerSessionId!,
+        driver,
+        providerInstanceId: modelSelection.instanceId,
+        status: "running" as const,
+        cwd: process.cwd(),
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      };
+      const providerTurn = {
+        id: ProviderTurnId.make("runtime-ios-follow-up-turn"),
+        providerThreadId: providerThread.id,
+        nodeId: run.rootNodeId!,
+        runAttemptId: run.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running" as const,
+        startedAt: now,
+        completedAt: null,
+      };
+      yield* eventSink.write({
+        commandId: CommandId.make("runtime-ios-follow-up-running"),
+        events: [
+          {
+            id: EventId.make("runtime-ios-follow-up-run-event"),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "running", startedAt: now },
+          },
+          {
+            id: EventId.make("runtime-ios-follow-up-session-event"),
+            type: "provider-session.attached",
+            threadId,
+            occurredAt: now,
+            payload: providerSession,
+          },
+          {
+            id: EventId.make("runtime-ios-follow-up-turn-event"),
+            type: "provider-turn.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: providerTurn,
+          },
+        ],
+      });
+      const sessionSpy = vi
+        .spyOn(sessions, "get")
+        .mockReturnValue(
+          Effect.succeed(
+            Option.some({ providerSession } as ProviderAdapter.ProviderAdapterV2SessionRuntime),
+          ),
+        );
+      yield* Effect.addFinalizer(() => Effect.sync(() => sessionSpy.mockRestore()));
+
+      // The iPhone promotes its exact queued follow-up once the first turn advertises steering.
+      const promoteId = CommandId.make(`tot-ios:steer:${queuedRun.id}:${run.id}`);
+      yield* orchestrator.dispatch({
+        type: "queued-message.promote-to-steer",
+        commandId: promoteId,
+        threadId,
+        queuedRunId: queuedRun.id,
+        targetRunId: run.id,
+      });
+      const steered = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(steered.messages.find((message) => message.id === followUpId)?.runId, run.id);
+      assert.equal(
+        steered.runs.find((candidate) => candidate.id === queuedRun.id)?.status,
+        "cancelled",
+      );
+      assert.deepEqual(
+        steered.runs
+          .filter((candidate) => candidate.status !== "cancelled")
+          .map((candidate) => candidate.id),
+        [run.id],
+      );
+      assert.deepEqual(
+        (yield* outbox.listByCommandId(promoteId)).map((effect) => effect.request.type),
+        ["provider-turn.steer"],
+      );
+    }),
+  );
+
   it.effect("answers an async question after its provider exits and commits the answer once", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

@@ -73,6 +73,7 @@ private struct ConversationTranscript: View {
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var position = ScrollPosition(edge: .bottom)
+    @State private var sendScroll: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geometry in
@@ -128,12 +129,20 @@ private struct ConversationTranscript: View {
                 }
                 .scrollEdgeEffectHidden(true, for: .bottom)
                 .accessibilityIdentifier("tot.transcript")
+                #if DEBUG
+                // Fixture-only probe: separates a missing store row from one the lazy stack never rendered.
+                .accessibilityValue(ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1"
+                    ? "rows=\(rows.count) last=\(rows.last?.id ?? "-") following=\(following) atEnd=\(atEnd) scrolling=\(userScrolling)" : "")
+                #endif
                 .scrollPosition($position, anchor: .bottom)
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
                     let visible = ids.contains("tot.transcript.end")
                     atEnd = visible
                     if visible { following = true }
-                    else if userScrolling { following = false }
+                    else if userScrolling {
+                        sendScroll?.cancel()
+                        following = false
+                    }
                 }
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
@@ -144,7 +153,10 @@ private struct ConversationTranscript: View {
                 .onScrollPhaseChange { _, phase in
                     let wasScrolling = userScrolling
                     userScrolling = phase == .interacting || phase == .decelerating
-                    if userScrolling { following = false }
+                    if userScrolling {
+                        sendScroll?.cancel()
+                        following = false
+                    }
                     if wasScrolling && phase == .idle { following = atEnd }
                 }
                 .task(id: rows.isEmpty) {
@@ -174,10 +186,21 @@ private struct ConversationTranscript: View {
                     withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
                 }
                 .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                    guard let pending else { return }
-                    following = true
-                    proxy.scrollTo("message:\(pending)", anchor: .bottom)
+                    guard pending != nil else { return }
+                    // Like T3 mobile, let the optimistic row commit before choosing the end offset.
+                    // Scrolling inside the insertion's own update leaves the lazy stack at its
+                    // previous layout: the offset moves, the new rows never render.
+                    sendScroll?.cancel()
+                    sendScroll = Task { @MainActor in
+                        for delay in [16, 250] {
+                            try? await Task.sleep(for: .milliseconds(delay))
+                            guard !Task.isCancelled, !userScrolling else { return }
+                            following = true
+                            proxy.scrollTo("tot.transcript.end", anchor: .bottom)
+                        }
+                    }
                 }
+                .onDisappear { sendScroll?.cancel() }
                 .dismissKeyboardOnScroll()
 
                 .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }
@@ -235,7 +258,7 @@ private struct ConversationTranscript: View {
                 following = false
                 Task {
                     await store.loadOlder()
-                    if let firstRow { proxy.scrollTo(firstRow, anchor: .top) }
+                    if !following, let firstRow { proxy.scrollTo(firstRow, anchor: .top) }
                 }
             } label: {
                 HStack(spacing: 6) {

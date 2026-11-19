@@ -165,9 +165,7 @@ struct ComposerView: View {
                         .accessibilityIdentifier("tot.stop")
                         .transition(.identity)
                 }
-                if dictation.phase != .transcribing {
-                    submissionControl.transition(.identity)
-                }
+                submissionControl
             }
             DictationWaveform(dictation: dictation)
                 .mask(alignment: .trailing) {
@@ -325,7 +323,8 @@ struct ComposerView: View {
         }
         let label = switch dictation.phase {
         case .idle: voice ? "Dictate message" : store.sending ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
-        case .preparing, .recording, .transcribing: "Finish dictation"
+        case .preparing, .recording: "Finish dictation"
+        case .transcribing: "Transcribing dictation"
         }
         return Button {
             if !voice { store.send(); return }
@@ -333,7 +332,7 @@ struct ComposerView: View {
             case .idle:
                 let original = store.composerText
                 let host = store.connection?.instanceId
-                dictation.start { text in
+                dictation.start(completion: reduceMotion ? nil : .smooth(duration: 0.28)) { text in
                     guard store.connection?.instanceId == host, store.composerText == original, editable else { return }
                     store.composerText = text
                 }
@@ -343,13 +342,17 @@ struct ComposerView: View {
         } label: {
             ZStack {
                 Circle().fill(voiceActive || enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
-                if store.sending {
+                // Transcription keeps Finish in place and spins inside the same circle.
+                if store.sending || dictation.phase == .transcribing {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
+                        .transition(.identity)
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(voiceActive || enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
+                        .opacity(dictation.phase == .preparing ? 0.5 : 1)
+                        .transition(.identity)
                 }
             }
             .frame(width: voiceActive ? 34 : 32, height: voiceActive ? 34 : 32)

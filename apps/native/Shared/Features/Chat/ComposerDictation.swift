@@ -1,6 +1,7 @@
 import AVFAudio
 import Observation
 import Speech
+import SwiftUI
 
 /// Apple supplies the language model. The recording is temporary and never enters the attachment queue.
 @MainActor @Observable
@@ -15,12 +16,16 @@ final class ComposerDictation {
     private var ownsAudioSession = false
     private var transcriber: SpeechTranscriber?
     private var insert: ((String) -> Void)?
+    private var completion: Animation?
 
-    func start(insert: @escaping (String) -> Void) {
+    /// `completion` animates the transcript and the return to the editor as one transaction,
+    /// so the composer's height and the transcript inset move together.
+    func start(completion: Animation?, insert: @escaping (String) -> Void) {
         guard phase == .idle else { return }
         let id = UUID()
         sessionID = id
         self.insert = insert
+        self.completion = completion
         notice = nil
         phase = .preparing
         operation = Task {
@@ -81,8 +86,13 @@ final class ComposerDictation {
             do {
                 let text = try await Self.transcribe(url, with: module)
                 guard sessionID == id else { return }
-                if !text.isEmpty { insert?(text) }
-                cancel()
+                withAnimation(completion) {
+                    if !text.isEmpty { insert?(text) }
+                    cancel()
+                }
+                if text.isEmpty {
+                    UIAccessibility.post(notification: .announcement, argument: "No speech detected")
+                }
             } catch {
                 guard sessionID == id, !Task.isCancelled else { return }
                 cancel()
@@ -120,6 +130,7 @@ final class ComposerDictation {
         recordingURL = nil
         transcriber = nil
         insert = nil
+        completion = nil
         phase = .idle
     }
 

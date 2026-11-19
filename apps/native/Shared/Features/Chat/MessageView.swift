@@ -14,8 +14,12 @@ struct UserMessageView: View {
     @State private var expanded = false
     @State private var checking = false
     @State private var offline = false
+    @State private var entered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // Only a bubble this device just sent rises from the composer; the row's layout never moves.
+        let entering = !entered && store.awaitsSendEntrance(message.id)
         let content = store.userText.content(for: message.text)
         let text = content.source
         let collapsible = content.collapsible
@@ -49,6 +53,13 @@ struct UserMessageView: View {
                 .background(theme.muted, in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
+                .opacity(entering ? 0 : 1)
+                .scaleEffect(entering && !reduceMotion ? 0.94 : 1, anchor: .bottomTrailing)
+                .offset(y: entering && !reduceMotion ? 14 : 0)
+                .onAppear {
+                    guard store.claimSendEntrance(message.id) else { return }
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.12)) { entered = true }
+                }
             }
             if !store.directInFlight.contains(message.id), let saved = store.draft.outbox.first(where: { $0.id == message.id }) {
                 HStack(spacing: 8) {
