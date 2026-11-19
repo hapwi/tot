@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 
 import { defaultPreferences, type Preferences } from "@/lib/api";
 import { devLook } from "@/lib/companion";
@@ -53,10 +53,13 @@ export function PreferencesProvider({
 
   const phone = useMediaQuery("(max-width: 639px)");
   const { lightPalette, darkPalette } = prefs;
-  useEffect(() => {
+  useLayoutEffect(() => {
     const apply = () => {
       const root = document.documentElement;
       const background = themeBackground(dark ? darkPalette : lightPalette, dark, phone);
+      const switching = root.classList.contains("dark") !== dark ||
+        root.dataset[dark ? "totDarkTheme" : "totLightTheme"] !== (dark ? darkPalette : lightPalette);
+      if (switching) root.classList.add("tot-switching-theme");
       root.dataset.totLightTheme = lightPalette;
       root.dataset.totDarkTheme = darkPalette;
       root.classList.toggle("dark", dark);
@@ -64,6 +67,11 @@ export function PreferencesProvider({
       // iOS's translucent status bar samples the page behind the fixed shell.
       root.style.backgroundColor = background;
       document.body.style.backgroundColor = background;
+      if (switching) {
+        // Commit the new colors with transitions disabled before restoring hover effects.
+        void root.offsetWidth;
+        root.classList.remove("tot-switching-theme");
+      }
       document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
         meta.removeAttribute("media");
         meta.setAttribute("content", background);
