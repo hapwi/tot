@@ -35,7 +35,7 @@ struct NativeProjects: View {
                     Button("Try again") { Task { await load() } }
                 }
             } else {
-                ProgressView().accessibilityLabel("Loading projects")
+                SettingsLoading(label: "Loading projects")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -219,7 +219,8 @@ struct NativeProjects: View {
     private func load() async {
         guard let api = store.api else { return }
         do {
-            let next: ProjectsPayload = try await api.get("/api/projects")
+            if view == nil { view = await api.cachedSetting("/api/projects") }
+            let next: ProjectsPayload = try await api.setting("/api/projects")
             view = next; loadError = nil
             if canWrite, home == nil, !next.projects.isEmpty,
                let listing: FolderListing = try? await api.postResult("/api/projects/browse", ["path": ""]) {

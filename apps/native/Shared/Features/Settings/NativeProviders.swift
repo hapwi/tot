@@ -26,7 +26,7 @@ struct NativeProviders: View {
             }
             switch model.phase {
             case .loading:
-                Section { HStack { Spacer(); ProgressView(); Spacer() } }.listRowBackground(theme.card)
+                Section { SettingsLoading(label: "Loading providers") }.listRowBackground(theme.card)
             case .unsupported:
                 unavailable("Update this Tot host", "This host is older than provider management. Update its Tot to manage providers here.")
             case .unavailable(let reason):
@@ -350,7 +350,10 @@ private final class ProviderMaintenanceModel {
     func load(_ api: BackendClient) async {
         guard !loading else { return }
         loading = true; defer { loading = false }
-        do { accept(try await api.get("/api/providers")) }
+        do {
+            if view == nil, let cached: ProviderMaintenanceView = await api.cachedSetting("/api/providers") { accept(cached) }
+            accept(try await api.setting("/api/providers"))
+        }
         catch TotError.http(404, _) { phase = .unsupported }
         catch is CancellationError {}
         catch let error as URLError where error.code == .cancelled {}

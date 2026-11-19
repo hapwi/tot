@@ -39,7 +39,7 @@ struct NativeDevices: View {
         }
         .phoneListSurface()
         .navigationTitle("Host & devices").navigationBarTitleDisplayMode(.inline)
-        .overlay { if host == nil && error == nil { ProgressView().accessibilityLabel("Loading host and devices") } }
+        .overlay { if host == nil && error == nil { SettingsLoading(label: "Loading host and devices") } }
         .task(id: store.api?.record.deviceId) { await reloadAll() }
         .refreshable { await reloadAll(discover: true) }
         .sheet(isPresented: $pairing) {
@@ -367,16 +367,21 @@ struct NativeDevices: View {
     private func reloadAll(discover: Bool = false) async {
         error = nil
         guard let api = store.api else { return }
-        do { host = try await api.get("/api/machines") } catch { self.error = error.localizedDescription }
+        if host == nil {
+            host = await api.cachedSetting("/api/machines")
+            environments = await api.cachedSetting("/api/environments")
+            links = await api.cachedSetting("/api/host-links")
+        }
+        do { host = try await api.setting("/api/machines") } catch { self.error = error.localizedDescription }
         if discover && manage { try? await api.post("/api/environments/discover", [:]) }
         await loadEnvironments()
-        do { links = try await api.get("/api/host-links") } catch { self.error = error.localizedDescription }
+        do { links = try await api.setting("/api/host-links") } catch { self.error = error.localizedDescription }
     }
 
     private func loadEnvironments() async {
         guard let api = store.api else { return }
         do {
-            environments = try await api.get("/api/environments")
+            environments = try await api.setting("/api/environments")
             environmentsUnsupported = false
         } catch TotError.http(404, _) {
             environmentsUnsupported = true

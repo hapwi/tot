@@ -32,7 +32,7 @@ struct NativePersonas: View {
                     Button("Try again") { Task { await load() } }
                 }
             } else {
-                ProgressView().accessibilityLabel("Loading personas")
+                SettingsLoading(label: "Loading personas")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -185,7 +185,8 @@ struct NativePersonas: View {
     private func load() async {
         guard let api = store.api else { return }
         do {
-            let result: PersonasPayload = try await api.get("/api/act-as")
+            if personas == nil, let cached: PersonasPayload = await api.cachedSetting("/api/act-as") { personas = cached.personas }
+            let result: PersonasPayload = try await api.setting("/api/act-as")
             personas = result.personas; loadError = nil
         } catch is CancellationError {
         } catch {

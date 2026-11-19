@@ -26,3 +26,18 @@ struct HostPanelView: View {
         .preference(key: FullHeightDetail.self, value: true)
     }
 }
+
+/// A fast local read should never flash a spinner. A genuinely slow first read still has feedback.
+struct SettingsLoading: View {
+    let label: String
+    @State private var waiting = false
+
+    var body: some View {
+        Color.clear.frame(height: 24)
+            .overlay { if waiting { ProgressView().accessibilityLabel(label) } }
+            .task {
+                do { try await Task.sleep(for: .milliseconds(300)); waiting = true }
+                catch { }
+            }
+    }
+}

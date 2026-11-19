@@ -23,7 +23,7 @@ struct NativeRoutines: View {
                     Button("Try again") { Task { await model.load(store, force: true) } }
                 }
             } else {
-                ProgressView().accessibilityLabel("Loading routines")
+                SettingsLoading(label: "Loading routines")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -38,11 +38,13 @@ struct NativeRoutines: View {
             }
         }
         .task(id: store.connection?.deviceId) {
-            await model.loadContext(store)
+            async let context: Void = model.loadContext(store)
+            await model.load(store, quiet: true)
+            await context
             // Routines change from the conversation and their own runs; keep the open page current.
             while !Task.isCancelled {
-                await model.load(store, quiet: model.data != nil)
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                await model.load(store, quiet: true)
             }
         }
         .refreshable { await model.load(store, force: true) }
@@ -162,7 +164,9 @@ private final class RoutinesModel {
         if !quiet { loading = true }
         defer { loading = false }
         do {
-            let next: RoutinesPayload = try await api.get("/api/routines?includeHistory=1\(force ? "&refresh=1" : "")")
+            let path = "/api/routines?includeHistory=1"
+            if data == nil, let cached: RoutinesPayload = await api.cachedSetting(path), cached.owner == "tot" { data = cached }
+            let next: RoutinesPayload = try await api.setting("/api/routines?includeHistory=1\(force ? "&refresh=1" : "")", cacheAs: path)
             guard next.owner == "tot" else {
                 throw TotError.message("Update the Tot host to use Tot-owned routines. T3 scheduled tasks are separate.")
             }

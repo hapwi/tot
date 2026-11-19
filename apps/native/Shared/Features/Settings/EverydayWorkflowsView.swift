@@ -38,7 +38,7 @@ struct EverydayWorkflowsView: View {
                 }.listRowBackground(theme.card)
             }
         }.phoneListSurface().navigationTitle("Workflows")
-            .overlay { if loading && catalog == nil && error == nil { ProgressView().accessibilityLabel("Loading workflows") } }
+            .overlay { if loading && catalog == nil && error == nil { SettingsLoading(label: "Loading workflows") } }
             .task { await reload() }.refreshable { await reload() }
     }
 
@@ -49,7 +49,8 @@ struct EverydayWorkflowsView: View {
         guard let api = store.api else { return }
         loading = true; defer { loading = false }
         do {
-            catalog = try await api.get("/api/workflows")
+            if catalog == nil { catalog = await api.cachedSetting("/api/workflows") }
+            catalog = try await api.setting("/api/workflows")
             error = nil
         } catch { self.error = error.localizedDescription }
     }
