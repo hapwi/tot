@@ -358,7 +358,7 @@ export function SettingsDialog({
         "hapstack",
         <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
       )}
-      {page("updates", <UpdatesPage active={open && tab === "updates"} onError={onError} />)}
+      {page("updates", <UpdatesPage active={open && tab === "updates"} includeClient={!embedded} onError={onError} />)}
     </>
   );
   if (embedded) return pages;
@@ -612,14 +612,14 @@ function GeneralPage({ open, save }: { open: boolean; save: SavePreferences }) {
 }
 
 /** A hosting app updates as one product. Controllers can update their host and local app together. */
-function UpdatesPage({ active, onError }: { active: boolean; onError: (message: string) => void }) {
+function UpdatesPage({ active, includeClient, onError }: { active: boolean; includeClient: boolean; onError: (message: string) => void }) {
   const machines = useSetting<{ host: { canManageDevices: boolean } }>(settingsSources.machines);
   const manage = machines?.host.canManageDevices ?? false;
   const [hostOffer, setHostOffer] = useState<{ version: string; instanceId: string } | null>(null);
   return (
     <>
-      {manage && <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />}
-      {!hostedHere() && <AppUpdateSection active={active} />}
+      {includeClient && manage && <UpdateEverythingSection hostOffer={hostOffer} onError={onError} />}
+      {includeClient && !hostedHere() && <AppUpdateSection active={active} />}
       <HostUpdateSettings
         active={active}
         manage={manage}

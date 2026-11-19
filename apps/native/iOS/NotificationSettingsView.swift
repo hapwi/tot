@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct NotificationSettingsView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     private var notifications: NativeNotifications { .shared }
     var body: some View {
@@ -24,9 +25,9 @@ struct NotificationSettingsView: View {
                     if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
                 }
             } footer: {
-                Text("Alerts contain a brief status. Open Tot to securely load the result or answer a decision. Notifications never approve actions.")
-            }
-        }.navigationTitle("Notifications")
+                Text("Alerts contain a brief status. Open the thread to read a result, answer a question, or review an approval request.")
+            }.listRowBackground(theme.card)
+        }.phoneListSurface().navigationTitle("Notifications")
             .task { await notifications.synchronize(store: store, active: true) }
     }
 }

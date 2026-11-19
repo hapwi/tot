@@ -224,7 +224,7 @@ final class TotStore {
     }
     var marbleWaiting: Bool {
         phase == "Connected" && (personaWaiting || decisionCount > 0 ||
-            tasks.contains { $0.state == "needs-input" } ||
+            tasks.contains { $0.state == "needs-input" || ($0.state == "ready-to-test" && $0.review?.kind == "decision") } ||
             agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
     }
     var marbleWorking: Bool {
@@ -786,6 +786,12 @@ final class TotStore {
     func answer(_ request: PendingRequest, worker: Bool, decision: String? = nil, answers: [String: Any] = [:]) async throws {
         guard let api, let connection, connection.canAnswer, !requestAttempts.contains(request.key) else {
             throw TotError.message("This answer needs reconciliation before another attempt.")
+        }
+        let requests = worker ? workerRequests : coordinatorRequests
+        guard phase == "Connected", !restoredSnapshot, state?.instanceId == connection.instanceId,
+              let current = requests.first(where: { $0.key == request.key }), current.kind == request.kind,
+              current.schemaHash == request.schemaHash, worker ? current.schemaHash != nil : current.live == true else {
+            throw TotError.message("Reconnect to the host to verify this request.")
         }
         // Persist attempts before sending; an uncertain permission must never be replayed automatically.
         let marker = "Tot.request.\(connection.instanceId).\(request.key)"

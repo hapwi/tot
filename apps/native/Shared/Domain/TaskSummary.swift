@@ -10,6 +10,8 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
     let state: String
     let blocked: Bool?
     let dismissedAt: String?
+    struct Review: Decodable, Sendable { let kind: String? }
+    let review: Review?
     let finishedAt: String?
     let isWorking: Bool?
     let label: String
@@ -34,12 +36,13 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     private enum Key: String, CodingKey {
-        case projectId, blocked, dismissedAt, finishedAt, isWorking, id, title, project, state, label, reason, next, progress, activity, result, updatedAt
+        case projectId, review, blocked, dismissedAt, finishedAt, isWorking, id, title, project, state, label, reason, next, progress, activity, result, updatedAt
         case threads, pullRequests, shipments, remaining, workIds, chatRuns, chatMessages, resultSummaries
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Key.self)
+        review = try? container.decodeIfPresent(Review.self, forKey: .review)
         blocked = try? container.decodeIfPresent(Bool.self, forKey: .blocked)
         dismissedAt = try? container.decodeIfPresent(String.self, forKey: .dismissedAt)
         finishedAt = try? container.decodeIfPresent(String.self, forKey: .finishedAt)

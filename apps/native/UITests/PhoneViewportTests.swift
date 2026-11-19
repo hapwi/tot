@@ -28,7 +28,7 @@ final class PhoneViewportTests: XCTestCase {
         capture("phone53-existing-host-identity")
         app.buttons["Retry connection"].tap()
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.buttons["Done"].tap()
+        app.navigationBars["Settings"].buttons["BackButton"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         XCTAssertEqual(composer.value as? String, draft)
     }
@@ -104,7 +104,8 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertEqual(composer.value as? String, draft, "Force-close and reopen must retain the saved draft")
         XCTAssertFalse(app.secureTextFields["tot.pairing-link"].exists)
         capture("phone-reopened-host-and-draft")
-        if !app.buttons["tot.browser"].isHittable { app.buttons["More"].tap() }
+        app.buttons["tot.settings"].tap()
+        for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
@@ -117,6 +118,7 @@ final class PhoneViewportTests: XCTestCase {
         app.buttons["Enter full screen"].tap()
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         app.buttons["tot.browser-close"].tap()
+        app.navigationBars["Settings"].buttons["BackButton"].tap()
         XCTAssertEqual(composer.value as? String, draft)
     }
 

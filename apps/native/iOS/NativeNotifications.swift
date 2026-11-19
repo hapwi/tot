@@ -100,7 +100,7 @@ final class NativeNotifications {
                 enabled = true
                 if let delivery = status.lastDelivery, ["failed", "uncertain", "retry"].contains(delivery.state) {
                     message = delivery.state == "retry" ? "Apple delivery is temporarily unavailable. The host will retry." : "The last Apple notification was not confirmed. Check the host’s push setup; your results remain in Tot."
-                } else { message = "Alerts are enabled for completed work and decisions." }
+                } else { message = "Alerts are enabled for completed work and requests that need your reply." }
             } else { UIApplication.shared.registerForRemoteNotifications(); message = "Registering with Apple…" }
         } catch { message = "Notification setup could not reach the host. \(error.localizedDescription)" }
     }

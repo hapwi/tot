@@ -3,6 +3,7 @@ import SwiftUI
 /// Project worker threads that Tot has started or that exist in the connected T3 projects.
 /// They are inspected read-only; Tot's own conversation stays in Chat.
 struct ThreadsView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
 
     var body: some View {
@@ -10,9 +11,10 @@ struct ThreadsView: View {
             if let error = store.agentErrors { Text(error).foregroundStyle(.red) }
             ForEach(store.agents) { agent in
                 NavigationLink(value: agent.reference) { row(agent) }
-            }
-        }
+            }.listRowBackground(theme.card)
+        }.phoneListSurface()
         .overlay { if store.agents.isEmpty && store.agentErrors == nil { ContentUnavailableView("No project workers", systemImage: "person.2") } }
+        .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle("Workers")
         .navigationDestination(for: WorkerReference.self) { worker in WorkerThreadView(worker: worker) }
         .task { await refresh() }

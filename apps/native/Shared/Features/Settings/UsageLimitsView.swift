@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct UsageLimitsView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @State private var snapshot: Snapshot?
     @State private var notice: String?
@@ -47,7 +48,7 @@ struct UsageLimitsView: View {
                         if let date = NativeTimestampParser.parse(account.checkedAt) {
                             Text(account.stale ? "Last known limits · \(date.formatted())" : "Checked \(date.formatted())")
                         }
-                    }
+                    }.listRowBackground(theme.card)
                 }
                 ForEach(snapshot.notices, id: \.self) { Text("\($0.subject) · \($0.message)").font(.callout) }
                 ForEach(snapshot.links, id: \.self) { link in
@@ -57,8 +58,8 @@ struct UsageLimitsView: View {
                     ContentUnavailableView("No reported limits", systemImage: "gauge.with.dots.needle.50percent")
                 }
             } else if busy { ProgressView("Reading provider limits…") }
-        }
-        .navigationTitle("Usage & limits")
+        }.phoneListSurface()
+        .navigationTitle("Provider limits")
         .task(id: store.connection?.deviceId) { await load() }
         .refreshable { await load(fresh: true) }
         .toolbar { Button("Refresh limits", systemImage: "arrow.clockwise") { Task { await load(fresh: true) } }.disabled(busy) }

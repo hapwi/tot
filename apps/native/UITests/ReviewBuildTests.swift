@@ -97,8 +97,9 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
             app.buttons["tot.connect"].tap()
         }
-        XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 40))
-        if !app.buttons["tot.browser"].isHittable { app.buttons["More"].tap() }
+        XCTAssertTrue(app.buttons["tot.settings"].waitForExistence(timeout: 40))
+        app.buttons["tot.settings"].tap()
+        for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
         address.tap(); address.typeText("native SwiftUI\n")
@@ -127,6 +128,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Reload'"), object: reload)], timeout: 30), .completed)
         reload.tap()
         app.buttons["tot.browser-close"].tap()
+        app.navigationBars["Settings"].buttons["BackButton"].tap()
     }
 
     func testKeyboardLayout() throws {
@@ -303,9 +305,10 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("connection-access")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.buttons["Done"].tap()
+        app.navigationBars["Settings"].buttons["BackButton"].tap()
 
-        if !app.buttons["tot.browser"].isHittable { app.buttons["More"].tap() }
+        app.buttons["tot.settings"].tap()
+        for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))
@@ -335,13 +338,15 @@ final class ReviewBuildTests: XCTestCase {
             capture("browser-reachable-tailscale")
         }
         app.buttons["tot.browser-close"].tap()
+        app.navigationBars["Settings"].buttons["BackButton"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
 
-        app.buttons["More"].tap(); app.buttons["Workers"].tap()
+        app.buttons["tot.tasks"].tap(); app.buttons["Worker threads"].tap()
         XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
         capture("workers-area")
-        app.buttons["Done"].tap()
+        app.navigationBars["Workers"].buttons["BackButton"].tap()
+        app.navigationBars["Tasks"].buttons["Done"].tap()
         try app.performAccessibilityAudit(for: [.sufficientElementDescription]) { issue in
             // The diagnostic response contains an intentional machine-readable sentinel.
             issue.element?.label.hasPrefix("TOT_IOS_FOCUS_") == true

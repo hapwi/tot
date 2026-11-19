@@ -37,6 +37,7 @@ struct HostPanelView: View {
             }
         }
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
+        .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle(panel.title).navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $next) { HostPanelView(panel: $0.page, taskID: $0.item) }
     }

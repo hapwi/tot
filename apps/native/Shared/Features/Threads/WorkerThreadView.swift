@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Web `AgentThreadView`: T3 turn folds over the supported recent-window reads, polled every five
-/// seconds while visible. Read-only; this view never sends to a worker.
+/// seconds while visible. Verified requests are answered through the host.
 struct WorkerThreadView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
@@ -9,6 +9,8 @@ struct WorkerThreadView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     let worker: WorkerReference
+    var requestKey: String? = nil
+    @State private var revealedKey: String?
     @State private var items: [WorkerTranscript.Item] = []
     @State private var page: WorkerTranscript.Page?
     @State private var before: Int?
@@ -52,11 +54,15 @@ struct WorkerThreadView: View {
     var body: some View {
         ScrollViewReader { proxy in
             let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId)
+            let requests = store.workerRequests.filter { $0.belongs(to: worker) }
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         historyHeader
                         ForEach(rows) { row in rowView(row).id(row.id) }
+                        ForEach(requests) { request in
+                            RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).id("request:" + request.key)
+                        }
                         ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
                     }
                     .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
@@ -88,12 +94,20 @@ struct WorkerThreadView: View {
                 }
             }
             .task(id: rows.isEmpty) {
-                guard !rows.isEmpty, !initialBottomApplied else { return }
+                guard !rows.isEmpty, !initialBottomApplied, revealedKey == nil else { return }
                 await Task.yield()
                 position.scrollTo(edge: .bottom)
                 try? await Task.sleep(for: .milliseconds(120))
+                guard following else { return }
                 position.scrollTo(edge: .bottom)
                 initialBottomApplied = true
+            }
+            .onChange(of: requests.map(\.key), initial: true) { _, keys in
+                if let requestKey, revealedKey != requestKey, keys.contains(requestKey) {
+                    following = false; initialBottomApplied = true; showJump = true
+                    proxy.scrollTo("request:" + requestKey, anchor: .center)
+                    revealedKey = requestKey
+                } else if following && !userScrolling { position.scrollTo(edge: .bottom) }
             }
             .onChange(of: rows.last?.id) { _, _ in
                 if following && !userScrolling { position.scrollTo(edge: .bottom) }
@@ -119,6 +133,7 @@ struct WorkerThreadView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         }
         .background(theme.background)
+        .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle(title).inlineNavigationTitle()
         .toolbar {
             // Web header: the project, then the thread title.
@@ -168,7 +183,7 @@ struct WorkerThreadView: View {
             if !loaded {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading recent activity…") }
                     .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground).padding(.vertical, 24)
-            } else if items.isEmpty && error == nil {
+            } else if items.isEmpty && error == nil && !store.workerRequests.contains(where: { $0.belongs(to: worker) }) {
                 Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .padding(.vertical, 24)
             }
@@ -201,7 +216,7 @@ struct WorkerThreadView: View {
             Spacer(minLength: 8)
             if agent?.isExecuting == true || status == "running" { ProgressView().controlSize(.mini) }
             Text(status.capitalized).lineLimit(1)
-            Text("Read-only")
+            if store.connection?.canAnswer != true { Text("Read-only") }
         }
         .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
         .padding(.horizontal, 20).frame(minHeight: 40)

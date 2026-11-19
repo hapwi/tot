@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TasksView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @State private var query = ""
 
@@ -23,27 +24,24 @@ struct TasksView: View {
                 Section {
                     NavigationLink { HostPanelView(panel: .routines) } label: { Label("Schedules", systemImage: "calendar.badge.clock") }
                     NavigationLink { ThreadsView() } label: { Label("Worker threads", systemImage: "person.2") }
-                    NavigationLink { DecisionsView() } label: {
-                        LabeledContent { Text(store.decisionCount, format: .number) } label: { Label("Decisions", systemImage: "questionmark.bubble") }
-                    }
-                }
+                }.listRowBackground(theme.card)
             }
             Section {
                 Picker("Task status", selection: $filter) {
                     ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
-            }
+            }.listRowBackground(theme.card)
             Section {
                 ForEach(filtered) { task in NavigationLink(value: task) { TaskRow(task: task) } }
                 if filtered.isEmpty {
                     if query.isEmpty { ContentUnavailableView(filter == .finished ? "No finished tasks" : filter == .queued ? "Nothing queued" : "No active tasks", systemImage: "checkmark.circle") }
                     else { ContentUnavailableView.search(text: query) }
                 }
-            }
+            }.listRowBackground(theme.card)
             if filter == .finished && !active.isEmpty && query.isEmpty && store.connection?.scopes.contains("settings:write") == true {
                 Button("Clear finished history", role: .destructive) { clearing = true }
             }
-        }
+        }.phoneListSurface()
         .confirmationDialog("Clear finished task history on this host?", isPresented: $clearing) {
             Button("Clear history", role: .destructive) {
                 Task {

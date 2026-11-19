@@ -4,13 +4,13 @@ The iPhone app connects to the same Tot host as desktop. This inventory describe
 
 | Area | Native iPhone |
 | --- | --- |
-| Conversation | SwiftUI timeline, native Markdown, paginated history, live activity, multi-task references, photos and files, replies, prompt suggestions, persona selection and addressing |
+| Conversation | SwiftUI timeline, native Markdown, paginated history, live activity, multi-task references, photos and files, replies, prompt suggestions, persona selection and addressing, inline questions and approvals in their owning threads |
 | Composer | Liquid Glass controls, protected drafts and retry receipts, shared saved prompts with attachments and context, workflow preparation and model options |
 | Tasks | Active, Up next and Done views, schedules, reviews, follow-through, proof links, worker threads, questions and approvals |
 | Results | Worker and project outcomes, pull requests, release cards, thread-bound previews, published HTML, images and video |
 | Management | Projects, Personas, Routines, Hapstack, Providers, Apps & connections, devices, host updates, theme selection and custom CSS editing use desktop’s management components in bundled phone panels |
 | Personal settings | Host theme colors, companion, instructions and preferences, model settings, native notifications and pairing |
-| Usage | Account windows, reset times, provider notices, external links and confirmed reset credits with full-control access |
+| Provider limits | The desktop chart icon in chat and the Provider limits row in Settings open account windows, reset times, provider notices, external links and confirmed reset credits with full-control access |
 | Browser | Separate on-device WebKit browser. Desktop Work area, its remote browser and host workspace editing are excluded. |
 
 Native SwiftUI surfaces consume the bundled host theme palette. Custom CSS applies to web content. The phone’s notification permission, stored credentials, keyboard, and app updates belong to iOS. Host administration and provider sign-in retain their existing host and provider requirements. Use a matching host build for saved file transfers, context-bearing messages, persona messages with photos, and account limits.

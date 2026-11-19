@@ -11,15 +11,11 @@ struct ConversationView: View {
     @State private var atEnd = true
     @State private var showJump = false
     @State private var initialBottomApplied = false
-    @State private var request: PresentedRequest?
-    @State private var showDecisions = false
+    @Binding var questionTarget: String?
+    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
+    @State private var openWorker: WorkerReference?
+    @State private var workerQuestion: String?
     private let latestAnchor = "tot-conversation-latest"
-
-    private struct PresentedRequest: Identifiable {
-        let value: PendingRequest
-        let worker: Bool
-        var id: String { value.key + (value.schemaHash ?? "") }
-    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -35,7 +31,7 @@ struct ConversationView: View {
                             }
                             .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                             .frame(maxWidth: .infinity).padding(.vertical, 48)
-                        } else if rows.isEmpty && store.draft.pending == nil {
+                        } else if rows.isEmpty && store.draft.pending == nil && store.coordinatorRequests.isEmpty && store.workerRequests.isEmpty {
                             VStack(spacing: 12) {
                                 CompanionView().frame(width: 72, height: 72)
                                 Text("What are we working on?").font(.tot(.title3, weight: .medium))
@@ -45,6 +41,25 @@ struct ConversationView: View {
                         ForEach(rows) { row in
                             rowView(row).frame(maxWidth: 736).frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
+                        }
+                        ForEach(store.coordinatorRequests) { request in
+                            RequestView(request: request, worker: false)
+                                .id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16).padding(.bottom, 12)
+                                .id("request:" + request.key)
+                        }
+                        ForEach(store.workerRequests) { request in
+                            if let worker = request.workerReference {
+                                Button { workerQuestion = request.key; openWorker = worker } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Label(worker.title, systemImage: "bubble.left.and.bubble.right").font(.footnote)
+                                        Text(request.questions?.first?.question ?? request.heading).font(.tot(.body, weight: .medium))
+                                        Text("Open thread").font(.footnote).foregroundStyle(.tint)
+                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                                }.buttonStyle(.plain).background(theme.card, in: .rect(cornerRadius: 16))
+                                    .padding(.horizontal, 16).padding(.bottom, 12)
+                            } else {
+                                RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16)
+                            }
                         }
                         Color.clear.frame(height: 1).id(latestAnchor).accessibilityHidden(true)
                     }
@@ -91,13 +106,23 @@ struct ConversationView: View {
                     }
                 }
                 .task(id: rows.isEmpty) {
-                    guard !rows.isEmpty, !initialBottomApplied else { return }
+                    guard !rows.isEmpty, !initialBottomApplied, following, questionTarget == nil else { return }
                     await Task.yield()
                     proxy.scrollTo(latestAnchor, anchor: .bottom)
                     // Let the initial host window finish layout before positioning the transcript.
                     try? await Task.sleep(for: .milliseconds(120))
+                    guard following else { return }
                     proxy.scrollTo(latestAnchor, anchor: .bottom)
                     initialBottomApplied = true
+                }
+                .onChange(of: questionTarget, initial: true) { _, key in
+                    if let key {
+                        following = false; initialBottomApplied = true; showJump = true
+                        proxy.scrollTo("request:" + key, anchor: .center); questionTarget = nil
+                    }
+                }
+                .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
+                    if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
                 }
                 .onChange(of: rows.last?.id) { _, _ in
                     if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
@@ -123,7 +148,6 @@ struct ConversationView: View {
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 8) {
                         ErrorBanner()
-                        decisionControl
                         VStack(spacing: 4) {
                             AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
                             ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
@@ -164,8 +188,9 @@ struct ConversationView: View {
         // so the area around its rounded corners shows the palette rather than the black window.
         // Only the backdrop ignores the keyboard; the transcript and composer still resize above it.
         .background { theme.background.ignoresSafeArea() }
-        .sheet(item: $request) { item in NavigationStack { RequestView(request: item.value, worker: item.worker) }.sheetSizing() }
-        .sheet(isPresented: $showDecisions) { NavigationStack { DecisionsView() }.sheetSizing() }
+        .sheet(item: $openWorker) { worker in
+            NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
+        }
     }
 
     @ViewBuilder
@@ -225,29 +250,7 @@ struct ConversationView: View {
         }
     }
 
-    // Adapted from web pending-input dock: one request opens directly; several open the full queue.
-    @ViewBuilder
-    private var decisionControl: some View {
-        let open = store.coordinatorRequests.map { ($0, false) } + store.workerRequests.map { ($0, true) }
-        if let first = open.first {
-            let pending = first.0
-            Button {
-                if open.count == 1 { request = PresentedRequest(value: pending, worker: first.1) } else { showDecisions = true }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "questionmark.bubble").foregroundStyle(theme.waiting)
-                    Text(open.count == 1 ? pending.heading : "\(open.count) open decisions").lineLimit(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.tot(.caption, weight: .medium)).foregroundStyle(theme.mutedForeground)
-                }
-                .font(.tot(.subheadline)).padding(.horizontal, 14).frame(minHeight: 44).contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .background(theme.card, in: .rect(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.border) }
-            .accessibilityHint(open.count == 1 ? "Opens the request" : "Opens all waiting decisions")
-        }
-    }
+
 }
 
 

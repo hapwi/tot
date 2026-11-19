@@ -20,7 +20,6 @@ final class PrimaryFlowTests: XCTestCase {
             XCTAssertTrue(disconnect.isHittable)
             disconnect.tap()
             app.buttons["Disconnect"].tap()
-            app.buttons["Done"].tap()
         }
         if pairing.waitForExistence(timeout: 5) {
             capture("onboarding")
@@ -75,25 +74,20 @@ final class PrimaryFlowTests: XCTestCase {
         if !visualOnly { XCTAssertTrue(app.staticTexts["Connected backend"].waitForExistence(timeout: 5)) }
         if !visualOnly { XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 15)) }
         capture("connection")
-        app.buttons["Done"].tap()
-        let overflow = app.buttons["More"]
-        XCTAssertTrue(overflow.waitForExistence(timeout: 3))
-        if app.buttons["tot.tasks"].exists {
-            app.buttons["tot.tasks"].tap()
-            XCTAssertTrue(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
-            capture("tasks")
-            app.buttons["Done"].tap()
-        }
-        overflow.tap()
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Decisions ('")).firstMatch.tap()
-        XCTAssertTrue(app.navigationBars["Decisions"].waitForExistence(timeout: 5))
-        capture("decisions")
-        app.buttons["Done"].tap()
-        overflow.tap()
-        app.buttons["Workers"].tap()
+        app.navigationBars["Connection"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        XCTAssertEqual(app.buttons["tot.limits"].label, "Provider limits")
+        app.buttons["tot.limits"].tap()
+        XCTAssertTrue(app.navigationBars["Provider limits"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Recorded usage"].exists)
+        capture("provider-limits")
+        app.navigationBars["Provider limits"].buttons["Done"].tap()
+        app.buttons["tot.tasks"].tap()
+        XCTAssertTrue(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
+        capture("tasks")
+        app.buttons["Worker threads"].tap()
         XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
         capture("workers")
-        app.buttons["Done"].tap()
         app.terminate()
         app.launch()
         XCTAssertTrue(settings.waitForExistence(timeout: 15), "Keychain pairing must survive relaunch")

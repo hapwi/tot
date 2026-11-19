@@ -31,9 +31,4 @@ enum TotTypography {
             ?? UIFont.systemFont(ofSize: size, weight: medium ? .medium : .regular)
         return UIFontMetrics(forTextStyle: style).scaledFont(for: font)
     }
-
-    @MainActor static func configureNavigation() {
-        UINavigationBar.appearance().titleTextAttributes = [.font: uiFont(.headline, size: 17, medium: true), .kern: -0.15]
-        UINavigationBar.appearance().largeTitleTextAttributes = [.font: uiFont(.largeTitle, size: 34, medium: true), .kern: -0.15]
-    }
 }
