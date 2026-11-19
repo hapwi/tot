@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Tot checks the registered project's checkout, remote branch, and recent pull requests before answering project-status questions. When asked what shipped, it also checks GitHub's production deployment and release records.
 - Earlier iPhone chat pages now load report and image-status cards alongside messages. Tap a routine in a chat report to open its schedule, run history, and controls. Persona setup replies show their status and let you answer a pending question or use the saved persona.
 - Provider-limit reports, routine lists, and image-generation status now appear inline in iPhone chat. Reports show what Tot captured when you asked, with a button to open live limits or manage routines.
 - Active personas now appear above the iPhone composer with their avatar, work status, and time in progress. Tap a card to see their conversations and workers. Project worker cards now appear as workers start and show when approval is needed.
@@ -67,6 +66,12 @@
 - Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.33.0 - pending publication
+
+Ask Tot what changed or shipped and get an answer based on current project evidence.
+
+- Tot checks the registered project's checkout, remote branch, and recent pull requests before answering project-status questions. When asked what shipped, it also checks GitHub's production deployment and release records.
 
 ## 0.32.0 - 2026-11-19
 
