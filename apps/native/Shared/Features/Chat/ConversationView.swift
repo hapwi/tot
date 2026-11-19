@@ -56,6 +56,8 @@ struct ConversationView: View {
                                         Text("Open thread").font(.footnote).foregroundStyle(.tint)
                                     }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
                                 }.buttonStyle(.plain).background(theme.card, in: .rect(cornerRadius: 16))
+                                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
+                                    .accessibilityElement(children: .combine).accessibilityHint("Opens the worker thread to answer")
                                     .padding(.horizontal, 16).padding(.bottom, 12)
                             } else {
                                 RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16)

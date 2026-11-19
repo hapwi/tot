@@ -41,14 +41,14 @@ struct RootView: View {
                         }.sharedBackgroundVisibility(.hidden)
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Tasks", systemImage: "checklist") { section = .tasks }
-                                .accessibilityIdentifier("tot.tasks")
+                                .tint(.primary).accessibilityIdentifier("tot.tasks")
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             limitsButton
                         }
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Settings", systemImage: "gearshape") { showSettings = true }
-                                .accessibilityIdentifier("tot.settings")
+                                .tint(.primary).accessibilityIdentifier("tot.settings")
                         }
                     }
             }
@@ -77,7 +77,7 @@ struct RootView: View {
         })
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            store.setForeground(phase == .active)
+            if phase != .inactive { store.setForeground(phase == .active) }
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
         }
         .sheet(item: $notificationTask) { task in
@@ -115,7 +115,7 @@ struct RootView: View {
             Label("Provider limits", image: "LimitsChart")
         }
         .labelStyle(.iconOnly)
-        .accessibilityIdentifier("tot.limits")
+        .tint(.primary).accessibilityIdentifier("tot.limits")
     }
 
     private func openNotification() {

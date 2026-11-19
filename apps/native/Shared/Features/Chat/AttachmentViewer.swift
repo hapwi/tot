@@ -8,6 +8,7 @@ struct AttachmentViewer: View {
     let photo: Photo
     @State private var scale: CGFloat = 1
     @GestureState private var magnification: CGFloat = 1
+    @State private var attempt = 0
     @State private var file: URL?
     @State private var error: String?
     @State private var player: AVPlayer?
@@ -34,16 +35,20 @@ struct AttachmentViewer: View {
                     }
                     ShareLink("Save or share file", item: file)
                 }.padding()
-            } else if let error { ContentUnavailableView(error, systemImage: "doc.badge.ellipsis") }
+            } else if let error {
+                ContentUnavailableView { Label("File unavailable", systemImage: "doc") }
+                    description: { Text(error) } actions: { Button("Try again") { attempt += 1 } }
+            }
             else { ProgressView("Loading file…") }
         }
         .quickLookPreview($preview)
         .navigationTitle(photo.name).inlineNavigationTitle()
         .toolbar { Button("Done") { dismiss() } }
-        .task {
+        .task(id: attempt) {
+            error = nil
             guard photo.type == "file" else { return }
             do {
-                guard let api = store.api else { return }
+                guard let api = store.api else { throw TotError.message("Reconnect to open this file.") }
                 let data = try await api.media(photo.url)
                 try Task.checkCancellation()
                 let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

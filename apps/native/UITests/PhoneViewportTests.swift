@@ -87,7 +87,7 @@ final class PhoneViewportTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 1)
-        capture("phone-app-switcher-private-preview")
+        capture("phone-app-switcher-conversation-preview")
         app.activate()
         XCTAssertTrue(composer.waitForExistence(timeout: 15))
         XCTAssertEqual(composer.value as? String, draft)

@@ -6,6 +6,7 @@ struct TaskDetailView: View {
     @Environment(\.openURL) private var openURL
     let taskID: String
 
+    @State private var attempt = 0
     @State private var saved: TaskSummary?
     @State private var failure: String?
     private struct Page: Decodable, Sendable { let items: [TaskSummary] }
@@ -14,10 +15,14 @@ struct TaskDetailView: View {
     var body: some View {
         Group {
             if let task { content(task) }
-            else if let failure { ContentUnavailableView(failure, systemImage: "checklist") }
+            else if let failure {
+                ContentUnavailableView { Label("Task unavailable", systemImage: "checklist") }
+                    description: { Text(failure) } actions: { Button("Try again") { attempt += 1 } }
+            }
             else { ProgressView("Loading task…") }
         }
-        .task(id: taskID) {
+        .task(id: "\(taskID)-\(attempt)") {
+            failure = nil
             guard let api = store.api else { failure = "Reconnect to read this task."; return }
             var path = URLComponents()
             path.path = "/api/tasks"; path.queryItems = [URLQueryItem(name: "taskId", value: taskID)]

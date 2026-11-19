@@ -18,6 +18,7 @@ struct ComposerConfiguration {
         let faviconPath: String?
     }
     struct Provider: Decodable, Identifiable, Sendable {
+        let driverKind: String?
         let providerInstanceId: String
         let displayName: String?
         let models: [Model]

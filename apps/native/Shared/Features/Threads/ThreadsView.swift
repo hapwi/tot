@@ -8,7 +8,7 @@ struct ThreadsView: View {
 
     var body: some View {
         List {
-            if let error = store.agentErrors { Text(error).foregroundStyle(.red) }
+            if let error = store.agentErrors { Text(error).foregroundStyle(theme.destructive).listRowBackground(theme.card) }
             ForEach(store.agents) { agent in
                 NavigationLink(value: agent.reference) { row(agent) }
             }.listRowBackground(theme.card)
@@ -36,6 +36,7 @@ struct ThreadsView: View {
                 } else { Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(.tertiary) }
             }
             .frame(width: 20)
+            if let driver = agent.driverKind { ProviderMark(driver: driver) }
             VStack(alignment: .leading, spacing: 3) {
                 Text(agent.title).font(.tot(.body, weight: .medium)).lineLimit(2)
                 HStack(spacing: 4) {

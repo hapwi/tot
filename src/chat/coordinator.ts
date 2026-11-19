@@ -405,16 +405,10 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     this.selectionApply = (async () => {
       while (true) {
         const session = this.session();
-        if (
-          !session ||
-          session.state !== "idle" ||
-          session.activeInputId ||
-          this.blockingPending().length
-        )
-          return;
+        if (!session || session.state !== "idle" || session.activeInputId) return;
         const key = `chat-pending-selection:${session.id}` as const;
         const pending = this.store.get(key);
-        if (!pending) return;
+        if (!pending || this.blockingPending().length) return;
         const { selection, commandId } = pending;
         // A provider change can detach its native session. Apply only after the current turn,
         // using a durable command ID so an uncertain reply never creates a second switch.
@@ -580,7 +574,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           .find((work) => this.owns(work))?.id)
       : undefined;
     const attachments = pendingPhotos(this.store, photos, this.worker, session.id);
-    const reply = replyReference(this.store, this.worker, this.worker.catalog(), replyTarget);
+    const reply = replyTarget
+      ? replyReference(this.store, this.worker, this.worker.catalog(), replyTarget)
+      : null;
     const work = {
       id,
       project_id: "__workspace__",
@@ -603,7 +599,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.store.put("coordinators", {
         id: work.coordinator_id,
         project_id: "__workspace__",
-        title: `${providerInstructions(this.store).name}, your Tot Bot`,
+        title: `${botName(this.store)}, your Tot Bot`,
         thread_id: session.threadId,
         selection: JSON.stringify(session.selection),
         launch_state: "tot-chat-owned",
@@ -2345,11 +2341,14 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.saveSession({ ...session, state: session.activeInputId ? "running" : "idle" });
   }
   pending() {
+    const sessionId = this.session()?.id;
+    if (!sessionId) return [];
     return this.store.db
-      .prepare("SELECT value FROM settings WHERE key GLOB 'chat-request:*'")
-      .all()
+      .prepare(
+        "SELECT value FROM settings WHERE key GLOB 'chat-request:*' AND value ->> '$.status' = 'pending' AND value ->> '$.sessionId' = ?",
+      )
+      .all(sessionId)
       .map((row) => JSON.parse(String(row.value)) as SavedChatRequest)
-      .filter((request) => request.sessionId === this.session()?.id && request.status === "pending")
       .map((request) => ({
         key: request.id,
         kind: request.kind === "user_input" ? "question" : "permission",

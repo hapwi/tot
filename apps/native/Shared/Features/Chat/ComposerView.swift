@@ -188,7 +188,7 @@ struct ComposerView: View {
     private func clearButton(_ label: String, action: @escaping @MainActor () -> Void) -> some View {
         Button(label, systemImage: "xmark", action: action)
             .labelStyle(.iconOnly).imageScale(.small).foregroundStyle(theme.mutedForeground)
-            .frame(width: 36, height: 36).contentShape(.rect)
+            .frame(width: 44, height: 44).contentShape(.rect)
             .disabled(store.draft.pending != nil)
     }
 
@@ -220,7 +220,8 @@ struct ComposerView: View {
     private var modelControls: some View {
         HStack(spacing: 2) {
             Button { settings = true } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    ProviderMark(driver: store.selectedDriver)
                     Text(store.modelLabel).lineLimit(1)
                     Image(systemName: "chevron.down").imageScale(.small)
                 }
@@ -229,9 +230,6 @@ struct ComposerView: View {
             }
             .buttonStyle(.plain).layoutPriority(-1)
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
-            Button("Workflows & saved prompts", systemImage: "bookmark") { workflows = true }
-                .labelStyle(.iconOnly).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-                .frame(width: 44, height: 44).contentShape(.rect)
             Spacer(minLength: 0)
         }
     }
@@ -270,7 +268,7 @@ struct ComposerView: View {
                     Label("Choose file", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
                 Button { attachmentAction = .workflows; attachmentMenu = false } label: {
-                    Label("Workflows & saved prompts", systemImage: "bookmark").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    Label("Workflows", systemImage: "square.grid.2x2").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
                 if !store.personaCommands.isEmpty {
                     Menu {

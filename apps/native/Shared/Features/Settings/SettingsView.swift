@@ -21,42 +21,25 @@ struct SettingsView: View {
                     }.padding(.vertical, 4)
                 }.listRowBackground(theme.card)
             }
-            Section("Chat") {
-                if matches("Provider limits") || matches("Usage") {
-                    NavigationLink { UsageLimitsView() } label: { Label("Provider limits", image: "LimitsChart") }
+            ForEach(groups, id: \.title) { group in
+                let rows = group.rows.filter { query.isEmpty || ($0.title + " " + $0.keywords).localizedStandardContains(query) }
+                if !rows.isEmpty {
+                    Section(group.title) {
+                        ForEach(rows, id: \.title) { item in row(item) }
+                    }.listRowBackground(theme.card)
                 }
-                link("Appearance", "circle.lefthalf.filled") { PreferencesView(page: .appearance) }
-                panel(.themes)
-                link("Replies & instructions", "text.bubble") { PreferencesView(page: .conversation) }
-                link("Model & options", "slider.horizontal.3") { ComposerSettingsView(showsDone: false) }
-                link("Notifications", "bell") { NotificationSettingsView() }
-            }.listRowBackground(theme.card)
-            Section("Projects & automation") {
-                panel(.projects)
-                panel(.personas)
-                panel(.routines)
-                panel(.hapstack)
-            }.listRowBackground(theme.card)
-            Section("Integrations") {
-                panel(.providers)
-                panel(.apps)
-                link("Workflows & saved prompts", "bookmark") { EverydayWorkflowsView() }
-            }.listRowBackground(theme.card)
-            Section("System") {
-                if matches("Web browser") {
-                    Button { showBrowser = true } label: { Label("Web browser", systemImage: "globe") }
-                        .accessibilityIdentifier("tot.browser")
-                }
-                panel(.devices)
-                panel(.updates)
-                link("Connection & access", "lock.shield") { ConnectionView() }
-            }.listRowBackground(theme.card)
+            }
             if query.isEmpty {
                 Section {
                     LabeledContent("Tot for iPhone", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
                 }.font(.footnote).foregroundStyle(.secondary).listRowBackground(theme.card)
             }
         }.phoneListSurface()
+        .overlay {
+            if !query.isEmpty && !groups.flatMap(\.rows).contains(where: { ($0.title + " " + $0.keywords).localizedStandardContains(query) }) {
+                ContentUnavailableView.search(text: query)
+            }
+        }
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .searchable(text: $query, prompt: "Search settings")
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
@@ -64,18 +47,45 @@ struct SettingsView: View {
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
     }
 
-    private func matches(_ title: String) -> Bool {
-        query.isEmpty || title.localizedStandardContains(query)
-    }
-
-    @ViewBuilder private func panel(_ page: HostPanel) -> some View {
-        if matches(page.title) {
-            NavigationLink(value: page) { Label(page.title, systemImage: page.symbol) }
+    private enum Destination { case limits, appearance, replies, model, notifications, workflows, browser, connection, panel(HostPanel) }
+    private struct Item {
+        let title, icon, keywords: String
+        let destination: Destination
+        init(_ title: String, _ icon: String, _ keywords: String, _ destination: Destination) {
+            self.title = title; self.icon = icon; self.keywords = keywords; self.destination = destination
         }
+        init(_ panel: HostPanel, _ keywords: String = "") { self.init(panel.title, panel.symbol, keywords, .panel(panel)) }
     }
+    private struct SettingsGroup { let title: String; let rows: [Item] }
+    private let groups: [SettingsGroup] = [
+        .init(title: "Chat", rows: [.init("Provider limits", "LimitsChart", "usage quota reset", .limits),
+            .init("Appearance", "circle.lefthalf.filled", "theme color motion", .appearance), .init(.themes),
+            .init("Replies & instructions", "text.bubble", "name suggestions progress", .replies),
+            .init("Model & options", "slider.horizontal.3", "provider reasoning", .model),
+            .init("Notifications", "bell", "push alerts", .notifications)]),
+        .init(title: "Projects & automation", rows: [.init(.projects, "repositories import"), .init(.personas, "act as"), .init(.routines, "schedules"), .init(.hapstack)]),
+        .init(title: "Integrations", rows: [.init(.providers), .init(.apps), .init("Workflows", "square.grid.2x2", "", .workflows)]),
+        .init(title: "System", rows: [.init("Web browser", "globe", "", .browser), .init(.devices), .init(.updates),
+            .init("Connection & access", "lock.shield", "pair pairing permissions", .connection)])
+    ]
 
-    @ViewBuilder private func link<Destination: View>(_ title: String, _ icon: String,
-                                                       @ViewBuilder destination: () -> Destination) -> some View {
-        if matches(title) { NavigationLink(destination: destination) { Label(title, systemImage: icon) } }
+    @ViewBuilder private func row(_ item: Item) -> some View {
+        switch item.destination {
+        case .browser: Button { showBrowser = true } label: { Label(item.title, systemImage: item.icon) }.accessibilityIdentifier("tot.browser")
+        case .limits: NavigationLink { UsageLimitsView() } label: { Label(item.title, image: item.icon) }
+        case .panel(let panel): NavigationLink(value: panel) { Label(item.title, systemImage: item.icon) }
+        default:
+            NavigationLink {
+                switch item.destination {
+                case .appearance: PreferencesView(page: .appearance)
+                case .replies: PreferencesView(page: .conversation)
+                case .model: ComposerSettingsView(showsDone: false)
+                case .notifications: NotificationSettingsView()
+                case .workflows: EverydayWorkflowsView()
+                case .connection: ConnectionView()
+                default: EmptyView()
+                }
+            } label: { Label(item.title, systemImage: item.icon) }
+        }
     }
 }

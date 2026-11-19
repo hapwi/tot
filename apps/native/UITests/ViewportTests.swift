@@ -235,7 +235,7 @@ final class ViewportTests: XCTestCase {
         let middle = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
         start.press(forDuration: 0.05, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 1)
         Thread.sleep(forTimeInterval: 1)
-        capture("app-switcher-private-preview")
+        capture("app-switcher-conversation-preview")
         XCTAssertNotEqual(app.state, .runningForeground)
         app.activate()
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
