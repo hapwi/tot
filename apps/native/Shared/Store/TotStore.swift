@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import QuartzCore
 import UniformTypeIdentifiers
@@ -92,6 +93,8 @@ final class TotStore {
     func personaName(_ id: String) -> String { personaNames[id] ?? id }
     private var cursor: String?
     private var foreground = false
+    @ObservationIgnored private var networkMonitor: NWPathMonitor?
+    @ObservationIgnored private var networkPath: NWPath?
     private var connectionTask: Task<Void, Never>?
     private var snapshotTask: Task<Void, Never>?
     private var refreshID: UUID?
@@ -476,8 +479,9 @@ final class TotStore {
         if active {
             // A launch before first unlock could not read Keychain or the protected transcript copy.
             if connection == nil { loadSavedConnection() } else if phase != "Pairing required" { restoreCachedConversation() }
+            guard phase != "Pairing required" else { return }
             prepareConversationSocket()
-            if connectionTask == nil { reconnect() }
+            if connectionTask == nil || phase != "Connected" { reconnect() }
         } else {
             // The app may be suspended right after this; write the reading copy before returning.
             saveConversationSnapshot(immediately: true)
@@ -485,8 +489,9 @@ final class TotStore {
             persist(immediately: true)
             streamID = nil
             connectionTask?.cancel(); connectionTask = nil
+            stopWatchingNetwork()
             refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
-            if connection != nil { phase = "Paused" }
+            if connection != nil, phase != "Pairing required" { phase = "Paused" }
         }
     }
 
@@ -495,8 +500,34 @@ final class TotStore {
         connectionTask?.cancel(); connectionTask = nil
         refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
         guard foreground, api != nil else { return }
+        watchNetwork()
         phase = "Reconnecting"
         connectionTask = Task { [weak self] in await self?.run() }
+        if let channel = conversationSocket { Task { await channel.retryIfNeeded() } }
+    }
+
+    /// Like T3's connection supervisor, wake the retry loop on a network change.
+    private func watchNetwork() {
+        guard networkMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        networkMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            Task { @MainActor in
+                guard let self, let monitor, self.networkMonitor === monitor else { return }
+                let previous = self.networkPath
+                self.networkPath = path
+                if let previous, previous != path, self.phase != "Pairing required" {
+                    self.reconnect()
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "Tot.network"))
+    }
+
+    private func stopWatchingNetwork() {
+        networkMonitor?.cancel()
+        networkMonitor = nil
+        networkPath = nil
     }
 
     func disconnect() {
@@ -504,6 +535,7 @@ final class TotStore {
             if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
             limits?.close(forget: true)
             try CredentialVault.remove()
+            stopWatchingNetwork()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
             workByID = [:]; resetPersonas(); rebuildActivity(); rebuildConversation()
@@ -592,8 +624,6 @@ final class TotStore {
         let id = UUID()
         streamID = id
         var delay = 1
-        var streamError: String?
-        var failures = 0
         defer {
             if streamID == id {
                 refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
@@ -630,11 +660,9 @@ final class TotStore {
                         }
                     }
                     if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
+                        self.connectionIssue = nil
                         self.phase = "Connected"; self.limits?.load(); self.prepareConversationSocket()
                     }
-                    if self.error == streamError { self.error = nil }
-                    streamError = nil
-                    failures = 0
                     delay = 1
                 }
             } catch is CancellationError { return }
@@ -642,17 +670,13 @@ final class TotStore {
                 guard !Task.isCancelled, self.api === api, streamID == id else { return }
                 if (error as? TotError)?.requiresPairing == true {
                     if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
+                    stopWatchingNetwork()
                     retireConversationSocket(); limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
                     return
                 }
                 phase = "Reconnecting"
-                connectionIssue = ConnectionIssue.describe(error)
-                streamError = error.localizedDescription
-                failures += 1
-                // A routine foreground reconnect must not flash a full-width error banner.
-                // Persistent failures and authorization errors still surface explicitly.
-                if failures >= 3 { self.error = streamError }
-                do { try await Task.sleep(for: .seconds(Double(delay) * Double.random(in: 0.8...1.2))) } catch { return }
+                connectionIssue = ConnectionIssue.describe(error, endpoint: api.record.endpoint)
+                do { try await Task.sleep(for: .seconds(min(30, Double(delay) * Double.random(in: 0.8...1.2)))) } catch { return }
                 delay = min(delay * 2, 30)
             }
         }
@@ -691,7 +715,7 @@ final class TotStore {
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled else { return }
-                    self.connectionIssue = ConnectionIssue.describe(error)
+                    self.connectionIssue = ConnectionIssue.describe(error, endpoint: self.connection?.endpoint)
                     refreshError = "Conversation refresh failed. Retrying. \(error.localizedDescription)"
                     self.error = refreshError
                     self.refreshNeeded = true

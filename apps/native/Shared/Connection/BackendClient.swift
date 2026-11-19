@@ -203,7 +203,26 @@ final class BackendClient {
         streamConfig.urlCache = nil
         let streamSession = URLSession(configuration: streamConfig, delegate: NoRedirectDelegate(), delegateQueue: nil)
         defer { streamSession.invalidateAndCancel() }
-        let (bytes, response) = try await streamSession.bytes(for: req)
+
+        // Opening the stream has its own deadline. The longer idle timeout above is for an open
+        // stream, which legitimately waits up to 25 seconds between host heartbeats.
+        var openingTimedOut = false
+        let deadline = Task {
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard !Task.isCancelled else { return }
+            openingTimedOut = true
+            streamSession.invalidateAndCancel()
+        }
+        defer { deadline.cancel() }
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await streamSession.bytes(for: req)
+        } catch {
+            if openingTimedOut { throw URLError(.timedOut) }
+            throw error
+        }
+        deadline.cancel()
         try validate(response)
         guard (response as? HTTPURLResponse)?.mimeType == "text/event-stream" else {
             throw TotError.message("The backend did not open an event stream.")

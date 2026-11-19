@@ -80,6 +80,14 @@ final class ConversationSocket {
         } catch { scheduleReconnect() }
     }
 
+    /// Wake a pending retry without disturbing a healthy socket or an in-flight message receipt.
+    func retryIfNeeded() async {
+        guard !closed, !synchronized else { return }
+        reconnect?.cancel(); reconnect = nil
+        resubscribe?.cancel(); resubscribe = nil
+        await warm()
+    }
+
     private func connect() async throws -> URLSessionWebSocketTask {
         guard !closed else { throw CancellationError() }
         if let socket { return socket }
