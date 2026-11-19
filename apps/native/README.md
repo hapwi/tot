@@ -10,7 +10,7 @@ The main screen contains the continuing conversation, paginated history, native 
 
 Run `python3 apps/native/Tools/generate-project.py` after adding Swift files. Copy `Config/Local.xcconfig.example` to the ignored `Config/Local.xcconfig` to select a development team. Do not commit credentials, pairing links, device IDs or local build products. Numeric bundle metadata is development metadata, not release evidence.
 
-Xcode’s “Bundle host settings” phase builds the shared management screens, composer rules and theme palette using Node and the repository’s locked JavaScript dependencies. When Xcode runs on a separate Mac, build the resources in the checkout with `apps/native/Tools/build-panels.sh /absolute/output/directory`, copy that directory to the Mac, and pass `TOT_IOS_PREBUILT_PANELS=/absolute/copied/directory` to xcodebuild.
+Xcode’s “Bundle native resources” phase builds the shared orb, limits, thread and composer logic and theme palette using Node and the repository’s locked JavaScript dependencies. When Xcode runs on a separate Mac, build the resources in the checkout with `apps/native/Tools/build-panels.sh /absolute/output/directory`, copy that directory to the Mac, and pass `TOT_IOS_PREBUILT_PANELS=/absolute/copied/directory` to xcodebuild.
 
 On the Mac, from this directory:
 
@@ -29,7 +29,7 @@ The design keeps typed connection records, exact pending decisions, stable submi
 
 A complete client around the existing Tot projection was selected over importing T3's mobile runtime, which would introduce its separate account and workspace graph. Native controls provide Liquid Glass above opaque content. The current Apple guidance was read at https://developer.apple.com/videos/play/wwdc2026/269/, https://developer.apple.com/videos/play/wwdc2026/8120/, https://developer.apple.com/documentation/TechnologyOverviews/liquid-glass and https://developer.apple.com/design/human-interface-guidelines/materials.
 
-Settings includes personal preferences, projects and automation, integrations, and host controls. Projects, Personas, Routines, Providers, Apps, Hapstack, host updates, device management and style editing use Tot’s bundled desktop components inside phone-sized navigation. WebKit calls the paired host through the Swift transport, which retains the Keychain credential and validates the host identity. Task review uses the same transport. The build also bundles desktop’s pure persona and context-link rules for the native composer.
+Settings includes personal preferences, projects and automation, integrations, and host controls. These settings and task review use SwiftUI and communicate with the paired host through the native transport. The build also bundles desktop’s pure persona and context-link rules for the native composer.
 
 The redesigned chat keeps the transcript opaque and reserves Liquid Glass for controls. Compare the reference app’s `GlassSurface.tsx`, `ThreadScreenHost.tsx`, `ThreadDetailScreen.tsx` and `SettingsRouteScreen.tsx` with [Apple’s Liquid Glass guidance](https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass) and [Materials guidance](https://developer.apple.com/design/human-interface-guidelines/materials).
 

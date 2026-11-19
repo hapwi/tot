@@ -21,11 +21,12 @@ struct BackendState: Decodable, Sendable {
         let changes, checks: [String]?
     }
     let tasks: [TaskSummary]
+    let hapstack: Hapstack?
     let service: Service?
     let agents: Agents?
 
     private enum Key: String, CodingKey {
-        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents
+        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents, hapstack
     }
 
     init(from decoder: Decoder) throws {
@@ -46,6 +47,7 @@ struct BackendState: Decodable, Sendable {
         releases = ((try? container.decodeIfPresent([Lossy<Release>].self, forKey: .releases)) ?? []).compactMap(\.value)
         tasks = ((try? container.decodeIfPresent(WorkSummary.self, forKey: .workSummary))?.items ?? []).compactMap(\.value)
         agents = try? container.decodeIfPresent(Agents.self, forKey: .agents)
+        hapstack = try? container.decodeIfPresent(Hapstack.self, forKey: .hapstack)
         service = try? container.decodeIfPresent(Service.self, forKey: .service)
     }
 
@@ -66,10 +68,22 @@ struct BackendState: Decodable, Sendable {
         let color: String?
         let appearance: String?
         let motion: Bool?
+        let hapstack, themeCssCanUndo: Bool?
+        let themeCss: String?
         let customInstructions: String?
         let detailedReplies: Bool?
         let progressUpdates: Bool?
         let promptSuggestions: Bool?
+    }
+
+    struct Hapstack: Decodable, Sendable {
+        let version, source: String?
+        let contents: [String: [Item]]?
+        let update: Update?
+        let usage: Usage?
+        struct Item: Decodable, Sendable { let name, title, description: String }
+        struct Update: Decodable, Sendable { let status: String; let availableVersion, lastChecked, error: String? }
+        struct Usage: Decodable, Sendable { let workerCount: Int; let lastSuppliedAt, lastVersion: String? }
     }
 
     struct Service: Decodable, Sendable { let version: String? }

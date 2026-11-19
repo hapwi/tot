@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone Settings uses native forms, lists and navigation for host configuration. Sections open on the current theme without starting a web page.
+
 - On iPhone, a follow-up accepted while the provider starts can steer the same response as soon as it is ready. Settings opens host-backed pages directly.
 
 - iPhone Settings loads a smaller host snapshot when opening projects, providers and other host-backed pages. Project icons and persona pictures can load through the native bridge.
