@@ -4,10 +4,12 @@ import {
   type Projection,
 } from "../../../web/src/lib/chat/projection";
 import { internalBackgroundItem } from "../../../web/src/lib/chat/background-visibility";
+import { mergeOlderHistoryIntoProjection } from "../../../web/src/lib/chat/history";
 import { stripReplyLink } from "../../../web/src/lib/chat/reply-context";
 import { isRecord } from "../../../src/shared/json";
 import type { ChatThreadEvent } from "../../../src/chat/contracts";
 import { visualContent, visualKind } from "./conversation-visuals";
+import { personaSetupMessages, type SetupPersona } from "../../../web/src/lib/persona-setup";
 
 type VisibleItem = Projection["visibleTurnItems"][number]["item"];
 const visualDetails = new Map<string, ReturnType<typeof visualContent>>();
@@ -17,7 +19,14 @@ const ACTIVE_CHILD = new Set(["pending", "queued", "preparing", "starting", "run
 let projection: Projection | null = null;
 let sequence = -1;
 let partialTimeline = false;
+let historyCursor: string | null = null;
 let latestLocalTurnOrdinal: number | null = null;
+let personas: readonly SetupPersona[] = [];
+
+export function receivePersonas(raw: string, environment: string) {
+  personas = JSON.parse(raw) as SetupPersona[];
+  return window(environment);
+}
 
 export function receive(raw: string, thread: string, environment: string): string | null {
   const frame = JSON.parse(raw) as ChatThreadEvent;
@@ -36,6 +45,7 @@ export function receive(raw: string, thread: string, environment: string): strin
         }
       : next;
     sequence = frame.snapshotSequence;
+    historyCursor = frame.historyCursor ?? null;
     partialTimeline = Boolean(frame.hasMoreHistory || frame.historyCursor);
     latestLocalTurnOrdinal = frame.latestLocalTurnOrdinal ?? null;
   } else if (frame.kind === "event" && projection && frame.sequence > sequence) {
@@ -44,6 +54,7 @@ export function receive(raw: string, thread: string, environment: string): strin
     if (frame.event.type === "thread.deleted") {
       projection = null;
       visualDetails.clear();
+      historyCursor = null;
       return JSON.stringify({ messages: [], observed: [], runs: [], children: [] });
     }
     const previous = projection;
@@ -76,6 +87,22 @@ export function receive(raw: string, thread: string, environment: string): strin
   return window(environment);
 }
 
+/** Page the same visible turn items as desktop while live events continue on this reducer. */
+export function receiveHistory(raw: string, cursor: string, environment: string) {
+  if (!projection || historyCursor !== cursor) return null;
+  const page = JSON.parse(raw) as {
+    items?: Projection["visibleTurnItems"];
+    nextCursor?: string | null;
+    hasMoreHistory?: boolean;
+  };
+  if (!Array.isArray(page.items) || (page.hasMoreHistory && (!page.nextCursor || page.nextCursor === cursor)))
+    return null;
+  projection = mergeOlderHistoryIntoProjection(projection, page.items);
+  historyCursor = page.hasMoreHistory ? page.nextCursor ?? null : null;
+  partialTimeline = historyCursor !== null;
+  return window(environment);
+}
+
 // The compact thread feed omits large tool results. Apply the on-demand read only to a matching,
 // still-visible card; never replace a turn item in the live reducer with an older network response.
 export function receiveVisual(raw: string, thread: string, itemId: string, environment: string) {
@@ -96,6 +123,10 @@ function window(environment: string): string | null {
   if (!projection) return null;
   const sources = new Map(projection.messages.map((m) => [m.id, m]));
   const runs = new Map(projection.runs.map((r) => [r.id, r]));
+  const setup = personaSetupMessages(projection.visibleTurnItems.map(({ item }) =>
+    item.type === "user_message" && !item.startedAt
+      ? { ...item, startedAt: sources.get(item.messageId)?.createdAt }
+      : item), personas);
   const inWindow = new Set<string>();
   const messages = projection.visibleTurnItems.flatMap<Record<string, unknown>>(({ item, sourceThreadId }) => {
     if (internalBackgroundItem(item)) return [];
@@ -115,6 +146,7 @@ function window(environment: string): string | null {
     if (item.type !== "assistant_message" && item.type !== "user_message") return [];
     const user = item.type === "user_message";
     const source = sources.get(item.messageId);
+    const flow = setup.get(item.id);
     return [
       {
         id: user ? item.messageId : `tot-chat-message:${environment}:${item.messageId}`,
@@ -124,6 +156,9 @@ function window(environment: string): string | null {
         run_id: item.runId,
         created_at: source?.createdAt ?? item.startedAt ?? item.updatedAt,
         streaming: item.type === "assistant_message" && item.streaming,
+        personaSetup: flow?.contentId === item.id
+          ? { phase: flow.phase, id: flow.id, name: flow.name, requestId: flow.requestId, updating: flow.updating }
+          : undefined,
       },
     ];
   });
@@ -149,6 +184,7 @@ function window(environment: string): string | null {
   // Keep terminal and parked runs for acknowledging a phone send that finished before reconnect.
   return JSON.stringify({
     messages,
+    historyCursor,
     steerableRunId: canSteer ? active.id : null,
     observed: projection.messages
       .filter((m) => m.role === "user" && m.createdBy === "user")

@@ -6,6 +6,7 @@ struct NativeRoutines: View {
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
     @State private var model = RoutinesModel()
+    var routineID: String? = nil
 
     private var canChat: Bool { store.connection?.canChat == true }
 
@@ -15,7 +16,8 @@ struct NativeRoutines: View {
                 ContentUnavailableView("Host unavailable", systemImage: "network.slash",
                                        description: Text("Reconnect to manage routines."))
             } else if let data = model.data {
-                if data.routines.isEmpty { empty } else { list(data) }
+                if let routineID { RoutineDetail(id: routineID) }
+                else if data.routines.isEmpty { empty } else { list(data) }
             } else if let error = model.loadError {
                 ContentUnavailableView {
                     Label("Routines unavailable", systemImage: "exclamationmark.circle")
@@ -28,13 +30,13 @@ struct NativeRoutines: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background { theme.background.ignoresSafeArea() }
-        .navigationTitle("Routines").inlineNavigationTitle()
+        .navigationTitle(routineID.map { model.routine($0)?.title ?? "Routine" } ?? "Routines").inlineNavigationTitle()
         .toolbar {
             PhoneToolbarActions {
                 Button { Task { await model.load(store, force: true) } } label: {
                     PhoneToolbarSymbol(title: "Refresh routines", name: "arrow.clockwise")
                 }.disabled(model.loading)
-                if canChat {
+                if canChat, routineID == nil {
                     Button { compose("Set up a routine that ") } label: {
                         PhoneToolbarSymbol(title: "New routine", name: "plus")
                     }

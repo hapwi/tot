@@ -71,6 +71,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { providerInstructions } from "./instructions.ts";
+import { readProjectStatus } from "../project-status.ts";
 import { readMemory } from "../memory.ts";
 import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
 import { replyReference } from "../replies.ts";
@@ -423,6 +424,17 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       await authority.verify();
       authority.assertCurrent();
       return configureTaskEvents(this.store, rawArgs.taskId, rawArgs.policy);
+    }
+    if (rawName === "tot_project_status") {
+      const project = this.worker.catalog()?.projects.find(({ id }) => id === rawArgs.projectId);
+      if (!project?.workspaceRoot) throw new Error("Choose the exact local project from worker_t3_project_list.");
+      return {
+        projectId: project.id,
+        ...(await readProjectStatus(project.workspaceRoot, {
+          localOnly: rawArgs.localOnly === true,
+          production: rawArgs.production === true,
+        })),
+      };
     }
     if (rawName === "tot_run" || rawName === "tot_process") {
       if (!this.processes) throw new Error("Running commands is unavailable on this host.");

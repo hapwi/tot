@@ -112,6 +112,7 @@ struct ResponseView: View {
     let messages: [ChatMessage]
     /// The speaker of the reply just above; a header names the speaker only where it changes.
     var continues: Speaker? = nil
+    var openQuestion: ((String) -> Void)? = nil
 
     private enum Part: Identifiable {
         case text(ChatMessage)
@@ -158,7 +159,7 @@ struct ResponseView: View {
                 switch part {
                 case .text(let message):
                     let text = message.visibleText
-                    if heads.contains(message.id) { SpeakerHeader(speaker: message.speaker) }
+                    if heads.contains(message.id), message.personaSetup == nil { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
                         MessageAttachments(photos: message.photos ?? [])
                         ForEach(message.artifacts ?? []) { artifact in
@@ -166,19 +167,12 @@ struct ResponseView: View {
                         }
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)
+                        } else if let setup = message.personaSetup {
+                            PersonaSetupReply(setup: setup, message: message, openQuestion: openQuestion) {
+                                if !text.isEmpty { replyText(message) }
+                            }
                         } else if !text.isEmpty {
-                            PublishedMessageBody(message: message).equatable().foregroundStyle(theme.foreground.opacity(0.9))
-                                .contextMenu {
-                                    Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
-                                    if store.canReply(to: message) {
-                                        Button("Reply", systemImage: "arrowshape.turn.up.left") { store.reply(to: message) }
-                                    }
-                                }
-                                .accessibilityActions {
-                                    if store.canReply(to: message) {
-                                        Button("Reply") { store.reply(to: message) }
-                                    }
-                                }
+                            replyText(message)
                         }
                     }
                     .accessibilityIdentifier("tot.reply.\(message.id)")
@@ -196,6 +190,21 @@ struct ResponseView: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(speakerName(messages.first?.speaker ?? .tot))
         .accessibilityIdentifier("tot.message.\(messages.first?.id ?? workId ?? "response")")
+    }
+
+    private func replyText(_ message: ChatMessage) -> some View {
+        PublishedMessageBody(message: message).equatable().foregroundStyle(theme.foreground.opacity(0.9))
+            .contextMenu {
+                Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(message.visibleText) }
+                if store.canReply(to: message) {
+                    Button("Reply", systemImage: "arrowshape.turn.up.left") { store.reply(to: message) }
+                }
+            }
+            .accessibilityActions {
+                if store.canReply(to: message) {
+                    Button("Reply") { store.reply(to: message) }
+                }
+            }
     }
 
     /// Messages that open a new speaker group: the first reply after a different speaker.

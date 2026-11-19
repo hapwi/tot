@@ -27,6 +27,7 @@ import { routineTools } from "../routines.ts";
 import { actAsTools } from "../act-as.ts";
 import { uiThemeTools } from "../ui-theme.ts";
 import { processTools } from "../processes.ts";
+import { projectStatusTool } from "../project-status.ts";
 
 import { rememberStoppedAgent } from "../job-control.ts";
 import { stopRun } from "../run-stop.ts";
@@ -81,6 +82,7 @@ const tools = [
   ...actAsTools,
   ...uiThemeTools,
   ...processTools,
+  projectStatusTool,
   {
     name: "tot_agent_control",
     description:

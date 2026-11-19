@@ -5,6 +5,7 @@ struct ConversationVisualView: View {
     @Environment(\.conversationTheme) private var theme
     let card: ConversationVisual
     @State private var showSettings = false
+    @State private var routineID: String?
     @State private var loadFailed = false
     @State private var retry = 0
 
@@ -31,6 +32,7 @@ struct ConversationVisualView: View {
                     }
                 }
                 Button(card.kind == .usage ? "Open provider limits" : "Manage routines") {
+                    routineID = nil
                     showSettings = true
                 }
                 .font(.tot(.subheadline, weight: .medium))
@@ -50,7 +52,7 @@ struct ConversationVisualView: View {
             .sheet(isPresented: $showSettings) {
                 NavigationStack {
                     Group {
-                        if card.kind == .usage { UsageLimitsView() } else { NativeRoutines() }
+                        if card.kind == .usage { UsageLimitsView() } else { NativeRoutines(routineID: routineID) }
                     }
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { showSettings = false } } }
                 }.sheetSizing(expandable: true, openingHeight: .large)
@@ -110,16 +112,27 @@ struct ConversationVisualView: View {
             Text("No routines in this report.").font(.tot(.subheadline)).foregroundStyle(.secondary)
         } else {
             ForEach(routines.entries) { routine in
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: routine.enabled ? "calendar" : "pause.circle")
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(routine.title).font(.tot(.subheadline, weight: .medium))
-                        if let timing = routine.timing {
-                            Text(timing).font(.tot(.caption)).foregroundStyle(.secondary)
+                Button {
+                    routineID = routine.id
+                    showSettings = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: routine.enabled ? "calendar" : "pause.circle")
+                            .foregroundStyle(.secondary).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(routine.title).font(.tot(.subheadline, weight: .medium))
+                            if let timing = routine.timing {
+                                Text(timing).font(.tot(.caption)).foregroundStyle(.secondary)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
                     }
-                }.accessibilityElement(children: .combine)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the live routine and its controls")
             }
             if routines.total > routines.entries.count {
                 Text("Showing \(routines.entries.count) of \(routines.total)")

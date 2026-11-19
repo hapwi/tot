@@ -257,7 +257,7 @@ final class TotStore {
         }
         if starts != activityStarts { activityStarts = starts }
     }
-    var hasOlder: Bool { cursor != nil }
+    var hasOlder: Bool { cursor != nil || threadWindow?.historyCursor != nil }
     var agents: [Agent] {
         var byID: [String: Agent] = [:]
         for agent in state?.agents?.all ?? [] { byID[agent.id] = agent }
@@ -534,6 +534,13 @@ final class TotStore {
         persist(); composerFocusRequest += 1
     }
 
+    func usePersona(_ id: String) {
+        guard personaProfiles[id] != nil, draft.reply == nil, draft.pending == nil,
+              customizeRequest == nil, connection?.canChat == true else { return }
+        selectedPersona = id
+        composerFocusRequest += 1
+    }
+
     /// The desktop composer permits five distinct task references.
     func reference(_ task: TaskSummary) {
         guard draft.pending == nil, connection?.canChat == true else { return }
@@ -782,10 +789,14 @@ final class TotStore {
                 personaSummaries = catalog.personas.map {
                     PersonaSummary(id: $0.id, name: $0.name, description: $0.description ?? "", threadId: $0.threadId)
                 }
-                personaProfiles = Dictionary(catalog.personas.map {
+                let profiles = Dictionary(catalog.personas.map {
                     ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
                                            color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? ""))
                 }, uniquingKeysWith: { _, new in new })
+                if profiles != personaProfiles {
+                    personaProfiles = profiles
+                    threadProjection?.receivePersonas(Array(profiles.values))
+                }
                 let images = catalog.personas.flatMap { persona in
                     guard persona.working == true else { return [PersonaImageRow]() }
                     return (persona.imageGenerations ?? []).compactMap(\.value)
@@ -836,17 +847,48 @@ final class TotStore {
     }
 
     func loadOlder() async {
-        guard let api, let cursor, !busy else { return }
+        guard let api, hasOlder, !busy else { return }
         busy = true; defer { busy = false }
+        let nativeCursor = threadWindow?.historyCursor
+        let channel = conversationSocket
+        let feed = threadProjection
+        // The public page contains worker and persona replies that can sit outside the native
+        // visible turn items. Retrieve both pages, independently, and reconcile by message ID.
+        async let timeline = loadNativeHistory(nativeCursor, channel: channel, feed: feed)
+        let messageError = await loadPublicHistory(api)
+        let timelineError = await timeline
+        guard self.api === api, !Task.isCancelled else { return }
+        rebuildConversation()
+        if let error = timelineError ?? messageError { self.error = error }
+    }
+
+    private func loadPublicHistory(_ api: BackendClient) async -> String? {
+        guard let cursor else { return nil }
         struct Page: Decodable, Sendable { let messages: [ChatMessage]; let cursor: String? }
         do {
             let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             let page: Page = try await api.get("/api/messages?limit=100&before=" + encoded)
-            guard self.api === api else { return }
+            guard self.api === api, self.cursor == cursor, !Task.isCancelled else { return nil }
             reconcileOutbox(page.messages)
             retireEchoes(in: page.messages)
-            older = page.messages + older; self.cursor = page.cursor; rebuildConversation()
-        } catch { self.error = error.localizedDescription }
+            older = page.messages + older; self.cursor = page.cursor
+            return nil
+        } catch is CancellationError { return nil }
+          catch { return error.localizedDescription }
+    }
+
+    private func loadNativeHistory(_ cursor: String?, channel: ConversationSocket?, feed: ConversationProjection?) async -> String? {
+        guard let cursor, let channel, let feed else { return nil }
+        do {
+            let page = try await channel.readHistory(before: cursor)
+            guard conversationSocket === channel, threadWindow?.historyCursor == cursor, !Task.isCancelled else { return nil }
+            let accepted = await feed.prependHistory(page, before: cursor)
+            if !accepted, conversationSocket === channel, threadWindow?.historyCursor == cursor, !Task.isCancelled {
+                return "Earlier chat cards could not load. Try again."
+            }
+            return nil
+        } catch is CancellationError { return nil }
+          catch { return error.localizedDescription }
     }
 
     func send() {
@@ -1003,6 +1045,7 @@ final class TotStore {
             self.scheduleConversation()
         }
         threadProjection = feed
+        feed.receivePersonas(Array(personaProfiles.values))
         let channel = ConversationSocket(api: api, target: target, onThreadEvent: { [weak feed] data in feed?.receive(data) },
                                          onAvailability: { [weak self] ready in
             guard self?.feedID == id else { return }
