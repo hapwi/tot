@@ -10,6 +10,11 @@ enum TotError: LocalizedError {
         }
     }
 
+    var expiredAttachment: Bool {
+        if case .http(_, let detail) = self { return detail == "This photo upload expired or was already sent. Attach it again." }
+        return false
+    }
+
     var requiresPairing: Bool {
         if case .http(401, _) = self { return true }
         return false

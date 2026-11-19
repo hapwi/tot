@@ -744,3 +744,34 @@ export function formatResetsIn(window: LimitWindow, now: number): string | null 
   if (resetsAt - now < MINUTE) return "<1m";
   return formatDuration(resetsAt - now);
 }
+
+export function resetCreditKey(account: ReturnType<typeof collectLimitAccounts>[number]) {
+  if (!account.redeem) return undefined;
+  const pool = account.limits.resetCredits;
+  return (
+    pool?.nextCreditId ??
+    JSON.stringify([account.redeem, pool?.availableCount, account.limits.checkedAt])
+  );
+}
+
+export function phoneLimitSnapshot(
+  providers: Config["providers"],
+  sources: Config["usageLimitSources"],
+) {
+  const snapshot = limitsSnapshot(providers, sources);
+  return {
+    accounts: collectLimitAccounts(snapshot).map((account) => ({
+      id: account.key,
+      label: account.displayName || account.email || account.driver,
+      provider: account.driver,
+      plan: account.plan,
+      stale: account.stale,
+      checkedAt: account.limits.checkedAt,
+      windows: account.limits.windows,
+      credits: account.limits.resetCredits?.availableCount,
+      creditId: resetCreditKey(account),
+    })),
+    notices: collectLimitNotices(snapshot),
+    links: collectExternalUsageLinks(snapshot),
+  };
+}

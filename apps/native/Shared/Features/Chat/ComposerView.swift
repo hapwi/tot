@@ -36,17 +36,6 @@ struct ComposerView: View {
     var body: some View {
         @Bindable var composer = store
         VStack(alignment: .leading, spacing: 0) {
-            if store.draft.pending != nil && !store.sending {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Message delivery needs confirmation. Refresh to check its saved receipt.")
-                    HStack(spacing: 16) {
-                        Button("Check receipt") { Task { do { try await store.refresh() } catch { store.error = error.localizedDescription } } }
-                        Button("Retry exact message") { Task { await store.retrySubmission() } }.disabled(store.busy)
-                    }.frame(minHeight: 32)
-                }
-                .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
-                .padding(.horizontal, 16).padding(.top, 12)
-            }
             if let id = store.selectedPersona {
                 HStack { Label(store.personaName(id), systemImage: "theatermasks"); clearButton("Return to Tot") { store.selectedPersona = nil } }
                     .font(.footnote).padding(.horizontal, 12)

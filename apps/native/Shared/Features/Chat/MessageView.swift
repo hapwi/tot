@@ -9,8 +9,11 @@ import AppKit
 /// behind Show more, and its copy action and time underneath.
 struct UserMessageView: View {
     @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
     let message: ChatMessage
     @State private var expanded = false
+    @State private var checking = false
+    @State private var offline = false
 
     private var text: String { message.visibleText }
     private var collapsible: Bool {
@@ -49,6 +52,26 @@ struct UserMessageView: View {
                 .background(theme.muted, in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
+            }
+            if let saved = store.draft.outbox.first(where: { $0.id == message.id }) {
+                HStack(spacing: 8) {
+                    if saved.needsAttachment == true {
+                        Text("Attachment unavailable")
+                        Button("Edit message") { store.editFailedAttachment(message.id) }
+                    } else {
+                        Text(offline ? "Couldn’t reach host" : "Delivery unconfirmed")
+                        Button(checking ? "Checking…" : "Try again") {
+                            checking = true
+                            Task {
+                                defer { checking = false }
+                                do { try await store.retrySubmission(message.id); offline = false }
+                                catch { offline = true }
+                            }
+                        }
+                        .disabled(checking || store.sending || store.uploading)
+                    }
+                }
+                .font(.footnote).foregroundStyle(theme.mutedForeground)
             }
             MessageMeta(text: text, createdAt: message.created_at)
         }

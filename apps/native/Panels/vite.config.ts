@@ -24,6 +24,7 @@ export default defineConfig({
       async generateBundle() {
         for (const [entry, name] of [
           ["draft", "TotDraft"],
+          ["limits", "TotLimits"],
           ["orb", "TotOrb"],
         ] as const) {
           const source = await rolldown({ input: resolve(import.meta.dirname, entry + ".ts") });

@@ -4,6 +4,7 @@ struct UsageLimitsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @State private var snapshot: Snapshot?
+    @State private var desktopFeed: DesktopLimitsFeed?
     @State private var notice: String?
     @State private var busy = false
     @State private var redeeming: Account?
@@ -38,7 +39,7 @@ struct UsageLimitsView: View {
                                 }
                             }.padding(.vertical, 4)
                         }
-                        if let credits = account.credits, credits > 0 {
+                        if desktopFeed == nil, let credits = account.credits, credits > 0 {
                             Button("Use a reset credit (\(credits) available)") { redeeming = account }
                                 .disabled(account.creditId == nil || busy || account.stale)
                         }
@@ -60,7 +61,11 @@ struct UsageLimitsView: View {
             } else if busy { ProgressView("Reading provider limits…") }
         }.phoneListSurface()
         .navigationTitle("Provider limits")
-        .task(id: store.connection?.deviceId) { await load() }
+        .task(id: store.connection?.deviceId) {
+            desktopFeed?.close(); desktopFeed = nil; snapshot = nil; notice = nil
+            await load()
+        }
+        .onDisappear { desktopFeed?.close() }
         .refreshable { await load(fresh: true) }
         .toolbar { Button("Refresh limits", systemImage: "arrow.clockwise") { Task { await load(fresh: true) } }.disabled(busy) }
         .confirmationDialog("Use a reset credit?", item: $redeeming) { account in
@@ -72,10 +77,30 @@ struct UsageLimitsView: View {
         guard !busy, let api = store.api else { return }
         busy = true; defer { busy = false }
         do {
-            if fresh { try await api.post("/api/usage/refresh", [:]) }
-            snapshot = try await api.get("/api/usage/limits")
-            notice = nil
-        } catch { notice = error.localizedDescription }
+            let result: Snapshot
+            if let desktopFeed {
+                result = try await BackendClient.decode(Snapshot.self, from: desktopFeed.read(using: api))
+            } else {
+                do {
+                    if fresh { try await api.post("/api/usage/refresh", [:]) }
+                    result = try await api.get("/api/usage/limits")
+                } catch TotError.http(let status, let detail) where status == 404 ||
+                    (status == 403 && detail == "This device has not been approved for this action.") {
+                    let fullAccess = ["read", "chat:write", "settings:write", "agents:operate", "approvals:answer", "t3:connect", "work:manage"]
+                    guard fullAccess.allSatisfy(api.record.scopes.contains) else {
+                        throw TotError.message("To see account limits, pair this iPhone with a full-control invitation from your Tot host.")
+                    }
+                    let feed = DesktopLimitsFeed()
+                    desktopFeed = feed
+                    result = try await BackendClient.decode(Snapshot.self, from: feed.read(using: api))
+                }
+            }
+            guard store.api === api, !Task.isCancelled else { return }
+            snapshot = result; notice = nil
+        } catch {
+            guard store.api === api, !Task.isCancelled else { return }
+            notice = error.localizedDescription
+        }
     }
 
     private func redeem(_ account: Account) async {
