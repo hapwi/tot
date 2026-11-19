@@ -34,3 +34,67 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
         !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos?.isEmpty == false || artifacts?.isEmpty == false || !taskReferences.isEmpty
     }
 }
+
+/// User bubbles keep Foundation's inline Markdown and reuse it on return visits to history.
+@MainActor final class UserMessageTextCache {
+    final class Entry {
+        let source: String
+        let attributed: AttributedString
+        let references: [TaskReference]
+        let collapsible: Bool
+
+        init(_ raw: String) {
+            (source, references) = TaskReference.unpack(raw)
+            collapsible = source.count > 1200 || source.split(separator: "\n", maxSplits: 12, omittingEmptySubsequences: false).count > 12
+            attributed = (try? AttributedString(markdown: source, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(source)
+        }
+    }
+
+    private let cache = NSCache<NSString, Entry>()
+    init() { cache.countLimit = 256; cache.totalCostLimit = 2 * 1024 * 1024 }
+
+    func content(for raw: String) -> Entry {
+        let key = raw as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        let entry = Entry(raw)
+        cache.setObject(entry, forKey: key, cost: max(1, raw.utf8.count))
+        return entry
+    }
+
+    func clear() { cache.removeAllObjects() }
+}
+
+/// Measurements belong to the paired session and are invalid when text, width or type size changes.
+final class ReplyLayoutCache {
+    final class Entry {
+        let paragraphs: [Substring]?
+        var width: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var compact = false
+        var height: CGFloat = 0
+
+        init(_ text: String) {
+            // A conservative fast path for ordinary prose. Keep every Markdown construct in the SDK.
+            let markup = CharacterSet(charactersIn: "#*_-+=>[]()<`~|\\&\t")
+            guard text.rangeOfCharacter(from: markup) == nil else { paragraphs = nil; return }
+            let parts = text.split(separator: "\n\n", omittingEmptySubsequences: false)
+            guard parts.allSatisfy({ !$0.isEmpty && !$0.contains("\n") && !$0.hasPrefix(" ") &&
+                $0.range(of: #"^\d{1,9}\.\s"#, options: .regularExpression) == nil
+            }) else { paragraphs = nil; return }
+            paragraphs = parts
+        }
+    }
+
+    private let entries = NSCache<NSString, Entry>()
+    init() { entries.countLimit = 160; entries.totalCostLimit = 2 * 1024 * 1024 }
+
+    func entry(for text: String) -> Entry {
+        let key = text as NSString
+        if let entry = entries.object(forKey: key) { return entry }
+        let entry = Entry(text)
+        entries.setObject(entry, forKey: key, cost: text.utf8.count)
+        return entry
+    }
+
+    func clear() { entries.removeAllObjects() }
+}

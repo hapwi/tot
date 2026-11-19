@@ -1,18 +1,4 @@
 import SwiftUI
-extension TotStore {
-    /// `nil` follows the system appearance.
-    var colorScheme: ColorScheme? {
-        switch theme {
-        case "dark": .dark
-        case "light": .light
-        default: nil
-        }
-    }
-
-    var tintColor: Color {
-        Color(hex: accent.hex)
-    }
-}
 
 /// The web app's surface tokens (`web/src/index.css` `:root` and `.dark`), so the native chat
 /// paints the same ground, bubbles and composer as the PWA from the first frame.

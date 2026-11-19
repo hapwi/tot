@@ -16,6 +16,7 @@
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoadsInWebContent</key><true/></dict>
+<key>NSMicrophoneUsageDescription</key><string>Dictate a message into your draft. Your iPhone transcribes the audio on device.</string>
 <key>NSCameraUsageDescription</key><string>Scan the pairing QR code from your Tot host.</string>
 <key>NSLocalNetworkUsageDescription</key><string>Open web app previews on a computer you choose on your local network.</string>
     <key>TotPushEnvironment</key>

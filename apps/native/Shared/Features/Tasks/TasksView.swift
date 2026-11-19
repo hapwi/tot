@@ -5,6 +5,7 @@ struct TasksView: View {
     @Environment(TotStore.self) private var store
     @State private var query = ""
 
+    private enum Destination: Hashable { case workers }
     private enum Filter: String, CaseIterable { case active = "Active", queued = "Up next", finished = "Done" }
     @State private var filter: Filter = .active
     @State private var clearing = false
@@ -15,7 +16,7 @@ struct TasksView: View {
             switch filter {
             case .finished: return task.finished
             case .queued: return !task.finished && task.state == "queued"
-            case .active: return !task.finished && task.state != "queued"
+            case .active: return task.isActiveTask
             }
         }
         let filtered = active.filter { query.isEmpty || $0.title.localizedStandardContains(query) || ($0.project ?? "").localizedStandardContains(query) }
@@ -23,7 +24,7 @@ struct TasksView: View {
             if query.isEmpty {
                 Section {
                     NavigationLink { HostPanelView(panel: .routines) } label: { Label("Schedules", systemImage: "calendar.badge.clock") }
-                    NavigationLink { ThreadsView() } label: { Label("Worker threads", systemImage: "person.2") }
+                    NavigationLink(value: Destination.workers) { Label("Worker threads", systemImage: "person.2") }
                 }.listRowBackground(theme.card)
             }
             Section {
@@ -53,12 +54,15 @@ struct TasksView: View {
             }
         }
         .toolbar {
-            Button("Add a task", systemImage: "plus") {
-                do { try store.insertPanelDraft("I'd like you to ") } catch { store.error = error.localizedDescription }
-            }.disabled(store.connection?.canChat != true || store.draft.pending != nil)
+            PhoneToolbarActions {
+                Button {
+                    do { try store.insertPanelDraft("I'd like you to ") } catch { store.error = error.localizedDescription }
+                } label: { PhoneToolbarSymbol(title: "Add a task", name: "plus") }.disabled(store.connection?.canChat != true || store.draft.pending != nil)
+            }
         }
         .searchable(text: $query, prompt: "Search tasks or projects")
         .navigationTitle("Tasks")
+        .navigationDestination(for: Destination.self) { _ in ThreadsView() }
         .navigationDestination(for: TaskSummary.self) { TaskDetailView(taskID: $0.id) }
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .refreshable { do { try await store.refresh() } catch { store.error = error.localizedDescription } }

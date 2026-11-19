@@ -61,7 +61,7 @@ final class ViewportTests: XCTestCase {
         assertLatest(latest, above: composer)
         XCTAssertEqual(latest.frame.maxY, restingY, accuracy: 2)
 
-        let list = app.collectionViews.firstMatch
+        let list = app.scrollViews["tot.transcript"]
         list.swipeDown(velocity: .slow)
         list.swipeDown(velocity: .slow)
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
@@ -87,6 +87,11 @@ final class ViewportTests: XCTestCase {
         XCTAssertEqual(reading.frame.minY, position, accuracy: 2)
         XCTAssertEqual(composer.value as? String, original)
         capture("reading-position-preserved")
+        let jump = app.buttons["tot.jump-to-latest"]
+        XCTAssertTrue(jump.isHittable)
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 3))
+        assertLatest(latest, above: composer)
     }
 
     func testThreadCardsAndWorkingPills() {
@@ -152,7 +157,7 @@ final class ViewportTests: XCTestCase {
         card.buttons["Less"].tap()
         capture("live-completion-after-recent-chat")
 
-        let list = app.collectionViews.firstMatch
+        let list = app.scrollViews["tot.transcript"]
         list.swipeDown(velocity: .slow); list.swipeDown(velocity: .slow)
         let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
         let reading = rows.allElementsBoundByIndex.first { $0.frame.minY > 150 && $0.frame.maxY < composer.frame.minY - 100 }!

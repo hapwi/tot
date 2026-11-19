@@ -10,6 +10,8 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--thread-text") { try threadText(); return }
+        if CommandLine.arguments.contains("--active-tasks") { try activeTasks(); return }
         if CommandLine.arguments.contains("--settings-and-echo") { try await settingsAndEcho(); return }
         if CommandLine.arguments.contains("--direct-steering") { try directSteeringReceipts(); return }
         if CommandLine.arguments.contains("--interrupted-photo") { try interruptedPhoto(); return }

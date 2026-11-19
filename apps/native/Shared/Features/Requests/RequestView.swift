@@ -68,7 +68,7 @@ struct RequestView: View {
                         }
                     }.disabled(!valid)
                 }
-                Button("Send answer") { submit() }.buttonStyle(.borderedProminent).disabled(!valid || !complete)
+                Button("Send answer") { submit() }.buttonStyle(.borderedProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground)).disabled(!valid || !complete)
             }
             if !valid {
                 Text(sent || store.attempted(request) ? "Answer submitted. Check the host for its receipt." :
@@ -84,7 +84,7 @@ struct RequestView: View {
     }
 
     @ViewBuilder private var permissionButtons: some View {
-        Button("Approve once") { submit(decision: "accept") }.buttonStyle(.borderedProminent).disabled(!valid)
+        Button("Approve once") { submit(decision: "accept") }.buttonStyle(.borderedProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground)).disabled(!valid)
         Button("Decline", role: .destructive) { submit(decision: "decline") }.buttonStyle(.bordered).disabled(!valid)
     }
 

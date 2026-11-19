@@ -38,8 +38,6 @@ struct AgentsBar: View {
                                         }
                                         if group.needsAnswer {
                                             Image(systemName: "questionmark.circle.fill").foregroundStyle(theme.waiting)
-                                        } else if group.active {
-                                            Circle().fill(store.tintColor).frame(width: 5, height: 5).accessibilityHidden(true)
                                         }
                                     }
                                     .padding(.horizontal, 12).frame(minHeight: 44)
@@ -93,7 +91,7 @@ struct TaskStateMark: View {
         case "needs-input", "blocked", "budget-wait": theme.waiting
         case "failed": theme.destructive
         case "ready-to-test", "done", "shipped": theme.settled
-        case "working", "checking": .accentColor
+        case "working", "checking": .primary
         default: theme.mutedForeground
         }
     }

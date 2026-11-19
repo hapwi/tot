@@ -128,7 +128,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Reload'"), object: reload)], timeout: 30), .completed)
         reload.tap()
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
     }
 
     func testKeyboardLayout() throws {
@@ -175,8 +175,9 @@ final class ReviewBuildTests: XCTestCase {
             UIColor.systemGray.setFill(); context.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
         }
         UIPasteboard.general.setItems([["public.png": try XCTUnwrap(image.pngData())]], options: [.localOnly: true])
-        app.buttons["tot.attach"].tap()
-        let paste = app.buttons["Paste"]
+        composer.tap()
+        composer.press(forDuration: 1)
+        let paste = app.buttons["Paste"].firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5)); XCTAssertTrue(paste.isEnabled)
         paste.tap()
         let remove = app.buttons["Remove Pasted image.jpg"]
@@ -242,7 +243,7 @@ final class ReviewBuildTests: XCTestCase {
             capture("keyboard-dismissed")
 
             app.buttons["tot.attach"].tap()
-            XCTAssertTrue(app.staticTexts["Add to message"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Photo library"].firstMatch.waitForExistence(timeout: 5))
             capture("attachment-popover")
             app.tapCoordinate(x: 0.5, y: 0.2)
 
@@ -293,7 +294,7 @@ final class ReviewBuildTests: XCTestCase {
             reveal(app.buttons[label], in: app)
             app.buttons[label].tap()
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
-            if title == "Appearance" { reveal(app.switches["Motion"], in: app); XCTAssertTrue(app.switches["Motion"].exists) }
+            if title == "Appearance" { reveal(app.switches["Animate the orb"], in: app); XCTAssertTrue(app.switches["Animate the orb"].exists) }
             if title == "Conversation" { XCTAssertTrue(app.switches["Detailed replies"].exists); XCTAssertTrue(app.switches["Progress updates"].exists) }
             capture("settings-" + title.lowercased())
             app.navigationBars[title].buttons["BackButton"].tap()
@@ -305,7 +306,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("connection-access")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
 
         app.buttons["tot.settings"].tap()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
@@ -338,7 +339,7 @@ final class ReviewBuildTests: XCTestCase {
             capture("browser-reachable-tailscale")
         }
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
 

@@ -42,7 +42,7 @@ struct SettingsView: View {
         }
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .searchable(text: $query, prompt: "Search settings")
-        .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
+        .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
     }
 
@@ -58,7 +58,7 @@ struct SettingsView: View {
     private struct SettingsGroup { let title: String; let rows: [Item] }
     private let groups: [SettingsGroup] = [
         .init(title: "Chat", rows: [.init("Provider limits", "LimitsChart", "usage quota reset", .limits),
-            .init("Appearance", "circle.lefthalf.filled", "theme color motion", .appearance), .init(.themes),
+            .init("Appearance", "circle.lefthalf.filled", "themes palettes light dark color motion", .appearance),
             .init("Replies & instructions", "text.bubble", "name suggestions progress", .replies),
             .init("Model & options", "slider.horizontal.3", "provider reasoning", .model),
             .init("Notifications", "bell", "push alerts", .notifications)]),
@@ -76,8 +76,8 @@ struct SettingsView: View {
         default:
             NavigationLink {
                 switch item.destination {
-                case .appearance: PreferencesView(page: .appearance)
-                case .replies: PreferencesView(page: .conversation)
+                case .appearance: NativeThemes()
+                case .replies: PreferencesView()
                 case .model: ComposerSettingsView(showsDone: false)
                 case .notifications: NotificationSettingsView()
                 case .workflows: EverydayWorkflowsView()

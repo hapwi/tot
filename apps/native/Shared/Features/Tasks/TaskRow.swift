@@ -9,7 +9,7 @@ struct TaskRow: View {
             HStack(spacing: 6) {
                 Image(systemName: symbol).accessibilityHidden(true)
                 Text(task.label)
-                if let project = task.project { Text("· \(project)").lineLimit(1) }
+                if let project = task.project?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty { Text("· \(project)").lineLimit(1) }
             }.font(.tot(.caption)).foregroundStyle(.secondary)
             if let detail = task.reason ?? task.progress ?? task.activity {
                 Text(detail).font(.tot(.subheadline)).foregroundStyle(.secondary).lineLimit(2)

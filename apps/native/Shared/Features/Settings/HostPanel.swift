@@ -19,7 +19,7 @@ enum HostPanel: String, CaseIterable, Identifiable {
         case .apps: "Apps & connections"
         case .devices: "Host & devices"
         case .updates: "Host updates"
-        case .themes: "Themes & custom styles"
+        case .themes: "Appearance"
         }
     }
 

@@ -8,13 +8,14 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
-    @State private var showSettings = false
     @State private var questionTarget: String?
     @State private var notificationTask: TaskSummary?
     @State private var notificationWorker: WorkerReference?
     @State private var workerQuestion: String?
 
-    var body: some View {
+    var body: some View { content.modifier(CompanionActivity()) }
+
+    private var content: some View {
         NavigationStack {
             if store.connection == nil || store.phase == "Pairing required" || showPairing {
                 OnboardingView()
@@ -30,13 +31,11 @@ struct RootView: View {
                 ConnectionStatusView(showPairing: $showPairing)
             } else {
                 ConversationView(questionTarget: $questionTarget)
-                    .navigationDestination(isPresented: $showSettings) { SettingsView() }
                     .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
                             CompanionView()
-                                .frame(width: 32, height: 32)
                                 .frame(width: 44, height: 44)
                                 .contentShape(.rect)
                                 // Absorb taps over the decoration before they reach the transcript behind the bar.
@@ -51,7 +50,7 @@ struct RootView: View {
                             limitsButton
                         }
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Settings", systemImage: "gearshape") { showSettings = true }
+                            Button("Settings", systemImage: "gearshape") { section = .settings }
                                 .tint(.primary).accessibilityIdentifier("tot.settings")
                         }
                     }
@@ -62,12 +61,13 @@ struct RootView: View {
                 destination(selected)
                     .inlineNavigationTitle()
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { section = nil }
+                        if selected != .settings {
+                            ToolbarItem(placement: .cancellationAction) { Button("Done") { section = nil } }
                         }
                     }
             }
-            .sheetSizing(expandable: true)
+            .accessibilityAction(.escape) { section = nil }
+            .sheetSizing(expandable: selected != .settings, openingHeight: selected == .tasks ? .fraction(0.68) : .medium)
         }
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
@@ -98,7 +98,7 @@ struct RootView: View {
             }.sheetSizing()
         }
         .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil; notificationTask = nil } }
-        .onChange(of: store.composerFocusRequest) { _, _ in section = nil; showSettings = false }
+        .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
         .onChange(of: NativeNotifications.shared.route) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
@@ -110,7 +110,7 @@ struct RootView: View {
             }
         }
         .onChange(of: store.connection?.deviceId) { _, _ in
-            showPairing = false; showSettings = false; section = nil; questionTarget = nil; notificationTask = nil; notificationWorker = nil
+            showPairing = false; section = nil; questionTarget = nil; notificationTask = nil; notificationWorker = nil
         }
     }
 
@@ -129,7 +129,7 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
-        section = nil; showSettings = false; showBrowser = false
+        section = nil; showBrowser = false
         notificationTask = nil; notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         if route.kind == "reply" {
             if let workId = route.workId,
@@ -160,6 +160,7 @@ struct RootView: View {
     @ContentBuilder
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
+        case .settings: SettingsView()
         case .tasks: TasksView()
         case .limits: UsageLimitsView()
         }

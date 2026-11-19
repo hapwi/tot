@@ -21,7 +21,7 @@ struct ConnectionStatusView: View {
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
             Label("Your pairing and saved draft are kept on this iPhone.", systemImage: "lock.shield")
                 .font(.tot(.footnote)).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("Retry connection") { store.reconnect() }.buttonStyle(.glassProminent)
+            Button("Retry connection") { store.reconnect() }.buttonStyle(.glassProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground))
             Button("Choose another host") { showPairing = true }.buttonStyle(.glass)
                 .accessibilityHint("Open pairing settings without removing the saved host or draft")
         }

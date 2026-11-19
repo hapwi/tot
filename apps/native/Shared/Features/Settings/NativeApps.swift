@@ -377,7 +377,7 @@ private struct DirectConnections: View {
             Button("Remove", role: .destructive) { removing = connection }.disabled(busy)
             ForEach(sessions) { session in
                 let granted = connection.grants.contains(session.key)
-                Toggle(isOn: Binding(get: { granted }, set: { allowed in
+                PhoneToggle(isOn: Binding(get: { granted }, set: { allowed in
                     act { try await $0.post("/api/app-connections/grant", ["id": connection.id, "environmentId": session.environmentId,
                                                                           "threadId": session.threadId, "providerInstanceId": session.providerInstanceId,
                                                                           "allowed": allowed]) }

@@ -109,7 +109,7 @@ struct NativeProviders: View {
                     if model.checking { Spacer(); ProgressView() }
                 }
             }.disabled(model.checking || !view.updateChecks || !model.canWrite(store))
-            Toggle("Check for updates automatically", isOn: Binding(
+            PhoneToggle("Check for updates automatically", isOn: Binding(
                 get: { view.updateChecks },
                 set: { value in Task { if let api = store.api { await model.change("/api/providers/update-checks", ["enabled": value], api: api) } } }
             )).disabled(!model.canWrite(store))
@@ -305,7 +305,7 @@ private struct EnabledToggle: View {
     @State private var busy = false
     @State private var pending: Bool?
     var body: some View {
-        Toggle(row.enabled ? "Disable \(row.name)" : "Enable \(row.name)", isOn: Binding(
+        PhoneToggle(row.enabled ? "Disable \(row.name)" : "Enable \(row.name)", isOn: Binding(
             get: { pending ?? row.enabled },
             set: { value in
                 pending = value; busy = true

@@ -3,26 +3,83 @@ import SwiftUI
 struct ConversationView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @Binding var questionTarget: String?
+    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
+
+    var body: some View {
+        KeyboardViewport {
+            ConversationTranscript(questionTarget: $questionTarget)
+                .modifier(ConversationThemeModifier())
+                .environment(store)
+                .environment(\.openURL, openURL)
+                .font(.tot(.body))
+                .tint(Color(uiColor: .label))
+        }
+        .ignoresSafeArea(.all, edges: [.top, .bottom])
+        .background { theme.background.ignoresSafeArea() }
+    }
+}
+
+/// Give both the transcript and its composer the same viewport as the keyboard tracks a drag.
+/// The hosted scroll view handles the composer inset; UIKit owns the keyboard boundary.
+private struct KeyboardViewport<Content: View>: UIViewControllerRepresentable {
+    @ViewBuilder var content: () -> Content
+
+    final class Controller: UIViewController {
+        let host: UIHostingController<Content>
+        init(_ content: Content) {
+            host = UIHostingController(rootView: content)
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.keyboardLayoutGuide.usesBottomSafeArea = false
+            host.safeAreaRegions = .container
+            addChild(host)
+            let canvas = host.view!
+            canvas.backgroundColor = .clear
+            canvas.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(canvas)
+            NSLayoutConstraint.activate([
+                canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                canvas.topAnchor.constraint(equalTo: view.topAnchor),
+                canvas.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+            ])
+            host.didMove(toParent: self)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller(content()) }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.host.rootView = content() }
+}
+
+private struct ConversationTranscript: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
     // Following pauses only when the reader scrolls away, not when a message grows.
     @State private var following = true
     @State private var userScrolling = false
     @State private var atEnd = true
-    @State private var showJump = false
     @State private var initialBottomApplied = false
     @Binding var questionTarget: String?
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
-    private let latestAnchor = "tot-conversation-latest"
+    @State private var position = ScrollPosition(edge: .bottom)
 
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 let rows = store.conversationRows
-                List {
-                    Group {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
                         history(proxy: proxy, firstRow: rows.first?.id)
                         if store.state == nil {
                             HStack(spacing: 8) {
@@ -63,85 +120,63 @@ struct ConversationView: View {
                                 RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16)
                             }
                         }
-                        Color.clear.frame(height: 1).id(latestAnchor).accessibilityHidden(true)
+                        Color.clear.frame(height: 4)
+                            .id("tot.transcript.end")
+                            .accessibilityHidden(true)
                     }
-                    .listRowInsets(EdgeInsets())
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                    .scrollTargetLayout()
                 }
-                .listStyle(.plain)
-                .environment(\.defaultMinListRowHeight, 0)
-                .listRowSpacing(0)
-                .scrollContentBackground(.hidden)
-                .contentMargins(.horizontal, 0, for: .scrollContent)
+                .scrollEdgeEffectHidden(true, for: .bottom)
+                .accessibilityIdentifier("tot.transcript")
+                .scrollPosition($position, anchor: .bottom)
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
+                    let visible = ids.contains("tot.transcript.end")
+                    atEnd = visible
+                    if visible { following = true }
+                    else if userScrolling { following = false }
+                }
                 .scrollIndicators(.hidden)
-                .onScrollGeometryChange(for: CGSize.self) {
-                    CGSize(width: $0.contentSize.height, height: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom)
-                } action: { _, _ in
-                    guard following, !userScrolling else { return }
-                    Task { @MainActor in
-                        await Task.yield()
-                        if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
-                    }
-                }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
                 // While following, keyboard, dock and streaming size changes keep the end in view;
                 // while reading history, nothing moves the reader's place.
-                .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
-                .onScrollGeometryChange(for: Bool.self) { geometry in
-                    geometry.visibleRect.maxY - geometry.contentInsets.bottom >= geometry.contentSize.height - 40
-                } action: { _, end in
-                    atEnd = end
-                    if end {
-                        showJump = false
-                        if userScrolling { following = true }
-                    } else if userScrolling {
-                        following = false
-                        showJump = true
-                    }
-                }
+                .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
                 .onScrollPhaseChange { _, phase in
-                    userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                    if phase == .idle {
-                        if atEnd { following = true; showJump = false }
-                        else if !following { showJump = true }
-                    }
+                    let wasScrolling = userScrolling
+                    userScrolling = phase == .interacting || phase == .decelerating
+                    if userScrolling { following = false }
+                    if wasScrolling && phase == .idle { following = atEnd }
                 }
                 .task(id: rows.isEmpty) {
-                    guard !rows.isEmpty, !initialBottomApplied, following, questionTarget == nil else { return }
-                    await Task.yield()
-                    proxy.scrollTo(latestAnchor, anchor: .bottom)
-                    // Let the initial host window finish layout before positioning the transcript.
-                    try? await Task.sleep(for: .milliseconds(120))
-                    guard following else { return }
-                    proxy.scrollTo(latestAnchor, anchor: .bottom)
+                    guard !rows.isEmpty, !initialBottomApplied else { return }
                     initialBottomApplied = true
+                    if following && questionTarget == nil { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: questionTarget, initial: true) { _, key in
                     if let key {
-                        following = false; initialBottomApplied = true; showJump = true
+                        following = false; initialBottomApplied = true
                         proxy.scrollTo("request:" + key, anchor: .center); questionTarget = nil
                     }
                 }
                 .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
-                    if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
+                    if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: rows.last?.id) { _, _ in
-                    if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
+                    if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: store.jumpTarget) { _, target in
                     // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
                     guard let target else { return }
                     store.jumpTarget = nil
                     guard let row = rows.first(where: { $0.contains(message: target) }) else { return }
-                    following = false; showJump = true
+                    following = false
                     withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
                 }
                 .onChange(of: store.lastOutgoingMessageId) { _, pending in
                     // The reader's own send always returns to the end, as on the web.
                     guard pending != nil else { return }
-                    following = true; showJump = false
-                    proxy.scrollTo(latestAnchor, anchor: .bottom)
+                    following = true
+                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
                 }
                 .dismissKeyboardOnScroll()
 
@@ -158,37 +193,21 @@ struct ConversationView: View {
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { _, _ in
-                        guard following, !userScrolling else { return }
-                        Task { @MainActor in
-                            await Task.yield()
-                            if following && !userScrolling { proxy.scrollTo(latestAnchor, anchor: .bottom) }
-                        }
-                    }
-                    .overlay(alignment: .top) {
-                        if initialBottomApplied && showJump {
-                            Button {
+                    .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
+                }
+                .overlayPreferenceValue(ComposerBounds.self) { anchor in
+                    if let anchor {
+                        GeometryReader { surface in
+                            JumpToLatestButton(visible: initialBottomApplied && !following && !atEnd) {
                                 following = true
-                                showJump = false
-                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
-                                    proxy.scrollTo(latestAnchor, anchor: .bottom)
-                                }
-                            } label: {
-                                Image(systemName: "arrow.down").font(.tot(.subheadline, weight: .medium))
-                                    .frame(width: 44, height: 44).contentShape(.circle)
+                                proxy.scrollTo("tot.transcript.end", anchor: .bottom)
                             }
-                            .buttonStyle(.plain)
-                            .glassEffect(.regular.interactive(), in: .circle)
-                            .accessibilityLabel("Scroll to latest message")
-                            .offset(y: -52)
+                            .position(x: surface.size.width / 2, y: surface[anchor].minY - 25)
                         }
                     }
                 }
             }
         }
-        // A shape-style background stops at the keyboard; this one also fills the keyboard region,
-        // so the area around its rounded corners shows the palette rather than the black window.
-        // Only the backdrop ignores the keyboard; the transcript and composer still resize above it.
         .background { theme.background.ignoresSafeArea() }
         .sheet(item: $openWorker) { worker in
             NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
@@ -233,29 +252,26 @@ struct ConversationView: View {
     /// Truthful stream state while the transcript stays visible (web "Reconnecting…" notice).
     @ViewBuilder
     private var connectionNotice: some View {
-        if let notice = store.connectionNotice {
+        if store.reconnectingConversation {
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(notice)
-                    if let synced = store.lastSynced {
-                        Text("Updated \(Text(synced, style: .relative)) ago").foregroundStyle(theme.mutedForeground)
-                    }
-                }
-                if store.phase != "Pairing required" {
-                    Button("Retry") { store.reconnect() }.fontWeight(.medium).frame(minHeight: 32)
-                }
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text("Reconnecting to host")
             }
             .font(.tot(.caption))
-            .padding(.horizontal, 12).padding(.vertical, 6)
+            .padding(.horizontal, 12).padding(.vertical, 8)
             .glassEffect(.regular, in: .capsule)
-            .accessibilityElement(children: .combine)
+            .allowsHitTesting(false)
         }
     }
-
 
 }
 
 
+
+private struct ComposerBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+}
 
 /// Web `Marker` separator: a centered day label between hairlines.
 private struct DayMarker: View {

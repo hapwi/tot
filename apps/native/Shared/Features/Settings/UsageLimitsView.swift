@@ -27,15 +27,21 @@ struct UsageLimitsView: View {
                                     Button("Use a reset credit (\(credits) available)") { redeeming = account }
                                 }
                             } header: {
-                                HStack(spacing: 8) {
+                                HStack(alignment: .top, spacing: 8) {
                                     ProviderMark(driver: account.provider)
-                                    Text([account.label, account.plan].compactMap { $0 }.joined(separator: " · "))
-                                }.textCase(nil).accessibilityAddTraits(.isHeader)
-                            } footer: {
-                                if let date = NativeTimestampParser.parse(account.checkedAt) {
-                                    if account.stale { Text("Last known limits · \(date, format: .relative(presentation: .named))") }
-                                    else { Text("Checked \(date, format: .relative(presentation: .named))") }
-                                }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text([account.label, account.plan].compactMap { $0 }.joined(separator: " · "))
+                                            .accessibilityAddTraits(.isHeader)
+                                        if let date = NativeTimestampParser.parse(account.checkedAt) {
+                                            Group {
+                                                if account.stale { Text("Last known limits · \(date, format: .relative(presentation: .named))") }
+                                                else { Text("Checked \(date, format: .relative(presentation: .named))") }
+                                            }
+                                            .font(.tot(.caption2))
+                                            .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }.textCase(nil)
                             }.listRowBackground(theme.card)
                         }
                         Section {
@@ -66,8 +72,11 @@ struct UsageLimitsView: View {
             do { try await Task.sleep(for: .milliseconds(250)); showSpinner = true } catch { }
         }
         .toolbar {
-            Button("Refresh limits", systemImage: "arrow.clockwise") { store.limits?.load(fresh: true) }
-                .tint(.primary).disabled(store.limits?.busy != false || store.restoredSnapshot)
+            PhoneToolbarActions {
+                Button { store.limits?.load(fresh: true) } label: {
+                    PhoneToolbarSymbol(title: "Refresh limits", name: "arrow.clockwise")
+                }.disabled(store.limits?.busy != false || store.restoredSnapshot)
+            }
         }
         .confirmationDialog("Use a reset credit?", item: $redeeming) { account in
             Button("Use one credit for \(account.label)") { Task { await store.limits?.redeem(account) } }

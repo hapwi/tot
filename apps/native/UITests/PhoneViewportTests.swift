@@ -28,7 +28,7 @@ final class PhoneViewportTests: XCTestCase {
         capture("phone53-existing-host-identity")
         app.buttons["Retry connection"].tap()
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         XCTAssertEqual(composer.value as? String, draft)
     }
@@ -54,7 +54,7 @@ final class PhoneViewportTests: XCTestCase {
             let reply = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.' AND identifier ENDSWITH %@", sourceID)).firstMatch
             for _ in 0..<12 {
                 if reply.exists && reply.isHittable { break }
-                app.collectionViews.firstMatch.swipeDown(velocity: .slow)
+                app.scrollViews["tot.transcript"].swipeDown(velocity: .slow)
             }
             XCTAssertTrue(reply.exists && reply.isHittable, "The exact desktop persona reply must reach the existing native conversation")
             XCTAssertTrue(reply.staticTexts["Response from Fantasy Manager"].exists)
@@ -118,7 +118,7 @@ final class PhoneViewportTests: XCTestCase {
         app.buttons["Enter full screen"].tap()
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertEqual(composer.value as? String, draft)
     }
 
@@ -141,7 +141,7 @@ final class PhoneViewportTests: XCTestCase {
             let card = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.' AND identifier ENDSWITH %@", sourceID)).firstMatch
             for _ in 0..<12 {
                 if card.exists && card.isHittable && card.frame.midY > 120 && card.frame.midY < composer.frame.minY { break }
-                app.collectionViews.firstMatch.swipeDown(velocity: .slow)
+                app.scrollViews["tot.transcript"].swipeDown(velocity: .slow)
             }
             XCTAssertTrue(card.exists && card.isHittable, "The existing desktop completion must be visible in native history")
             XCTAssertTrue(card.staticTexts["Finished"].exists)
@@ -161,9 +161,9 @@ final class PhoneViewportTests: XCTestCase {
     }
 
     private func scrollToLatest(_ app: XCUIApplication) {
-        let jump = app.buttons["Scroll to latest message"]
+        let jump = app.buttons["tot.jump-to-latest"]
         if jump.exists { jump.tap() }
-        else { app.collectionViews.firstMatch.swipeUp(velocity: .fast) }
+        else { app.scrollViews["tot.transcript"].swipeUp(velocity: .fast) }
         if jump.exists { jump.tap() }
         Thread.sleep(forTimeInterval: 1)
     }

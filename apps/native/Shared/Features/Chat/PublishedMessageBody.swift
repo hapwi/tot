@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Published host media has a message-scoped URL. Ordinary Markdown keeps the native renderer.
-struct PublishedMessageBody: View {
+struct PublishedMessageBody: View, Equatable {
     let message: ChatMessage
     private enum Part { case text(String), media(Photo) }
 

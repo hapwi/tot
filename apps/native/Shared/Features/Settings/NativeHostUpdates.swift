@@ -108,7 +108,7 @@ struct NativeHostUpdates: View {
             if let policyError { Text(policyError).font(.tot(.footnote)).foregroundStyle(theme.destructive) }
         }
         if manage {
-            Toggle(isOn: Binding(get: { policy?.enabled ?? false }, set: { enabled in Task { await savePolicy(enabled, instanceId: view.instanceId) } })) { detail }
+            PhoneToggle(isOn: Binding(get: { policy?.enabled ?? false }, set: { enabled in Task { await savePolicy(enabled, instanceId: view.instanceId) } })) { detail }
                 .disabled(policy?.available != true || policy?.instanceId != view.instanceId || savingPolicy || updating)
         } else {
             detail
