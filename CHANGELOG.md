@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- On iPhone, the send circle stays in its trailing slot as the stop control appears. The transcript follows keyboard movement without repeatedly starting a scroll to the latest message.
+- On iPhone, the latest reply moves with the composer as the keyboard opens and closes. Earlier messages stay in place when you are reading history.
+- The iPhone send circle stays in its trailing slot as the stop control appears.
 
 - Your iPhone message bubbles use the same body text size and line spacing as Tot’s replies.
 
