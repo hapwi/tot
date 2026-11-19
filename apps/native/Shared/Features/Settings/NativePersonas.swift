@@ -425,7 +425,7 @@ private struct PersonaIconPicker: View {
 // MARK: - Tile
 
 /// An uploaded picture, or the persona's icon on its colored tile.
-private struct PersonaTile: View {
+struct PersonaTile: View {
     @Environment(TotStore.self) private var store
     let id: String
     let icon: String?
@@ -468,7 +468,7 @@ private struct PersonaTile: View {
 
 // MARK: - Model
 
-private enum PersonaColor: String, CaseIterable, Sendable {
+enum PersonaColor: String, CaseIterable, Sendable {
     case slate, red, orange, amber, green, teal, blue, indigo, violet, pink
     var tint: Color {
         switch self {
@@ -623,7 +623,7 @@ private let personaSymbols: KeyValuePairs<String, String> = [
     "plants": "leaf", "nature": "tree", "music": "music.note", "photo": "camera", "gaming": "gamecontroller",
 ]
 private let personaIconKeys = personaSymbols.map { $0.key }
-private func personaSymbol(_ icon: String?) -> String {
+func personaSymbol(_ icon: String?) -> String {
     guard let icon, icon.hasPrefix("hi:") else { return "theatermasks" }
     let key = icon.dropFirst(3)
     return personaSymbols.first { $0.key == key }?.value ?? "theatermasks"

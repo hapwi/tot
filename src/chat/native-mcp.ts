@@ -29,6 +29,7 @@ import {
   runBrowserAction,
 } from "./browser-actions.ts";
 import { browserTiming } from "./browser-performance.ts";
+import { INPUT_LINK_WINDOW_MS } from "./web-client.ts";
 import { privateWorkflowGuidance, requestWorkflow } from "../hapstack-context.ts";
 
 type Invocation = {
@@ -42,6 +43,8 @@ type Invocation = {
 // keep regular-T3 project operations on their existing authority path; this
 // filter keeps regular T3's own browser and visuals out of the worker catalog.
 export const isNativeUiTool = (name: string) => /^(preview_|html_)/.test(name);
+// Covers the app's own link retries (about 3.5 s of backoff) after a slow first attempt.
+const INPUT_LINK_WAIT_MS = 6_000;
 const nativeTimeout = (args: Record<string, unknown>) =>
   typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs >= 0
     ? Math.max(60000, Math.min(args.timeoutMs, 3600000) + 10000)
@@ -49,7 +52,7 @@ const nativeTimeout = (args: Record<string, unknown>) =>
 
 type BrowserRoute =
   | { binding: "unresolved" }
-  | { binding: "background"; sourceWorkId: string }
+  | { binding: "background"; sourceWorkId: string; hostOnly?: true }
   | { binding: "host"; clientId: null }
   | { binding: "device"; clientId: string };
 
@@ -73,6 +76,8 @@ export class NativeMcp {
   clients = new Map<string, T3>();
   resultReads = new Map<string, Promise<unknown>>();
   catalogs = new CatalogMemory();
+  /** Requests whose first browser call already waited for a late device link. */
+  private linkWaits = new Set<string>();
   private childStates = new Map<
     string,
     { sessionId: string; status: string; taskId: string; runId: string | null }
@@ -323,9 +328,12 @@ export class NativeMcp {
     }
     if (typeof id === "string" && id.startsWith("disconnected:")) return { binding: "unresolved" };
     if (typeof id === "string" && id) return { binding: "device", clientId: id };
-    return (saved ? saved.nativePreview === false : live?.nativePreview === false)
-      ? { binding: "background", sourceWorkId }
-      : { binding: "unresolved" };
+    if (!(saved ? saved.nativePreview === false : live?.nativePreview === false))
+      return { binding: "unresolved" };
+    // The native app has no browser of its own: its pages belong to the paired host computer.
+    return saved?.clientId?.startsWith("browserless:")
+      ? { binding: "background", sourceWorkId, hostOnly: true }
+      : { binding: "background", sourceWorkId };
   }
   private storedRoute(value: unknown): BrowserRoute | undefined {
     if (!isRecord(value)) return undefined;
@@ -334,7 +342,13 @@ export class NativeMcp {
       typeof value.sourceWorkId === "string" &&
       value.sourceWorkId
     )
-      return { binding: "background", sourceWorkId: value.sourceWorkId };
+      return value.hostOnly === true
+        ? {
+            binding: "background",
+            sourceWorkId: value.sourceWorkId,
+            hostOnly: true,
+          }
+        : { binding: "background", sourceWorkId: value.sourceWorkId };
     if (value.binding === "unresolved") return { binding: "unresolved" };
     if (value.binding === "host") return { binding: "host", clientId: null };
     if (value.binding === "device" && typeof value.clientId === "string" && value.clientId)
@@ -447,7 +461,47 @@ export class NativeMcp {
       });
       if (route.binding !== "unresolved")
         this.chat.store.set(`persona-browser-route-source:${threadId}:${source}`, route);
-    } else this.chat.store.set(`desktop-browser-thread:${threadId}`, { binding: "unresolved" });
+    } else
+      this.chat.store.set(`desktop-browser-thread:${threadId}`, {
+        binding: "unresolved",
+      });
+  }
+  /**
+   * A paired app posts its device link beside the socket send, so intake can dispatch the first
+   * browser tool before that exact request's link lands. Wait briefly for it instead of refusing.
+   * Only an unbound native user input of the live session that could still be linked qualifies.
+   */
+  private async awaitRequestLink(sourceWorkId: string, assertCurrent: () => void) {
+    const store = this.chat.store;
+    const linkable = () => {
+      if (
+        store.get(`work-client:${sourceWorkId}`) ||
+        this.chat.engine?.workArea?.clientFor(sourceWorkId) ||
+        store.get(`stop:${sourceWorkId}`) ||
+        store.get(`input-client-refused:${sourceWorkId}`)
+      )
+        return false;
+      const receipt = store.get(`provider-input:${sourceWorkId}`);
+      const observedAt = Date.parse(receipt?.observedAt ?? "");
+      return (
+        receipt?.nativeClient === true &&
+        receipt.kind === "user" &&
+        receipt.sessionId === this.chat.session()?.id &&
+        observedAt >= Date.now() - INPUT_LINK_WINDOW_MS
+      );
+    };
+    // An app that predates the link never sends one: it pays one bounded wait per request.
+    if (this.linkWaits.has(sourceWorkId) || !linkable()) return;
+    const deadline = Date.now() + INPUT_LINK_WAIT_MS;
+    while (linkable() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assertCurrent();
+    }
+    if (!linkable()) return;
+    this.linkWaits.add(sourceWorkId);
+    throw new Error(
+      "This request's device link has not reached the host yet. Retry this browser call in a moment; the request stays pending and no other computer's browser was used.",
+    );
   }
   private browserClient(route: BrowserRoute) {
     if (route.binding === "unresolved")
@@ -459,7 +513,8 @@ export class NativeMcp {
       const saved = this.storedRoute(this.chat.store.get(key));
       if (saved?.binding === "device") return saved.clientId;
       if (saved?.binding === "host") return null;
-      const clientId = this.browsers?.backgroundClientId?.() ?? null;
+      // Throws without saving while the host browser is offline, so a later call can retry.
+      const clientId = this.browsers?.backgroundClientId?.(route.hostOnly === true) ?? null;
       this.chat.store.set(
         key,
         clientId ? { binding: "device", clientId } : { binding: "host", clientId: null },
@@ -948,9 +1003,10 @@ export class NativeMcp {
       forwarded.task += `\n\n${privateWorkflowGuidance(requestWorkflow(this.chat.store, binding.workId))}`;
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(forwarded);
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
+    const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
+    if (usesBrowser) await this.awaitRequestLink(sourceWorkId, assertCurrent);
     const route = this.browserRoute(sourceWorkId);
-    const browserId =
-      operation === BROWSER_ACT || browserOperation(operation) ? this.browserClient(route) : null;
+    const browserId = usesBrowser ? this.browserClient(route) : null;
     const sessionThread = this.chat.requireSession().threadId;
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
     const invoke = (tool: string, input: Record<string, unknown>) =>

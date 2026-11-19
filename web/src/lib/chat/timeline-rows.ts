@@ -29,6 +29,13 @@ export type Row =
       source?: Projection["messages"][number];
       setup?: PersonaSetup;
       setupPersona?: Persona;
+      /** The routine execution whose card this reply sits under. */
+      routine?: string;
+    }
+  | {
+      key: string;
+      kind: "routine";
+      run: import("../../../../src/routine-timeline.ts").RoutineTimelineRun;
     }
   | { key: string; kind: "activity"; rows: ProjectedItem[] };
 

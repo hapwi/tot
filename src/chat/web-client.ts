@@ -12,6 +12,9 @@ import type { WorkArea } from "../work-area.ts";
 import type { Store } from "../store.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 
+/** How long after intake a late native input link may still claim its unowned request. */
+export const INPUT_LINK_WINDOW_MS = 120_000;
+
 const digest = (value: string | NodeJS.ArrayBufferView<ArrayBufferLike>) =>
   createHash("sha256").update(value).digest("hex");
 export const isNativeRequest = (path: string) =>
@@ -198,7 +201,9 @@ export class NativeWebClient {
       );
     const browser = this.check(req),
       session = this.chat.session();
-    const client = workArea.session(input.clientToken, access);
+    // The native app has no Tot browser or window token. Its link names only its own device.
+    const browserless = input.clientBrowser === "none" && input.clientToken === undefined;
+    const client = browserless ? null : workArea.session(input.clientToken, access);
     if (
       !session ||
       browser.environmentId !== session.environmentId ||
@@ -208,6 +213,25 @@ export class NativeWebClient {
       throw new Error("The native Tot input belongs to another conversation.");
     const work = this.chat.work(input.id),
       receipt = this.store.get(`provider-input:${input.id}`);
+    if (!client) {
+      // Sent with the socket write, so it normally lands before intake. A late link may still
+      // claim an unowned input of this conversation that intake observed moments ago.
+      const owner = this.store.get(`work-client:${input.id}`);
+      if (owner)
+        return {
+          associated: owner.clientId === `browserless:${access.device?.deviceId ?? "local"}`,
+        };
+      if (
+        work &&
+        (!receipt?.nativeClient ||
+          receipt.sessionId !== session.id ||
+          !receipt.observedAt ||
+          Date.parse(receipt.observedAt) < Date.now() - INPUT_LINK_WINDOW_MS)
+      )
+        return this.refuseLink(work.id);
+      workArea.bindRequest(input.id, { clientBrowser: "none" }, access);
+      return { associated: true };
+    }
     if (workArea.clientFor(input.id)) return { associated: true };
     // The message stays sent and keeps its owner; this window may only open that assignment.
     if (
@@ -218,9 +242,15 @@ export class NativeWebClient {
         !receipt.observedAt ||
         Date.parse(receipt.observedAt) < client.registeredAt)
     )
-      return { associated: false, workId: work.id };
+      return this.refuseLink(work.id);
     workArea.bind(input.id, input.clientToken, access);
     return { associated: true };
+  }
+  /** A definitive refusal ends any browser tool still waiting for this request's link. */
+  private refuseLink(workId: string) {
+    if (!this.store.get(`work-client:${workId}`))
+      this.store.set(`input-client-refused:${workId}`, { refusedAt: new Date().toISOString() });
+    return { associated: false, workId };
   }
   options(req: Pick<IncomingMessage, "headers" | "url" | "method">) {
     const endpoint = new URL(this.chat.rpc.runtime().endpoint);

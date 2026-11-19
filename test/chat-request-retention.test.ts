@@ -10,6 +10,7 @@ import {
   retainWorkerDelivery,
   acceptWorkerDelivery,
   settleFinishedTaskRequests,
+  retainDelegatedRequest,
 } from "../src/chat/requests.ts";
 import type { ChatProviderSession } from "../src/shared/settings.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
@@ -922,6 +923,72 @@ test("waiting only on an accepted child does not create a request-check turn", (
   assert.equal(store.get("chat-request-review:session:run"), null);
 });
 
+test("a stopped old request cannot wake a premature check while the current child is still researching", async (t) => {
+  const { store, chat, session, start, finish } = fixture(t);
+  store.set("chat-retained-request:old", {
+    workId: "old",
+    sessionId: "session",
+    epoch: "epoch",
+    threadId: "thread",
+    runId: "old-run",
+    retained: true,
+    status: "pending",
+    reason: null,
+    revision: 1,
+  });
+  store.set("stopped-run:old-run", true);
+  start();
+  store.set("chat-child-receipt:child", {
+    taskId: "child",
+    childThreadId: "child-thread",
+    sessionId: "session",
+    environmentId: "tot",
+    threadId: "thread",
+    sourceWorkId: "first",
+    accepted: true,
+  });
+  store.set("chat-native-child:session:child", { status: "running" });
+  retainDelegatedRequest(store, session, "first");
+  finish();
+  assert.equal(store.get("chat-request-review:session:run"), null);
+  // A review that already exists, such as one carried by a later user turn, waits for the child too.
+  store.set("chat-request-review:session:later-run", {
+    sessionId: "session",
+    epoch: "epoch",
+    runId: "later-run",
+    workIds: ["old", "first"],
+    phase: "pending",
+  });
+  let sends = 0;
+  t.mock.method(chat, "dispatch", async () => {
+    sends++;
+  });
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(sends, 0);
+  const queued = t.mock.fn();
+  t.mock.method(globalThis, "queueMicrotask", queued);
+  chat.receiveNativeChildren([
+    {
+      id: "child",
+      threadId: "thread",
+      runId: "run",
+      origin: "app_owned",
+      childThreadId: "child-thread",
+      status: "completed",
+      result: "Verified result",
+    } as Parameters<typeof chat.receiveNativeChildren>[0][number],
+  ]);
+  assert.equal(queued.mock.callCount(), 1);
+  assert.deepEqual(store.get("chat-request-review:session:run")?.workIds, ["first"]);
+  assert.equal(chat.recoverRequests(), true);
+  await Promise.resolve();
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(sends, 1);
+  assert.equal(store.get("chat-request-review:session:later-run")?.phase, "sent");
+  assert.equal(store.get("chat-retained-request:first")?.status, "pending");
+  assert.equal(store.get("chat-retained-request:old")?.status, "pending");
+});
+
 test("a terminal child arriving after its parent creates one bounded closeout check", (t) => {
   const { store, chat, start, finish } = fixture(t);
   start();
@@ -1049,4 +1116,72 @@ test("a genuine follow-up receives a blocked-owner recovery step without reopeni
     revision: next.revision,
   });
   assert.equal(store.get("chat-request-focus:signed-in")?.workId, "first");
+});
+
+test("a subagent finishing after its parent turn settles saved activity without starting new activity", (t) => {
+  const { store, chat, start, finish } = fixture(t);
+  start();
+  const subagent = (status: string) =>
+    ({
+      id: "turn-item:child",
+      type: "subagent",
+      threadId: "thread",
+      runId: "run",
+      subagentId: "child",
+      status,
+      startedAt: "2026-10-22T01:00:01Z",
+      updatedAt: new Date().toISOString(),
+    }) as never;
+  chat.receiveActivity(subagent("running"), 1);
+  const saved = () => JSON.parse(chat.work("first").activity);
+  assert.deepEqual(
+    saved().map((entry: any) => [entry.itemId, entry.title, entry.status]),
+    [["turn-item:child", "Subagent working", "running"]],
+  );
+  finish();
+  assert.equal(chat.requireSession().activeRunId ?? null, null);
+  const events = store.db.prepare("SELECT count(*) AS n FROM coordinator_events").get() as {
+    n: number;
+  };
+  chat.receiveActivity(subagent("completed"), 2);
+  assert.deepEqual(
+    saved().map((entry: any) => [entry.itemId, entry.status, entry.createdAt]),
+    [["turn-item:child", "completed", "2026-10-22T01:00:01Z"]],
+  );
+  // A replayed older update never reopens the ended item.
+  chat.receiveActivity(subagent("running"), 3);
+  assert.equal(saved()[0].status, "completed");
+  // A late item the request never showed is not invented as activity.
+  chat.receiveActivity({ ...(subagent("running") as object), id: "turn-item:other" } as never, 4);
+  assert.equal(saved().length, 1);
+  assert.equal(
+    (store.db.prepare("SELECT count(*) AS n FROM coordinator_events").get() as { n: number }).n,
+    events.n,
+  );
+});
+
+test("a user acceptance settled after its turn releases the request's awaiting review status", (t) => {
+  const { store, chat, start, finish } = fixture(t);
+  start();
+  store.set("chat-retained-request:first", {
+    ...store.get("chat-retained-request:first")!,
+    retained: true,
+    retention: "task",
+    reason: "Waiting for the user's confirmation.",
+  });
+  finish();
+  assert.equal(chat.work("first").status, "awaiting_request_review");
+  store.set("task-user-acceptance:first", {
+    taskId: "first",
+    scopeBasis: taskAcceptanceScope(store, "first"),
+    source: "host-user",
+    sourceWorkId: null,
+    runId: null,
+    evidence: "It works",
+    reason: "User confirmed the outcome",
+    recordedAt: new Date().toISOString(),
+  });
+  settleRequests(store, chat.requireSession(), "run", "completed");
+  assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
+  assert.equal(chat.work("first").status, "completed");
 });

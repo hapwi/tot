@@ -54,16 +54,18 @@ struct ComposerDraft: Codable, Sendable {
             return photos.isEmpty ? "/api/act-as/message" : "/api/act-as/photo-message"
         }
 
+        /// The native app has no Tot-controlled browser, so `clientBrowser: "none"` asks the host
+        /// to use its background browser for pages, as it does for the web app.
         var payload: [String: Any] {
             let context = contextRecords.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
             if let personaID, let personaText {
-                var value: [String: Any] = ["id": personaID, "messageId": id, "text": personaText]
+                var value: [String: Any] = ["id": personaID, "messageId": id, "text": personaText, "clientBrowser": "none"]
                 if let context { value["context"] = ["version": 1, "records": context] }
                 if !photos.isEmpty { value["photos"] = photos }
                 if let personaReplyID { value["replyTo"] = personaReplyID }
                 return value
             }
-            var value: [String: Any] = ["id": id, "text": text, "photos": photos]
+            var value: [String: Any] = ["id": id, "text": text, "photos": photos, "clientBrowser": "none"]
             if let context { value["context"] = ["version": 1, "records": context] }
             if let replyTo { value["replyTo"] = replyTo }
             return value

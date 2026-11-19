@@ -61,11 +61,28 @@ export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["
   let turn: string | null = null;
   let lastRun: string | null = null;
   let speaker: string | null = null;
+  let routine: string | null = null;
   for (const [index, row] of rows.entries()) {
     if (!totRow(row)) {
       turn = null;
       lastRun = null;
+      routine = null;
       continue;
+    }
+    // A routine card is its execution's header; the replies gathered under it continue that
+    // card without a header of their own, and the next unrelated reply starts a new turn.
+    if (row.kind === "routine") {
+      routine = row.key;
+      continue;
+    }
+    if (row.kind === "message" && row.routine && routine) {
+      marks.set(row.key, { head: false, lead: false, turn: routine, persona: null });
+      continue;
+    }
+    if (routine) {
+      routine = null;
+      turn = null;
+      lastRun = null;
     }
     const said = rowSpeaker(row);
     if (said !== undefined && said !== speaker) {
@@ -106,7 +123,9 @@ export function timelineTurns(rows: readonly Row[], projectionRuns: Projection["
 
 const leadText = (text: string) => {
   const trimmed = text.trim();
-  return trimmed.length > 0 && trimmed.length <= LEAD_LENGTH && !/\n\s*\n|^\s*[-*#>|`]/m.test(trimmed);
+  return (
+    trimmed.length > 0 && trimmed.length <= LEAD_LENGTH && !/\n\s*\n|^\s*[-*#>|`]/m.test(trimmed)
+  );
 };
 
 /** Summarizes the visible work of a turn's runs. Internal bookkeeping never counts as work. */

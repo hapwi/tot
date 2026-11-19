@@ -11,7 +11,8 @@ struct AgentsBar: View {
     var body: some View {
         let groups = store.projectActivity
         // The parent animates arrival and removal together with the transcript inset.
-        DockSlot(present: !groups.isEmpty || store.coordinatorActivityLabel != nil) {
+        let children = store.delegatedChildren
+        DockSlot(present: !groups.isEmpty || store.coordinatorActivityLabel != nil || !children.isEmpty) {
             GlassEffectContainer(spacing: 8) {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -25,6 +26,19 @@ struct AgentsBar: View {
                             .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("tot.coordinator-working")
+                        }
+                        // Delegated work Tot started keeps its own pill until that child's run ends.
+                        ForEach(children) { child in
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.mini)
+                                Text(child.title).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : 200)
+                            }
+                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .glassEffect(.regular, in: .capsule)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel("\(child.title), still working")
+                            .accessibilityIdentifier("tot.delegated.\(child.id)")
                         }
                         ForEach(groups) { group in
                             HStack(spacing: 0) {

@@ -38,7 +38,7 @@ struct ConversationSnapshot: Codable, Sendable {
     static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = []) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
-        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "workSummary", "service"]
+        let allowed = ["instanceId", "rev", "messages", "history", "preferences", "workSummary", "service", "routineRuns"]
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
         if let messages {
@@ -58,7 +58,20 @@ struct ConversationSnapshot: Codable, Sendable {
         if let summary = source["workSummary"] as? [String: Any] {
             safe["workSummary"] = ["items": Array((summary["items"] as? [[String: Any]] ?? []).prefix(100))]
         }
-        let payload = try JSONSerialization.data(withJSONObject: safe)
+        // An oversized copy keeps the conversation: task summaries go first, then the oldest messages.
+        var payload = try JSONSerialization.data(withJSONObject: safe)
+        if payload.count > 4 * 1024 * 1024 {
+            safe["workSummary"] = nil
+            payload = try JSONSerialization.data(withJSONObject: safe)
+        }
+        while payload.count > 4 * 1024 * 1024, let rows = safe["messages"] as? [Any], rows.count > 10 {
+            let kept = Array(rows.suffix(rows.count / 2))
+            safe["messages"] = kept
+            safe["history"] = nil  // The saved page boundary no longer meets the kept messages.
+            let ids = Set(kept.compactMap { ($0 as? [String: Any])?["id"] as? String })
+            if let order = safe["order"] as? [String] { safe["order"] = order.filter(ids.contains) }
+            payload = try JSONSerialization.data(withJSONObject: safe)
+        }
         guard payload.count <= 4 * 1024 * 1024 else { return }
         var url = try file(instance)
         #if os(iOS)

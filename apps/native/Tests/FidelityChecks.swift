@@ -77,13 +77,14 @@ extension ProtocolChecks {
         let submission = ComposerDraft.Submission(id: "stable-id", text: "Hello\nworld", photos: ["photo-id"], replyTo: nil)
         let payload = submission.payload
         check(payload["id"] as? String == "stable-id" && payload["text"] as? String == "Hello\nworld")
-        check(payload["photos"] as? [String] == ["photo-id"] && payload.count == 3)
+        check(payload["photos"] as? [String] == ["photo-id"] && payload.count == 4)
+        check(payload["clientBrowser"] as? String == "none", "Native requests use the host's background browser, like the web app.")
         let restored = try JSONDecoder().decode(ComposerDraft.Submission.self, from: JSONEncoder().encode(submission))
         check(restored.payload["id"] as? String == "stable-id", "Retry retains the exact id accepted by /api/message.")
         print("Send eligibility: authenticated HTTP, scopes, expiry, pending receipt, upload, UTF-16 limit, stable submission payload: passed")
 
         let reply = ComposerDraft.Submission(id: "stable-id", text: "Yes", photos: [], replyTo: "assistant-1")
-        check(reply.payload["replyTo"] as? String == "assistant-1" && reply.payload.count == 4, "/api/message takes a reply message id string.")
+        check(reply.payload["replyTo"] as? String == "assistant-1" && reply.payload.count == 5, "/api/message takes a reply message id string.")
         let task = TaskReference(taskId: "work-1", title: "Fix <dock>", projectId: nil, project: "Tot", workIds: ["work-1"], threadIds: [])
         let wire = TaskReference.attach("Check this ", task)
         check(wire.hasPrefix("Check this \n\n<tot-task-reference>{") && wire.hasSuffix("}</tot-task-reference>"))

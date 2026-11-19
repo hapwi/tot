@@ -1203,7 +1203,7 @@ const server = createServer(async (req, res) => {
           }
           checkSession();
         }
-        workArea.bind(messageId, input.clientToken, access);
+        workArea.bindRequest(messageId, input, access);
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
           "<",
           "\\u003c",
@@ -1941,7 +1941,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/message" || url.pathname === "/api/message/context") {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
-        workArea.bind(message.id, message.clientToken, access);
+        workArea.bindRequest(message.id, input, access);
         const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
         let context: ChatMessage["context"];
         if (sender === chatProvider) {

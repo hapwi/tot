@@ -12,6 +12,12 @@ struct ConversationWindow: Decodable, Sendable {
         var isWorking: Bool { ["preparing", "starting", "running"].contains(status) }
     }
     var active: Run? { runs.last(where: \.isWorking) }
+    /// Active delegated children of this conversation; they can outlive the parent turn.
+    let children: [Child]?
+    struct Child: Decodable, Sendable, Identifiable, Equatable {
+        let id, title, status: String
+        let childThreadId: String?
+    }
 }
 
 /// Process snapshots and deltas in wire order off the UI actor, using desktop's projection rules.

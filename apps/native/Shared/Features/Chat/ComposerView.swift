@@ -37,6 +37,9 @@ struct ComposerView: View {
         return store.sendAvailability.reason
     }
 
+    /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
+    static let compactInset: CGFloat = 12
+
     private var expanded: Bool {
         focused || !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
         store.draft.task != nil || store.draft.pending != nil || dynamicTypeSize.isAccessibilitySize
@@ -86,7 +89,9 @@ struct ComposerView: View {
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .padding(.horizontal, expanded ? 0 : 12)
+        .padding(.horizontal, expanded ? 0 : Self.compactInset)
+        // Status cards docked above follow the glass's leading edge in both sizes.
+        .preference(key: ComposerGlassInset.self, value: expanded ? 0 : Self.compactInset)
         // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
         // leaves the composer drawn in place instead of morphing the whole glass into the menu.
         .overlayPreferenceValue(AttachmentSlot.self) { slot in
@@ -556,4 +561,11 @@ private struct DictationBars: View {
             }
         }
     }
+}
+
+
+/// How far the composer glass currently sits inside the dock's horizontal edges.
+struct ComposerGlassInset: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

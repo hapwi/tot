@@ -147,6 +147,8 @@ private struct ConversationTranscript: View {
     @State private var workerQuestion: String?
     @State private var dockFocus: String?
     @State private var position = ScrollPosition(edge: .bottom)
+    /// The composer glass's current inset from the dock edge; activity pills align inside it.
+    @State private var composerInset: CGFloat = ComposerView.compactInset
 
     var body: some View {
         GeometryReader { geometry in
@@ -155,13 +157,16 @@ private struct ConversationTranscript: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         history(proxy: proxy, firstRow: rows.first?.id)
-                        if store.state == nil {
+                        // An empty saved copy is not an empty conversation; keep loading visible until
+                        // the host confirms its history.
+                        if store.state == nil || (rows.isEmpty && store.restoredSnapshot) {
                             HStack(spacing: 8) {
                                 ProgressView().controlSize(.small)
-                                Text("Connecting to \(store.nickname)…")
+                                Text(store.state == nil ? "Connecting to \(store.nickname)…" : "Loading conversation…")
                             }
                             .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                             .frame(maxWidth: .infinity).padding(.vertical, 48)
+                            .accessibilityIdentifier("tot.transcript.loading")
                         } else if rows.isEmpty && store.draft.pending == nil && store.coordinatorRequests.isEmpty && store.workerRequests.isEmpty {
                             VStack(spacing: 12) {
                                 CompanionView().frame(width: 72, height: 72)
@@ -169,8 +174,9 @@ private struct ConversationTranscript: View {
                             }
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
                         }
+                        let preceding = ConversationRow.precedingSpeakers(rows)
                         ForEach(rows) { row in
-                            rowView(row).frame(maxWidth: 736).frame(maxWidth: .infinity)
+                            rowView(row, after: preceding[row.id]).frame(maxWidth: 736).frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
                         }
                         Color.clear.frame(height: 4)
@@ -180,6 +186,9 @@ private struct ConversationTranscript: View {
                     .scrollTargetLayout()
                     .background(TranscriptScrollerLocator(scroller: scroller))
                 }
+                // History that arrives after an empty first frame gets a fresh scroll view, so its initial
+                // offset is placed at the end of real rows instead of carried over from no content.
+                .id(rows.isEmpty)
                 .scrollEdgeEffectHidden(true, for: .bottom)
                 .accessibilityIdentifier("tot.transcript")
                 #if DEBUG
@@ -264,6 +273,7 @@ private struct ConversationTranscript: View {
                             .allowsHitTesting(false).accessibilityHidden(true)
                         ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
                     }
+                    .onPreferenceChange(ComposerGlassInset.self) { composerInset = $0 }
                     .overlay(alignment: .top) { dockCards(height: geometry.size.height) }
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
@@ -301,7 +311,10 @@ private struct ConversationTranscript: View {
         return VStack(spacing: 8) {
             ErrorBanner()
             VStack(spacing: Self.cardGap) {
+                // Pills keep the same small inset from the composer glass whether it is compact or expanded.
                 AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
+                    .padding(.horizontal, composerInset)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: composerInset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {
                     RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),
@@ -319,12 +332,13 @@ private struct ConversationTranscript: View {
     }
 
     @ViewBuilder
-    private func rowView(_ row: ConversationRow) -> some View {
+    private func rowView(_ row: ConversationRow, after speaker: Speaker?) -> some View {
         switch row {
         case .day(let date): DayMarker(date: date)
         case .user(let message): UserMessageView(message: message)
-        case .workerResult(let message): ResponseView(workId: nil, messages: [message])
-        case .response(let workId, let messages): ResponseView(workId: workId, messages: messages)
+        case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
+        case .response(let workId, let messages): ResponseView(workId: workId, messages: messages, continues: speaker)
+        case .routine(let run, let messages): RoutineRunView(run: run, messages: messages)
         case .workLog(let workId): WorkLogRowView(workId: workId)
         case .task(let id): ConversationTaskCard(taskID: id)
         }
@@ -406,7 +420,7 @@ private struct DockLayout: Equatable {
     let activity: Bool
     let requests: [String]
     @MainActor init(store: TotStore, requests: [DockedRequest]) {
-        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil
+        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil || !store.delegatedChildren.isEmpty
         self.requests = requests.map(\.id)
     }
 }
