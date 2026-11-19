@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- On iPhone, the dictation waveform beside Send lines up with the stop square. Starting voice turns the plus into Cancel along with the waveform, with the keyboard open or closed.
+- Scrolling the iPhone conversation back to the newest message by hand hides the down arrow. Small movements near the bottom keep it hidden.
+- The iPhone transcript lays out recent history on opening and scrolls behind the composer without cutting rows off early.
+- The iPhone browser keeps site content clear of the Dynamic Island, home indicator and bottom toolbar. The address bar collapses, and the status area follows the site’s theme.
+- New user messages from the host stream directly to connected iPhones as they are saved.
+- Desktop and iPhone score cards can show the league’s Sleeper team avatars on existing fantasy matchups.
+
 - On iPhone, the latest reply moves with the composer as the keyboard opens and closes. Earlier messages stay in place when you are reading history.
 - The iPhone send circle stays in its trailing slot as the stop control appears.
 

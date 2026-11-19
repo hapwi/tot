@@ -274,7 +274,7 @@ export class StateProjector {
       themeCssCanUndo: customStyle != null && customStyle.css !== (customStyle.previous ?? ""),
     };
   }
-  message(row: MessageRow & { streaming?: boolean }, store: ReadStore) {
+  message(row: MessageRow & { streaming?: boolean }, store: ReadStore = this.store) {
     const source = store.get(`message-source:${row.id}`);
     return {
       ...row,

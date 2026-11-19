@@ -116,7 +116,7 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertTrue(agent.label.contains("iPhone") && agent.label.contains("Mobile/"))
         print("TOT_PHONE_BROWSER_USER_AGENT \(agent.label)")
         capture("phone-native-mobile-user-agent")
-        app.buttons["Enter full screen"].tap()
+        app.buttons["Hide address bar"].tap()
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         app.buttons["tot.browser-close"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
@@ -169,10 +169,12 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 40))
         let transcript = app.scrollViews["tot.transcript"]
         let jump = app.buttons["tot.jump-to-latest"]
-        transcript.swipeDown(velocity: .fast)
-        XCTAssertTrue(jump.waitForExistence(timeout: 5))
         let messages = transcript.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'"))
+        XCTAssertTrue(messages.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Loading conversation…"].waitForNonExistence(timeout: 10))
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
         let y = app.frame.height * 0.32
         let visible = messages.allElementsBoundByIndex.filter {
             $0.frame.maxY > 110 && $0.frame.minY < y + 100
@@ -180,7 +182,7 @@ final class PhoneViewportTests: XCTestCase {
         let id = try XCTUnwrap(visible.min {
             abs($0.frame.midY - y) < abs($1.frame.midY - y)
         }?.identifier)
-        let anchor = messages.matching(identifier: id).firstMatch
+        let anchor = messages.matching(NSPredicate(format: "identifier == %@", id)).firstMatch
         let before = anchor.frame.minY
         capture("history-before-keyboard")
         editor.tap()
@@ -193,8 +195,16 @@ final class PhoneViewportTests: XCTestCase {
         capture("history-keyboard-closed")
         XCTAssertEqual(anchor.frame.minY, before, accuracy: 2)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.6)).tap()
+        for _ in 0..<6 where jump.exists { transcript.swipeUp(velocity: .fast) }
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 4), "Manually returning to latest hides the arrow")
+        transcript.swipeDown(velocity: .fast)
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
         jump.tap()
         XCTAssertTrue(jump.waitForNonExistence(timeout: 4))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(messages.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(jump.exists)
     }
 
     private func scrollToLatest(_ app: XCUIApplication) {
