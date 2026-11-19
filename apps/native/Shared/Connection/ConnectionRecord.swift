@@ -9,6 +9,10 @@ struct ConnectionRecord: Codable, Sendable {
     let expiresAt: Double?
     let scopes: [String]
 
+    var fullControl: Bool {
+        ["read", "chat:write", "settings:write", "agents:operate", "approvals:answer", "t3:connect", "work:manage"].allSatisfy(scopes.contains)
+    }
+
     var canChat: Bool { scopes.contains("chat:write") }
     var canAnswer: Bool { scopes.contains("approvals:answer") }
 

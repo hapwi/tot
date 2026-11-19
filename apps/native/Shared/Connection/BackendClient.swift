@@ -131,6 +131,13 @@ final class BackendClient {
         guard (response as? HTTPURLResponse)?.mimeType == "text/event-stream" else {
             throw TotError.message("The backend did not open an event stream.")
         }
+        try await Self.consumeEvents(bytes, receive: receive)
+    }
+
+    // Keep the byte loop for large thread snapshots off the UI actor.
+    @concurrent private nonisolated static func consumeEvents(
+        _ bytes: URLSession.AsyncBytes, receive: @MainActor (String, Data) async throws -> Void
+    ) async throws {
         var parser = EventStreamParser()
         for try await byte in bytes {
             try Task.checkCancellation()

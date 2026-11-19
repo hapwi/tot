@@ -7,7 +7,11 @@ final class TotStore {
     private(set) var connection: ConnectionRecord?
     private(set) var limits: ProviderLimits?
     private(set) var api: BackendClient? {
-        didSet { startingTurns = []; limits?.close(); limits = api.map { ProviderLimits(api: $0) } }
+        didSet {
+            retireConversationSocket()
+            directInFlight = []; startingTurns = []
+            limits?.close(); limits = api.map { ProviderLimits(api: $0) }
+        }
     }
     private(set) var state: BackendState?
     private(set) var live = LiveThread()
@@ -15,8 +19,12 @@ final class TotStore {
     private(set) var draft = ComposerState()
     private(set) var busy = false
     private(set) var uploading = false
+    @ObservationIgnored private var conversationSocket: ConversationSocket?
+    @ObservationIgnored private var lastWrite: Task<ConversationSocket.Receipt, Error>?
+    private(set) var directInFlight: Set<String> = []
     private var startingTurns: Set<String> = []
     private(set) var sending = false
+    private(set) var lastOutgoingMessageId: String?
     private(set) var deliveryMeasurement = ""
     @ObservationIgnored private var deliveryStarted: ContinuousClock.Instant?
     @ObservationIgnored private var optimistic: [String: ChatMessage] = [:]
@@ -186,8 +194,8 @@ final class TotStore {
     var coordinatorActivityLabel: String? {
         guard phase == "Connected", coordinatorRequests.isEmpty else { return nil }
         if live.coordinatorWorking { return "\(nickname) is working" }
-        if sending && draft.pending != nil { return "Sending message…" }
-        return startingTurns.isEmpty ? nil : "Starting response…"
+        if !startingTurns.isEmpty { return "\(nickname) is working" }
+        return sending && draft.pending != nil ? "Sending message…" : nil
     }
     var agentErrors: String? {
         let messages = state?.agents?.errors?.map(\.message) ?? []
@@ -332,8 +340,10 @@ final class TotStore {
     func setForeground(_ active: Bool) {
         foreground = active
         if active {
+            prepareConversationSocket()
             if connectionTask == nil { reconnect() }
         } else {
+            retireConversationSocket()
             persist(immediately: true)
             streamID = nil
             connectionTask?.cancel(); connectionTask = nil
@@ -457,7 +467,10 @@ final class TotStore {
                         let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
                         guard self.live.apply(frame) else { throw TotError.message("Stream resynchronizing…") }
                         for run in (frame.runs ?? []) + [frame.run].compactMap({ $0 }) {
-                            if let id = run.workId { self.startingTurns.remove(id) }
+                            if let id = run.workId ?? run.userMessageId { self.startingTurns.remove(id) }
+                        }
+                        if frame.type == "user", let id = frame.id, self.live.coordinatorWorking {
+                            self.startingTurns.remove(id)
                         }
                         if frame.type == "activity" || frame.type == "snapshot" { self.rebuildActivity() }
                         self.scheduleConversation()
@@ -470,7 +483,7 @@ final class TotStore {
                         }
                     }
                     if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
-                        self.phase = "Connected"; self.limits?.load()
+                        self.phase = "Connected"; self.limits?.load(); self.prepareConversationSocket()
                     }
                     if self.error == streamError { self.error = nil }
                     streamError = nil
@@ -482,7 +495,7 @@ final class TotStore {
                 guard !Task.isCancelled, self.api === api, streamID == id else { return }
                 if (error as? TotError)?.requiresPairing == true {
                     if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
-                    limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
+                    retireConversationSocket(); limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
                     return
                 }
                 phase = "Reconnecting"
@@ -560,6 +573,7 @@ final class TotStore {
         state = next
         if foreground { limits?.load() }
         restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
+        prepareConversationSocket()
         if let instance = connection?.instanceId {
             Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance) }
         }
@@ -567,6 +581,7 @@ final class TotStore {
         startingTurns = startingTurns.filter { id in
             if next.messages.contains(where: { $0.role == "assistant" && $0.work_id == id }) { return false }
             guard let work = workByID[id] else { return draft.pending?.id == id || optimistic[id] != nil }
+            if let run = work.run_id, live.runs.contains(where: { $0.id == run }) { return false }
             return ["sending", "queued", "preparing", "starting", "running"].contains(work.status ?? "")
         }
         lastSynced = .now
@@ -652,11 +667,89 @@ final class TotStore {
                 error = "Write a message of up to 20,000 characters for this persona."; return
             }
         }
-        outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText)
+        // Files, quoted replies and Act As use the host's existing attachment and recipient bindings.
+        let target = recipient == nil && draft.photos.isEmpty && draft.reply == nil ? conversationTarget : nil
+        outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText,
+                                      conversation: target, steerRunId: target == nil ? nil : activeChatRunId)
         guard let pending = outgoingDraft.pending else { return }
         publish(pending, newSend: true)
+        lastOutgoingMessageId = pending.id
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
-        await dispatch(pending, from: outgoingDraft)
+        if pending.conversation != nil {
+            outgoingDraft.parkSubmission()
+            await sendDirect(pending, from: outgoingDraft)
+        } else { await dispatch(pending, from: outgoingDraft) }
+    }
+
+    var activeChatRunId: String? {
+        live.runs.last(where: { $0.status == "running" })?.id ?? (live.ready ? nil : state?.coordinator?.session?.activeRunId)
+    }
+
+    private var conversationTarget: ConversationTarget? {
+        guard connection?.fullControl == true, state?.coordinator?.backend == "tot-t3", state?.coordinator?.nativeClient == true,
+              let session = state?.coordinator?.session, let environment = session.environmentId,
+              let thread = session.threadId, !thread.isEmpty, !environment.isEmpty else { return nil }
+        return ConversationTarget(environmentId: environment, threadId: thread)
+    }
+
+    private func retireConversationSocket() {
+        conversationSocket?.close()
+        conversationSocket = nil
+        lastWrite = nil
+    }
+
+    private func prepareConversationSocket() {
+        let target = conversationTarget
+        guard conversationSocket?.target != target else { return }
+        retireConversationSocket()
+        guard foreground, let target, let api else { return }
+        let channel = ConversationSocket(api: api, target: target)
+        conversationSocket = channel
+        Task { await channel.warm() }
+    }
+
+    private func retryDirect(_ message: ComposerDraft.Submission) async throws {
+        guard conversationTarget == message.conversation else {
+            throw TotError.message("Reconnect to the original conversation to retry this message.")
+        }
+        await sendDirect(message, from: draft)
+    }
+
+    private func sendDirect(_ message: ComposerDraft.Submission, from editor: ComposerState) async {
+        guard let api, !directInFlight.contains(message.id) else { return }
+        guard foreground, !restoredSnapshot, message.conversation == conversationTarget else {
+            persist(immediately: true)
+            return
+        }
+        prepareConversationSocket()
+        guard let channel = conversationSocket else { persist(immediately: true); return }
+        directInFlight.insert(message.id)
+        startingTurns.insert(message.id)
+        let previous = lastWrite
+        let write = Task {
+            // Preserve tap order across disk writes and reconnects. Earlier server receipts
+            // are independent, so the next steering message can already be on the wire.
+            _ = try? await previous?.value
+            guard self.conversationSocket === channel, self.draft === editor else { throw CancellationError() }
+            try await saveRecovery()
+            guard self.conversationSocket === channel, self.draft === editor else { throw CancellationError() }
+            return try await channel.write(message)
+        }
+        lastWrite = write
+        do {
+            let receipt = try await write.value
+            for try await _ in receipt {}
+            guard self.api === api, self.draft === editor else { return }
+            editor.forget([message.id])
+            persist(immediately: true)
+            scheduleRefresh()
+        } catch {
+            guard self.api === api, self.draft === editor else { return }
+            startingTurns.remove(message.id)
+            persist(immediately: true)
+            if foreground { scheduleRefresh() }
+        }
+        directInFlight.remove(message.id)
     }
 
     func retrySubmission(_ id: String) async throws {
@@ -664,6 +757,10 @@ final class TotStore {
         // The host may have accepted the original send while the phone was disconnected.
         try await refresh()
         guard self.api === api, !sending, draft.pending == nil else { return }
+        if let saved = draft.outbox.first(where: { $0.id == id }), saved.conversation != nil {
+            try await retryDirect(saved)
+            return
+        }
         draft.resumeSubmission(id)
         if let pending = draft.pending { await dispatch(pending, from: draft) }
     }

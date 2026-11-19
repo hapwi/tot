@@ -312,14 +312,14 @@ struct ComposerView: View {
             Task { if stopAction { await store.stop() } else { await store.send() } }
         } label: {
             ZStack {
-                Circle().fill(stopAction ? theme.foreground : store.canSend || store.sending ? store.tintColor : theme.muted)
+                Circle().fill(stopAction || store.canSend || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 if store.sending {
-                    ProgressView().controlSize(.small).tint(.white)
+                    ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                 } else if stopAction {
-                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(theme.background)
+                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(Color(uiColor: .systemBackground))
                 } else {
-                    Image(systemName: "arrow.up").font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(store.canSend ? theme.background : theme.mutedForeground.opacity(0.7))
+                    Image(systemName: store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up").font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(store.canSend ? Color(uiColor: .systemBackground) : theme.mutedForeground.opacity(0.7))
                 }
             }
             .frame(width: 32, height: 32)
@@ -329,7 +329,7 @@ struct ComposerView: View {
         .disabled(store.busy || !(stopAction || store.canSend))
         .accessibilityIdentifier("tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
-        .accessibilityLabel(store.sending ? "Sending message" : stopAction ? "Stop response" : "Send message")
+        .accessibilityLabel(store.sending ? "Sending message" : stopAction ? "Stop response" : store.activeChatRunId != nil ? "Steer response" : "Send message")
         .accessibilityHint(stopAction ? "Stops the current work" : store.sendAvailability.reason ?? "Send this message to your Tot host")
     }
 }

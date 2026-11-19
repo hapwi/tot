@@ -137,7 +137,7 @@ struct ConversationView: View {
                     following = false; showJump = true
                     withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
                 }
-                .onChange(of: store.draft.pending?.id) { _, pending in
+                .onChange(of: store.lastOutgoingMessageId) { _, pending in
                     // The reader's own send always returns to the end, as on the web.
                     guard pending != nil else { return }
                     following = true; showJump = false
