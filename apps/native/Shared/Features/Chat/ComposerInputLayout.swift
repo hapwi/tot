@@ -3,10 +3,9 @@ import SwiftUI
 /// Keeps the same editor instance when its controls move from the idle pill to the lower row.
 struct ComposerInputLayout: Layout {
     var expansion: CGFloat
-    var voiceExpansion: CGFloat
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(expansion, voiceExpansion) }
-        set { expansion = newValue.first; voiceExpansion = newValue.second }
+    var animatableData: CGFloat {
+        get { expansion }
+        set { expansion = newValue }
     }
 
     private func interpolate(_ compact: CGFloat, _ open: CGFloat) -> CGFloat {
@@ -19,8 +18,7 @@ struct ComposerInputLayout: Layout {
         let editorWidth = max(1, width - interpolate(68 + actionsWidth, 32))
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
         let compactHeight = max(44, editor.height) + 4
-        let compactVoiceHeight = compactHeight + (52 - compactHeight) * voiceExpansion
-        return CGSize(width: width, height: interpolate(compactVoiceHeight, editor.height + 54))
+        return CGSize(width: width, height: interpolate(compactHeight, editor.height + 54))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
