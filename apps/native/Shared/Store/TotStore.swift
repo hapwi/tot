@@ -9,6 +9,7 @@ final class TotStore {
     private(set) var api: BackendClient? {
         didSet {
             retireConversationSocket()
+            snapshotPayload = nil
             directInFlight = []; startingTurns = []
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
         }
@@ -19,6 +20,12 @@ final class TotStore {
     private(set) var draft = ComposerState()
     private(set) var busy = false
     private(set) var uploading = false
+    @ObservationIgnored private var threadProjection: ConversationProjection?
+    @ObservationIgnored private var snapshotPayload: Data?
+    @ObservationIgnored private var feedID = UUID()
+    private var threadCurrent = false
+    @ObservationIgnored private var windowTarget: ConversationTarget?
+    private var threadWindow: ConversationWindow?
     @ObservationIgnored private var conversationSocket: ConversationSocket?
     @ObservationIgnored private var lastWrite: Task<ConversationSocket.Receipt, Error>?
     private(set) var directInFlight: Set<String> = []
@@ -150,6 +157,15 @@ final class TotStore {
         var items = optimistic
         for message in older + (state?.messages ?? []) { items[message.id] = message }
         for reply in live.replies { items[reply.id] = reply.message }
+        if let threadWindow {
+            for var message in threadWindow.messages {
+                let saved = items[message.id]
+                message.artifacts = saved?.artifacts
+                message.reply_to_message_id = saved?.reply_to_message_id
+                message.photos = saved?.photos
+                items[message.id] = message
+            }
+        }
         let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
         if next != messages { messages = next }
         let rows = ConversationRow.build(messages: next, activityStarts: activityStarts, tasks: state?.tasks ?? [])
@@ -192,6 +208,12 @@ final class TotStore {
     var executingAgents: [Agent] { agents.filter(\.isExecuting) }
     var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
     var coordinatorActivityLabel: String? {
+        if let threadWindow {
+            guard foreground else { return nil }
+            if !directInFlight.isEmpty || (threadCurrent && (!startingTurns.isEmpty || threadWindow.active != nil)) { return "\(nickname) is working" }
+            return sending ? "Sending message…" : nil
+        }
+        if conversationTarget != nil { return foreground && !directInFlight.isEmpty ? "\(nickname) is working" : nil }
         guard phase == "Connected", coordinatorRequests.isEmpty else { return nil }
         if live.coordinatorWorking { return "\(nickname) is working" }
         if !startingTurns.isEmpty { return "\(nickname) is working" }
@@ -205,6 +227,9 @@ final class TotStore {
     /// Whether a request's activity can no longer be running: its work ended, or no record or live run claims it.
     func settled(_ workId: String?) -> Bool {
         guard let workId else { return true }
+        if let threadWindow, let run = threadWindow.runs.last(where: { $0.userMessageId == workId || $0.id == work(workId)?.run_id }) {
+            return !threadCurrent || !run.isWorking
+        }
         if let work = work(workId) { return LiveThread.terminal.contains(work.status) }
         return !live.runs.contains { $0.workId == workId }
     }
@@ -224,6 +249,8 @@ final class TotStore {
     }
     var running: Bool {
         guard phase == "Connected" else { return false }
+        if let threadWindow { return threadCurrent && threadWindow.active != nil }
+        if conversationTarget != nil { return false }
         let chatRunning = live.runs.contains { ["preparing", "starting", "running", "queued"].contains($0.status) }
         let restoring = !live.ready && state?.coordinator?.session?.state == "running" &&
             state?.coordinator?.session?.activeRunId != nil
@@ -235,7 +262,8 @@ final class TotStore {
             agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
     }
     var marbleWorking: Bool {
-        phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
+        if threadWindow != nil || conversationTarget != nil { return foreground && (running || (threadCurrent && !startingTurns.isEmpty) || !directInFlight.isEmpty || personaWorking) }
+        return phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
     }
     var sendAvailability: SendAvailability {
         SendAvailability.evaluate(connection: connection, verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
@@ -343,7 +371,8 @@ final class TotStore {
             prepareConversationSocket()
             if connectionTask == nil { reconnect() }
         } else {
-            retireConversationSocket()
+            saveConversationSnapshot()
+            retireConversationSocket(keepMessages: true)
             persist(immediately: true)
             streamID = nil
             connectionTask?.cancel(); connectionTask = nil
@@ -473,8 +502,10 @@ final class TotStore {
                             self.startingTurns.remove(id)
                         }
                         if frame.type == "activity" || frame.type == "snapshot" { self.rebuildActivity() }
-                        self.scheduleConversation()
-                        if frame.type == "run" || frame.type == "user" { self.scheduleRefresh() }
+                        if self.threadWindow == nil || frame.type == "snapshot" || frame.type == "activity" {
+                            self.scheduleConversation()
+                        }
+                        if self.threadWindow == nil && (frame.type == "run" || frame.type == "user") { self.scheduleRefresh() }
                     } else {
                         // The host's initial unnamed event and subsequent `change` events carry revisions.
                         let revision = try JSONDecoder().decode(StateRevision.self, from: data)
@@ -536,7 +567,7 @@ final class TotStore {
             // An event arriving during a read requires another read, not a dropped invalidation.
             while self.refreshNeeded && !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: .milliseconds(180))
+                    try await Task.sleep(for: .milliseconds(self.threadCurrent ? 900 : 180))
                     self.refreshNeeded = false
                     try await self.refresh()
                     if self.error == refreshError { self.error = nil }
@@ -557,7 +588,8 @@ final class TotStore {
 
     func refresh(resetHistory: Bool = false) async throws {
         guard let api else { return }
-        let payload = try await api.getData("/api/state?messages=150")
+        let query = api.record.fullControl ? "&native=1" : ""
+        let payload = try await api.getData("/api/state?messages=150" + query)
         let next = try await BackendClient.decode(BackendState.self, from: payload)
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
@@ -574,16 +606,14 @@ final class TotStore {
         if foreground { limits?.load() }
         restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
         prepareConversationSocket()
-        if let instance = connection?.instanceId {
-            Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance) }
-        }
+        snapshotPayload = payload
         workByID = Dictionary(next.work.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-        startingTurns = startingTurns.filter { id in
+        if threadWindow == nil { startingTurns = startingTurns.filter { id in
             if next.messages.contains(where: { $0.role == "assistant" && $0.work_id == id }) { return false }
             guard let work = workByID[id] else { return draft.pending?.id == id || optimistic[id] != nil }
             if let run = work.run_id, live.runs.contains(where: { $0.id == run }) { return false }
             return ["sending", "queued", "preparing", "starting", "running"].contains(work.status ?? "")
-        }
+        } }
         lastSynced = .now
         UserDefaults.standard.set(next.preferences.theme ?? "system", forKey: "Tot.theme")
         UserDefaults.standard.set(next.preferences.appearance, forKey: "Tot.appearance")
@@ -591,6 +621,7 @@ final class TotStore {
         live.retire(durable: next.messages, work: next.work)
         for message in next.messages { optimistic.removeValue(forKey: message.id) }
         rebuildActivity(); rebuildConversation()
+        saveConversationSnapshot()
         reconcileOutbox(next.messages)
         if readPersonas {
             struct Activity: Decodable, Sendable { let working: Bool?; let attention: String? }
@@ -682,7 +713,9 @@ final class TotStore {
     }
 
     var activeChatRunId: String? {
-        live.runs.last(where: { $0.status == "running" })?.id ?? (live.ready ? nil : state?.coordinator?.session?.activeRunId)
+        if let threadWindow { return threadCurrent && threadWindow.active?.status == "running" ? threadWindow.active?.id : nil }
+        if conversationTarget != nil { return nil }
+        return live.runs.last(where: { $0.status == "running" })?.id ?? (live.ready ? nil : state?.coordinator?.session?.activeRunId)
     }
 
     private var conversationTarget: ConversationTarget? {
@@ -692,7 +725,18 @@ final class TotStore {
         return ConversationTarget(environmentId: environment, threadId: thread)
     }
 
-    private func retireConversationSocket() {
+    private func saveConversationSnapshot() {
+        guard let payload = snapshotPayload, let instance = connection?.instanceId else { return }
+        let recent = Array(messages.lazy.filter { $0.localEcho != true }.suffix(150))
+        Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent) }
+    }
+
+    private func retireConversationSocket(keepMessages: Bool = false) {
+        feedID = UUID()
+        threadCurrent = false
+        threadProjection?.close()
+        threadProjection = nil
+        if !keepMessages { threadWindow = nil; windowTarget = nil }
         conversationSocket?.close()
         conversationSocket = nil
         lastWrite = nil
@@ -701,9 +745,30 @@ final class TotStore {
     private func prepareConversationSocket() {
         let target = conversationTarget
         guard conversationSocket?.target != target else { return }
-        retireConversationSocket()
+        retireConversationSocket(keepMessages: windowTarget == target && target != nil)
         guard foreground, let target, let api else { return }
-        let channel = ConversationSocket(api: api, target: target)
+        let id = feedID
+        let feed = ConversationProjection(target: target) { [weak self] window in
+            guard let self, self.api === api, self.feedID == id else { return }
+            self.windowTarget = target
+            self.threadWindow = window
+            let observed = Set(window.observed)
+            for message in window.messages { self.optimistic.removeValue(forKey: message.id) }
+            self.startingTurns.subtract(window.messages.compactMap { $0.run_id != nil ? $0.id : nil })
+            self.startingTurns.subtract(window.runs.compactMap(\.userMessageId))
+            if self.draft.outbox.contains(where: { $0.conversation == target && observed.contains($0.id) }) {
+                let confirmed = Set(self.draft.outbox.filter { $0.conversation == target && observed.contains($0.id) }.map(\.id))
+                self.draft.forget(confirmed)
+                self.persist(immediately: true)
+            }
+            self.scheduleConversation()
+        }
+        threadProjection = feed
+        let channel = ConversationSocket(api: api, target: target, onThreadEvent: { [weak feed] data in feed?.receive(data) },
+                                         onAvailability: { [weak self] ready in
+            guard self?.feedID == id else { return }
+            self?.threadCurrent = ready
+        })
         conversationSocket = channel
         Task { await channel.warm() }
     }
@@ -741,8 +806,9 @@ final class TotStore {
             for try await _ in receipt {}
             guard self.api === api, self.draft === editor else { return }
             editor.forget([message.id])
+            if lastOutgoingMessageId == message.id { deliveryMeasurement += " ack=\(elapsedDelivery())ms" }
             persist(immediately: true)
-            scheduleRefresh()
+            if threadWindow == nil { scheduleRefresh() }
         } catch {
             guard self.api === api, self.draft === editor else { return }
             startingTurns.remove(message.id)
@@ -909,6 +975,11 @@ final class TotStore {
     }
 
     private var stopTarget: (work: String, run: String)? {
+        if let threadWindow {
+            guard threadCurrent, let run = threadWindow.active, let work = run.userMessageId else { return nil }
+            return (work, run.id)
+        }
+        if conversationTarget != nil { return nil }
         if let run = live.runs.last, let work = run.workId { return (work, run.id) }
         guard !live.ready, state?.coordinator?.session?.activeRunId != nil else { return nil }
         if let workId = state?.coordinator?.session?.activeWorkId,

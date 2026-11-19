@@ -26,6 +26,7 @@ export default defineConfig({
           ["draft", "TotDraft"],
           ["limits", "TotLimits"],
           ["orb", "TotOrb"],
+          ["thread", "TotThread"],
         ] as const) {
           const source = await rolldown({ input: resolve(import.meta.dirname, entry + ".ts") });
           try {

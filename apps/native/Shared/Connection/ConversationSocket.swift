@@ -1,24 +1,56 @@
 import Foundation
 
 /// A foreground connection to the same Orchestrator V2 command stream used by Tot desktop.
+///
+/// One authenticated socket carries both `orchestration.dispatchCommand` writes and a bounded
+/// `orchestration.subscribeThread` stream for the conversation thread. Each stream item is passed
+/// raw to `onThreadEvent`; the owner keeps the projection. A receipt finishes on the server's
+/// `Exit`, or when the thread shows a user message with the exact same id. A command is never
+/// resent: an unconfirmed write either reconciles against the thread or fails after a deadline.
 @MainActor
 final class ConversationSocket {
     typealias Receipt = AsyncThrowingStream<Void, Error>
 
+    private struct Write {
+        let continuation: Receipt.Continuation
+        /// Nil once the channel that carried the command is gone, or its `Exit` was inconclusive.
+        var requestId: String?
+        var deadline: Task<Void, Never>?
+    }
+
+    private static let receiptDeadline: Duration = .seconds(45)
+    private static let reconciliationGrace: Duration = .seconds(10)
+
     let target: ConversationTarget
     private let api: BackendClient
     private let session: URLSession
+    private let onThreadEvent: @MainActor (Data) -> Void
+    private let onAvailability: @MainActor (Bool) -> Void
     private var opening: Task<URLSessionWebSocketTask, Error>?
     private var socket: URLSessionWebSocketTask?
-    private var pending: [String: Receipt.Continuation] = [:]
     private var heartbeat: Task<Void, Never>?
     private var lastFrame = ContinuousClock.now
     private var closed = false
     private var requestNumber = 0
+    /// Keyed by message id, so a message id can only be in flight once.
+    private var writes: [String: Write] = [:]
+    /// Live dispatch request id to message id, for the current channel only.
+    private var requests: [String: String] = [:]
+    private var subscription: String?
+    private var synchronized = false
+    /// Last applied thread sequence; resubscriptions resume after it.
+    private var sequence: Int?
+    private var subscribeFailures = 0
+    private var resubscribe: Task<Void, Never>?
+    private var reconnectAttempts = 0
+    private var reconnect: Task<Void, Never>?
 
-    init(api: BackendClient, target: ConversationTarget) {
+    init(api: BackendClient, target: ConversationTarget, onThreadEvent: @escaping @MainActor (Data) -> Void = { _ in },
+         onAvailability: @escaping @MainActor (Bool) -> Void = { _ in }) {
         self.api = api
         self.target = target
+        self.onThreadEvent = onThreadEvent
+        self.onAvailability = onAvailability
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.timeoutIntervalForRequest = 12
@@ -26,13 +58,25 @@ final class ConversationSocket {
     }
 
     func close() {
+        guard !closed else { return }
         closed = true
         opening?.cancel()
+        reconnect?.cancel(); reconnect = nil
+        resubscribe?.cancel(); resubscribe = nil
         if let socket { disconnect(socket) }
         session.invalidateAndCancel()
+        for id in Array(writes.keys) { settle(id, TotError.message("Connection interrupted.")) }
     }
 
-    func warm() async { _ = try? await connect() }
+    /// Opens the socket and its thread subscription. Call again on return to the foreground.
+    func warm() async {
+        reconnectAttempts = 0
+        subscribeFailures = 0
+        do {
+            let channel = try await connect()
+            subscribe(channel)
+        } catch { scheduleReconnect() }
+    }
 
     private func connect() async throws -> URLSessionWebSocketTask {
         guard !closed else { throw CancellationError() }
@@ -66,6 +110,7 @@ final class ConversationSocket {
             channel.resume()
             Task { await self.listen(channel) }
             self.watch(channel)
+            self.subscribe(channel)
             return channel
         }
         opening = attempt
@@ -79,8 +124,8 @@ final class ConversationSocket {
             throw TotError.message("This message belongs to a different conversation.")
         }
         let channel = try await connect()
-        requestNumber += 1
-        let id = String(requestNumber)
+        guard writes[message.id] == nil else { throw TotError.message("This message is already sending.") }
+        let id = nextRequestId()
         var command: [String: Any] = [
             "type": "message.dispatch", "commandId": "tot-ios:" + message.id, "threadId": target.threadId,
             "messageId": message.id, "text": message.text, "attachments": [], "createdBy": "user",
@@ -90,17 +135,149 @@ final class ConversationSocket {
         if let context = message.payload["context"] { command["context"] = context }
         let bytes = try JSONSerialization.data(withJSONObject: ["_tag": "Request", "id": id, "tag": "orchestration.dispatchCommand", "payload": command, "headers": []])
         let (receipt, continuation) = Receipt.makeStream()
-        pending[id] = continuation
-        let timeout = Task {
-            try await Task.sleep(for: .seconds(15))
-            // Retire a frozen channel. A disconnect never resends an unconfirmed command.
-            if self.pending[id] != nil { self.disconnect(channel) }
-        }
-        continuation.onTermination = { _ in timeout.cancel() }
+        writes[message.id] = Write(continuation: continuation, requestId: id, deadline: expire(message.id, after: Self.receiptDeadline))
+        requests[id] = message.id
         do { try await channel.send(.string(String(decoding: bytes, as: UTF8.self))) }
-        catch { disconnect(channel); throw error }
+        catch {
+            // The frame may have left before the failure. Reconcile against the thread, never resend.
+            orphan(message.id)
+            disconnect(channel)
+        }
         return receipt
     }
+
+    // MARK: Thread subscription
+
+    private func subscribe(_ channel: URLSessionWebSocketTask) {
+        guard !closed, socket === channel, subscription == nil else { return }
+        resubscribe?.cancel(); resubscribe = nil
+        let id = nextRequestId()
+        subscription = id
+        synchronized = false
+        onAvailability(false)
+        var input: [String: Any] = ["threadId": target.threadId, "acceptBoundedSnapshot": true, "acceptCompactTurnItems": true, "requestCompletionMarker": true]
+        if let sequence { input["afterSequence"] = sequence }
+        send(["_tag": "Request", "id": id, "tag": "orchestration.subscribeThread", "payload": input, "headers": []], on: channel)
+    }
+
+    private func subscriptionEnded(on channel: URLSessionWebSocketTask) {
+        subscription = nil
+        synchronized = false
+        onAvailability(false)
+        subscribeFailures += 1
+        let delay = Self.backoff(subscribeFailures, base: 0.25, cap: 8)
+        resubscribe = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.resubscribe = nil
+            self.subscribe(channel)
+        }
+    }
+
+    private func receive(_ value: Any) {
+        guard let item = value as? [String: Any], let kind = item["kind"] as? String else { return }
+        var confirmed: Set<String> = []
+        switch kind {
+        case "event":
+            guard let next = Self.int(item["sequence"]) else { return }
+            // Resumed replay overlaps the live tail; the server leaves dedupe to the client.
+            if let sequence, next <= sequence { return }
+            sequence = next
+            if let event = item["event"] as? [String: Any] { confirmed = Self.userMessageIds(event: event) }
+        case "snapshot":
+            sequence = Self.int(item["snapshotSequence"]) ?? sequence
+            if let projection = item["projection"] as? [String: Any] { confirmed = Self.userMessageIds(projection: projection) }
+        case "synchronized":
+            synchronized = true
+            onAvailability(true)
+        default: break
+        }
+        subscribeFailures = 0
+        reconnectAttempts = 0
+        if JSONSerialization.isValidJSONObject(item), let data = try? JSONSerialization.data(withJSONObject: item) {
+            onThreadEvent(data)
+        }
+        for id in confirmed { settle(id, nil) }
+        if kind == "synchronized" {
+            // The thread is current. Writes whose receipt was lost and are still missing get a short grace.
+            for (id, write) in writes where write.requestId == nil { reschedule(id, after: Self.reconciliationGrace) }
+        }
+    }
+
+    private static func userMessageIds(event: [String: Any]) -> Set<String> {
+        guard let type = event["type"] as? String, let payload = event["payload"] as? [String: Any] else { return [] }
+        switch type {
+        case "message.updated": return payload["role"] as? String == "user" ? Set([payload["id"] as? String].compactMap { $0 }) : []
+        case "turn-item.updated": return userMessageIds(turnItem: payload)
+        case "run.created", "run.updated": return Set([payload["userMessageId"] as? String].compactMap { $0 })
+        default: return []
+        }
+    }
+
+    private static func userMessageIds(projection: [String: Any]) -> Set<String> {
+        var ids: Set<String> = []
+        for message in projection["messages"] as? [[String: Any]] ?? [] where message["role"] as? String == "user" {
+            if let id = message["id"] as? String { ids.insert(id) }
+        }
+        for run in projection["runs"] as? [[String: Any]] ?? [] {
+            if let id = run["userMessageId"] as? String { ids.insert(id) }
+        }
+        for item in projection["turnItems"] as? [[String: Any]] ?? [] { ids.formUnion(userMessageIds(turnItem: item)) }
+        for row in projection["visibleTurnItems"] as? [[String: Any]] ?? [] {
+            if let item = row["item"] as? [String: Any] { ids.formUnion(userMessageIds(turnItem: item)) }
+        }
+        return ids
+    }
+
+    private static func userMessageIds(turnItem: [String: Any]) -> Set<String> {
+        guard turnItem["type"] as? String == "user_message", let id = turnItem["messageId"] as? String else { return [] }
+        return [id]
+    }
+
+    // MARK: Receipts
+
+    private func settle(_ messageId: String, _ error: Error?) {
+        guard let write = writes.removeValue(forKey: messageId) else { return }
+        if let request = write.requestId { requests[request] = nil }
+        write.deadline?.cancel()
+        if let error { write.continuation.finish(throwing: error) } else { write.continuation.finish() }
+    }
+
+    /// The command's own response can no longer arrive; only the thread can confirm it now.
+    private func orphan(_ messageId: String) {
+        if let request = writes[messageId]?.requestId { requests[request] = nil }
+        writes[messageId]?.requestId = nil
+        if synchronized { reschedule(messageId, after: Self.reconciliationGrace) }
+    }
+
+    private func reschedule(_ messageId: String, after delay: Duration) {
+        writes[messageId]?.deadline?.cancel()
+        writes[messageId]?.deadline = expire(messageId, after: delay)
+    }
+
+    private func expire(_ messageId: String, after delay: Duration) -> Task<Void, Never> {
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.settle(messageId, TotError.message("The host did not confirm this message."))
+        }
+    }
+
+    private func finishDispatch(_ messageId: String, exit: [String: Any]?) {
+        if exit?["_tag"] as? String == "Success", (exit?["value"] as? [String: Any])?["sequence"] is NSNumber {
+            return settle(messageId, nil)
+        }
+        let causes = exit?["cause"] as? [[String: Any]] ?? []
+        if let failure = causes.first(where: { $0["_tag"] as? String == "Fail" })?["error"] as? [String: Any] {
+            // A typed rejection from intake is definitive.
+            let detail = (failure["detail"] as? String) ?? (failure["message"] as? String)
+            return settle(messageId, TotError.message(detail ?? "The host could not accept this message."))
+        }
+        // An interrupted or defective handler may have stored the command. Let the thread decide.
+        orphan(messageId)
+    }
+
+    // MARK: Channel
 
     private func watch(_ channel: URLSessionWebSocketTask) {
         lastFrame = .now
@@ -128,28 +305,82 @@ final class ConversationSocket {
                 case .data(let bytes): data = bytes
                 @unknown default: return
                 }
-                guard let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+                guard self.socket === channel, let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
                 lastFrame = .now
-                if frame["_tag"] as? String == "Ping" {
-                    try await channel.send(.string(#"{"_tag":"Pong"}"#))
-                } else if frame["_tag"] as? String == "Exit", let id = frame["requestId"] as? String,
-                          let reply = pending.removeValue(forKey: id) {
-                    let exit = frame["exit"] as? [String: Any]
-                    if exit?["_tag"] as? String == "Success", (exit?["value"] as? [String: Any])?["sequence"] is NSNumber {
-                        reply.finish()
-                    } else { reply.finish(throwing: TotError.message("The host could not confirm this message.")) }
+                let requestId = Self.requestId(frame["requestId"])
+                switch frame["_tag"] as? String {
+                case "Ping":
+                    send(["_tag": "Pong"], on: channel)
+                case "Chunk":
+                    guard let requestId else { continue }
+                    if requestId == subscription {
+                        for value in frame["values"] as? [Any] ?? [] { receive(value) }
+                    }
+                    // The server holds the next chunk until this one is acknowledged.
+                    if self.socket === channel { send(["_tag": "Ack", "requestId": requestId], on: channel) }
+                case "Exit":
+                    guard let requestId else { continue }
+                    if requestId == subscription {
+                        subscriptionEnded(on: channel)
+                    } else if let messageId = requests.removeValue(forKey: requestId) {
+                        finishDispatch(messageId, exit: frame["exit"] as? [String: Any])
+                    }
+                case "Defect", "ClientProtocolError":
+                    return
+                default: break
                 }
             }
         } catch { return }
     }
 
+    private func send(_ frame: [String: Any], on channel: URLSessionWebSocketTask) {
+        guard let bytes = try? JSONSerialization.data(withJSONObject: frame) else { return }
+        let text = String(decoding: bytes, as: UTF8.self)
+        Task {
+            do { try await channel.send(.string(text)) } catch { self.disconnect(channel) }
+        }
+    }
+
     private func disconnect(_ channel: URLSessionWebSocketTask) {
         guard self.socket === channel else { return }
         socket = nil
+        subscription = nil
+        synchronized = false
+        onAvailability(false)
+        resubscribe?.cancel(); resubscribe = nil
         heartbeat?.cancel(); heartbeat = nil
         channel.cancel(with: .goingAway, reason: nil)
-        let receipts = pending.values
-        pending.removeAll()
-        for receipt in receipts { receipt.finish(throwing: TotError.message("Connection interrupted.")) }
+        // A lost receipt is not a failure: the resumed subscription reconciles it, or its deadline does.
+        for messageId in requests.values { writes[messageId]?.requestId = nil }
+        requests.removeAll()
+        scheduleReconnect()
+    }
+
+    private func scheduleReconnect() {
+        guard !closed, reconnect == nil else { return }
+        reconnectAttempts += 1
+        let delay = Self.backoff(reconnectAttempts, base: 0.5, cap: 15)
+        reconnect = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.reconnect = nil
+            do { _ = try await self.connect() } catch { self.scheduleReconnect() }
+        }
+    }
+
+    private func nextRequestId() -> String {
+        requestNumber += 1
+        return String(requestNumber)
+    }
+
+    private static func backoff(_ attempt: Int, base: Double, cap: Double) -> Duration {
+        .seconds(min(cap, base * Double(1 << min(attempt - 1, 10))))
+    }
+
+    private static func int(_ value: Any?) -> Int? { (value as? NSNumber)?.intValue }
+
+    private static func requestId(_ value: Any?) -> String? {
+        if let text = value as? String { return text }
+        return (value as? NSNumber)?.stringValue
     }
 }

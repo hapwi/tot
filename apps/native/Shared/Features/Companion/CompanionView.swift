@@ -70,7 +70,7 @@ private struct OrbCanvas: UIViewRepresentable {
         }
         let web = WKWebView(frame: .zero, configuration: config)
         web.isOpaque = false; web.backgroundColor = .clear; web.scrollView.backgroundColor = .clear
-        web.scrollView.isScrollEnabled = false; web.isUserInteractionEnabled = false
+        web.scrollView.scrollsToTop = false; web.scrollView.isScrollEnabled = false; web.isUserInteractionEnabled = false
         web.navigationDelegate = context.coordinator
         web.loadHTMLString("""
         <meta name="viewport" content="width=device-width,initial-scale=1">
