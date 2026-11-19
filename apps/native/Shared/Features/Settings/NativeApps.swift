@@ -59,7 +59,7 @@ private struct ProviderApps: View {
             } else if providers != nil {
                 Text("No provider is ready. Install and enable one in Providers to manage its apps.").foregroundStyle(.secondary)
             } else {
-                HStack { Text("Loading providers…").foregroundStyle(.secondary); Spacer(); ProgressView() }
+                SettingsLoading(label: "Loading providers")
             }
             if let selected, !selected.installed || !selected.enabled {
                 VStack(alignment: .leading, spacing: 4) {
@@ -158,14 +158,18 @@ private struct ProviderApps: View {
                 }.listRowBackground(theme.card)
             }
         } else if errors[id] == nil {
-            Section { HStack { Text("Loading apps…").foregroundStyle(.secondary); Spacer(); ProgressView() } }.listRowBackground(theme.card)
+            Section { SettingsLoading(label: "Loading apps") }.listRowBackground(theme.card)
         }
     }
 
     private func loadProviders() async {
         guard let api = store.api else { return }
         do {
-            let view: AppsProviderView = try await api.get("/api/providers")
+            if providers == nil, let saved: AppsProviderView = await api.cachedSetting("/api/providers"), saved.available {
+                providers = saved.providers ?? []
+                if selection == nil { selection = initial }
+            }
+            let view: AppsProviderView = try await api.setting("/api/providers")
             if view.available == false { providersError = view.reason ?? "This host cannot manage providers."; providers = []; return }
             providers = view.providers ?? []
             providersError = nil
@@ -177,22 +181,24 @@ private struct ProviderApps: View {
 
     private func load(_ id: String, refresh: Bool) async {
         guard let api = store.api else { return }
-        loading = true; defer { loading = false }
+        loading = refresh; defer { loading = false }
         errors[id] = nil
         var address = URLComponents()
         address.path = "/api/provider-plugins"
-        func path(_ discover: Bool) -> String? {
+        func path(_ discover: Bool, forced: Bool = false) -> String? {
             address.queryItems = [URLQueryItem(name: "instanceId", value: id)]
                 + (discover ? [URLQueryItem(name: "discover", value: "1")] : [])
-                + (refresh ? [URLQueryItem(name: "refresh", value: "1")] : [])
+                + (forced ? [URLQueryItem(name: "refresh", value: "1")] : [])
             return address.string
         }
         do {
-            if refresh || installed[id] == nil, let path = path(false) {
-                installed[id] = try await api.get(path)
+            if refresh || installed[id] == nil, let key = path(false), let path = path(false, forced: refresh) {
+                if installed[id] == nil { installed[id] = await api.cachedSetting(key) }
+                installed[id] = try await api.setting(path, cacheAs: key)
             }
-            if browsing, refresh || catalog[id] == nil, let path = path(true) {
-                catalog[id] = try await api.get(path)
+            if browsing, refresh || catalog[id] == nil, let key = path(true), let path = path(true, forced: refresh) {
+                if catalog[id] == nil { catalog[id] = await api.cachedSetting(key) }
+                catalog[id] = try await api.setting(path, cacheAs: key)
             }
         } catch is CancellationError {
         } catch let error as URLError where error.code == .cancelled {
@@ -303,7 +309,7 @@ private struct DirectConnections: View {
             Text("Connect a service to Tot itself and choose which conversations can use it. Your provider’s existing apps stay under Provider apps.")
                 .font(.footnote).foregroundStyle(.secondary)
             Button { Task { await reload() } } label: {
-                HStack { Label("Refresh connections", systemImage: "arrow.clockwise"); if busy { Spacer(); ProgressView() } }
+                HStack { Label("Refresh connections", systemImage: "arrow.clockwise"); if busy && view == nil { Spacer(); ProgressView() } }
             }.disabled(busy)
             if let error { Text(error).foregroundStyle(theme.destructive) }
             if let sessionError = view?.sessionError { Text(sessionError).font(.footnote).foregroundStyle(theme.waiting) }
@@ -394,7 +400,7 @@ private struct DirectConnections: View {
             defer { busy = false }
             do {
                 try await operation(api)
-                view = try await api.get("/api/app-connections")
+                view = try await api.setting("/api/app-connections")
             } catch { self.error = "The connection action failed. Refresh and check its status before retrying. (\(error.localizedDescription))" }
         }
     }
@@ -402,7 +408,10 @@ private struct DirectConnections: View {
     private func reload() async {
         guard store.connection?.fullControl == true, let api = store.api else { return }
         busy = true; defer { busy = false }
-        do { view = try await api.get("/api/app-connections"); error = nil }
+        do {
+            if view == nil { view = await api.cachedSetting("/api/app-connections") }
+            view = try await api.setting("/api/app-connections"); error = nil
+        }
         catch is CancellationError {}
         catch let error as URLError where error.code == .cancelled {}
         catch { self.error = "Connections could not be loaded. Check this device's access and retry. (\(error.localizedDescription))" }

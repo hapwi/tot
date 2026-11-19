@@ -16,5 +16,5 @@ swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Domain/LiveThread.swift Shared/Domain/PendingRequest.swift Shared/Domain/WorkerReference.swift \
   Shared/Upstream/NativeTimestampParser.swift Shared/Domain/TaskSummary.swift Shared/Domain/BackendState.swift \
   Shared/Domain/CompanionAppearance.swift Shared/Domain/CompanionAccent.swift \
-  Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift
+  Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift
 "$out/tot-protocol-checks" "$@"

@@ -2,7 +2,7 @@ import Foundation
 
 /// Request responses retain their grouped work log; server-created worker results are independent
 /// chronological messages, matching desktop's canonical visible turn items.
-enum ConversationRow: Identifiable, Equatable {
+enum ConversationRow: Identifiable, Equatable, Sendable {
     case day(Date)
     case user(ChatMessage)
     case response(workId: String?, messages: [ChatMessage])
@@ -29,7 +29,6 @@ enum ConversationRow: Identifiable, Equatable {
     }
 
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
-    @MainActor
     static func build(messages: [ChatMessage], activityStarts: [String: Date], tasks: [TaskSummary] = []) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
@@ -73,5 +72,26 @@ enum ConversationRow: Identifiable, Equatable {
             }
         }
         return rows
+    }
+}
+
+struct ConversationInput: Sendable {
+    let optimistic: [String: ChatMessage]
+    let older, recent, replies, thread: [ChatMessage]
+    let activity: [String: Date]
+    let tasks: [TaskSummary]
+
+    func project() -> (messages: [ChatMessage], rows: [ConversationRow]) {
+        var items = optimistic
+        for message in older + recent + replies { items[message.id] = message }
+        for var message in thread {
+            let saved = items[message.id]
+            message.artifacts = saved?.artifacts
+            message.reply_to_message_id = saved?.reply_to_message_id
+            message.photos = saved?.photos
+            items[message.id] = message
+        }
+        let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
+        return (next, ConversationRow.build(messages: next, activityStarts: activity, tasks: tasks))
     }
 }

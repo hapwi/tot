@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone chat inserts outgoing messages on tap and processes live history updates off the UI thread. Host-backed Settings pages reuse session data while refreshing.
+
 - iPhone Settings uses native forms, lists and navigation for host configuration. Sections open on the current theme without starting a web page.
 
 - On iPhone, a follow-up accepted while the provider starts can steer the same response as soon as it is ready. Settings opens host-backed pages directly.

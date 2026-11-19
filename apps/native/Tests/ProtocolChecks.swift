@@ -10,6 +10,7 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--settings-and-echo") { try await settingsAndEcho(); return }
         if CommandLine.arguments.contains("--direct-steering") { try directSteeringReceipts(); return }
         if CommandLine.arguments.contains("--interrupted-photo") { try interruptedPhoto(); return }
         if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }

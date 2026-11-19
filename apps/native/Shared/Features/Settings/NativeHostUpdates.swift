@@ -160,7 +160,9 @@ struct NativeHostUpdates: View {
     private func poll() async {
         view = nil; offered = nil; policy = nil; started = nil; error = nil
         if let api = store.api {
-            let machines: Machines? = try? await api.get("/api/machines")
+            view = await api.cachedSetting("/api/host-app-update")
+            policy = await api.cachedSetting("/api/host-app-update-policy")
+            let machines: Machines? = try? await api.setting("/api/machines")
             manage = machines?.host.canManageDevices ?? false
         }
         while !Task.isCancelled {
@@ -173,7 +175,7 @@ struct NativeHostUpdates: View {
         guard let api = store.api else { return }
         let reading = revision
         do {
-            let next: UpdateView = try await api.get("/api/host-app-update")
+            let next: UpdateView = try await api.setting("/api/host-app-update")
             guard store.api === api, reading == revision else { return }
             view = next
             connectionError = nil
@@ -239,7 +241,7 @@ struct NativeHostUpdates: View {
     private func loadPolicy() async {
         guard let api = store.api, let instanceId = view?.instanceId, !savingPolicy else { return }
         do {
-            let next: Policy = try await api.get("/api/host-app-update-policy")
+            let next: Policy = try await api.setting("/api/host-app-update-policy")
             guard store.api === api, next.instanceId == instanceId else { return }
             policy = next
             policyError = nil

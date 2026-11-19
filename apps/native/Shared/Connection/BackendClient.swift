@@ -4,9 +4,15 @@ import Foundation
 final class BackendClient {
     let record: ConnectionRecord
     private var projectIcons: [String: Data] = [:]
+    private let settingsData = NSCache<NSString, NSData>()
+    private var settingsReads: [String: (id: UUID, task: Task<Data, Error>)] = [:]
+    private var latestSettingRead: [String: UUID] = [:]
+    private var warmedSettings = false
+    private var closed = false
     private let session: URLSession
 
     init(record: ConnectionRecord, configuration: URLSessionConfiguration = .ephemeral) {
+        settingsData.totalCostLimit = 12 * 1024 * 1024
         self.record = record
         let config = configuration
         config.httpShouldSetCookies = false
@@ -15,7 +21,14 @@ final class BackendClient {
         session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
     }
 
-    func close() { session.invalidateAndCancel() }
+    func close() {
+        closed = true
+        for read in settingsReads.values { read.task.cancel() }
+        settingsReads.removeAll()
+        latestSettingRead.removeAll()
+        settingsData.removeAllObjects()
+        session.invalidateAndCancel()
+    }
 
     func request(_ path: String, method: String = "GET", data: Data? = nil,
                  mime: String = "application/json") throws -> URLRequest {
@@ -54,6 +67,70 @@ final class BackendClient {
     func get<T: Decodable & Sendable>(_ path: String) async throws -> T {
         let data = try await getData(path)
         return try await Self.decode(T.self, from: data)
+    }
+
+    /// Only Settings uses these session-local snapshots. Every explicit refresh still reads the host.
+    func cachedSetting<T: Decodable & Sendable>(_ path: String) async -> T? {
+        guard let bytes = settingsData.object(forKey: path as NSString) else { return nil }
+        return try? await Self.decode(T.self, from: bytes as Data)
+    }
+
+    func setting<T: Decodable & Sendable>(_ path: String, cacheAs key: String? = nil) async throws -> T {
+        let bytes = try await readSetting(path, cacheAs: key ?? path)
+        return try await Self.decode(T.self, from: bytes)
+    }
+
+    private func readSetting(_ path: String, cacheAs key: String) async throws -> Data {
+        guard !closed else { throw CancellationError() }
+        if let read = settingsReads[path] { return try await read.task.value }
+        let id = UUID()
+        latestSettingRead[key] = id
+        let task = Task { try await getData(path) }
+        settingsReads[path] = (id, task)
+        defer {
+            if settingsReads[path]?.id == id { settingsReads[path] = nil }
+            if latestSettingRead[key] == id { latestSettingRead[key] = nil }
+        }
+        do {
+            let data = try await task.value
+            if latestSettingRead[key] == id {
+                settingsData.setObject(data as NSData, forKey: key as NSString, cost: data.count)
+            }
+            return data
+        } catch {
+            if latestSettingRead[key] == id, case TotError.http(let status, _) = error, [401, 403].contains(status) {
+                settingsData.removeObject(forKey: key as NSString)
+            }
+            throw error
+        }
+    }
+
+    func warmSettings() {
+        guard !warmedSettings else { return }
+        warmedSettings = true
+        // Keep speculative reads bounded so the conversation socket and foreground reads take priority.
+        for paths in [["/api/projects", "/api/act-as", "/api/routines?includeHistory=1", "/api/workflows"],
+                      ["/api/providers", "/api/machines", "/api/environments", "/api/host-links", "/api/host-app-update", "/api/host-app-update-policy"] + (record.fullControl ? ["/api/app-connections"] : [])] {
+            Task(priority: .utility) { [weak self] in
+                for path in paths {
+                    guard let self, !self.closed else { return }
+                    let bytes = try? await self.readSetting(path, cacheAs: path)
+                    if path == "/api/providers", let bytes {
+                        struct Listing: Decodable, Sendable {
+                            struct Provider: Decodable, Sendable { let instanceId: String; let installed, enabled: Bool }
+                            let providers: [Provider]?
+                        }
+                        if let listing = try? await Self.decode(Listing.self, from: bytes),
+                           let first = listing.providers?.first, first.installed && first.enabled {
+                            var plugins = URLComponents()
+                            plugins.path = "/api/provider-plugins"
+                            plugins.queryItems = [URLQueryItem(name: "instanceId", value: first.instanceId)]
+                            if let key = plugins.string { _ = try? await self.readSetting(key, cacheAs: key) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     func getData(_ path: String) async throws -> Data {

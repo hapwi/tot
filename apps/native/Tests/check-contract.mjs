@@ -28,7 +28,7 @@ const environmentApi = existsTs('src/environment-api.ts') ? read('src/environmen
 const environmentActions = new Set([...environmentApi.matchAll(/case "([a-z-]+)":/g)].map(m => '/api/environments/' + m[1]));
 const calls = [];
 for (const [path, text] of sources) {
-  for (const m of text.matchAll(/\.(get|getData|post|postResult|events)\(\s*"(\/api\/[A-Za-z0-9/_-]+)/g)) calls.push([m[1].startsWith('post') ? 'POST' : 'GET', m[2], path]);
+  for (const m of text.matchAll(/\.(get|getData|setting|post|postResult|events)\(\s*"(\/api\/[A-Za-z0-9/_-]+)/g)) calls.push([m[1].startsWith('post') ? 'POST' : 'GET', m[2], path]);
   for (const m of text.matchAll(/model\.change\("(\/api\/providers\/[a-z-]+)"/g)) calls.push(['POST', m[1], path]);
   if (/\.events\s*\{|api\.events/.test(text)) calls.push(['GET', '/api/events', path]);
   if (path.endsWith('/ComposerDraft.swift')) {

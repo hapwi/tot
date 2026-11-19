@@ -2,17 +2,9 @@
 // Copyright (c) 2026 T3 Tools Inc. MIT; see T3-LICENSE.txt.
 import Foundation
 
-@MainActor
 enum NativeTimestampParser {
     private static let fractionalStyle = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
     private static let wholeSecondStyle = Date.ISO8601FormatStyle()
-    private static let fractionalFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
-    }()
-    private static let wholeSecondFormatter = ISO8601DateFormatter()
-
     static func parse(_ value: String) -> Date? {
         if isStandardServerTimestamp(value) {
             let style = value.utf8.count == 24 ? fractionalStyle : wholeSecondStyle
@@ -21,7 +13,11 @@ enum NativeTimestampParser {
                 return Date(timeIntervalSince1970: (parsed.timeIntervalSince1970 * 1_000).rounded() / 1_000)
             }
         }
-        return fractionalFormatter.date(from: value) ?? wholeSecondFormatter.date(from: value)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: value) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: value)
     }
 
     /// The modern parser accepts invalid clock values and keeps extra fractional

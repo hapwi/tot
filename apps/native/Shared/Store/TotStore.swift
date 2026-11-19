@@ -62,7 +62,10 @@ final class TotStore {
     private(set) var activityStarts: [String: Date] = [:]
     private var workByID: [String: BackendState.Work] = [:]
     private var draftSaveTask: Task<Void, Never>?
-    private var projectionTask: Task<Void, Never>?
+    @ObservationIgnored private var transcriptGeneration: UInt64 = 0
+    @ObservationIgnored private var saveAfterProjection = false
+    @ObservationIgnored private var projectionNeeded = false
+    @ObservationIgnored private var projectionTask: Task<Void, Never>?
     private static var draftRevision: UInt64 = 0
     private var older: [ChatMessage] = []
     private var personaWorking = false
@@ -165,32 +168,43 @@ final class TotStore {
         try await api.post("/api/preferences", values)
         try await refresh()
     }
+    private var transcriptInput: ConversationInput {
+        ConversationInput(optimistic: optimistic, older: older, recent: state?.messages ?? [],
+                        replies: live.replies.map(\.message), thread: threadWindow?.messages ?? [],
+                        activity: activityStarts, tasks: state?.tasks ?? [])
+    }
+
+    private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow])) {
+        if next.messages != messages { messages = next.messages }
+        if next.rows != conversationRows { conversationRows = next.rows }
+    }
+
     private func rebuildConversation() {
-        var items = optimistic
-        for message in older + (state?.messages ?? []) { items[message.id] = message }
-        for reply in live.replies { items[reply.id] = reply.message }
-        if let threadWindow {
-            for var message in threadWindow.messages {
-                let saved = items[message.id]
-                message.artifacts = saved?.artifacts
-                message.reply_to_message_id = saved?.reply_to_message_id
-                message.photos = saved?.photos
-                items[message.id] = message
-            }
-        }
-        let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
-        if next != messages { messages = next }
-        let rows = ConversationRow.build(messages: next, activityStarts: activityStarts, tasks: state?.tasks ?? [])
-        if rows != conversationRows { conversationRows = rows }
+        transcriptGeneration &+= 1
+        applyTranscript(transcriptInput.project())
     }
 
     private func scheduleConversation() {
+        projectionNeeded = true
         guard projectionTask == nil else { return }
-        projectionTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(40))
-            guard !Task.isCancelled, let self else { return }
-            self.projectionTask = nil
-            self.rebuildConversation()
+        projectionTask = Task {
+            // Coalesce stream updates, but finish each projection so a busy stream cannot starve the UI.
+            while projectionNeeded {
+                try? await Task.sleep(for: .milliseconds(40))
+                let generation = transcriptGeneration
+                let input = transcriptInput
+                projectionNeeded = false
+                let next = await Task.detached(priority: .userInitiated) { input.project() }.value
+                // A new local send or a host switch supersedes an in-progress projection.
+                if generation == transcriptGeneration {
+                    applyTranscript(next)
+                    if saveAfterProjection && !projectionNeeded {
+                        saveAfterProjection = false
+                        saveConversationSnapshot()
+                    }
+                }
+            }
+            projectionTask = nil
         }
     }
 
@@ -615,7 +629,7 @@ final class TotStore {
             older = history.older; cursor = history.cursor
         }
         state = next
-        if foreground { limits?.load() }
+        if foreground { limits?.load(); api.warmSettings() }
         restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
         prepareConversationSocket()
         snapshotPayload = payload
@@ -632,8 +646,9 @@ final class TotStore {
         UserDefaults.standard.set(next.preferences.color, forKey: "Tot.color")
         live.retire(durable: next.messages, work: next.work)
         for message in next.messages { optimistic.removeValue(forKey: message.id) }
-        rebuildActivity(); rebuildConversation()
-        saveConversationSnapshot()
+        rebuildActivity()
+        saveAfterProjection = true
+        scheduleConversation()
         reconcileOutbox(next.messages)
         if readPersonas {
             struct Activity: Decodable, Sendable { let working: Bool?; let attention: String? }
@@ -679,7 +694,7 @@ final class TotStore {
         } catch { self.error = error.localizedDescription }
     }
 
-    func send() async {
+    func send() {
         guard canSend else {
             if let reason = sendAvailability.reason { error = reason }
             return
@@ -727,8 +742,13 @@ final class TotStore {
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
         if pending.conversation != nil {
             outgoingDraft.parkSubmission()
-            await sendDirect(pending, from: outgoingDraft)
-        } else { await dispatch(pending, from: outgoingDraft) }
+            _ = sendDirect(pending, from: outgoingDraft)
+        } else {
+            Task {
+                guard draft === outgoingDraft, outgoingDraft.pending?.id == pending.id else { return }
+                await dispatch(pending, from: outgoingDraft)
+            }
+        }
     }
 
     var activeChatRunId: String? {
@@ -828,17 +848,17 @@ final class TotStore {
         guard conversationTarget == message.conversation else {
             throw TotError.message("Reconnect to the original conversation to retry this message.")
         }
-        await sendDirect(message, from: draft)
+        await sendDirect(message, from: draft)?.value
     }
 
-    private func sendDirect(_ message: ComposerDraft.Submission, from editor: ComposerState) async {
-        guard let api, !directInFlight.contains(message.id) else { return }
+    private func sendDirect(_ message: ComposerDraft.Submission, from editor: ComposerState) -> Task<Void, Never>? {
+        guard let api, !directInFlight.contains(message.id) else { return nil }
         guard foreground, !restoredSnapshot, message.conversation == conversationTarget else {
             persist(immediately: true)
-            return
+            return nil
         }
         prepareConversationSocket()
-        guard let channel = conversationSocket else { persist(immediately: true); return }
+        guard let channel = conversationSocket else { persist(immediately: true); return nil }
         directInFlight.insert(message.id)
         startingTurns.insert(message.id)
         let previous = lastWrite
@@ -852,22 +872,24 @@ final class TotStore {
             return try await channel.write(message)
         }
         lastWrite = write
-        do {
-            let receipt = try await write.value
-            for try await _ in receipt {}
-            guard self.api === api, self.draft === editor else { return }
-            editor.forget([message.id])
-            if lastOutgoingMessageId == message.id { deliveryMeasurement += " ack=\(elapsedDelivery())ms" }
-            persist(immediately: true)
-            if threadWindow == nil { scheduleRefresh() }
-        } catch {
-            guard self.api === api, self.draft === editor else { return }
-            startingTurns.remove(message.id)
-            followUps.removeValue(forKey: message.id)
-            persist(immediately: true)
-            if foreground { scheduleRefresh() }
+        return Task {
+            do {
+                let receipt = try await write.value
+                for try await _ in receipt {}
+                guard self.api === api, self.draft === editor else { return }
+                editor.forget([message.id])
+                if lastOutgoingMessageId == message.id { deliveryMeasurement += " ack=\(elapsedDelivery())ms" }
+                persist(immediately: true)
+                if threadWindow == nil { scheduleRefresh() }
+            } catch {
+                guard self.api === api, self.draft === editor else { return }
+                startingTurns.remove(message.id)
+                followUps.removeValue(forKey: message.id)
+                persist(immediately: true)
+                if foreground { scheduleRefresh() }
+            }
+            directInFlight.remove(message.id)
         }
-        directInFlight.remove(message.id)
     }
 
     func retrySubmission(_ id: String) async throws {
@@ -962,15 +984,15 @@ final class TotStore {
             work_id: pending.id, run_id: nil, created_at: pending.createdAt ?? Date().ISO8601Format(),
             photos: pending.photoPreviews, reply_to_message_id: pending.replyTo, localEcho: true)
         optimistic[pending.id] = message
-        if newSend, message.hasContent, let date = NativeTimestampParser.parse(message.created_at),
-           messages.last.map({ $0.created_at < message.created_at }) ?? true {
+        if newSend, let date = NativeTimestampParser.parse(message.created_at) {
+            transcriptGeneration &+= 1
             let previous = messages.last.flatMap { NativeTimestampParser.parse($0.created_at) }
             messages.append(message)
             if previous.map({ !Calendar.current.isDate($0, inSameDayAs: date) }) ?? true {
                 conversationRows.append(.day(date))
             }
             conversationRows.append(.user(message))
-            scheduleConversation()
+            if projectionTask != nil { projectionNeeded = true }
         } else {
             rebuildConversation()
         }

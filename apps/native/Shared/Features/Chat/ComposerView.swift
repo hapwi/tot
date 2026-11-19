@@ -309,7 +309,7 @@ struct ComposerView: View {
     private var submissionControl: some View {
         let stopAction = store.canStop && store.draft.text.isEmpty && store.draft.photos.isEmpty && !store.sending
         Button {
-            Task { if stopAction { await store.stop() } else { await store.send() } }
+            if stopAction { Task { await store.stop() } } else { store.send() }
         } label: {
             ZStack {
                 Circle().fill(stopAction || store.canSend || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
