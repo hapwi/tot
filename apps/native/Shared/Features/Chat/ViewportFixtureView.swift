@@ -25,7 +25,7 @@ struct ViewportFixtureView: View {
 
     private var messages: [ChatMessage] {
         (completionScenario ? [ChatMessage(id: "fixture-original", role: "assistant", text: "Working on the original task.", work_id: "fixture-original-work", run_id: "fixture-original-run", created_at: "2026-10-31T09:00:00Z", photos: nil)] : []) + (0..<40).map {
-            ChatMessage(id: "fixture-\($0)", role: "user", text: "History message \($0). A stable reading position in the native conversation.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:00:00Z", photos: nil)
+            ChatMessage(id: "fixture-\($0)", role: "user", text: "History message \($0). A stable reading position in the native conversation.", work_id: nil, run_id: nil, created_at: String(format: "2026-10-31T10:00:%02dZ", $0), photos: nil)
         } + (sent.map { [$0] } ?? []) + (cards ? [ChatMessage(id: "fixture-outcome", role: "assistant", text: "The native result is ready for review.", work_id: nil, run_id: nil, created_at: "2026-10-31T10:01:30Z", photos: nil)] : []) + (result ? [ChatMessage(id: "tot-fact:" + String(repeating: "a", count: 40), role: "assistant", text: resultText, work_id: completionScenario ? "fixture-original-work" : nil, run_id: nil, created_at: "2026-10-31T10:02:00Z", photos: nil)] : [])
     }
 

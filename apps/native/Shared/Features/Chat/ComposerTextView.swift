@@ -47,15 +47,20 @@ struct ComposerTextView: UIViewRepresentable {
         context.coordinator.parent = self
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
-        if view.typingAttributes[.kern] as? Double != -0.15 { view.typingAttributes[.kern] = -0.15 }
-        view.voiceActive = voiceActive
+        if view.voiceActive != voiceActive {
+            view.voiceActive = voiceActive
+            // A clear tint hides the caret, selection and cursor accessories while speech is captured.
+            view.tintColor = voiceActive ? .clear : nil
+        }
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.font = font
         view.placeholderLabel.isHidden = !text.isEmpty
-        view.textColor = UIColor(theme.foreground)
+        let color = UIColor(theme.foreground)
+        if view.textColor != color { view.textColor = color }
         view.pasteAttachments = pasteAttachments
-        view.isEditable = editable
-        view.isSelectable = true
+        // Assigning isEditable can end editing; only a real change of chat access may close the keyboard.
+        if view.isEditable != editable { view.isEditable = editable }
+        if !view.isSelectable { view.isSelectable = true }
         if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }
         if view.alwaysBounceVertical != focused { view.alwaysBounceVertical = focused }
         view.bounces = focused || view.showsVerticalScrollIndicator
@@ -64,6 +69,8 @@ struct ComposerTextView: UIViewRepresentable {
             view.text = text
             view.selectedRange = NSRange(location: min(selection.location, view.text.utf16.count), length: 0)
         }
+        // Replacing the text resets typing attributes, so restore the kerning the sizing pass measures.
+        if view.typingAttributes[.kern] as? Double != -0.15 { view.typingAttributes[.kern] = -0.15 }
         // Interactive dismissal temporarily changes responder state while UIKit tracks the
         // finger. Only react to explicit focus requests; reasserting focus on every layout
         // update cancels the native transition and reopens the keyboard.
@@ -128,10 +135,12 @@ struct ComposerTextView: UIViewRepresentable {
             UIPasteboard.general.hasImages || UIPasteboard.general.contains(pasteboardTypes: [UTType.fileURL.identifier, UTType.pdf.identifier])
         }
         override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(paste(_:)), voiceActive { return false }
             if action == #selector(paste(_:)), isEditable, clipboardHasAttachment { return true }
             return super.canPerformAction(action, withSender: sender)
         }
         override func paste(_ sender: Any?) {
+            guard !voiceActive else { return }
             guard isEditable, clipboardHasAttachment, let pasteAttachments else { super.paste(sender); return }
             let providers = UIPasteboard.general.itemProviders.filter { provider in
                 [UTType.image, .fileURL, .pdf].contains { provider.hasItemConformingToTypeIdentifier($0.identifier) }

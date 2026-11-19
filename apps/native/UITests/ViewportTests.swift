@@ -42,6 +42,43 @@ final class ViewportTests: XCTestCase {
         capture("short-and-long-acknowledged")
     }
 
+    func testSendReturnsToBottomAndStaysThereForFollowUp() {
+        continueAfterFailure = false
+        let app = launch()
+        let editor = app.textViews["tot.composer"]
+        let history = app.scrollViews["tot.transcript"]
+        let keyboard = app.keyboards.firstMatch
+        app.buttons["Working"].tap()
+        history.swipeDown(velocity: .fast)
+        XCTAssertTrue(app.buttons["tot.jump-to-latest"].waitForExistence(timeout: 5))
+        // Focus once. The follow-up types into the same focused editor; `typeText` fails without focus.
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+
+        var previousID = ""
+        for message in ["Viewport send\nfrom history", "Viewport follow-up"] {
+            editor.typeText(message)
+            app.buttons["tot.send"].tap()
+            let bubble = app.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier BEGINSWITH 'tot.message.' AND NOT (identifier BEGINSWITH 'tot.message.fixture-') AND identifier != %@", previousID
+            )).firstMatch
+            let aboveComposer = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard bubble.exists else { return false }
+                let gap = editor.frame.minY - bubble.frame.maxY
+                return (0...140).contains(gap)
+            }, object: nil)
+            // The transcript value reports the store rows and follow state (fixture probe).
+            XCTAssertEqual(XCTWaiter.wait(for: [aboveComposer], timeout: 5), .completed,
+                           "\(history.value as? String ?? "") \(app.debugDescription)")
+            for _ in 0..<5 {
+                XCTAssertTrue(keyboard.exists, "Send must keep the keyboard open")
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            previousID = bubble.identifier
+        }
+        XCTAssertFalse(app.buttons["tot.jump-to-latest"].exists)
+    }
+
     func testKeyboardAndActivityAnchoring() {
         let app = launch()
         app.buttons["Short"].tap()

@@ -14,7 +14,7 @@ final class TotStore {
             replyLayout.clear()
             retireConversationSocket()
             snapshotPayload = nil
-            directInFlight = []; startingTurns = []; followUps = [:]
+            directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = []
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
         }
     }
@@ -51,6 +51,8 @@ final class TotStore {
     private(set) var deliveryMeasurement = ""
     @ObservationIgnored private var deliveryStarted: ContinuousClock.Instant?
     @ObservationIgnored private var optimistic: [String: ChatMessage] = [:]
+    /// Messages tapped Send on this device whose bubble has not yet shown its entrance.
+    @ObservationIgnored private var sendEntrances: Set<String> = []
     /// When the host last delivered a full state projection; drives the freshness notice.
     private(set) var lastSynced: Date?
     private(set) var restoredSnapshot = false
@@ -745,6 +747,7 @@ final class TotStore {
                 followUps[pending.id] = followUps[previous] ?? .message(previous)
             }
         }
+        sendEntrances.insert(pending.id)
         publish(pending, newSend: true)
         lastOutgoingMessageId = pending.id
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
@@ -758,6 +761,10 @@ final class TotStore {
             }
         }
     }
+
+    func awaitsSendEntrance(_ id: String) -> Bool { sendEntrances.contains(id) }
+    /// One entrance per send: acknowledgement, refetch and lazy-row reappearance find it claimed.
+    func claimSendEntrance(_ id: String) -> Bool { sendEntrances.remove(id) != nil }
 
     var activeChatRunId: String? {
         if let threadWindow { return threadCurrent ? threadWindow.steerableRunId : nil }
@@ -989,7 +996,7 @@ final class TotStore {
 
     private func publish(_ pending: ComposerDraft.Submission, newSend: Bool = false) {
         let message = ChatMessage(id: pending.id, role: "user", text: pending.text,
-            work_id: pending.id, run_id: nil, created_at: pending.createdAt ?? Date().ISO8601Format(),
+            work_id: pending.id, run_id: nil, created_at: pending.transcriptTimestamp,
             photos: pending.photoPreviews, reply_to_message_id: pending.replyTo, localEcho: true)
         optimistic[pending.id] = message
         if newSend, let date = NativeTimestampParser.parse(message.created_at) {

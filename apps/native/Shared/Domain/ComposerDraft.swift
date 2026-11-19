@@ -40,6 +40,15 @@ struct ComposerDraft: Codable, Sendable {
         var editorText: String? = nil
         var editorReply: ReplyReference? = nil
 
+        var transcriptTimestamp: String {
+            guard let createdAt else { return Date().ISO8601Format() }
+            // Older iPhone outboxes stored GMT to millisecond precision without the zone.
+            if createdAt.utf8.count == 23, NativeTimestampParser.parse(createdAt + "Z") != nil {
+                return createdAt + "Z"
+            }
+            return createdAt
+        }
+
         var endpoint: String {
             guard personaID != nil else { return contextRecords == nil ? "/api/message" : "/api/message/context" }
             return photos.isEmpty ? "/api/act-as/message" : "/api/act-as/photo-message"

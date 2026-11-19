@@ -13,6 +13,11 @@ extension ProtocolChecks {
         editor.parkSubmission()
         editor.text = "Next draft"
 
+        check(editor.outbox.allSatisfy { $0.createdAt?.hasSuffix("Z") == true && NativeTimestampParser.parse($0.transcriptTimestamp) != nil })
+        var legacy = editor.outbox[0]
+        legacy.createdAt = "2026-11-19T12:34:56.789"
+        check(legacy.transcriptTimestamp == "2026-11-19T12:34:56.789Z")
+
         let restored = ComposerState(try JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(editor.snapshot)))
         check(restored.pending == nil && restored.outbox.map(\.id) == ["start", "steer"])
         check(restored.outbox.allSatisfy { $0.conversation == target })
