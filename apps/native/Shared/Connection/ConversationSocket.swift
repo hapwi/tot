@@ -126,7 +126,7 @@ final class ConversationSocket {
         var command: [String: Any] = [
             "type": "message.dispatch", "commandId": "tot-ios:" + message.id, "threadId": target.threadId,
             "messageId": message.id, "text": message.text, "attachments": [], "createdBy": "user",
-            "creationSource": "mobile", "deliveryIntent": message.steerRunId == nil ? "auto" : "steer", "preserveActiveModel": true,
+            "creationSource": "mobile", "deliveryIntent": "auto", "preserveActiveModel": true,
             "dispatchMode": message.steerRunId.map { ["type": "steer_active", "targetRunId": $0] } ?? ["type": "start_immediately"]
         ]
         if let context = message.payload["context"] { command["context"] = context }

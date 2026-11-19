@@ -19,6 +19,26 @@ extension ProtocolChecks {
         check(restored.outbox.last?.steerRunId == "active-run")
         restored.forget(["steer"])
         check(restored.outbox.map(\.id) == ["start"] && restored.text == "Next draft")
+        // A receipt or run can arrive before the bounded thread supplies the bubble's text.
+        let echoes = editor.outbox.map {
+            ChatMessage(id: $0.id, role: "user", text: $0.text, work_id: $0.id, run_id: nil,
+                        created_at: $0.createdAt!, photos: nil, localEcho: true)
+        }
+        let local = Dictionary(uniqueKeysWithValues: echoes.map { ($0.id, $0) })
+        var remote = echoes
+        for i in remote.indices {
+            remote[i].localEcho = nil
+            remote[i].text = ""
+        }
+        func projected(_ recent: [ChatMessage], _ thread: [ChatMessage]) -> [ChatMessage] {
+            ConversationInput(optimistic: local, older: [], recent: recent, replies: [], thread: thread,
+                              activity: [:], tasks: []).project().messages
+        }
+        check(projected(remote, remote).map(\.text) == ["First", "Correction"])
+        remote[0].text = "First"
+        remote[1].text = "Correction"
+        let confirmed = projected([], remote)
+        check(confirmed.map(\.id) == ["start", "steer"] && confirmed.allSatisfy { $0.localEcho != true })
         print("Independent direct-send and steering receipts survived restoration and an out-of-order acknowledgement")
     }
 

@@ -236,16 +236,12 @@ final class TotStore {
     var executingAgents: [Agent] { agents.filter(\.isExecuting) }
     var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
     var coordinatorActivityLabel: String? {
-        if let threadWindow {
-            guard foreground else { return nil }
-            if !directInFlight.isEmpty || (threadCurrent && (!startingTurns.isEmpty || threadWindow.active != nil)) { return "\(nickname) is working" }
-            return sending ? "Sending message…" : nil
+        if conversationTarget != nil {
+            guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
+        } else {
+            guard phase == "Connected", coordinatorRequests.isEmpty, live.coordinatorWorking else { return nil }
         }
-        if conversationTarget != nil { return foreground && !directInFlight.isEmpty ? "\(nickname) is working" : nil }
-        guard phase == "Connected", coordinatorRequests.isEmpty else { return nil }
-        if live.coordinatorWorking { return "\(nickname) is working" }
-        if !startingTurns.isEmpty { return "\(nickname) is working" }
-        return sending && draft.pending != nil ? "Sending message…" : nil
+        return "\(nickname) is working"
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }
@@ -650,7 +646,7 @@ final class TotStore {
         lastSynced = .now
         UserDefaults.standard.set(next.preferences.appearance, forKey: "Tot.appearance")
         live.retire(durable: next.messages, work: next.work)
-        for message in next.messages { optimistic.removeValue(forKey: message.id) }
+        retireEchoes(in: next.messages)
         rebuildActivity()
         saveAfterProjection = true
         scheduleConversation()
@@ -677,6 +673,13 @@ final class TotStore {
         }
     }
 
+    private func retireEchoes(in messages: [ChatMessage]) {
+        guard !optimistic.isEmpty else { return }
+        for message in messages where optimistic[message.id] != nil && message.hasContent {
+            optimistic.removeValue(forKey: message.id)
+        }
+    }
+
     private func reconcileOutbox(_ messages: [ChatMessage]) {
         let ids = Set(messages.map(\.id))
         if let pending = draft.pending, ids.contains(pending.id) { accepted() }
@@ -694,7 +697,7 @@ final class TotStore {
             let page: Page = try await api.get("/api/messages?limit=100&before=" + encoded)
             guard self.api === api else { return }
             reconcileOutbox(page.messages)
-            for message in page.messages { optimistic.removeValue(forKey: message.id) }
+            retireEchoes(in: page.messages)
             older = page.messages + older; self.cursor = page.cursor; rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
@@ -798,7 +801,7 @@ final class TotStore {
             self.windowTarget = target
             self.threadWindow = window
             let observed = Set(window.observed)
-            for message in window.messages { self.optimistic.removeValue(forKey: message.id) }
+            self.retireEchoes(in: window.messages)
             self.startingTurns.subtract(window.messages.compactMap { $0.run_id != nil ? $0.id : nil })
             self.startingTurns.subtract(window.runs.compactMap(\.userMessageId))
             if self.draft.outbox.contains(where: { $0.conversation == target && observed.contains($0.id) }) {
