@@ -60,52 +60,14 @@ struct ComposerView: View {
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 }.font(.subheadline).padding(.horizontal, 14)
             }
-            ZStack {
-                editorInput
-                    .rotation3DEffect(.degrees(voiceActive && !reduceMotion ? 36 : 0), axis: (x: 1, y: 0, z: 0), anchor: .bottom)
-                    .opacity(voiceActive ? 0 : 1)
-                    .allowsHitTesting(!voiceActive)
-                    .accessibilityHidden(voiceActive)
-                if voiceActive {
-                    HStack(spacing: 10) {
-                        Button(action: dictation.cancel) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .medium))
-                                .frame(width: 32, height: 32)
-                                .background(.secondary.opacity(0.16), in: .circle)
-                                .frame(width: 44, height: 44).contentShape(.rect)
-                        }
-                        .accessibilityLabel("Cancel dictation")
-                        .accessibilityIdentifier("tot.dictation.cancel")
-                        DictationWaveform(dictation: dictation).allowsHitTesting(false)
-                        Button(action: dictation.finish) {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(Color(uiColor: .systemBackground))
-                                .frame(width: 34, height: 34)
-                                .background(Color(uiColor: .label), in: .circle)
-                                .frame(width: 44, height: 44).contentShape(.rect)
-                        }
-                        .accessibilityLabel("Finish dictation")
-                        .accessibilityIdentifier("tot.dictation.finish")
-                        .disabled(dictation.phase != .recording)
-                    }
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 6)
-                    .buttonStyle(.plain)
-                    .transition(reduceMotion ? .opacity : .modifier(
-                        active: VoiceToolbarReveal(angle: -46, opacity: 0),
-                        identity: VoiceToolbarReveal(angle: 0, opacity: 1)
-                    ))
-                }
-            }
+            editorInput
             if let reason = blocked, !store.draft.text.isEmpty {
                 Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .padding(.horizontal, voiceActive ? 8 : expanded ? 0 : 12)
+        .padding(.horizontal, expanded ? 0 : 12)
         .animation(reduceMotion ? .linear(duration: 0.12) : .smooth(duration: 0.28), value: voiceActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
         .overlay {
@@ -188,8 +150,19 @@ struct ComposerView: View {
                         }
                     }
                 })
-            modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
-                .allowsHitTesting(expanded).accessibilityHidden(!expanded)
+                .opacity(voiceActive ? 0 : 1)
+                .allowsHitTesting(!voiceActive)
+                .accessibilityHidden(voiceActive)
+            ZStack {
+                modelControls.modifier(ComposerModelReveal(progress: expanded && !voiceActive ? 1 : 0))
+                    .allowsHitTesting(expanded && !voiceActive)
+                    .accessibilityHidden(!expanded || voiceActive)
+                DictationWaveform(dictation: dictation)
+                    .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
+                    .opacity(voiceActive ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(!voiceActive)
+            }
             HStack(spacing: 0) {
                 if showStop {
                     Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
@@ -312,9 +285,10 @@ struct ComposerView: View {
     }
 
     private var attachmentControl: some View {
-        AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
+        let cancelAction: (() -> Void)? = voiceActive ? { dictation.cancel() } : nil
+        return AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
                              enabled: editable && !store.busy && !store.uploading && store.draft.pending == nil,
-                             uploading: store.uploading) { action in
+                             uploading: store.uploading, cancel: cancelAction) { action in
             switch action {
             case .photos: choosingPhoto = true
             case .file: files = true
@@ -324,26 +298,28 @@ struct ComposerView: View {
             }
         }
         .frame(width: 44, height: 44)
+        .rotationEffect(.degrees(voiceActive ? 45 : 0))
+        .background {
+            Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
+        }
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
     }
 
     private var emptyInput: Bool {
         store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.draft.photos.isEmpty
     }
-    private var showStop: Bool { store.canStop && emptyInput && !store.sending }
+    private var showStop: Bool { !voiceActive && store.canStop && emptyInput && !store.sending }
 
     private var submissionControl: some View {
         let voice = dictation.phase != .idle || (emptyInput && !store.uploading && !store.sending)
-        let enabled = voice ? editable && store.draft.pending == nil : store.canSend
+        let enabled = voiceActive ? dictation.phase == .recording : voice ? editable && store.draft.pending == nil : store.canSend
         let symbol = switch dictation.phase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
-        case .recording: "checkmark"
-        case .preparing, .transcribing: "xmark"
+        case .preparing, .recording, .transcribing: "checkmark"
         }
         let label = switch dictation.phase {
         case .idle: voice ? "Dictate message" : store.sending ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
-        case .recording: "Finish dictation"
-        case .preparing, .transcribing: "Cancel dictation"
+        case .preparing, .recording, .transcribing: "Finish dictation"
         }
         return Button {
             if !voice { store.send(); return }
@@ -356,7 +332,7 @@ struct ComposerView: View {
                     store.composerText = text
                 }
             case .recording: dictation.finish()
-            case .preparing, .transcribing: dictation.cancel()
+            case .preparing, .transcribing: break
             }
         } label: {
             ZStack {
@@ -365,15 +341,16 @@ struct ComposerView: View {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                 }
             }
-            .frame(width: 32, height: 32)
-            .frame(width: 44, height: 44).contentShape(.circle)
+            .frame(width: voiceActive ? 34 : 32, height: voiceActive ? 34 : 32)
+            .frame(width: 44, height: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(!enabled || (!voice && store.busy))
-        .accessibilityIdentifier(voice ? "tot.dictate" : "tot.send")
+        .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
     }
@@ -387,26 +364,33 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     let personas: [(id: String, name: String)]
     let enabled: Bool
     let uploading: Bool
+    let cancel: (() -> Void)?
     let select: (ComposerAttachmentAction) -> Void
+
+    final class Coordinator { var cancel: (() -> Void)? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
         button.showsMenuAsPrimaryAction = true
         button.preferredMenuElementOrder = .fixed
-        button.accessibilityIdentifier = "tot.attach"
+        button.addAction(UIAction { [weak coordinator = context.coordinator] _ in coordinator?.cancel?() }, for: .primaryActionTriggered)
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: "plus")
-        configuration.showsActivityIndicator = uploading
+        configuration.showsActivityIndicator = uploading && cancel == nil
         configuration.baseForegroundColor = .secondaryLabel
         button.configuration = configuration
-        button.isEnabled = enabled
-        button.accessibilityLabel = uploading ? "Uploading attachments" : "Attach photos or files"
+        context.coordinator.cancel = cancel
+        button.isEnabled = cancel != nil || enabled
+        button.showsMenuAsPrimaryAction = cancel == nil
+        button.accessibilityIdentifier = cancel == nil ? "tot.attach" : "tot.dictation.cancel"
+        button.accessibilityLabel = cancel != nil ? "Cancel dictation" : uploading ? "Uploading attachments" : "Attach photos or files"
         guard !button.isHeld else { return }
-        button.menu = options(for: button)
+        button.menu = cancel == nil ? options(for: button) : nil
     }
 
     private func options(for button: UIButton) -> UIMenu {
@@ -434,16 +418,6 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 }
 
 /// Keep metering updates local to the bars so the editor and transcript retain their layout.
-private struct VoiceToolbarReveal: ViewModifier {
-    let angle: Double
-    let opacity: Double
-
-    func body(content: Content) -> some View {
-        content.rotation3DEffect(.degrees(angle), axis: (x: 1, y: 0, z: 0), anchor: .bottom)
-            .opacity(opacity)
-    }
-}
-
 private struct DictationWaveform: View {
     let dictation: ComposerDictation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -466,9 +440,11 @@ private struct DictationWaveform: View {
         .frame(height: 28)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(dictation.phase == .recording ? "Recording dictation" : "Dictation")
-        .task {
+        .task(id: dictation.phase) {
+            if dictation.phase == .preparing { levels = Array(repeating: 0, count: levels.count) }
+            guard dictation.phase == .recording else { return }
             while !Task.isCancelled {
-                if dictation.phase == .recording { levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()] }
+                levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()]
                 do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
             }
         }

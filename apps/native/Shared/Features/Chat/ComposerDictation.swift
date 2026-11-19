@@ -81,9 +81,8 @@ final class ComposerDictation {
             do {
                 let text = try await Self.transcribe(url, with: module)
                 guard sessionID == id else { return }
-                let deliver = insert
+                if !text.isEmpty { insert?(text) }
                 cancel()
-                if !text.isEmpty { deliver?(text) }
             } catch {
                 guard sessionID == id, !Task.isCancelled else { return }
                 cancel()
