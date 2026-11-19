@@ -68,7 +68,7 @@ struct ComposerView: View {
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .padding(.horizontal, expanded ? 0 : 12)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voiceActive)
+        .animation(reduceMotion ? nil : expanded ? .smooth(duration: 0.28) : .easeOut(duration: 0.16), value: voiceActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
@@ -130,7 +130,7 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expanded ? 1 : 0, recordingRow: expanded && voiceActive ? 1 : 0,
+        return ComposerInputLayout(expansion: expanded ? 1 : 0, voiceReveal: voiceActive ? 1 : 0,
                                    actionsWidth: showStop ? 88 : 44) {
             attachmentControl
             ComposerTextView(text: $composer.composerText,
@@ -156,7 +156,6 @@ struct ComposerView: View {
                 .accessibilityHidden(voiceActive)
             modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
                 .opacity(voiceActive ? 0 : 1)
-                .animation(nil, value: voiceActive)
                 .allowsHitTesting(expanded && !voiceActive)
                 .accessibilityHidden(!expanded || voiceActive)
             HStack(spacing: 0) {
@@ -171,10 +170,14 @@ struct ComposerView: View {
                 }
             }
             DictationWaveform(dictation: dictation)
-                .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
+                .mask(alignment: .trailing) {
+                    Rectangle().scaleEffect(x: expanded && !voiceActive && !reduceMotion ? 0 : 1, y: 1, anchor: .trailing)
+                }
+                .scaleEffect(x: 1, y: voiceActive || expanded || reduceMotion ? 1 : 0.08)
                 .opacity(voiceActive ? 1 : 0)
                 .allowsHitTesting(false)
                 .accessibilityHidden(!voiceActive)
+                .zIndex(-1)
         }
     }
 
@@ -438,30 +441,39 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 private struct DictationWaveform: View {
     let dictation: ComposerDictation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var levels = Array(repeating: CGFloat.zero, count: 64)
+    private static let sampleInterval: TimeInterval = 0.075
+    @State private var levels = Array(repeating: CGFloat.zero, count: 128)
+    @State private var sampledAt = Date.distantPast
 
     var body: some View {
-        GeometryReader { geometry in
-            let count = min(levels.count, max(1, Int(geometry.size.width / 5)))
-            HStack(spacing: 2) {
-                ForEach(0..<count, id: \.self) { index in
-                    Capsule().fill(.primary)
-                        .frame(maxWidth: 3)
-                        .frame(height: 2 + levels[levels.count - count + index] * max(0, geometry.size.height - 2))
-                        .opacity(0.35 + Double(levels[levels.count - count + index]) * 0.65)
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || dictation.phase != .recording)) { timeline in
+            Canvas { context, size in
+                let pitch: CGFloat = 5
+                let count = min(levels.count, Int(ceil(size.width / pitch)) + 1)
+                let progress = reduceMotion ? 1 : min(1, max(0, timeline.date.timeIntervalSince(sampledAt) / Self.sampleInterval))
+                let newestX = size.width + pitch * (0.5 - progress)
+                for index in 0..<count {
+                    let level = levels[levels.count - 1 - index]
+                    let height = 2 + level * max(0, size.height - 2)
+                    let x = newestX - CGFloat(index) * pitch
+                    let rect = CGRect(x: x - 1.5, y: (size.height - height) / 2, width: 3, height: height)
+                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5),
+                                 with: .color(.primary.opacity(0.35 + Double(level) * 0.65)))
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            .animation(reduceMotion ? nil : .linear(duration: 0.075), value: levels)
+            .clipped()
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(dictation.phase == .recording ? "Recording dictation" : "Dictation")
         .task(id: dictation.phase) {
-            if dictation.phase == .preparing { levels = Array(repeating: 0, count: levels.count) }
+            if dictation.phase == .preparing || dictation.phase == .recording {
+                levels = Array(repeating: 0, count: levels.count)
+            }
             guard dictation.phase == .recording else { return }
             while !Task.isCancelled {
                 levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()]
-                do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+                sampledAt = .now
+                do { try await Task.sleep(for: .seconds(Self.sampleInterval)) } catch { return }
             }
         }
     }

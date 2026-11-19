@@ -79,19 +79,20 @@ struct ComposerTextView: UIViewRepresentable {
         guard let width = proposal.width, width > 0 else { return nil }
         let font = view.font ?? TotTypography.uiFont(.callout, size: 16)
         let minimum = ceil(font.lineHeight) + 16
-        if view.text.isEmpty { return CGSize(width: width, height: minimum) }
         let cap = ceil(font.lineHeight) * CGFloat(maximumLines) + 16
         // UITextView's current bounds can still be the idle width. Measure its text container
         // at the proposed width explicitly so long words and pasted text cannot expand it.
-        let storage = NSTextStorage(string: view.text ?? "", attributes: [.font: font, .kern: -0.15])
+        // Give the final empty line a glyph so TextKit measures the same line fragment
+        // before and after the first character is typed. This string is only for sizing.
+        let sizingText = text.isEmpty || text.last?.isNewline == true ? text + " " : text
+        let storage = NSTextStorage(string: sizingText, attributes: [.font: font, .kern: -0.15])
         let layout = NSLayoutManager()
         let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
         container.lineFragmentPadding = 5
         container.lineBreakMode = .byWordWrapping
         storage.addLayoutManager(layout); layout.addTextContainer(container)
         layout.ensureLayout(for: container)
-        var measured = ceil(layout.usedRect(for: container).height) + 16
-        if text.hasSuffix("\n") { measured += ceil(font.lineHeight) }
+        let measured = ceil(layout.usedRect(for: container).height) + 16
         let overflow = measured > cap + 1
         // Keep native pan handling available for keyboard dragging. Text has a vertical
         // scroll range and indicator only when it genuinely exceeds the height cap.
