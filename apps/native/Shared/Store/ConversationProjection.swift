@@ -2,6 +2,7 @@ import Foundation
 import JavaScriptCore
 
 struct ConversationWindow: Decodable, Sendable {
+    let steerableRunId: String?
     let messages: [ChatMessage]
     let observed: [String]
     let runs: [Run]

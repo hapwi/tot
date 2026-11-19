@@ -56,6 +56,10 @@ export function receive(raw: string, thread: string, environment: string): strin
     if (
       previous.runs === projection.runs &&
       previous.messages === projection.messages &&
+      previous.providerTurns === projection.providerTurns &&
+      previous.providerSessions === projection.providerSessions &&
+      previous.providerThreads === projection.providerThreads &&
+      previous.turnItems === projection.turnItems &&
       previous.visibleTurnItems === projection.visibleTurnItems
     )
       return null;
@@ -80,9 +84,28 @@ export function receive(raw: string, thread: string, environment: string): strin
       },
     ];
   });
+  const active = projection.runs.findLast((run) => run.status === "running");
+  const providerThread = projection.providerThreads.find((t) => t.id === active?.providerThreadId);
+  const session = projection.providerSessions.find(
+    (s) => s.id === providerThread?.providerSessionId,
+  );
+  const canSteer =
+    active &&
+    session?.capabilities.turns.supportsActiveSteering &&
+    projection.providerTurns.some(
+      (t) =>
+        t.runAttemptId === active.activeAttemptId &&
+        t.nodeId === active.rootNodeId &&
+        t.status === "running",
+    ) &&
+    !projection.turnItems.some(
+      (t) => t.runId === active.id && t.type === "compaction" && t.status === "running",
+    ) &&
+    !/^\/(?:compact|logout)$/i.test(sources.get(active.userMessageId)?.text.trim() ?? "");
   // Keep terminal and parked runs for acknowledging a phone send that finished before reconnect.
   return JSON.stringify({
     messages,
+    steerableRunId: canSteer ? active.id : null,
     observed: projection.messages
       .filter((m) => m.role === "user" && m.createdBy === "user")
       .map((m) => m.id),

@@ -123,24 +123,37 @@ final class ConversationSocket {
         guard message.conversation == target, message.photos.isEmpty, message.replyTo == nil, message.personaID == nil else {
             throw TotError.message("This message belongs to a different conversation.")
         }
-        let channel = try await connect()
-        guard writes[message.id] == nil else { throw TotError.message("This message is already sending.") }
-        let id = nextRequestId()
         var command: [String: Any] = [
             "type": "message.dispatch", "commandId": "tot-ios:" + message.id, "threadId": target.threadId,
             "messageId": message.id, "text": message.text, "attachments": [], "createdBy": "user",
-            "creationSource": "mobile", "deliveryIntent": "auto", "preserveActiveModel": true,
+            "creationSource": "mobile", "deliveryIntent": message.steerRunId == nil ? "auto" : "steer", "preserveActiveModel": true,
             "dispatchMode": message.steerRunId.map { ["type": "steer_active", "targetRunId": $0] } ?? ["type": "start_immediately"]
         ]
         if let context = message.payload["context"] { command["context"] = context }
+        return try await dispatch(command, key: message.id)
+    }
+
+    func steerQueued(run: String, into targetRun: String) async throws {
+        let key = "tot-ios:steer:" + run + ":" + targetRun
+        let receipt = try await dispatch([
+            "type": "queued-message.promote-to-steer", "commandId": key, "threadId": target.threadId,
+            "queuedRunId": run, "targetRunId": targetRun
+        ], key: key)
+        for try await _ in receipt {}
+    }
+
+    private func dispatch(_ command: [String: Any], key: String) async throws -> Receipt {
+        let channel = try await connect()
+        guard writes[key] == nil else { throw TotError.message("This command is already sending.") }
+        let id = nextRequestId()
         let bytes = try JSONSerialization.data(withJSONObject: ["_tag": "Request", "id": id, "tag": "orchestration.dispatchCommand", "payload": command, "headers": []])
         let (receipt, continuation) = Receipt.makeStream()
-        writes[message.id] = Write(continuation: continuation, requestId: id, deadline: expire(message.id, after: Self.receiptDeadline))
-        requests[id] = message.id
+        writes[key] = Write(continuation: continuation, requestId: id, deadline: expire(key, after: Self.receiptDeadline))
+        requests[id] = key
         do { try await channel.send(.string(String(decoding: bytes, as: UTF8.self))) }
         catch {
             // The frame may have left before the failure. Reconcile against the thread, never resend.
-            orphan(message.id)
+            orphan(key)
             disconnect(channel)
         }
         return receipt

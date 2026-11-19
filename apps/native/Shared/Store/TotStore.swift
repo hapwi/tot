@@ -10,7 +10,7 @@ final class TotStore {
         didSet {
             retireConversationSocket()
             snapshotPayload = nil
-            directInFlight = []; startingTurns = []
+            directInFlight = []; startingTurns = []; followUps = [:]
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
         }
     }
@@ -30,6 +30,18 @@ final class TotStore {
     @ObservationIgnored private var lastWrite: Task<ConversationSocket.Receipt, Error>?
     private(set) var directInFlight: Set<String> = []
     private var startingTurns: Set<String> = []
+    private enum SteeringTarget {
+        case run(String)
+        case message(String)
+        func matches(_ run: ConversationWindow.Run) -> Bool {
+            switch self {
+            case .run(let id): id == run.id
+            case .message(let id): id == run.userMessageId
+            }
+        }
+    }
+    @ObservationIgnored private var promotingFollowUp = false
+    @ObservationIgnored private var followUps: [String: SteeringTarget] = [:]
     private(set) var sending = false
     private(set) var lastOutgoingMessageId: String?
     private(set) var deliveryMeasurement = ""
@@ -701,8 +713,15 @@ final class TotStore {
         // Files, quoted replies and Act As use the host's existing attachment and recipient bindings.
         let target = recipient == nil && draft.photos.isEmpty && draft.reply == nil ? conversationTarget : nil
         outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText,
-                                      conversation: target, steerRunId: target == nil ? nil : activeChatRunId)
+                                      conversation: target, steerRunId: target == nil || trimmed.hasPrefix("/") ? nil : activeChatRunId)
         guard let pending = outgoingDraft.pending else { return }
+        if target != nil, !trimmed.hasPrefix("/") {
+            if let active = threadWindow?.active, threadCurrent {
+                followUps[pending.id] = .run(active.id)
+            } else if let previous = lastOutgoingMessageId, directInFlight.contains(previous) || startingTurns.contains(previous) || optimistic[previous] != nil {
+                followUps[pending.id] = followUps[previous] ?? .message(previous)
+            }
+        }
         publish(pending, newSend: true)
         lastOutgoingMessageId = pending.id
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
@@ -713,7 +732,7 @@ final class TotStore {
     }
 
     var activeChatRunId: String? {
-        if let threadWindow { return threadCurrent && threadWindow.active?.status == "running" ? threadWindow.active?.id : nil }
+        if let threadWindow { return threadCurrent ? threadWindow.steerableRunId : nil }
         if conversationTarget != nil { return nil }
         return live.runs.last(where: { $0.status == "running" })?.id ?? (live.ready ? nil : state?.coordinator?.session?.activeRunId)
     }
@@ -736,7 +755,8 @@ final class TotStore {
         threadCurrent = false
         threadProjection?.close()
         threadProjection = nil
-        if !keepMessages { threadWindow = nil; windowTarget = nil }
+        if !keepMessages { threadWindow = nil; windowTarget = nil; followUps.removeAll() }
+        promotingFollowUp = false
         conversationSocket?.close()
         conversationSocket = nil
         lastWrite = nil
@@ -761,6 +781,7 @@ final class TotStore {
                 self.draft.forget(confirmed)
                 self.persist(immediately: true)
             }
+            self.advanceFollowUps()
             self.scheduleConversation()
         }
         threadProjection = feed
@@ -768,9 +789,39 @@ final class TotStore {
                                          onAvailability: { [weak self] ready in
             guard self?.feedID == id else { return }
             self?.threadCurrent = ready
+            if ready { self?.advanceFollowUps() }
         })
         conversationSocket = channel
         Task { await channel.warm() }
+    }
+
+    // Intake may accept a follow-up while the provider is starting. Move that exact queued
+    // message into the intended turn as soon as the provider advertises native steering.
+    private func advanceFollowUps() {
+        guard threadCurrent, !promotingFollowUp, !followUps.isEmpty, let window = threadWindow,
+              let channel = conversationSocket else { return }
+        followUps = followUps.filter { message, target in
+            guard let parent = window.runs.last(where: target.matches) else { return true }
+            return parent.isWorking && !window.messages.contains { $0.id == message && $0.run_id == parent.id }
+        }
+        guard let active = window.active, window.steerableRunId == active.id,
+              let queued = window.runs.first(where: { run in
+                  run.status == "queued" && run.userMessageId.flatMap { followUps[$0] }?.matches(active) == true
+              }), let message = queued.userMessageId else { return }
+        followUps.removeValue(forKey: message)
+        promotingFollowUp = true
+        Task {
+            do { try await channel.steerQueued(run: queued.id, into: active.id) }
+            catch {
+                if self.conversationSocket === channel, self.threadWindow?.runs.contains(where: { $0.id == queued.id && $0.status == "queued" }) == true {
+                    self.error = "Your follow-up is queued. The host could not steer the current response."
+                }
+            }
+            if self.conversationSocket === channel {
+                self.promotingFollowUp = false
+                self.advanceFollowUps()
+            }
+        }
     }
 
     private func retryDirect(_ message: ComposerDraft.Submission) async throws {
@@ -812,6 +863,7 @@ final class TotStore {
         } catch {
             guard self.api === api, self.draft === editor else { return }
             startingTurns.remove(message.id)
+            followUps.removeValue(forKey: message.id)
             persist(immediately: true)
             if foreground { scheduleRefresh() }
         }
