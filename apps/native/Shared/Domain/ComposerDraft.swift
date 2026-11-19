@@ -119,6 +119,7 @@ struct TaskReference: Codable, Equatable, Sendable {
     }
 
     static func unpack(_ text: String) -> (text: String, tasks: [Self]) {
+        guard text.contains("<tot-task-reference") else { return (text, []) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let close = "</tot-task-references>"
         if trimmed.hasSuffix(close), let start = trimmed.range(of: "<tot-task-references>", options: .backwards),

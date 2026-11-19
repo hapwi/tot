@@ -28,7 +28,7 @@ final class PhoneViewportTests: XCTestCase {
         capture("phone53-existing-host-identity")
         app.buttons["Retry connection"].tap()
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["Done"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertTrue(composer.waitForExistence(timeout: 40))
         XCTAssertEqual(composer.value as? String, draft)
     }
@@ -118,7 +118,7 @@ final class PhoneViewportTests: XCTestCase {
         app.buttons["Enter full screen"].tap()
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["Done"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertEqual(composer.value as? String, draft)
     }
 

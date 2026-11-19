@@ -61,12 +61,13 @@ struct RootView: View {
                 destination(selected)
                     .inlineNavigationTitle()
                     .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Done") { section = nil }
+                        if selected != .settings {
+                            ToolbarItem(placement: .cancellationAction) { Button("Done") { section = nil } }
                         }
                     }
             }
-            .sheetSizing(expandable: selected != .settings)
+            .accessibilityAction(.escape) { section = nil }
+            .sheetSizing(expandable: selected != .settings, openingHeight: selected == .tasks ? .fraction(0.68) : .medium)
         }
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in

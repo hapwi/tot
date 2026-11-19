@@ -12,7 +12,7 @@ struct NativeHapstack: View {
     var body: some View {
         List {
             Section {
-                Toggle("Use Hapstack", isOn: Binding(get: { store.state?.preferences.hapstack ?? true }, set: { next in
+                PhoneToggle("Use Hapstack", isOn: Binding(get: { store.state?.preferences.hapstack ?? true }, set: { next in
                     perform { try await store.preferences(["hapstack": next]) }
                 })).disabled(!editable)
                 if let version = info?.version { LabeledContent("Version", value: version) }

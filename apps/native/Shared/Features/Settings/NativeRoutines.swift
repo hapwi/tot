@@ -281,7 +281,7 @@ private struct RoutineDetail: View {
         return List {
             Section {
                 if !routine.finishedOnce {
-                    Toggle(isOn: Binding(get: { routine.enabled }, set: { on in
+                    PhoneToggle(isOn: Binding(get: { routine.enabled }, set: { on in
                         Task { await model.act(store, routine, ["action": on ? "resume" : "pause"]) }
                     })) {
                         VStack(alignment: .leading, spacing: 2) {

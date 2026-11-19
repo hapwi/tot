@@ -12,15 +12,36 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertTrue(app.buttons["tot.dictate"].isHittable)
         let transcript = app.scrollViews["tot.transcript"]
         XCTAssertGreaterThan(transcript.frame.maxY, editor.frame.maxY, "Messages extend behind the glass composer")
+        let compact = editor.frame
+        app.buttons["tot.attach"].tap()
+        XCTAssertTrue(app.buttons["Photo library"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["Paste"].exists)
+        XCTAssertFalse(app.buttons["Workflows"].exists)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertEqual(editor.frame, compact)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.3)).tap()
         let resting = editor.frame.midY
         editor.tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         XCTAssertLessThan(editor.frame.maxY, keyboard.frame.minY)
+        let focusedFrame = editor.frame
+        app.buttons["tot.attach"].tap()
+        let photos = app.buttons["Photo library"].firstMatch
+        XCTAssertTrue(photos.waitForExistence(timeout: 4))
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(editor.frame, focusedFrame)
+        XCTAssertLessThan(photos.frame.maxY, editor.frame.minY)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.23)).tap()
         let image = XCTAttachment(screenshot: app.screenshot())
         image.name = "Composer with docked keyboard"
         image.lifetime = .keepAlways
         add(image)
+        let rows = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'"))
+        let last = try XCTUnwrap(rows.allElementsBoundByIndex.last)
+        let latestID = last.identifier
+        let gap = editor.frame.minY - last.frame.maxY
+        XCTAssertTrue((-4...90).contains(gap), "Last message to focused editor gap was \(gap) points")
         let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
         start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
@@ -30,10 +51,14 @@ final class NativeSettingsTests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [anchored], timeout: 5), .completed)
         let jump = app.buttons["tot.jump-to-latest"]
-        if !jump.isHittable { transcript.swipeDown(velocity: .slow) }
+        transcript.swipeDown(velocity: .fast)
         XCTAssertTrue(jump.isHittable)
         jump.tap()
         XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+        let returned = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", latestID)).firstMatch
+        XCTAssertTrue(returned.exists)
+        let returnedGap = editor.frame.minY - returned.frame.maxY
+        XCTAssertTrue((-4...90).contains(returnedGap), "Return to latest ended \(returnedGap) points from the composer")
         XCTAssertEqual(editor.value as? String ?? "", "")
     }
 
@@ -44,7 +69,7 @@ final class NativeSettingsTests: XCTestCase {
         let settings = app.buttons["tot.settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         settings.tap()
-        for title in ["Themes & custom styles", "Projects", "Personas", "Routines", "Hapstack",
+        for title in ["Appearance", "Projects", "Personas", "Routines", "Hapstack",
                       "Providers", "Apps & connections", "Host & devices", "Host updates"] {
             let search = app.searchFields.firstMatch
             XCTAssertTrue(search.waitForExistence(timeout: 5))

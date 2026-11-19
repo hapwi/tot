@@ -15,32 +15,29 @@ struct UserMessageView: View {
     @State private var checking = false
     @State private var offline = false
 
-    private var text: String { message.visibleText }
-    private var collapsible: Bool {
-        text.count > 1200 || text.split(separator: "\n", omittingEmptySubsequences: false).count > 12
-    }
-
     var body: some View {
+        let content = store.userText.content(for: message.text)
+        let text = content.source
+        let collapsible = content.collapsible
         VStack(alignment: .trailing, spacing: 6) {
             if let id = message.reply_to_message_id { ReplyQuote(messageId: id) }
             HStack(spacing: 0) {
                 Spacer(minLength: 48)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(message.taskReferences, id: \.taskId) { task in TaskReferenceLabel(task: task) }
+                    ForEach(content.references, id: \.taskId) { task in TaskReferenceLabel(task: task) }
                     MessageAttachments(photos: message.photos ?? [])
                     if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
-                        Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
-                            .font(.tot(.subheadline))
-                            .textSelection(.enabled)
+                        let bodyText = Text(content.attributed)
+                            .font(.tot(.subheadline)).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxHeight: collapsible && !expanded ? 176 : nil, alignment: .top)
-                            .clipped()
-                            .mask {
-                                LinearGradient(stops: [.init(color: .black, location: 0.6),
-                                                       .init(color: .black.opacity(collapsible && !expanded ? 0 : 1), location: 1)],
-                                               startPoint: .top, endPoint: .bottom)
-                            }
+                        if collapsible && !expanded {
+                            bodyText.frame(maxHeight: 176, alignment: .top).clipped()
+                                .mask {
+                                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                }
+                        } else { bodyText }
                     }
                     if collapsible {
                         Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
@@ -103,6 +100,7 @@ struct ResponseView: View {
 
     private var parts: [Part] {
         let activity = workId.map(store.activity(forWork:)) ?? []
+        if activity.isEmpty && messages.count <= 1 { return messages.map(Part.text) }
         var entries: [(Date, Either)] = messages.map { message in
             (NativeTimestampParser.parse(message.created_at) ?? Date.distantPast, Either.message(message))
         }
@@ -110,14 +108,16 @@ struct ResponseView: View {
             (item.createdAt.flatMap(NativeTimestampParser.parse) ?? Date.distantFuture, Either.activity(item))
         }
         var parts: [Part] = []
-        for (_, entry) in entries.enumerated().sorted(by: { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }).map(\.element) {
-            switch entry {
-            case .message(let message): parts.append(.text(message))
-            case .activity(let item):
-                if case .some(.activity(let items)) = parts.last { parts[parts.count - 1] = .activity(items + [item]) }
-                else { parts.append(.activity([item])) }
+        var activityGroup: [LiveThread.Activity] = []
+        for entry in entries.enumerated().sorted(by: { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }) {
+            switch entry.element.1 {
+            case .message(let message):
+                if !activityGroup.isEmpty { parts.append(.activity(activityGroup)); activityGroup = [] }
+                parts.append(.text(message))
+            case .activity(let item): activityGroup.append(item)
             }
         }
+        if !activityGroup.isEmpty { parts.append(.activity(activityGroup)) }
         return parts
     }
     private enum Either { case message(ChatMessage), activity(LiveThread.Activity) }
@@ -143,7 +143,7 @@ struct ResponseView: View {
                                     .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                                     .accessibilityIdentifier("tot.persona.\(persona.id)")
                             }
-                            PublishedMessageBody(message: message).foregroundStyle(theme.foreground.opacity(0.9))
+                            PublishedMessageBody(message: message).equatable().foregroundStyle(theme.foreground.opacity(0.9))
                                 .contextMenu {
                                     Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
                                     if store.canReply(to: message) {

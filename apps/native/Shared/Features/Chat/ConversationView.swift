@@ -9,168 +9,164 @@ struct ConversationView: View {
     @State private var following = true
     @State private var userScrolling = false
     @State private var atEnd = true
-    @State private var showJump = false
     @State private var initialBottomApplied = false
     @Binding var questionTarget: String?
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
+    @State private var attachmentMenu = false
+    @State private var attachmentAction: ComposerAttachmentAction?
     @State private var position = ScrollPosition(edge: .bottom)
-    @State private var keyboardOverlap: CGFloat = 0
-    @State private var dockHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 let rows = store.conversationRows
-                let bottomInset = dockHeight + keyboardOverlap
-                ZStack(alignment: .bottom) {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            history(proxy: proxy, firstRow: rows.first?.id)
-                            if store.state == nil {
-                                HStack(spacing: 8) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Connecting to \(store.nickname)…")
-                                }
-                                .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
-                                .frame(maxWidth: .infinity).padding(.vertical, 48)
-                            } else if rows.isEmpty && store.draft.pending == nil && store.coordinatorRequests.isEmpty && store.workerRequests.isEmpty {
-                                VStack(spacing: 12) {
-                                    CompanionView().frame(width: 72, height: 72)
-                                    Text("What are we working on?").font(.tot(.title3, weight: .medium))
-                                }
-                                .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        history(proxy: proxy, firstRow: rows.first?.id)
+                        if store.state == nil {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Connecting to \(store.nickname)…")
                             }
-                            ForEach(rows) { row in
-                                rowView(row).frame(maxWidth: 736).frame(maxWidth: .infinity)
-                                    .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
+                            .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
+                            .frame(maxWidth: .infinity).padding(.vertical, 48)
+                        } else if rows.isEmpty && store.draft.pending == nil && store.coordinatorRequests.isEmpty && store.workerRequests.isEmpty {
+                            VStack(spacing: 12) {
+                                CompanionView().frame(width: 72, height: 72)
+                                Text("What are we working on?").font(.tot(.title3, weight: .medium))
                             }
-                            ForEach(store.coordinatorRequests) { request in
-                                RequestView(request: request, worker: false)
-                                    .id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16).padding(.bottom, 12)
-                                    .id("request:" + request.key)
-                            }
-                            ForEach(store.workerRequests) { request in
-                                if let worker = request.workerReference {
-                                    Button { workerQuestion = request.key; openWorker = worker } label: {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Label(worker.title, systemImage: "bubble.left.and.bubble.right").font(.footnote)
-                                            Text(request.questions?.first?.question ?? request.heading).font(.tot(.body, weight: .medium))
-                                            Text("Open thread").font(.footnote).foregroundStyle(.tint)
-                                        }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                                    }.buttonStyle(.plain).background(theme.card, in: .rect(cornerRadius: 16))
-                                        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
-                                        .accessibilityElement(children: .combine).accessibilityHint("Opens the worker thread to answer")
-                                        .padding(.horizontal, 16).padding(.bottom, 12)
-                                } else {
-                                    RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16)
-                                }
+                            .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
+                        }
+                        ForEach(rows) { row in
+                            rowView(row).frame(maxWidth: 736).frame(maxWidth: .infinity)
+                                .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
+                        }
+                        ForEach(store.coordinatorRequests) { request in
+                            RequestView(request: request, worker: false)
+                                .id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16).padding(.bottom, 12)
+                                .id("request:" + request.key)
+                        }
+                        ForEach(store.workerRequests) { request in
+                            if let worker = request.workerReference {
+                                Button { workerQuestion = request.key; openWorker = worker } label: {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Label(worker.title, systemImage: "bubble.left.and.bubble.right").font(.footnote)
+                                        Text(request.questions?.first?.question ?? request.heading).font(.tot(.body, weight: .medium))
+                                        Text("Open thread").font(.footnote).foregroundStyle(.tint)
+                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                                }.buttonStyle(.plain).background(theme.card, in: .rect(cornerRadius: 16))
+                                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
+                                    .accessibilityElement(children: .combine).accessibilityHint("Opens the worker thread to answer")
+                                    .padding(.horizontal, 16).padding(.bottom, 12)
+                            } else {
+                                RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16)
                             }
                         }
-                        .scrollTargetLayout()
+                        Color.clear.frame(height: 4)
+                            .id("tot.transcript.end")
+                            .accessibilityHidden(true)
                     }
-                    .contentMargins(.bottom, bottomInset + geometry.safeAreaInsets.bottom, for: .scrollContent)
-                    .scrollEdgeEffectHidden(true, for: .bottom)
-                    .ignoresSafeArea(.container, edges: .bottom)
-                    .accessibilityIdentifier("tot.transcript")
-                    .scrollPosition($position)
-                    .scrollIndicators(.hidden)
-                    .onScrollGeometryChange(for: CGSize.self) {
-                        CGSize(width: $0.contentSize.height, height: $0.containerSize.height - $0.contentInsets.top - $0.contentInsets.bottom)
-                    } action: { _, _ in
-                        guard following, !userScrolling else { return }
-                        Task { @MainActor in
-                            await Task.yield()
-                            if following && !userScrolling { position.scrollTo(edge: .bottom) }
-                        }
+                    .scrollTargetLayout()
+                }
+                .scrollEdgeEffectHidden(true, for: .bottom)
+                .accessibilityIdentifier("tot.transcript")
+                .scrollPosition($position)
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
+                    let visible = ids.contains("tot.transcript.end")
+                    atEnd = visible
+                    if visible { following = true }
+                    else if userScrolling { following = false }
+                }
+                .scrollIndicators(.hidden)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                // While following, keyboard, dock and streaming size changes keep the end in view;
+                // while reading history, nothing moves the reader's place.
+                .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+                .onScrollPhaseChange { _, phase in
+                    userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                    if userScrolling { following = false }
+                    if phase == .idle { following = atEnd }
+                }
+                .task(id: rows.isEmpty) {
+                    guard !rows.isEmpty, !initialBottomApplied else { return }
+                    initialBottomApplied = true
+                    if following && questionTarget == nil { position.scrollTo(edge: .bottom) }
+                }
+                .onChange(of: questionTarget, initial: true) { _, key in
+                    if let key {
+                        following = false; initialBottomApplied = true
+                        proxy.scrollTo("request:" + key, anchor: .center); questionTarget = nil
                     }
-                    .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    // While following, keyboard, dock and streaming size changes keep the end in view;
-                    // while reading history, nothing moves the reader's place.
-                    .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
-                    .onScrollGeometryChange(for: Bool.self) { geometry in
-                        geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height + geometry.contentInsets.bottom - 40
-                    } action: { _, end in
-                        atEnd = end
-                        if end {
-                            showJump = false
-                            following = true
-                        } else if userScrolling {
-                            following = false
-                            showJump = true
-                        }
-                    }
-                    .onScrollPhaseChange { _, phase in
-                        userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
-                        if phase == .idle {
-                            if atEnd { following = true; showJump = false }
-                            else if !following { showJump = true }
-                        }
-                    }
-                    .task(id: rows.isEmpty) {
-                        guard !rows.isEmpty, !initialBottomApplied, following, questionTarget == nil else { return }
-                        await Task.yield()
-                        position.scrollTo(edge: .bottom)
-                        // Let the initial host window finish layout before positioning the transcript.
-                        try? await Task.sleep(for: .milliseconds(120))
-                        guard following else { return }
-                        position.scrollTo(edge: .bottom)
-                        initialBottomApplied = true
-                    }
-                    .onChange(of: questionTarget, initial: true) { _, key in
-                        if let key {
-                            following = false; initialBottomApplied = true; showJump = true
-                            proxy.scrollTo("request:" + key, anchor: .center); questionTarget = nil
-                        }
-                    }
-                    .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
-                        if following && !userScrolling { position.scrollTo(edge: .bottom) }
-                    }
-                    .onChange(of: rows.last?.id) { _, _ in
-                        if following && !userScrolling { position.scrollTo(edge: .bottom) }
-                    }
-                    .onChange(of: store.jumpTarget) { _, target in
-                        // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
-                        guard let target else { return }
-                        store.jumpTarget = nil
-                        guard let row = rows.first(where: { $0.contains(message: target) }) else { return }
-                        following = false; showJump = true
-                        withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
-                    }
-                    .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                        // The reader's own send always returns to the end, as on the web.
-                        guard let pending else { return }
-                        following = true; showJump = false
-                        position.scrollTo(id: "message:" + pending, anchor: .bottom)
-                    }
-                    .dismissKeyboardOnScroll()
+                }
+                .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
+                    if following && !userScrolling { position.scrollTo(edge: .bottom) }
+                }
+                .onChange(of: rows.last?.id) { _, _ in
+                    if following && !userScrolling { position.scrollTo(edge: .bottom) }
+                }
+                .onChange(of: store.jumpTarget) { _, target in
+                    // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
+                    guard let target else { return }
+                    store.jumpTarget = nil
+                    guard let row = rows.first(where: { $0.contains(message: target) }) else { return }
+                    following = false
+                    withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
+                }
+                .onChange(of: store.lastOutgoingMessageId) { _, pending in
+                    // The reader's own send always returns to the end, as on the web.
+                    guard pending != nil else { return }
+                    following = true
+                    position.scrollTo(edge: .bottom)
+                }
+                .dismissKeyboardOnScroll()
 
-                    .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }
-                    .scrollEdgeEffectStyle(.soft, for: .top)
-                    .overlay(alignment: .bottom) {
-                        JumpToLatestButton(visible: initialBottomApplied && showJump && !atEnd) {
-                            position.scrollTo(edge: .bottom)
-                        }
-                        .padding(.bottom, bottomInset)
-                    }
+                .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
                     VStack(spacing: 8) {
                         ErrorBanner()
                         VStack(spacing: 4) {
                             AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
-                            ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
+                            ComposerView(openAttachments: { attachmentMenu = true }, attachmentAction: $attachmentAction, maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
                         }
                     }
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
-                    .padding(.bottom, keyboardOverlap)
+                    .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
+                }
+                .overlayPreferenceValue(ComposerBounds.self) { anchor in
+                    if let anchor {
+                        GeometryReader { surface in
+                            ZStack(alignment: .topLeading) {
+                                JumpToLatestButton(visible: initialBottomApplied && !atEnd) {
+                                    following = true
+                                    proxy.scrollTo("tot.transcript.end", anchor: .bottom)
+                                }
+                                .position(x: surface.size.width / 2, y: surface[anchor].minY - 25)
+                                if attachmentMenu {
+                                    Color.clear.contentShape(.rect)
+                                        .onTapGesture { attachmentMenu = false }
+                                        .accessibilityHidden(true)
+                                    ComposerAttachmentOptions { action in
+                                        attachmentMenu = false
+                                        attachmentAction = action
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .frame(height: max(1, surface[anchor].minY - 4), alignment: .bottomLeading)
+                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: .bottomLeading).combined(with: .opacity))
+                                    .accessibilityAction(.escape) { attachmentMenu = false }
+                                }
+                            }
+                            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: attachmentMenu)
+                        }
+                    }
                 }
             }
-            .background { ChatKeyboardBoundary(overlap: $keyboardOverlap) }
         }
-        .ignoresSafeArea(.keyboard, edges: .bottom)
         .background { theme.background.ignoresSafeArea() }
         .sheet(item: $openWorker) { worker in
             NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
@@ -230,6 +226,11 @@ struct ConversationView: View {
 }
 
 
+
+private struct ComposerBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+}
 
 /// Web `Marker` separator: a centered day label between hairlines.
 private struct DayMarker: View {

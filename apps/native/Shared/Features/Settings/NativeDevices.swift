@@ -33,6 +33,7 @@ struct NativeDevices: View {
                 Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card)
             }
             hostSection
+            NavigationLink("Host custom style") { HostCustomStyle() }.listRowBackground(theme.card)
             devicesSection
             workSection
             linksSection
@@ -159,7 +160,7 @@ struct NativeDevices: View {
                 if let local = view.local {
                     let env = view.environments.first { $0.kind == "local" }
                     let ready = remotes.contains { $0.enabled && $0.connected && $0.unavailable == nil }
-                    Toggle(isOn: Binding(get: { local.enabled }, set: { enabled in
+                    PhoneToggle(isOn: Binding(get: { local.enabled }, set: { enabled in
                         Task { await mutate { try await $0.post("/api/environments/local", ["enabled": enabled]); await loadEnvironments() } }
                     })) {
                         VStack(alignment: .leading, spacing: 2) {
@@ -221,7 +222,7 @@ struct NativeDevices: View {
                 }
                 Spacer()
                 if !owned {
-                    Toggle("Run new project work on \(env.label)", isOn: Binding(get: { env.enabled }, set: { enabled in
+                    PhoneToggle("Run new project work on \(env.label)", isOn: Binding(get: { env.enabled }, set: { enabled in
                         Task { await mutate { try await $0.post("/api/environments/enable", ["slot": env.key, "enabled": enabled]); await loadEnvironments() } }
                     })).labelsHidden().disabled(busy || !manage)
                 }

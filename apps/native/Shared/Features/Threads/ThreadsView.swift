@@ -12,10 +12,9 @@ struct ThreadsView: View {
                 NavigationLink(value: agent.reference) { row(agent) }
             }.listRowBackground(theme.card)
         }.phoneListSurface()
-        .overlay { if store.localWorkers.isEmpty && store.localWorkerError == nil { ContentUnavailableView("No project workers", systemImage: "person.2") } }
+        .overlay { if store.localWorkers.isEmpty && store.localWorkerError == nil { ContentUnavailableView("No active workers", systemImage: "person.2") } }
         .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle("Workers")
-        .navigationDestination(for: WorkerReference.self) { worker in WorkerThreadView(worker: worker) }
         .task { await refresh() }
         .refreshable { await refresh() }
         .toolbar {

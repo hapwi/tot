@@ -45,12 +45,12 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("phone-host-connection")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["Done"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
 
         app.buttons["tot.attach"].tap()
-        XCTAssertTrue(app.staticTexts["Add to message"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Photo library"].firstMatch.waitForExistence(timeout: 5))
         capture("phone-attachments")
-        app.buttons["Close"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.3)).tap()
         app.buttons["tot.settings"].tap()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
@@ -93,7 +93,7 @@ final class DeviceReviewTests: XCTestCase {
             capture("phone-reachable-tailscale")
         }
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["Done"].tap()
+        app.navigationBars["Settings"].swipeDown(velocity: .fast)
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertTrue((composer.value as? String) == original, "The phone's existing draft must remain unchanged")
         capture("phone-draft-retained")

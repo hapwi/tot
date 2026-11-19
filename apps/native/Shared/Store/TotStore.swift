@@ -4,10 +4,14 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable
 final class TotStore {
+    let replyLayout = ReplyLayoutCache()
+    let userText = UserMessageTextCache()
     private(set) var connection: ConnectionRecord?
     private(set) var limits: ProviderLimits?
     private(set) var api: BackendClient? {
         didSet {
+            userText.clear()
+            replyLayout.clear()
             retireConversationSocket()
             snapshotPayload = nil
             directInFlight = []; startingTurns = []; followUps = [:]
@@ -126,9 +130,7 @@ final class TotStore {
     #endif
 
     var nickname: String { state?.preferences.nickname ?? "Tot" }
-    var theme: String { state?.preferences.theme ?? UserDefaults.standard.string(forKey: "Tot.theme") ?? "system" }
     var appearance: CompanionAppearance { CompanionAppearance(saved: state?.preferences.appearance ?? UserDefaults.standard.string(forKey: "Tot.appearance")) }
-    var accent: CompanionAccent { CompanionAccent.named(state?.preferences.color ?? UserDefaults.standard.string(forKey: "Tot.color")) }
     func showProof(_ id: String) async throws {
         let owner = api
         while !messages.contains(where: { $0.id == id || $0.sourceID == id }) {
@@ -247,7 +249,9 @@ final class TotStore {
     }
     var localWorkers: [Agent] {
         guard let environment = state?.coordinator?.session?.environmentId else { return [] }
-        return agents.filter { $0.environmentId == environment && $0.ownedByTot == true }
+        let liveWorkers = state?.agents?.agents.compactMap(\.value) ?? []
+        return liveWorkers.filter { $0.environmentId == environment && $0.ownedByTot == true }
+            .sorted { ($0.startedAt ?? "", $0.id) < ($1.startedAt ?? "", $1.id) }
     }
     var localWorkerError: String? {
         guard let environment = state?.coordinator?.session?.environmentId else { return nil }
@@ -644,9 +648,7 @@ final class TotStore {
             return ["sending", "queued", "preparing", "starting", "running"].contains(work.status ?? "")
         } }
         lastSynced = .now
-        UserDefaults.standard.set(next.preferences.theme ?? "system", forKey: "Tot.theme")
         UserDefaults.standard.set(next.preferences.appearance, forKey: "Tot.appearance")
-        UserDefaults.standard.set(next.preferences.color, forKey: "Tot.color")
         live.retire(durable: next.messages, work: next.work)
         for message in next.messages { optimistic.removeValue(forKey: message.id) }
         rebuildActivity()

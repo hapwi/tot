@@ -59,7 +59,7 @@ struct ComposerSettingsView: View {
                 Section("Model settings") {
                     ForEach(model.options ?? []) { option in
                         if option.type == "boolean" {
-                            Toggle(option.label, isOn: Binding(
+                            PhoneToggle(option.label, isOn: Binding(
                                 get: { pendingBoolean[option.id] ?? ((store.state?.selection?.options?[option.id] ?? option.currentValue) == .flag(true)) },
                                 set: { value in change(provider: selected.providerId, model: selected.modelId, option: (option.id, .flag(value))) }
                             )).disabled(saving || store.modelSettingsBlocker != nil)

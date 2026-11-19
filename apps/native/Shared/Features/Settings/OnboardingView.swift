@@ -143,7 +143,7 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.glassProminent)
+        .buttonStyle(.glassProminent).tint(Color(uiColor: .label)).foregroundStyle(Color(uiColor: .systemBackground))
         .controlSize(.extraLarge)
         .keyboardShortcut(.defaultAction)
         .accessibilityIdentifier("tot.connect")

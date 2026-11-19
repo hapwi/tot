@@ -23,11 +23,12 @@ struct CompanionActivity: ViewModifier {
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
+    @AppStorage(PhoneAppearance.motion) private var motion = true
     @State private var shown: String?
     @State private var previous: Set<String>?
     @State private var completion: Date?
     private var raw: String { store.marbleWaiting ? "waiting" : store.marbleWorking ? "working" : "idle" }
-    private var moving: Bool { !reduceMotion && store.state?.preferences.motion != false && scene == .active }
+    private var moving: Bool { !reduceMotion && motion && scene == .active }
     private var signatures: Set<String>? {
         guard store.phase == "Connected", !store.restoredSnapshot, store.state != nil else { return nil }
         return Set(store.tasks.filter { ["ready-to-test", "done", "shipped"].contains($0.state) && !$0.working }

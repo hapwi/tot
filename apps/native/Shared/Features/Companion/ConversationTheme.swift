@@ -7,9 +7,8 @@ struct ConversationTheme {
         return (try? JSONDecoder().decode([String: [String: [String: UInt32]]].self, from: data)) ?? [:]
     }()
     private let roles: [String: UInt32]
-    init(_ preferences: BackendState.Preferences? = nil, dark: Bool = false) {
-        let choice = dark ? preferences?.darkPalette : preferences?.lightPalette
-        roles = Self.themes[choice ?? preferences?.palette ?? "tot-bot"]?[dark ? "dark" : "light"] ?? [:]
+    init(palette: String = "tot-bot", dark: Bool = false) {
+        roles = Self.themes[palette]?[dark ? "dark" : "light"] ?? [:]
     }
     private func color(_ role: String, _ fallback: Color) -> Color { roles[role].map(Color.init(hex:)) ?? fallback }
     var background: Color { color("canvas", TotPalette.background) }
@@ -29,9 +28,10 @@ extension EnvironmentValues {
 
 struct ConversationThemeModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
-    let preferences: BackendState.Preferences?
+    @AppStorage(PhoneAppearance.light) private var light = "tot-bot"
+    @AppStorage(PhoneAppearance.dark) private var dark = "tot-bot"
     func body(content: Content) -> some View {
-        let theme = ConversationTheme(preferences, dark: scheme == .dark)
+        let theme = ConversationTheme(palette: scheme == .dark ? dark : light, dark: scheme == .dark)
         content.foregroundStyle(theme.foreground).environment(\.conversationTheme, theme)
     }
 }

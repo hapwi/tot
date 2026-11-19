@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- iPhone history reuses formatted user messages, groups activity in one pass and measures prose before display. The compact composer expands with focus and stays above the keyboard during interactive dismissal. Provider limits show freshness beneath each account name. The plus button opens an anchored attachment menu over the compact or focused composer, and images can be pasted directly into the editor. Dictation shows the waveform from tap to transcript.
+- Tasks opens taller so the empty state clears search. Workers shows current workers, and worker details open in the same navigation stack. Settings supports swipe dismissal, gives switches a distinct on track and combines appearance and themes. Mode, palettes and orb motion update immediately and are saved only on this iPhone.
+
 - iPhone supports on-device voice dictation from the empty composer. The waveform responds to microphone volume while you speak. Tap the checkmark to review the text. Silent recordings leave the draft empty.
 - iPhone Settings opens as a full-height sheet. Chat and worker threads animate the return to the latest message, and reconnecting shows a compact status.
 - iPhone controls use a neutral tint in both appearances. The larger chat orb and the Settings orb share their activity state. Workers show Tot-owned threads with centered provider marks, and Active tasks follow desktop rules for running work and items needing attention.

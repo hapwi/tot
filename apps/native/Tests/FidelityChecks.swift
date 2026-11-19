@@ -1,6 +1,25 @@
 import Foundation
 
 extension ProtocolChecks {
+    @MainActor static func threadText() throws {
+        let cache = UserMessageTextCache()
+        let text = "Keep **bold**, `inline code` and [the link](https://example.com)."
+        let reference = TaskReference(taskId: "example", title: "My project", projectId: nil, project: "Test", workIds: [], threadIds: [])
+        let raw = TaskReference.attach(text, reference)
+        let entry = cache.content(for: raw)
+        check(entry.references == [reference] && entry.source == text && !entry.collapsible)
+        check(entry.attributed == (try AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))))
+        check(entry === cache.content(for: raw))
+        let long = String(repeating: text + "\n", count: 42)
+        check(cache.content(for: long).collapsible)
+        cache.clear()
+        check(entry !== cache.content(for: raw))
+        let clock = ContinuousClock()
+        let cold = clock.measure { for _ in 0..<100 { _ = UserMessageTextCache.Entry(long) } }
+        let warm = clock.measure { for _ in 0..<100 { _ = cache.content(for: long) } }
+        print("100 long user-text preparations: uncached \(cold), cached \(warm)")
+    }
+
     static func activeTasks() throws {
         func verify(_ state: String, _ flags: [String: Any], active: Bool) throws {
             let record = flags.merging(["id": "task", "title": "Task", "state": state]) { $1 }

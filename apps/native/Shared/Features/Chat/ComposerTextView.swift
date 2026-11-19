@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// A width-constrained native editor. TextKit wraps before measurement and enables vertical
 /// scrolling only after the height cap; updating the draft never replaces the first responder.
@@ -9,6 +10,7 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var focused: Bool
     let editable: Bool
     let maximumLines: Int
+    let pasteAttachments: ([NSItemProvider]) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -42,6 +44,7 @@ struct ComposerTextView: UIViewRepresentable {
         if view.font != font { view.font = font }
         view.typingAttributes[.kern] = -0.15
         view.textColor = UIColor(theme.foreground)
+        view.pasteAttachments = pasteAttachments
         view.isEditable = editable
         view.isSelectable = true
         if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }
@@ -67,6 +70,7 @@ struct ComposerTextView: UIViewRepresentable {
         guard let width = proposal.width, width > 0 else { return nil }
         let font = view.font ?? TotTypography.uiFont(.callout, size: 16)
         let minimum = ceil(font.lineHeight) + 16
+        if view.text.isEmpty { return CGSize(width: width, height: minimum) }
         let cap = ceil(font.lineHeight) * CGFloat(maximumLines) + 16
         // UITextView's current bounds can still be the idle width. Measure its text container
         // at the proposed width explicitly so long words and pasted text cannot expand it.
@@ -116,6 +120,23 @@ struct ComposerTextView: UIViewRepresentable {
     }
 
     final class Editor: UITextView {
+        var pasteAttachments: (([NSItemProvider]) -> Void)?
+        private var clipboardHasAttachment: Bool {
+            UIPasteboard.general.hasImages || UIPasteboard.general.contains(pasteboardTypes: [UTType.fileURL.identifier, UTType.pdf.identifier])
+        }
+        override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+            if action == #selector(paste(_:)), isEditable, clipboardHasAttachment { return true }
+            return super.canPerformAction(action, withSender: sender)
+        }
+        override func paste(_ sender: Any?) {
+            guard isEditable, clipboardHasAttachment, let pasteAttachments else { super.paste(sender); return }
+            let providers = UIPasteboard.general.itemProviders.filter { provider in
+                [UTType.image, .fileURL, .pdf].contains { provider.hasItemConformingToTypeIdentifier($0.identifier) }
+            }
+            guard !providers.isEmpty else { super.paste(sender); return }
+            pasteAttachments(providers)
+        }
+
         var needsSelectionReveal = false
         private var previousSize = CGSize.zero
         // Adapted from T3 ComposerEditor layout: reveal the caret after the viewport has
@@ -145,59 +166,5 @@ struct ComposerTextView: UIViewRepresentable {
         }
         func textViewDidBeginEditing(_ textView: UITextView) { if !parent.focused { parent.focused = true } }
         func textViewDidEndEditing(_ textView: UITextView) { if parent.focused { parent.focused = false } }
-    }
-}
-
-/// Measure only the docked keyboard's overlap with the chat's actual viewport.
-struct ChatKeyboardBoundary: UIViewRepresentable {
-    @Binding var overlap: CGFloat
-
-    func makeUIView(context: Context) -> Boundary {
-        let view = Boundary()
-        view.report = { value in overlap = value }
-        return view
-    }
-
-    func updateUIView(_ view: Boundary, context: Context) {}
-
-    final class Boundary: UIView {
-        private let covered = UIView()
-        private var published: CGFloat = 0
-        var report: ((CGFloat) -> Void)?
-
-        init() {
-            super.init(frame: .zero)
-            isUserInteractionEnabled = false
-            accessibilityElementsHidden = true
-            keyboardLayoutGuide.usesBottomSafeArea = false
-            covered.translatesAutoresizingMaskIntoConstraints = false
-            addSubview(covered)
-            NSLayoutConstraint.activate([
-                covered.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
-                covered.bottomAnchor.constraint(equalTo: bottomAnchor),
-                covered.leadingAnchor.constraint(equalTo: leadingAnchor),
-                covered.widthAnchor.constraint(equalToConstant: 1),
-            ])
-            NotificationCenter.default.addObserver(self, selector: #selector(recheck),
-                name: UIApplication.didBecomeActiveNotification, object: nil)
-            NotificationCenter.default.addObserver(self, selector: #selector(recheck),
-                name: UIResponder.keyboardDidHideNotification, object: nil)
-        }
-
-        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
-        @objc private func recheck() { setNeedsLayout() }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            let intersection = bounds.intersection(covered.frame)
-            let height = intersection.isNull ? 0 : intersection.height
-            guard published != height else { return }
-            published = height
-            Task { @MainActor [weak self] in
-                guard let self, window != nil, published == height else { return }
-                report?(height)
-            }
-        }
     }
 }

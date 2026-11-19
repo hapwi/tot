@@ -5,6 +5,7 @@ struct TasksView: View {
     @Environment(TotStore.self) private var store
     @State private var query = ""
 
+    private enum Destination: Hashable { case workers }
     private enum Filter: String, CaseIterable { case active = "Active", queued = "Up next", finished = "Done" }
     @State private var filter: Filter = .active
     @State private var clearing = false
@@ -23,7 +24,7 @@ struct TasksView: View {
             if query.isEmpty {
                 Section {
                     NavigationLink { HostPanelView(panel: .routines) } label: { Label("Schedules", systemImage: "calendar.badge.clock") }
-                    NavigationLink { ThreadsView() } label: { Label("Worker threads", systemImage: "person.2") }
+                    NavigationLink(value: Destination.workers) { Label("Worker threads", systemImage: "person.2") }
                 }.listRowBackground(theme.card)
             }
             Section {
@@ -61,6 +62,7 @@ struct TasksView: View {
         }
         .searchable(text: $query, prompt: "Search tasks or projects")
         .navigationTitle("Tasks")
+        .navigationDestination(for: Destination.self) { _ in ThreadsView() }
         .navigationDestination(for: TaskSummary.self) { TaskDetailView(taskID: $0.id) }
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .refreshable { do { try await store.refresh() } catch { store.error = error.localizedDescription } }

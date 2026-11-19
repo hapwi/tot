@@ -27,15 +27,21 @@ struct UsageLimitsView: View {
                                     Button("Use a reset credit (\(credits) available)") { redeeming = account }
                                 }
                             } header: {
-                                HStack(spacing: 8) {
+                                HStack(alignment: .top, spacing: 8) {
                                     ProviderMark(driver: account.provider)
-                                    Text([account.label, account.plan].compactMap { $0 }.joined(separator: " · "))
-                                }.textCase(nil).accessibilityAddTraits(.isHeader)
-                            } footer: {
-                                if let date = NativeTimestampParser.parse(account.checkedAt) {
-                                    if account.stale { Text("Last known limits · \(date, format: .relative(presentation: .named))") }
-                                    else { Text("Checked \(date, format: .relative(presentation: .named))") }
-                                }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text([account.label, account.plan].compactMap { $0 }.joined(separator: " · "))
+                                            .accessibilityAddTraits(.isHeader)
+                                        if let date = NativeTimestampParser.parse(account.checkedAt) {
+                                            Group {
+                                                if account.stale { Text("Last known limits · \(date, format: .relative(presentation: .named))") }
+                                                else { Text("Checked \(date, format: .relative(presentation: .named))") }
+                                            }
+                                            .font(.tot(.caption2))
+                                            .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }.textCase(nil)
                             }.listRowBackground(theme.card)
                         }
                         Section {
