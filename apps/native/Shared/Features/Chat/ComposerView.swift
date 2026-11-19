@@ -121,8 +121,8 @@ struct ComposerView: View {
         }
         .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
         .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
-        .onChange(of: store.draft.text) { _, text in
-            if !text.isEmpty, voiceActive { cancelVoice() }
+        .onChange(of: store.draft.text) { _, _ in
+            if voiceActive { cancelVoice() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
             if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -337,11 +337,11 @@ struct ComposerView: View {
         place(caret: token.start)
     }
 
-    private func place(caret location: Int) {
+    private func place(caret location: Int, requestFocus: Bool = true) {
         let location = min(location, store.composerText.utf16.count)
         caret = location
         caretRequest = .init(location: location)
-        focusEditor()
+        if requestFocus { focusEditor() }
     }
 
     /// A persona's own tile, or the plain mask for Create a persona and the palette for Customize.
@@ -472,6 +472,17 @@ struct ComposerView: View {
             .buttonStyle(.plain).layoutPriority(-1)
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
             Spacer(minLength: 0)
+            if !emptyInput {
+                Button("Continue dictating", systemImage: "waveform", action: beginVoice)
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(theme.foreground)
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+                    .buttonStyle(.plain)
+                    .disabled(!canDictate)
+                    .accessibilityIdentifier("tot.dictate")
+            }
         }
     }
 
@@ -502,13 +513,35 @@ struct ComposerView: View {
     private var emptyInput: Bool {
         store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.draft.photos.isEmpty
     }
+
+    private var canDictate: Bool {
+        editable && store.draft.pending == nil && !store.uploading && !store.sending
+    }
+
+    private func beginVoice() {
+        guard canDictate, !voiceActive else { return }
+        if Self.voicePreviewEnabled {
+            previewVoice = true
+            return
+        }
+        let original = store.composerText
+        let host = store.connection?.instanceId
+        dictation.start(completion: reduceMotion ? nil : .smooth(duration: 0.28)) { text in
+            guard store.connection?.instanceId == host, store.composerText == original, editable else { return }
+            let separator = original.last.map { $0.isWhitespace ? "" : " " } ?? ""
+            let draft = original + separator + text
+            store.composerText = draft
+            place(caret: draft.utf16.count, requestFocus: false)
+        }
+    }
+
     /// Reserved through dictation so Cancel, Finish and the waveform keep their slots.
     private var stopSlot: Bool { store.canStop && emptyInput && !store.sending }
     private var showStop: Bool { stopSlot && !voiceActive }
 
     private var submissionControl: some View {
         let voice = voiceActive || (emptyInput && !store.uploading && !store.sending)
-        let enabled = voiceActive ? voicePhase == .recording : voice ? editable && store.draft.pending == nil : store.canSend && store.composerNotice == nil
+        let enabled = voiceActive ? voicePhase == .recording : voice ? canDictate : store.canSend && store.composerNotice == nil
         let symbol = switch voicePhase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
@@ -521,15 +554,7 @@ struct ComposerView: View {
         return Button {
             if !voice { store.send(); return }
             switch voicePhase {
-            case .idle where Self.voicePreviewEnabled:
-                previewVoice = true
-            case .idle:
-                let original = store.composerText
-                let host = store.connection?.instanceId
-                dictation.start(completion: reduceMotion ? nil : .smooth(duration: 0.28)) { text in
-                    guard store.connection?.instanceId == host, store.composerText == original, editable else { return }
-                    store.composerText = text
-                }
+            case .idle: beginVoice()
             case .recording where previewVoice: previewVoice = false
             case .recording: dictation.finish()
             case .preparing, .transcribing: break

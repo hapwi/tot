@@ -100,17 +100,17 @@ export function ResultFrame({
       aria-label={title}
       data-slot="tot-result-card"
       data-result-source={source.label}
-      className={cn("my-1 w-full min-w-0", wide ? "max-w-3xl" : "max-w-md")}
+      className={cn("@container/result my-2 w-full min-w-0", wide ? "max-w-3xl" : "max-w-xl")}
     >
       <Card className="tot-card ring-0">
-        <CardHeader className="flex flex-wrap justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-3">
+        <CardHeader className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-3">
             {leading}
             {brand && <ResultLogo src={brand.logoUrl} name={brand.name} />}
             <div className="min-w-0 [overflow-wrap:anywhere]">
-              <CardTitle className="text-body">{title}</CardTitle>
+              <CardTitle className="text-base">{title}</CardTitle>
               {description && (
-                <CardDescription className="mt-0.5 text-ui">{description}</CardDescription>
+                <CardDescription className="mt-1 text-ui">{description}</CardDescription>
               )}
             </div>
           </div>
@@ -129,19 +129,19 @@ export function ResultFrame({
           )}
         </CardContent>
         {when && (
-          <CardFooter className="border-t-0 bg-transparent pt-0">
+          <CardFooter className="border-border bg-transparent py-2.5">
             <time
               className="text-xs text-muted-foreground tabular-nums"
               dateTime={when}
               title={checkedAt ? `Checked ${new Date(checkedAt).toLocaleString()}` : undefined}
             >
               {!date && checkedAt
-                ? new Date(checkedAt).toLocaleString([], {
+                ? `Checked ${new Date(checkedAt).toLocaleString([], {
                     month: "short",
                     day: "numeric",
                     hour: "numeric",
                     minute: "2-digit",
-                  })
+                  })}`
                 : new Date(`${date}T00:00:00Z`).toLocaleDateString([], {
                     month: "short",
                     day: "numeric",
@@ -155,13 +155,19 @@ export function ResultFrame({
     </section>
   );
 }
-export function ResultFields({ fields }: { fields: ResultField[] }) {
+export function ResultFields({ fields }: { fields: (ResultField & { logoUrl?: string })[] }) {
   return (
-    <dl className="flex flex-col gap-3">
+    <dl className="divide-y divide-border">
       {keyedEntries(fields).map(({ value: field, key }) => (
-        <div key={key} className="flex min-w-0 items-baseline justify-between gap-4">
-          <dt className="text-muted-foreground">{field.label}</dt>
-          <dd className="max-w-[65%] text-right tabular-nums [overflow-wrap:anywhere]">
+        <div
+          key={key}
+          className="grid min-w-0 gap-x-5 gap-y-1 py-2.5 first:pt-0 last:pb-0 @md/result:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]"
+        >
+          <dt className="flex min-w-0 items-start gap-2 text-ui font-medium text-muted-foreground [overflow-wrap:anywhere]">
+            {field.logoUrl && <ResultLogo src={field.logoUrl} name={field.label} size={4} />}
+            <span className="min-w-0">{field.label}</span>
+          </dt>
+          <dd className="min-w-0 text-ui whitespace-pre-line tabular-nums [overflow-wrap:anywhere]">
             {field.value}
           </dd>
         </div>
