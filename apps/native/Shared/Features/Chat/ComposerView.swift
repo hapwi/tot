@@ -20,7 +20,15 @@ struct ComposerView: View {
     @State private var dictation = ComposerDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
+    /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
+    @State private var previewVoice = false
     var maxEditorLines = 7
+
+    #if DEBUG
+    private static let voicePreviewEnabled = ProcessInfo.processInfo.environment["TOT_UI_VOICE_PREVIEW"] == "1"
+    #else
+    private static let voicePreviewEnabled = false
+    #endif
 
     private var editable: Bool { store.connection?.canChat == true }
     /// A lasting reason the message cannot be sent; transient sending and upload states are shown on the controls.
@@ -34,7 +42,18 @@ struct ComposerView: View {
         store.draft.task != nil || store.draft.pending != nil || dynamicTypeSize.isAccessibilitySize
     }
 
-    private var voiceActive: Bool { dictation.phase != .idle }
+    private var voicePhase: ComposerDictation.Phase { previewVoice ? .recording : dictation.phase }
+    private var voiceActive: Bool { voicePhase != .idle }
+    /// Scoped to the waveform and the voice controls. Starting or ending dictation never animates
+    /// the composer's frame, the transcript inset or the transcript's scrolling.
+    private var voiceAnimation: Animation? {
+        reduceMotion ? nil : voiceActive ? .smooth(duration: 0.3) : .smooth(duration: 0.22)
+    }
+
+    private func cancelVoice() {
+        previewVoice = false
+        dictation.cancel()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -68,12 +87,21 @@ struct ComposerView: View {
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .padding(.horizontal, expanded ? 0 : 12)
-        .animation(reduceMotion ? nil : expanded ? .smooth(duration: 0.28) : .easeOut(duration: 0.16), value: voiceActive)
+        // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
+        // leaves the composer drawn in place instead of morphing the whole glass into the menu.
+        .overlayPreferenceValue(AttachmentSlot.self) { slot in
+            GeometryReader { proxy in
+                if let slot {
+                    let rect = proxy[slot]
+                    attachmentControl.frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
-        .onDisappear { dictation.cancel() }
+        .onDisappear { cancelVoice() }
         .task {
             // After the first frame, never on the send tap.
             await Task.yield()
@@ -81,12 +109,12 @@ struct ComposerView: View {
             UserMessageTextCache.prewarm()
         }
         .onChange(of: scene) { _, phase in
-            if phase == .background { dictation.cancel() }
+            if phase == .background { cancelVoice() }
         }
-        .onChange(of: store.connection?.instanceId) { _, _ in dictation.cancel() }
-        .onChange(of: editable) { _, allowed in if !allowed { dictation.cancel() } }
+        .onChange(of: store.connection?.instanceId) { _, _ in cancelVoice() }
+        .onChange(of: editable) { _, allowed in if !allowed { cancelVoice() } }
         .onChange(of: store.draft.text) { _, text in
-            if !text.isEmpty, dictation.phase != .idle { dictation.cancel() }
+            if !text.isEmpty, voiceActive { cancelVoice() }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
             if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -136,9 +164,12 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expanded ? 1 : 0, voiceReveal: voiceActive ? 1 : 0,
-                                   actionsWidth: showStop ? 88 : 44) {
-            attachmentControl
+        return ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: stopSlot ? 88 : 44) {
+            Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
+                .animation(voiceAnimation, value: voiceActive)
+                .frame(width: 44, height: 44)
+                .anchorPreference(key: AttachmentSlot.self, value: .bounds) { $0 }
+                .accessibilityHidden(true)
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
                 editable: editable, voiceActive: voiceActive,
@@ -157,11 +188,11 @@ struct ComposerView: View {
                         }
                     }
                 })
-                .opacity(voiceActive ? 0 : 1)
+                .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
             modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
-                .opacity(voiceActive ? 0 : 1)
+                .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(expanded && !voiceActive)
                 .accessibilityHidden(!expanded || voiceActive)
             HStack(spacing: 0) {
@@ -173,12 +204,10 @@ struct ComposerView: View {
                 }
                 submissionControl
             }
-            DictationWaveform(dictation: dictation)
-                .mask(alignment: .trailing) {
-                    Rectangle().scaleEffect(x: expanded && !voiceActive && !reduceMotion ? 0 : 1, y: 1, anchor: .trailing)
-                }
-                .scaleEffect(x: 1, y: voiceActive || expanded || reduceMotion ? 1 : 0.08)
-                .opacity(voiceActive ? 1 : 0)
+            DictationWaveform(phase: voicePhase, reveal: voiceActive ? 1 : 0, level: {
+                previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
+            })
+                .animation(voiceAnimation, value: voiceActive)
                 .allowsHitTesting(false)
                 .accessibilityHidden(!voiceActive)
                 .zIndex(-1)
@@ -296,7 +325,7 @@ struct ComposerView: View {
     }
 
     private var attachmentControl: some View {
-        let cancelAction: (() -> Void)? = voiceActive ? { dictation.cancel() } : nil
+        let cancelAction: (() -> Void)? = voiceActive ? { cancelVoice() } : nil
         return AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
                              enabled: editable && !store.busy && !store.uploading && store.draft.pending == nil,
                              uploading: store.uploading, cancel: cancelAction) { action in
@@ -308,33 +337,33 @@ struct ComposerView: View {
                 focusEditor()
             }
         }
-        .frame(width: 44, height: 44)
-        .background {
-            Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
-        }
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
     }
 
     private var emptyInput: Bool {
         store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.draft.photos.isEmpty
     }
-    private var showStop: Bool { !voiceActive && store.canStop && emptyInput && !store.sending }
+    /// Reserved through dictation so Cancel, Finish and the waveform keep their slots.
+    private var stopSlot: Bool { store.canStop && emptyInput && !store.sending }
+    private var showStop: Bool { stopSlot && !voiceActive }
 
     private var submissionControl: some View {
-        let voice = dictation.phase != .idle || (emptyInput && !store.uploading && !store.sending)
-        let enabled = voiceActive ? dictation.phase == .recording : voice ? editable && store.draft.pending == nil : store.canSend
-        let symbol = switch dictation.phase {
+        let voice = voiceActive || (emptyInput && !store.uploading && !store.sending)
+        let enabled = voiceActive ? voicePhase == .recording : voice ? editable && store.draft.pending == nil : store.canSend
+        let symbol = switch voicePhase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
         }
-        let label = switch dictation.phase {
+        let label = switch voicePhase {
         case .idle: voice ? "Dictate message" : store.sending ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
         case .preparing, .recording: "Finish dictation"
         case .transcribing: "Transcribing dictation"
         }
         return Button {
             if !voice { store.send(); return }
-            switch dictation.phase {
+            switch voicePhase {
+            case .idle where Self.voicePreviewEnabled:
+                previewVoice = true
             case .idle:
                 let original = store.composerText
                 let host = store.connection?.instanceId
@@ -342,6 +371,7 @@ struct ComposerView: View {
                     guard store.connection?.instanceId == host, store.composerText == original, editable else { return }
                     store.composerText = text
                 }
+            case .recording where previewVoice: previewVoice = false
             case .recording: dictation.finish()
             case .preparing, .transcribing: break
             }
@@ -349,7 +379,7 @@ struct ComposerView: View {
             ZStack {
                 Circle().fill(voiceActive || enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 // Transcription keeps Finish in place and spins inside the same circle.
-                if store.sending || dictation.phase == .transcribing {
+                if store.sending || voicePhase == .transcribing {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                         .transition(.identity)
                 } else {
@@ -357,11 +387,12 @@ struct ComposerView: View {
                         .foregroundStyle(voiceActive || enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
-                        .opacity(dictation.phase == .preparing ? 0.5 : 1)
+                        .opacity(voicePhase == .preparing ? 0.5 : 1)
                         .transition(.identity)
                 }
             }
             .frame(width: voiceActive ? 34 : 32, height: voiceActive ? 34 : 32)
+            .animation(voiceAnimation, value: voiceActive)
             .frame(width: 44, height: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -370,6 +401,11 @@ struct ComposerView: View {
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
     }
+}
+
+private struct AttachmentSlot: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
 }
 
 private enum ComposerAttachmentAction { case photos, file, persona(String) }
@@ -447,40 +483,69 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 }
 
 /// Keep metering updates local to the bars so the editor and transcript retain their layout.
-private struct DictationWaveform: View {
-    let dictation: ComposerDictation
+/// `reveal` grows each bar from its own centerline and returns it there, without moving the slot.
+/// SwiftUI reads `animatableData` off the main actor, so the animatable shell is nonisolated and
+/// hands the interpolated value to the main-actor bars, which own the sampled levels.
+private nonisolated struct DictationWaveform: View, Animatable {
+    let phase: ComposerDictation.Phase
+    var reveal: CGFloat
+    let level: @MainActor () -> CGFloat
+    var animatableData: CGFloat {
+        get { reveal }
+        set { reveal = newValue }
+    }
+
+    /// A speech-like level for the microphone-free debug preview.
+    static func previewLevel(at date: Date) -> CGFloat {
+        let t = date.timeIntervalSinceReferenceDate
+        return CGFloat(max(0, 0.45 + 0.35 * sin(t * 7.3) * sin(t * 1.9) + 0.15 * sin(t * 23)))
+    }
+
+    @MainActor var body: some View {
+        DictationBars(phase: phase, shown: min(1, max(0, reveal)), level: level)
+    }
+}
+
+private struct DictationBars: View {
+    let phase: ComposerDictation.Phase
+    let shown: CGFloat
+    let level: @MainActor () -> CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let sampleInterval: TimeInterval = 0.075
     @State private var levels = Array(repeating: CGFloat.zero, count: 128)
     @State private var sampledAt = Date.distantPast
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || dictation.phase != .recording)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || phase != .recording)) { timeline in
             Canvas { context, size in
+                guard shown > 0 else { return }
                 let pitch: CGFloat = 5
                 let count = min(levels.count, Int(ceil(size.width / pitch)) + 1)
                 let progress = reduceMotion ? 1 : min(1, max(0, timeline.date.timeIntervalSince(sampledAt) / Self.sampleInterval))
                 let newestX = size.width + pitch * (0.5 - progress)
                 for index in 0..<count {
                     let level = levels[levels.count - 1 - index]
-                    let height = 2 + level * max(0, size.height - 2)
+                    let height = (2 + level * max(0, size.height - 2)) * shown
+                    guard height > 0.25 else { continue }
                     let x = newestX - CGFloat(index) * pitch
                     let rect = CGRect(x: x - 1.5, y: (size.height - height) / 2, width: 3, height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5),
-                                 with: .color(.primary.opacity(0.35 + Double(level) * 0.65)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: min(1.5, height / 2)),
+                                 with: .color(.primary.opacity((0.35 + Double(level) * 0.65) * Double(shown))))
                 }
             }
             .clipped()
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(dictation.phase == .recording ? "Recording dictation" : "Dictation")
-        .task(id: dictation.phase) {
-            if dictation.phase == .preparing || dictation.phase == .recording {
-                levels = Array(repeating: 0, count: levels.count)
-            }
-            guard dictation.phase == .recording else { return }
+        .accessibilityLabel(phase == .recording ? "Recording dictation" : "Dictation")
+        .accessibilityIdentifier("tot.dictation.waveform")
+        // Reset synchronously so a new session never forms from the previous session's bars.
+        .onChange(of: phase) { old, new in
+            if old == .idle, new != .idle { levels = Array(repeating: 0, count: levels.count) }
+        }
+        .task(id: phase) {
+            guard phase == .recording else { return }
             while !Task.isCancelled {
-                levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()]
+                levels = Array(levels.dropFirst()) + [level()]
                 sampledAt = .now
                 do { try await Task.sleep(for: .seconds(Self.sampleInterval)) } catch { return }
             }

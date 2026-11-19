@@ -128,6 +128,17 @@ private struct ConversationTranscript: View {
                 // While following, keyboard, dock and streaming size changes keep the end in view;
                 // while reading history, nothing moves the reader's place.
                 .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
+                // The size-change anchor misses viewport changes while the keyboard is up (activity or a
+                // request docking, the keyboard returning during a send). A following reader is put back on
+                // the latest message; a history reader is never moved.
+                .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
+                    TranscriptViewport(
+                        height: (geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom).rounded(),
+                        remaining: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
+                } action: { _, new in
+                    guard following, !userScrolling, new.remaining > 1 else { return }
+                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
+                }
                 .onScrollPhaseChange { _, phase in
                     let wasScrolling = userScrolling
                     userScrolling = phase == .interacting || phase == .decelerating
@@ -270,6 +281,14 @@ private struct DockLayout: Equatable {
         activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil
         self.requests = requests.map(\.id)
     }
+}
+
+/// The readable transcript height and how far its end sits below the visible area. Only a height
+/// change counts as a change, so scrolling does not invoke the repair.
+private struct TranscriptViewport: Equatable {
+    let height: CGFloat
+    let remaining: CGFloat
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.height == rhs.height }
 }
 
 private struct ComposerBounds: PreferenceKey {

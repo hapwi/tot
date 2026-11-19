@@ -2,8 +2,9 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// A width-constrained native editor. TextKit wraps before measurement and enables vertical
-/// scrolling only after the height cap; updating the draft never replaces the first responder.
+/// A width-constrained native editor. TextKit wraps before measurement; the editor scrolls, bounces
+/// and tracks the caret internally only once its text exceeds the height cap. Updating the draft
+/// never replaces the first responder.
 struct ComposerTextView: UIViewRepresentable {
     @Environment(\.conversationTheme) private var theme
     @Binding var text: String
@@ -34,7 +35,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.keyboardDismissMode = .interactive
         view.alwaysBounceHorizontal = false
-        view.alwaysBounceVertical = true
+        view.alwaysBounceVertical = false
         view.isScrollEnabled = true
         view.adjustsFontForContentSizeCategory = true
         view.accessibilityLabel = "Message"
@@ -60,10 +61,12 @@ struct ComposerTextView: UIViewRepresentable {
         view.pasteAttachments = pasteAttachments
         // Assigning isEditable can end editing; only a real change of chat access may close the keyboard.
         if view.isEditable != editable { view.isEditable = editable }
+        // A focused editor keeps its pan for interactive keyboard dismissal; the offset clamp keeps
+        // text that fits from moving under that pan.
+        if view.alwaysBounceVertical != focused { view.alwaysBounceVertical = focused }
+        if view.bounces != (focused || view.overflows) { view.bounces = focused || view.overflows }
         if !view.isSelectable { view.isSelectable = true }
         if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }
-        if view.alwaysBounceVertical != focused { view.alwaysBounceVertical = focused }
-        view.bounces = focused || view.showsVerticalScrollIndicator
         if view.text != text {
             let selection = view.selectedRange
             view.text = text
@@ -101,10 +104,9 @@ struct ComposerTextView: UIViewRepresentable {
         layout.ensureLayout(for: container)
         let measured = ceil(layout.usedRect(for: container).height) + 16
         let overflow = measured > cap + 1
-        // Keep native pan handling available for keyboard dragging. Text has a vertical
-        // scroll range and indicator only when it genuinely exceeds the height cap.
+        // Text has a scroll range, bounce and indicator only when it genuinely exceeds the height cap.
         if !view.isScrollEnabled { view.isScrollEnabled = true }
-        view.showsVerticalScrollIndicator = overflow
+        view.overflows = overflow
         view.showsHorizontalScrollIndicator = false
         return CGSize(width: width, height: min(cap, max(minimum, measured)))
     }
@@ -149,6 +151,34 @@ struct ComposerTextView: UIViewRepresentable {
             pasteAttachments(providers)
         }
 
+        /// Set by the sizing pass. While the text fits, the editor holds its resting offset: TextKit's
+        /// own content height can exceed the measured frame by a rounding step, and the focused pan
+        /// used for keyboard dismissal would otherwise let an empty or short draft drift, bounce or
+        /// keep a stale offset after deletion or send.
+        var overflows = false {
+            didSet {
+                guard overflows != oldValue else { return }
+                showsVerticalScrollIndicator = overflows
+                bounces = alwaysBounceVertical || overflows
+                if !overflows { holdRestingOffset() }
+                else { needsSelectionReveal = true; setNeedsLayout() }
+            }
+        }
+        private var restingOffset: CGPoint { CGPoint(x: -adjustedContentInset.left, y: -adjustedContentInset.top) }
+        private func holdRestingOffset() {
+            if super.contentOffset != restingOffset { super.contentOffset = restingOffset }
+        }
+        override var contentOffset: CGPoint {
+            get { super.contentOffset }
+            set { super.contentOffset = overflows ? newValue : restingOffset }
+        }
+        override func setContentOffset(_ offset: CGPoint, animated: Bool) {
+            super.setContentOffset(overflows ? offset : restingOffset, animated: animated && overflows)
+        }
+        override func scrollRectToVisible(_ rect: CGRect, animated: Bool) {
+            if overflows { super.scrollRectToVisible(rect, animated: animated) } else { holdRestingOffset() }
+        }
+
         var needsSelectionReveal = false
         private var previousSize = CGSize.zero
         // Adapted from T3 ComposerEditor layout: reveal the caret after the viewport has
@@ -161,7 +191,8 @@ struct ComposerTextView: UIViewRepresentable {
                 width: max(0, bounds.width - inset.left - inset.right - 2 * padding), height: ceil(font?.lineHeight ?? 20))
             let resized = previousSize != bounds.size
             previousSize = bounds.size
-            if showsVerticalScrollIndicator && isFirstResponder && (needsSelectionReveal || resized),
+            if !overflows { holdRestingOffset() }
+            else if isFirstResponder && (needsSelectionReveal || resized),
                let selection = selectedTextRange {
                 needsSelectionReveal = false
                 scrollRectToVisible(caretRect(for: selection.end), animated: false)

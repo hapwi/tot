@@ -96,7 +96,8 @@ final class TotStore {
         #if DEBUG
         if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
             connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer"])
-            draft = ComposerState((try? ComposerDraft.load(for: "00000000-0000-4000-8000-000000000043")) ?? ComposerDraft())
+            // Every fixture launch starts from an empty draft so one UI test never inherits another's text.
+            draft = ComposerState(ComposerDraft())
             phase = ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" ? "Reconnecting" : "Connected"
             return
         }
