@@ -1786,6 +1786,7 @@ test("verified child completion can reconcile only its original retained request
   const { observeRequest } = await import("../src/chat/requests.ts");
   const f = fixture(t);
   observeRequest(f.store, f.session, "input", "run");
+  f.store.set("work-source:other", { ...f.store.get("work-source:input")!, messageId: "other" });
   observeRequest(f.store, f.session, "other", "run");
   f.store.set("chat-retained-request:other", {
     ...f.store.get("chat-retained-request:other")!,

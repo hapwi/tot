@@ -140,6 +140,26 @@ export class WorkArea {
       environmentId: client.environmentId,
     });
   }
+  /**
+   * Binds one accepted request to its sender. A window token keeps that window's exact browser.
+   * A native app without a Tot browser declares `clientBrowser: "none"`: like a PWA, its request
+   * then uses the host's background browser, selected once on first use.
+   */
+  bindRequest(workId: string, input: Record<string, unknown>, access: WorkClientAccess) {
+    if (input.clientBrowser !== undefined && input.clientBrowser !== "none")
+      throw new Error("Invalid client browser declaration.");
+    if (input.clientToken || input.clientBrowser !== "none")
+      return this.bind(workId, input.clientToken, access);
+    if (!/^[a-zA-Z0-9-]{16,80}$/.test(workId ?? ""))
+      throw new Error("A stable Tot message ID is required.");
+    if (this.store.get(`work-client:${workId}`)) return;
+    this.store.set(`work-client:${workId}`, {
+      clientId: `browserless:${deviceKey(access)}`,
+      nativePreview: false,
+      bootId: this.bootId,
+      environmentId: this.t3.connection()?.environmentId,
+    });
+  }
   clientFor(workId: string) {
     const binding = this.store.get(`work-client:${workId}`);
     return binding?.bootId === this.bootId

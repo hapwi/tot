@@ -11,6 +11,7 @@ import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import type { ChatProviderSession, InputReceipt } from "../src/shared/settings.ts";
 import { WorkArea } from "../src/work-area.ts";
 import { NativeWebClient } from "../src/chat/web-client.ts";
+import { NativeMcp } from "../src/chat/native-mcp.ts";
 import {
   nativeDispatchReference,
   nativeInputReference,
@@ -51,7 +52,7 @@ function fixture(t: test.TestContext) {
     expiresAt: "2099-01-01T00:00:00Z",
   }));
   const workArea = new WorkArea(store, worker, "http://localhost:4317");
-  return { store, session, client, workArea };
+  return { store, session, client, workArea, chat };
 }
 
 test("the native messageId reaches SQLite and its originating work area without resubmission", async (t) => {
@@ -267,4 +268,201 @@ test("device provenance can be pinned before native acceptance without creating 
     binding,
     "another window cannot silently replace the source of an accepted retry",
   );
+});
+
+test("the iPhone's plain socket send binds its own device to the host browser before or after intake", (t) => {
+  const { store, session, client, workArea } = fixture(t);
+  type Access = Parameters<NativeWebClient["associateInput"]>[2];
+  const phone = { device: { deviceId: "phone" } } as Access;
+  const mac = { device: { deviceId: "mac" } } as Access;
+  // The exact link body ConversationSocket.link posts beside its dispatch frame: no token, no browser.
+  const link = (id: string) => ({
+    id,
+    environmentId: session.environmentId,
+    threadId: session.threadId,
+    clientBrowser: "none",
+  });
+  const early = "0d4b0a59-7d0b-4c19-9a43-1a4f0a4f8e11";
+  assert.deepEqual(client.associateInput({ headers: {} }, link(early), phone, workArea), {
+    associated: true,
+  });
+  const binding = store.get(`work-client:${early}`);
+  assert.equal(binding?.clientId, "browserless:phone");
+  assert.equal(binding?.nativePreview, false);
+  assert.equal(binding?.browserClientId, undefined);
+  assert.equal(store.all("work", "id=?", early).length, 0, "the link never submits the message");
+  assert.deepEqual(client.associateInput({ headers: {} }, link(early), phone, workArea), {
+    associated: true,
+  });
+  assert.deepEqual(client.associateInput({ headers: {} }, link(early), mac, workArea), {
+    associated: false,
+  });
+  assert.deepEqual(store.get(`work-client:${early}`), binding, "the first owner is kept");
+
+  // A link that lands just after intake (the steer arrived first) still binds; a stale one does not.
+  const intake = (id: string, observedAt: number) => {
+    store.put("work", {
+      id,
+      project_id: "project",
+      coordinator_id: "tot",
+      request: "Steer",
+      prompt: "",
+      status: "running",
+      created_at: "2026-11-19",
+      updated_at: "2026-11-19",
+    });
+    store.set(`provider-input:${id}`, {
+      id,
+      workId: id,
+      phase: "accepted",
+      kind: "user",
+      createdAt: "2026-11-19",
+      nativeClient: true,
+      sessionId: session.id,
+      observedAt: new Date(observedAt).toISOString(),
+    } satisfies InputReceipt);
+  };
+  const late = "6a1f2c1e-2b4f-4a8e-b0f3-1c0f6d6c2a77";
+  intake(late, Date.now() - 2000);
+  assert.deepEqual(client.associateInput({ headers: {} }, link(late), phone, workArea), {
+    associated: true,
+  });
+  assert.equal(store.get(`work-client:${late}`)?.clientId, "browserless:phone");
+  const stale = "9e3f5b1a-4c2d-4e6f-8a1b-2c3d4e5f6a7b";
+  intake(stale, Date.now() - 10 * 60_000);
+  assert.deepEqual(client.associateInput({ headers: {} }, link(stale), phone, workArea), {
+    associated: false,
+    workId: stale,
+  });
+  assert.equal(store.get(`work-client:${stale}`) ?? undefined, undefined);
+  // Without the browserless declaration a token is still required.
+  const { clientBrowser: _none, ...tokenless } = link("2f0c1d9e-8b7a-4c6d-9e5f-0a1b2c3d4e5f");
+  assert.throws(
+    () => client.associateInput({ headers: {} }, tokenless, phone, workArea),
+    /disconnected/,
+  );
+});
+
+test("the first browser call of an iPhone request waits for its late device link and uses only the host browser", async (t) => {
+  const { store, session, client, workArea, chat } = fixture(t);
+  let turnLive = true;
+  t.mock.method(chat, "requireSession", () => session);
+  t.mock.method(chat, "source", () => ({
+    assertCurrent: () => {
+      if (!turnLive) throw new Error("The request was canceled.");
+    },
+    verify: async () => {},
+  }));
+  const native = new NativeMcp(chat);
+  t.mock.method(native, "client", () => ({
+    rpc: async (method: string) =>
+      method === "tools/list"
+        ? { tools: [{ name: "preview_status" }, { name: "preview_open" }] }
+        : { content: [] },
+  }));
+  const selections: boolean[] = [];
+  const used: (string | null)[] = [];
+  const route = async (clientId: string | null) => {
+    used.push(clientId);
+    return { content: [] };
+  };
+  native.browsers = {
+    backgroundClientId: (hostOnly: boolean) => {
+      selections.push(hostOnly);
+      return hostOnly ? "host-browser" : "other-mac";
+    },
+    call: (clientId: string) => route(clientId),
+    callHost: () => route(null),
+    manage: (clientId: string | null) => route(clientId),
+  } as never;
+  const phone = { device: { deviceId: "phone" } } as Parameters<
+    NativeWebClient["associateInput"]
+  >[2];
+  // Intake observed the socket send; its authenticated link has not landed yet.
+  const intake = (id: string, observedAt = Date.now()) => {
+    store.put("work", {
+      id,
+      project_id: "project",
+      coordinator_id: "tot",
+      request: "Open the site",
+      prompt: "",
+      status: "running",
+      created_at: "2026-11-19",
+      updated_at: "2026-11-19",
+    });
+    store.set(`provider-input:${id}`, {
+      id,
+      workId: id,
+      phase: "accepted",
+      kind: "user",
+      createdAt: "2026-11-19",
+      nativeClient: true,
+      sessionId: session.id,
+      observedAt: new Date(observedAt).toISOString(),
+    } satisfies InputReceipt);
+  };
+  const link = (id: string, extra: Record<string, unknown> = { clientBrowser: "none" }) => ({
+    id,
+    environmentId: session.environmentId,
+    threadId: session.threadId,
+    ...extra,
+  });
+  const firstCall = (id: string) =>
+    native.call(
+      { workId: id, coordinatorRunId: "run" },
+      { nativeAuthorizationHeader: "private" },
+      "tot_browser_status",
+      {},
+    );
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 80));
+
+  const late = "3b7c9d2e-1f4a-4b6c-8d0e-2a4b6c8d0e1f";
+  intake(late);
+  let settled = false;
+  const pending = firstCall(late).finally(() => {
+    settled = true;
+  });
+  await tick();
+  assert.equal(settled, false, "dispatch won the race: the call waits instead of refusing");
+  assert.deepEqual(client.associateInput({ headers: {} }, link(late), phone, workArea), {
+    associated: true,
+  });
+  await pending;
+  assert.deepEqual(selections, [true], "the phone's request selects only the host's browser");
+  assert.deepEqual(used, ["host-browser"]);
+  await firstCall(late);
+  assert.deepEqual(selections, [true], "selected once");
+
+  // Terminal outcomes end the wait at once with the accurate refusal, never another device.
+  const unresolved = /browser is unresolved/;
+  const stopped = "5d9e1f3a-2b4c-4d6e-8f0a-1b3c5d7e9f2a";
+  intake(stopped);
+  const stopping = firstCall(stopped);
+  await tick();
+  store.set(`stop:${stopped}`, { requestedAt: "2026-11-19" });
+  await assert.rejects(stopping, unresolved);
+  const canceled = "7f1a3b5c-4d6e-4f8a-9b0c-3d5e7f9a1b4c";
+  intake(canceled);
+  const canceling = firstCall(canceled);
+  await tick();
+  turnLive = false;
+  await assert.rejects(canceling, /request was canceled/);
+  turnLive = true;
+  // A window opened after intake is definitively refused as this input's source.
+  const refused = "9a3c5e7f-6b8d-4a0c-8e2f-5b7d9f1a3c6e";
+  intake(refused, Date.now() - 1000);
+  const refusing = firstCall(refused);
+  await tick();
+  const window = workArea.register({ visible: true }, {});
+  assert.deepEqual(
+    client.associateInput(
+      { headers: {} },
+      link(refused, { clientToken: window.clientToken }),
+      { device: null },
+      workArea,
+    ),
+    { associated: false, workId: refused },
+  );
+  await assert.rejects(refusing, unresolved);
+  assert.deepEqual(used, ["host-browser", "host-browser"], "no refused request used a browser");
 });

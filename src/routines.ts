@@ -400,11 +400,12 @@ export class RoutineScheduler {
     return row ? (JSON.parse(String(row.value)) as RoutineRun) : null;
   }
   private saveRun(run: RoutineRun) {
-    this.store
+    const result = this.store
       .statement(
         "INSERT INTO tot_routine_runs VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
       )
       .run(run.id, run.routineId, run.scheduledFor, JSON.stringify(run));
+    if (result.changes) this.store.changed("routine-runs", run.id);
     const row = this.store
       .statement("SELECT value FROM tot_routines WHERE id=?")
       .get(run.routineId);

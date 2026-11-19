@@ -203,3 +203,74 @@ test("phone requests select an available background desktop once, while native d
   await call();
   assert.equal(calls.at(-1), "own-desktop");
 });
+
+test("a project worker for an iPhone request uses only the host browser, and retries after it was offline", async (t) => {
+  const projection = nativeProjection();
+  const values = new Map<string, unknown>([
+    [
+      "workers:work",
+      [
+        {
+          threadId: projection.thread.id,
+          projectId: projection.thread.projectId,
+          environmentId: "tot-host",
+          routingReceipt: "native-mcp:dispatch",
+        },
+      ],
+    ],
+    [
+      "native-mcp:dispatch",
+      {
+        phase: "accepted",
+        environmentId: "tot-host",
+        source: { workId: "iphone-request" },
+        native: { commandId: "command" },
+        accepted: { threadId: projection.thread.id },
+      },
+    ],
+    // Written by WorkArea.bindRequest from the iPhone's input-client link.
+    ["work-client:iphone-request", { clientId: "browserless:phone", nativePreview: false }],
+  ]);
+  const chat = {
+    store: {
+      all: () => [{ id: "work" }],
+      get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+      set: (key: string, value: unknown) => {
+        values.set(key, value);
+      },
+    },
+    rpc: { runtime: () => ({ environmentId: "tot-host" }) },
+  } as unknown as T3ChatCoordinator;
+  const native = new NativeMcp(chat);
+  t.mock.method(native, "tools", async () => [{ name: "preview_status" }] as never);
+  let hostOnline = false;
+  const requested: boolean[] = [];
+  const calls: string[] = [];
+  native.browsers = {
+    backgroundClientId: (hostOnly: boolean) => {
+      requested.push(hostOnly);
+      if (!hostOnline) throw Error("The host computer's Tot browser is offline.");
+      return "linux-host";
+    },
+    call: async (client: string) => {
+      calls.push(client);
+      return { content: [] };
+    },
+  } as never;
+  const call = () =>
+    native.projectBrowserCall(
+      {},
+      projection,
+      "tot_browser_status",
+      {},
+      () => {},
+      async () => {},
+    );
+  await assert.rejects(call(), /host computer's Tot browser is offline/);
+  assert.equal(values.get("background-browser-route:iphone-request"), undefined);
+  hostOnline = true;
+  await call();
+  await call();
+  assert.deepEqual(requested, [true, true], "selected once after the retry succeeds");
+  assert.deepEqual(calls, ["linux-host", "linux-host"]);
+});

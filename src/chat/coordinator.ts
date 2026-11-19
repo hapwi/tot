@@ -74,6 +74,7 @@ import {
   settleRequests,
   retainedStatus,
   requestReconciliations,
+  pendingChildren,
   pendingReconciliation,
 } from "./requests.ts";
 import type { RequestReview } from "./requests.ts";
@@ -898,12 +899,18 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       )
       .all()
       .map((row) => ({
-        key: String(row.key),
+        key: String(row.key) as `chat-request-review:${string}`,
         review: JSON.parse(String(row.value)) as RequestReview,
       }))
-      .find(({ review }) => review.sessionId === session.id && review.epoch === session.epoch);
-    if (!saved) return false;
-    const { key, review } = saved;
+      .filter(({ review }) => review.sessionId === session.id && review.epoch === session.epoch);
+    // A review deferred for a running child must not hide a later review that is ready now.
+    return saved.some(({ key, review }) => this.sendRequestReview(session, key, review));
+  }
+  private sendRequestReview(
+    session: ChatProviderSession,
+    key: `chat-request-review:${string}`,
+    review: RequestReview,
+  ) {
     const originalRuns = new Set(
       review.workIds
         .map((id) => this.store.get(`chat-retained-request:${id}`)?.runId)
@@ -920,7 +927,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       return false;
     }
     const ready = pending.filter((row) => !pendingReconciliation(this.store, row!.workId));
-    if (!ready.length) return false;
+    // A request that is only waiting on its accepted child needs no check yet. Keep the review
+    // pending; the child's terminal update wakes it once, after the child result can be reconciled.
+    if (!ready.some((row) => !pendingChildren(this.store, session, row!.workId))) return false;
     const id = `request-control-${hash([session.epoch, review.runId, ...(review.revision ? [review.revision] : [])]).slice(0, 40)}`;
     const work = {
       id,
@@ -957,6 +966,30 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       });
       this.store.set(`work-environment:${id}`, session.environmentId);
       this.store.set(key, { ...review, phase: "dispatching" });
+      // One check owns every request it covers; another waiting review for the same requests
+      // would only send a duplicate check after this one.
+      const covered = new Set(review.workIds);
+      for (const other of this.store.db
+        .prepare(
+          "SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*' AND key<>? AND json_extract(value,'$.phase')='pending'",
+        )
+        .all(key)) {
+        const value = JSON.parse(String(other.value)) as RequestReview;
+        if (
+          value.sessionId === session.id &&
+          value.epoch === session.epoch &&
+          value.workIds.every((workId) => {
+            const row = this.store.get(`chat-retained-request:${workId}`);
+            return (
+              covered.has(workId) ||
+              !row ||
+              row.status !== "pending" ||
+              requestGate(this.store, session, row)
+            );
+          })
+        )
+          this.store.set(String(other.key) as typeof key, { ...value, phase: "sent" });
+      }
     });
     void this.dispatch(work, [event])
       .then(() => {
@@ -1347,7 +1380,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             : personaMessage
               ? personaMessage.text
               : routine
-                ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). Carry out this saved authorized request and report the result in Tot chat: ${routine.prompt}\n${
+                ? `Tot scheduled routine: ${routine.title}. Due ${routine.scheduledFor} (${routine.timeZone}). The chat card already shows this run's status. Start the work directly and report findings or a specific blocker in Tot chat. Carry out this saved authorized request: ${routine.prompt}\n${
                     routine.projectId
                       ? `This occurrence belongs only to the explicit local Tot-owned project ${JSON.stringify(routine.projectId)} (${JSON.stringify(routine.projectTarget?.title)}), environment ${JSON.stringify(routine.projectTarget?.environmentId)}. Prepare its canonical task brief with this exact projectId and environmentId, then launch its own native project worker with worker_t3_thread_launch. Use only this occurrence's accepted input as feedback. Preserve saved runtime ceiling ${JSON.stringify(routine.projectTarget?.runtimeMode)} and interaction mode ${JSON.stringify(routine.projectTarget?.interactionMode)}. Keep its exact accepted worker/dispatch receipt through follow-ups and uncertain acceptance; never relaunch or use a catch-all thread. The main conversation stays available while that worker runs. Its outcome returns through normal worker reporting/activity. If blocked, state the actual blocker; finishing this intake turn does not complete the project occurrence.`
                       : "Use Tot's own records and normal project tools when needed."
@@ -1552,6 +1585,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const prior = this.store.get(key);
       settleRequests(this.store, session, parent.id, parent.status);
       if (!prior && this.store.get(key)) closeoutReady = true;
+      // A check deferred while this child ran becomes ready now; recovery sends it at most once.
+      else if (prior?.phase === "pending") closeoutReady = true;
     }
     if (closeoutReady) queueMicrotask(() => this.recover());
     // A verified V2 snapshot replaces the old quarantine for native child activity.
@@ -2326,7 +2361,11 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       input = session.activeInputId
         ? this.store.get(`provider-input:${session.activeInputId}`)
         : null;
-    if (!input || item.threadId !== session.threadId || item.runId !== session.activeRunId) return;
+    if (item.threadId !== session.threadId) return;
+    if (!input || item.runId !== session.activeRunId) {
+      this.settleLateActivity(item);
+      return;
+    }
     const work = this.work(input.workId),
       activity = JSON.parse(work.activity) as { itemId?: string; createdAt?: string }[];
     const previous = activity.find((entry) => entry.itemId === item.id);
@@ -2346,6 +2385,38 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       { itemId: item.id, kind: item.type, status: item.status ?? null },
       `${session.id}:${sequence}:${item.id}`,
     );
+  }
+  /**
+   * A delegated child can finish after its parent turn ended. Its terminal update, or a replayed
+   * snapshot of it, then carries no active run. Settle only the subagent entry already recorded
+   * for that exact run's request: a late item never starts new activity or a live tool event.
+   */
+  private settleLateActivity(item: NonNullable<ReturnType<typeof coordinatorTurnItem>>) {
+    if (item.type !== "subagent" || typeof item.runId !== "string" || typeof item.id !== "string")
+      return;
+    for (const work of this.store.all("work", "run_id=?", item.runId)) {
+      if (!this.owns(work)) continue;
+      const activity = JSON.parse(work.activity) as {
+        itemId?: string;
+        status?: string | null;
+        createdAt?: string;
+      }[];
+      const previous = activity.find((entry) => entry.itemId === item.id);
+      if (!previous) continue;
+      const entry = publicChatActivity(item, previous, now());
+      if (!entry || JSON.stringify(previous) === JSON.stringify(entry)) continue;
+      // An out-of-order replay never reopens an item that already ended.
+      if (
+        terminalRunStatuses.has(previous.status ?? "") &&
+        !terminalRunStatuses.has(entry.status ?? "")
+      )
+        continue;
+      this.update(work.id, {
+        activity: JSON.stringify(
+          activity.map((saved) => (saved.itemId === entry.itemId ? entry : saved)),
+        ),
+      });
+    }
   }
   receiveRequest(request: ChatRuntimeRequest) {
     const session = this.requireSession();

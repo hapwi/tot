@@ -8,6 +8,7 @@ import { stripReplyLink } from "../../../web/src/lib/chat/reply-context";
 import { isRecord } from "../../../src/shared/json";
 import type { ChatThreadEvent } from "../../../src/chat/contracts";
 
+const ACTIVE_CHILD = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
 let projection: Projection | null = null;
 let sequence = -1;
 let partialTimeline = false;
@@ -37,7 +38,7 @@ export function receive(raw: string, thread: string, environment: string): strin
     sequence = frame.sequence;
     if (frame.event.type === "thread.deleted") {
       projection = null;
-      return JSON.stringify({ messages: [], observed: [], runs: [] });
+      return JSON.stringify({ messages: [], observed: [], runs: [], children: [] });
     }
     const previous = projection;
     projection = applyOrchestrationV2ProjectionEvent(
@@ -60,7 +61,8 @@ export function receive(raw: string, thread: string, environment: string): strin
       previous.providerSessions === projection.providerSessions &&
       previous.providerThreads === projection.providerThreads &&
       previous.turnItems === projection.turnItems &&
-      previous.visibleTurnItems === projection.visibleTurnItems
+      previous.visibleTurnItems === projection.visibleTurnItems &&
+      previous.subagents === projection.subagents
     )
       return null;
   } else return null;
@@ -114,5 +116,14 @@ export function receive(raw: string, thread: string, environment: string): strin
       status: r.status,
       userMessageId: r.userMessageId,
     })),
+    // Delegated children keep executing after the parent turn ends (desktop `backgroundActivity`).
+    children: (projection.subagents ?? [])
+      .filter((child) => ACTIVE_CHILD.has(child.status))
+      .map((child) => ({
+        id: child.id,
+        title: child.title?.trim() || "Background task",
+        status: child.status,
+        childThreadId: child.childThreadId ?? null,
+      })),
   });
 }

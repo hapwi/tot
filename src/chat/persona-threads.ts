@@ -236,7 +236,7 @@ export class PersonaThreads {
       start: async (run) => {
         const sent = await this.send(
           run.actAs!,
-          `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}):\n${run.prompt}`,
+          `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). The chat card already shows this run's status. Start the work directly and report findings or a specific blocker.\n${run.prompt}`,
           `routine:${run.id}`,
           run.sourceWorkId,
           [],
@@ -716,6 +716,13 @@ export class PersonaThreads {
             else this.attention.delete(attentionKey);
             this.actAs.changed();
           }
+          // Exact persona runs behind this request, so a routine occurrence can claim its relayed findings.
+          const relayRuns = this.main.store.get<string[]>(`act-as-runs:${pending.messageId}`) ?? [];
+          if (!relayRuns.includes(run.id))
+            this.main.store.set(
+              `act-as-runs:${pending.messageId}`,
+              [...relayRuns, run.id].slice(-8),
+            );
           const items = itemsOf(projection).filter((item) => item.runId === run.id);
           const imageKey = `${id}:${pending.messageId}`;
           const images = ACTIVE.includes(run.status)

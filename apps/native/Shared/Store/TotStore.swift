@@ -82,6 +82,8 @@ final class TotStore {
     var selectedPersona: String?
     private var loadedPersonas = false
     private var personaNames: [String: String] = [:]
+    /// Saved persona identity (picture or icon, color) for speaker headers.
+    private(set) var personaProfiles: [String: PersonaProfile] = [:]
     var personaCommands: [String] { personaNames.keys.sorted() }
     func personaName(_ id: String) -> String { personaNames[id] ?? id }
     private var cursor: String?
@@ -104,6 +106,12 @@ final class TotStore {
             return
         }
         #endif
+        loadSavedConnection()
+    }
+
+    /// Keychain items and the cached transcript are readable only after the device is unlocked. A
+    /// launch that ran before then (prewarming, a locked wake) retries when the app becomes active.
+    private func loadSavedConnection() {
         do { if let saved = try CredentialVault.read() { try activate(saved) } }
         catch { self.error = error.localizedDescription }
     }
@@ -189,7 +197,7 @@ final class TotStore {
     private var transcriptInput: ConversationInput {
         ConversationInput(optimistic: optimistic, older: older, recent: state?.messages ?? [],
                         replies: live.replies.map(\.message), thread: threadWindow?.messages ?? [],
-                        activity: activityStarts, tasks: state?.tasks ?? [], known: knownOrder)
+                        activity: activityStarts, tasks: state?.tasks ?? [], routines: state?.routineRuns ?? [], known: knownOrder)
     }
 
     private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow], order: [String])) {
@@ -251,6 +259,14 @@ final class TotStore {
         return byID.values.sorted { ($0.startedAt ?? "", $0.id) < ($1.startedAt ?? "", $1.id) }
     }
     var executingAgents: [Agent] { agents.filter(\.isExecuting) }
+    /// Delegated work still running in this conversation, such as a research child that keeps going
+    /// after Tot's turn ends. It clears when the child's own run ends; workers already shown as
+    /// project activity are not repeated.
+    var delegatedChildren: [ConversationWindow.Child] {
+        guard phase == "Connected", threadCurrent, let children = threadWindow?.children, !children.isEmpty else { return [] }
+        let shown = Set(ProjectActivity.groups(agents).flatMap(\.agents).map(\.threadId))
+        return children.filter { child in child.childThreadId.map { !shown.contains($0) } ?? true }
+    }
     var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
     var coordinatorActivityLabel: String? {
         if conversationTarget != nil {
@@ -309,7 +325,7 @@ final class TotStore {
             agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
     }
     var marbleWorking: Bool {
-        if threadWindow != nil || conversationTarget != nil { return foreground && (running || (threadCurrent && !startingTurns.isEmpty) || !directInFlight.isEmpty || personaWorking) }
+        if threadWindow != nil || conversationTarget != nil { return foreground && (running || (threadCurrent && !startingTurns.isEmpty) || !directInFlight.isEmpty || personaWorking || !delegatedChildren.isEmpty) }
         return phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
     }
     var sendAvailability: SendAvailability {
@@ -420,26 +436,36 @@ final class TotStore {
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]; knownOrder = []
         draft.parkSubmission()
         for message in draft.outbox { publish(message) }
-        workByID = [:]; loadedPersonas = false; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+        workByID = [:]; loadedPersonas = false; personaNames = [:]; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
-        if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
-           let saved = try? ConversationSnapshot.load(record.instanceId),
-           let restored = try? JSONDecoder().decode(BackendState.self, from: saved.payload) {
-            state = restored; lastSynced = saved.savedAt; restoredSnapshot = true; knownOrder = saved.order
-            cursor = restored.history?.cursor; rebuildConversation()
-        }
+        restoreCachedConversation()
         phase = "Connecting"
         reconnect()
+    }
+
+    /// Shows this host's saved reading copy at once, before the handshake. Only a copy written for the
+    /// paired instance is accepted, and only while nothing fresher is on screen.
+    private func restoreCachedConversation() {
+        guard state == nil, let record = connection,
+              record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
+              let saved = try? ConversationSnapshot.load(record.instanceId),
+              let restored = try? JSONDecoder().decode(BackendState.self, from: saved.payload),
+              restored.instanceId == record.instanceId else { return }
+        state = restored; lastSynced = saved.savedAt; restoredSnapshot = true; knownOrder = saved.order
+        cursor = restored.history?.cursor; rebuildConversation()
     }
 
     /// The app lifecycle owns the connection, not a transient SwiftUI view task.
     func setForeground(_ active: Bool) {
         foreground = active
         if active {
+            // A launch before first unlock could not read Keychain or the protected transcript copy.
+            if connection == nil { loadSavedConnection() } else if phase != "Pairing required" { restoreCachedConversation() }
             prepareConversationSocket()
             if connectionTask == nil { reconnect() }
         } else {
-            saveConversationSnapshot()
+            // The app may be suspended right after this; write the reading copy before returning.
+            saveConversationSnapshot(immediately: true)
             retireConversationSocket(keepMessages: true)
             persist(immediately: true)
             streamID = nil
@@ -465,7 +491,7 @@ final class TotStore {
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; loadedPersonas = false; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+            workByID = [:]; loadedPersonas = false; personaNames = [:]; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -617,7 +643,7 @@ final class TotStore {
         var affectsNativeState: Bool {
             let changed = scopes ?? topics ?? []
             if changed.isEmpty { return true }
-            let relevant: Set<String> = ["messages", "personas", "work", "agents", "workSummary", "pendingInputs", "preferences", "connection", "discovery"]
+            let relevant: Set<String> = ["messages", "personas", "routines", "work", "agents", "workSummary", "pendingInputs", "preferences", "connection", "discovery"]
             return !relevant.isDisjoint(with: changed)
         }
     }
@@ -663,8 +689,22 @@ final class TotStore {
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
         let readPersonas = personaWorking || personaWaiting || !loadedPersonas || state?.personasRevision != next.personasRevision
-        if state == nil || restoredSnapshot || resetHistory {
+        // The first host state, or one replacing a restored copy, is projected in the same update so the
+        // transcript never shows an empty frame between the handshake and its history.
+        let firstProjection = state == nil || restoredSnapshot || messages.isEmpty
+        if state == nil || resetHistory {
             older = []; cursor = next.history?.cursor
+        } else if restoredSnapshot {
+            // Keep restored rows older than the host's current window until paging replaces them; the
+            // window itself is authoritative, so nothing inside it is resurrected from the copy.
+            let boundary = next.messages.compactMap { NativeTimestampParser.parse($0.created_at) }.min()
+            let earlier = boundary.map { edge in (state?.messages ?? []).filter {
+                $0.localEcho != true && (NativeTimestampParser.parse($0.created_at).map { $0 < edge } ?? false)
+            } } ?? []
+            let history = ConversationHistory.reconcile(previous: earlier, recent: next.messages, older: [],
+                                                        cursor: cursor ?? next.history?.cursor, recentCursor: next.history?.cursor)
+            older = history.older.sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
+            cursor = earlier.isEmpty ? next.history?.cursor : history.cursor
         } else {
             let history = ConversationHistory.reconcile(previous: state?.messages ?? [], recent: next.messages,
                                                         older: older, cursor: cursor, recentCursor: next.history?.cursor)
@@ -687,13 +727,19 @@ final class TotStore {
         live.retire(durable: next.messages, work: next.work)
         retireEchoes(in: next.messages)
         rebuildActivity()
-        saveAfterProjection = true
-        scheduleConversation()
+        if firstProjection {
+            rebuildConversation()
+            saveConversationSnapshot()
+        } else {
+            saveAfterProjection = true
+            scheduleConversation()
+        }
         reconcileOutbox(next.messages)
         if readPersonas {
             struct Activity: Decodable, Sendable { let working: Bool?; let attention: String? }
             struct Persona: Decodable, Sendable {
                 let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [Activity]?
+                let icon: String?; let color: String?; let updatedAt: String?
                 var activeThreads: [Activity] {
                     if let threads, !threads.isEmpty { return threads }
                     return [Activity(working: working, attention: attention)]
@@ -707,6 +753,10 @@ final class TotStore {
                 personaWorking = threads.contains { $0.working == true && $0.attention == nil }
                 loadedPersonas = true
                 personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
+                personaProfiles = Dictionary(catalog.personas.map {
+                    ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
+                                           color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? ""))
+                }, uniquingKeysWith: { _, new in new })
             }
             guard self.api === api else { return }
         }
@@ -825,12 +875,16 @@ final class TotStore {
         return ConversationTarget(environmentId: environment, threadId: thread)
     }
 
-    private func saveConversationSnapshot() {
+    private func saveConversationSnapshot(immediately: Bool = false) {
         guard let payload = snapshotPayload, let instance = connection?.instanceId else { return }
         let recent = Array(messages.lazy.filter { $0.localEcho != true }.suffix(150))
         let saved = Set(recent.map(\.id))
         let order = knownOrder.filter(saved.contains)
-        Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent, order: order) }
+        if immediately {
+            try? ConversationSnapshot.save(payload, instance: instance, messages: recent, order: order)
+        } else {
+            Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent, order: order) }
+        }
     }
 
     private func retireConversationSocket(keepMessages: Bool = false) {
@@ -1212,4 +1266,12 @@ final class TotStore {
         link?.invalidate(); link = nil
         action()
     }
+}
+
+/// A persona's saved name and picture, as the transcript shows it beside its replies.
+struct PersonaProfile: Equatable, Sendable {
+    let id, name: String
+    let icon: String?
+    let color: PersonaColor
+    let updatedAt: String
 }

@@ -1116,3 +1116,24 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
   assert.equal(received.at(-1)!.reuseExistingTab, true);
   assert.equal(received.at(-1)!.tabId, "existing");
 });
+
+test("an iPhone request uses only the paired host's browser, never another connected desktop", (t) => {
+  const { browsers, connect, response, store } = fixture(t);
+  assert.equal(browsers.backgroundClientId(true), null, "a standalone host keeps its own profile");
+  const mac = connect("mac");
+  assert.equal(browsers.backgroundClientId(true), null, "a controller Mac is not the host");
+  const host = browsers.register({ instanceId: randomUUID(), hosting: true }, {}, true);
+  const stream = response();
+  browsers.attachClient(host.clientId, {}, stream.res);
+  assert.equal(browsers.backgroundClientId(true), host.clientId);
+  stream.res.destroy();
+  assert.equal(browsers.backgroundClientId(), mac.clientId, "web/PWA fallback is unchanged");
+  assert.throws(() => browsers.backgroundClientId(true), /host computer's Tot browser is offline/);
+  assert.throws(
+    () => new DesktopBrowsers(store, browsers.chat).backgroundClientId(true),
+    /host computer's Tot browser is offline/,
+  );
+  // Retry after the host reconnects selects it.
+  browsers.attachClient(host.clientId, {}, response().res);
+  assert.equal(browsers.backgroundClientId(true), host.clientId);
+});

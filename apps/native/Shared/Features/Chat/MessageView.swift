@@ -110,6 +110,8 @@ struct ResponseView: View {
     @Environment(TotStore.self) private var store
     let workId: String?
     let messages: [ChatMessage]
+    /// The speaker of the reply just above; a header names the speaker only where it changes.
+    var continues: Speaker? = nil
 
     private enum Part: Identifiable {
         case text(ChatMessage)
@@ -149,11 +151,14 @@ struct ResponseView: View {
     var body: some View {
         let work = store.work(workId)
         let settled = store.settled(workId)
+        let parts = self.parts
+        let heads = speakerHeads(parts)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(parts) { part in
                 switch part {
                 case .text(let message):
                     let text = message.visibleText
+                    if heads.contains(message.id) { SpeakerHeader(speaker: message.speaker) }
                     VStack(alignment: .leading, spacing: 8) {
                         MessageAttachments(photos: message.photos ?? [])
                         ForEach(message.artifacts ?? []) { artifact in
@@ -162,11 +167,6 @@ struct ResponseView: View {
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)
                         } else if !text.isEmpty {
-                            if let persona = message.personaReply {
-                                Text("Response from \(store.personaName(persona.id))")
-                                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
-                                    .accessibilityIdentifier("tot.persona.\(persona.id)")
-                            }
                             PublishedMessageBody(message: message).equatable().foregroundStyle(theme.foreground.opacity(0.9))
                                 .contextMenu {
                                     Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
@@ -194,8 +194,25 @@ struct ResponseView: View {
         }
         .padding(.horizontal, 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(store.nickname)
+        .accessibilityLabel(speakerName(messages.first?.speaker ?? .tot))
         .accessibilityIdentifier("tot.message.\(messages.first?.id ?? workId ?? "response")")
+    }
+
+    /// Messages that open a new speaker group: the first reply after a different speaker.
+    private func speakerHeads(_ parts: [Part]) -> Set<String> {
+        var heads: Set<String> = []
+        var previous = continues
+        for part in parts {
+            guard case .text(let message) = part, WorkerResult(message) == nil, message.hasContent else { continue }
+            if message.speaker != previous { heads.insert(message.id) }
+            previous = message.speaker
+        }
+        return heads
+    }
+
+    private func speakerName(_ speaker: Speaker) -> String {
+        if case .persona(let id) = speaker { return store.personaName(id) }
+        return store.nickname
     }
     private func replyAction(for message: ChatMessage) -> (@MainActor @Sendable () -> Void)? {
         guard store.canReply(to: message) else { return nil }
@@ -430,5 +447,112 @@ enum Clipboard {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         #endif
+    }
+}
+
+/// iMessage-style group identity: the saved persona picture and name, or Tot's marble and name.
+struct SpeakerHeader: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let speaker: Speaker
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch speaker {
+            case .persona(let id):
+                let profile = store.personaProfiles[id]
+                PersonaTile(id: id, icon: profile?.icon, color: profile?.color ?? .slate, updatedAt: profile?.updatedAt ?? "", size: 22)
+                Text(store.personaName(id))
+            case .tot, .routine:
+                TotAvatar().frame(width: 22, height: 22)
+                Text(store.nickname)
+            }
+        }
+        .font(.tot(.footnote, weight: .medium)).foregroundStyle(theme.foreground.opacity(0.85))
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier(speakerIdentifier)
+    }
+
+    private var speakerIdentifier: String {
+        switch speaker {
+        case .persona(let id): "tot.persona.\(id)"
+        case .tot, .routine: "tot.speaker.tot"
+        }
+    }
+}
+
+/// A still rendering of Tot's marble for transcript headers; the live orb stays in the toolbar.
+struct TotAvatar: View {
+    var body: some View {
+        Circle()
+            .fill(RadialGradient(colors: [Color(red: 0.86, green: 0.8, blue: 1), Color(red: 0.55, green: 0.42, blue: 0.9), Color(red: 0.3, green: 0.2, blue: 0.55)],
+                                 center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 16))
+            .overlay { Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
+            .accessibilityHidden(true)
+    }
+}
+
+/// One routine execution: its icon, name and real status, with the replies it produced beneath.
+struct RoutineRunView: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let run: ConversationRoutineRun
+    let messages: [ChatMessage]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            card
+            if let error = run.error, run.status == "failed" || run.status == "confirming" {
+                Text(error).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).padding(.horizontal, 4)
+            }
+            if !messages.isEmpty || run.workId != nil {
+                // The card names the speaker; a header appears only if someone else replies.
+                ResponseView(workId: run.workId, messages: messages,
+                             continues: run.personaID.map(Speaker.persona) ?? .tot)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tot.routine.\(run.id)")
+    }
+
+    private var card: some View {
+        HStack(spacing: 10) {
+            if let id = run.personaID {
+                let profile = store.personaProfiles[id]
+                PersonaTile(id: id, icon: profile?.icon, color: profile?.color ?? .slate, updatedAt: profile?.updatedAt ?? "", size: 30)
+            } else {
+                Image(systemName: "calendar.badge.clock").font(.tot(.subheadline)).foregroundStyle(theme.foreground)
+                    .frame(width: 30, height: 30).background(theme.muted, in: .rect(cornerRadius: 8)).accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(run.title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
+                Text(subtitle).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 4) {
+                if run.active { ProgressView().controlSize(.mini) }
+                else if run.status == "failed" { Image(systemName: "exclamationmark.circle") }
+                else if run.status == "stopped" { Image(systemName: "pause.circle") }
+                else { Image(systemName: "checkmark.circle") }
+                Text(run.statusLabel)
+            }
+            .font(.tot(.caption)).foregroundStyle(run.status == "failed" ? theme.destructive : theme.mutedForeground)
+            .fixedSize()
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(theme.card, in: .rect(cornerRadius: 12))
+        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.border) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Routine \(run.title), \(run.statusLabel)")
+    }
+
+    private var subtitle: String {
+        let trigger = run.trigger == "event" ? "Event" : run.trigger == "once" ? "One-time" : "Scheduled"
+        var parts = [trigger]
+        if let id = run.personaID { parts.insert(store.personaName(id), at: 0) }
+        if let date = NativeTimestampParser.parse(run.scheduledFor) { parts.append(date.formatted(.dateTime.hour().minute())) }
+        return parts.joined(separator: " · ")
     }
 }

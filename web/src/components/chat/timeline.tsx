@@ -72,6 +72,8 @@ import { WorkerActivity } from "./worker-activity";
 import { TotTurn } from "./turn";
 import { timelineTurns, turnWork, type TurnMark, type TurnWork } from "@/lib/chat/turns";
 import { ImageGeneration } from "./image-generation";
+import { RoutineRunCard } from "./routine-run-card";
+import { withRoutineRuns } from "@/lib/chat/routine-runs";
 
 const NO_ITEMS: Projection["visibleTurnItems"] = [];
 /** A subtle header over a persona reply shown outside a chat turn, such as in the work area. */
@@ -315,6 +317,9 @@ const TimelineRow = memo(
       b = next.row;
     if (a.kind !== b.kind || a.key !== b.key) return false;
     if (a.kind === "optimistic" && b.kind === "optimistic") return a.message === b.message;
+    if (a.kind === "routine" && b.kind === "routine")
+      return JSON.stringify(a.run) === JSON.stringify(b.run);
+    if (a.kind === "message" && b.kind === "message" && a.routine !== b.routine) return false;
     if (a.kind === "image-generation" && b.kind === "image-generation")
       return a.state.status === b.state.status && a.personaName === b.personaName;
     if (a.kind === "activity" && b.kind === "activity")
@@ -367,18 +372,40 @@ export function DirectTimeline({
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const personas = usePersonas();
-  const rows = useMemo(
-    () =>
-      directTimelineRows(
-        items,
-        resultOnly,
-        state.optimistic,
-        state.projection?.messages,
-        surface === "work-area",
-        personas,
-      ),
-    [items, resultOnly, state.optimistic, state.projection?.messages, surface, personas],
+  const routineRuns = useStoreSelector((shell) =>
+    surface === "chat" ? shell.meta?.routineRuns : undefined,
   );
+  const messageById = useStoreSelector((shell) => shell.messageById);
+  const rows = useMemo(() => {
+    const direct = directTimelineRows(
+      items,
+      resultOnly,
+      state.optimistic,
+      state.projection?.messages,
+      surface === "work-area",
+      personas,
+    );
+    // Routine executions read as their own cards with exactly their replies beneath them.
+    return routineRuns?.length
+      ? withRoutineRuns(
+          direct,
+          routineRuns,
+          (id) =>
+            messageById.get(`tot-chat-message:${session.environmentId}:${id}`)?.work_id ??
+            undefined,
+        )
+      : direct;
+  }, [
+    items,
+    resultOnly,
+    state.optimistic,
+    state.projection?.messages,
+    surface,
+    personas,
+    routineRuns,
+    messageById,
+    session.environmentId,
+  ]);
   const refreshedSaves = useRef(new Set<string>());
   const savedSetups = useMemo(
     () =>
@@ -614,7 +641,10 @@ export function DirectTimeline({
           Loading thread history…
         </p>
       ) : (
-        <div aria-hidden="true" className="mx-auto mt-20 grid w-full max-w-[46rem] gap-2 px-5 sm:px-6">
+        <div
+          aria-hidden="true"
+          className="mx-auto mt-20 grid w-full max-w-[46rem] gap-2 px-5 sm:px-6"
+        >
           <span className="h-2 w-2/5 rounded-full bg-muted/60" />
           <span className="h-2 w-1/4 rounded-full bg-muted/60" />
         </div>
@@ -843,6 +873,9 @@ function TimelineRowContent({ sectionState }: { sectionState: Parameters<typeof 
       break;
     case "image-generation":
       content = <ImageGeneration state={row.state} personaName={row.personaName} />;
+      break;
+    case "routine":
+      content = <RoutineRunCard run={row.run} />;
       break;
     case "activity":
       content = fullActivity ? (

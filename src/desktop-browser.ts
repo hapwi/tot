@@ -133,13 +133,22 @@ export class DesktopBrowsers {
     if (input.hosting === true) this.store.set("desktop-browser-host-client", id);
     return { clientId: id };
   }
-  /** Select once for a web/PWA request; explicit desktop requests never use this fallback. */
-  backgroundClientId() {
+  /**
+   * Select once for a web/PWA request; explicit desktop requests never use this fallback.
+   * `hostOnly` (the native app) never borrows another computer's browser: it uses the registered
+   * hosting browser, or the host's own browser profile when no hosting app ever registered.
+   */
+  backgroundClientId(hostOnly = false) {
     const host = this.store.get<string>("desktop-browser-host-client");
     const connected = [...this.clients.values()].filter(
       (client) => client.response && !client.response.destroyed,
     );
     if (host && connected.some((client) => client.id === host)) return host;
+    if (hostOnly && host)
+      throw new Error(
+        "The host computer's Tot browser is offline. Open Tot on the host computer, then retry; no other computer's browser was used.",
+      );
+    if (hostOnly) return null;
     const other = connected.sort((a, b) => a.id.localeCompare(b.id))[0];
     if (other) return other.id;
     if (host || this.clients.size)

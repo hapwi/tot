@@ -141,3 +141,57 @@ test("desktop requests retain their own instance even when an old client asks fo
     );
   }
 });
+
+test("browserless native requests bind to the host's background browser without overriding an explicit window", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-browserless-request-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const area = new WorkArea(store, new Connections(store).worker, "http://127.0.0.1:4317");
+  const phone = { device: { deviceId: "iphone" } };
+  type Binding = { nativePreview?: boolean; browserClientId?: string; clientId: string };
+  // The 2026-11-19 iPhone request sent no window token, so its page check had no browser route.
+  area.bindRequest("phone-request-without-scope", { clientToken: undefined }, phone);
+  assert.ok(!store.get("work-client:phone-request-without-scope"));
+  area.bindRequest("phone-browserless-request", { clientBrowser: "none" }, phone);
+  const binding = store.get<Binding>("work-client:phone-browserless-request");
+  assert.equal(binding?.nativePreview, false, "routes to the background browser, like the web app");
+  assert.equal(binding?.browserClientId, undefined, "never names another device's browser");
+  assert.ok(!area.clientFor("phone-browserless-request"));
+  assert.throws(
+    () => area.bindRequest("phone-invalid-request", { clientBrowser: "desktop" }, phone),
+    /Invalid client browser/,
+  );
+  // A desktop window's explicit browser selection wins over any browserless declaration.
+  const mac = { device: { deviceId: "mac" } };
+  const desktop = area.register(
+    { nativePreview: true, browserClientId: "mac-browser", visible: true },
+    mac,
+  );
+  area.bindRequest(
+    "desktop-explicit-request",
+    { clientToken: desktop.clientToken, clientBrowser: "none" },
+    mac,
+  );
+  assert.equal(
+    store.get<Binding>("work-client:desktop-explicit-request")?.browserClientId,
+    "mac-browser",
+  );
+  // Another device cannot borrow that window's token, and a retry keeps the first binding.
+  assert.throws(
+    () =>
+      area.bindRequest(
+        "phone-borrowed-request",
+        { clientToken: desktop.clientToken, clientBrowser: "none" },
+        phone,
+      ),
+    /disconnected/,
+  );
+  area.bindRequest("phone-browserless-request", { clientBrowser: "none" }, mac);
+  assert.equal(
+    store.get<Binding>("work-client:phone-browserless-request")?.clientId,
+    binding?.clientId,
+  );
+});

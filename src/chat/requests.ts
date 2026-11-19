@@ -215,7 +215,7 @@ export function pendingReconciliation(store: Store, workId: string) {
     )
     .get(workId);
 }
-function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
+export function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
   if (pendingReconciliation(store, workId)) return true;
   const taskId = store.get(`work-goal:${workId}`) ?? workId;
   if (
@@ -289,7 +289,11 @@ function finishConversationInput(store: Store, row: RetainedRequest) {
     reason: "Conversation response ended.",
     revision: row.revision + 1,
   });
-  const work = store.all("work", "id=?", row.workId)[0];
+  releaseAddressedWork(store, row.workId);
+}
+/** An addressed request no longer awaits review; its row must not keep showing it does. */
+function releaseAddressedWork(store: Store, workId: string) {
+  const work = store.all("work", "id=?", workId)[0];
   if (work?.status === "awaiting_request_review")
     store.put("work", { ...work, status: "completed" });
 }
@@ -324,6 +328,7 @@ export function settleRequests(
         reason: acceptance.reason,
         revision: row.revision + 1,
       });
+      releaseAddressedWork(store, row.workId);
       continue;
     }
     if (
@@ -342,6 +347,7 @@ export function settleRequests(
         reason: outcome.evidence.slice(0, 2000),
         revision: row.revision + 1,
       });
+      releaseAddressedWork(store, row.workId);
       continue;
     }
     if (!accepted && row.status === "pending") {
@@ -359,6 +365,9 @@ export function settleRequests(
     .filter((row) => row.runId === runId || carryPending)
     .filter((row) => {
       if (!row.retained || row.status !== "pending") return false;
+      // An older stopped, held or foreign request cannot be continued by a check, so carrying it
+      // never wakes one. This run's own rows are still settling and are gated at dispatch.
+      if (row.runId !== runId && requestGate(store, session, row)) return false;
       // A later chat turn must not re-arm implicit intake left behind by an older build.
       if (
         !acceptedRequestWork(store, session, row) &&
@@ -420,9 +429,7 @@ export function settleFinishedTaskRequests(store: Store) {
           reason: reason.slice(0, 2000),
           revision: row.revision + 1,
         });
-        const work = store.all("work", "id=?", row.workId)[0];
-        if (work?.status === "awaiting_request_review")
-          store.put("work", { ...work, status: "completed" });
+        releaseAddressedWork(store, row.workId);
       }
     });
   return finished.length;

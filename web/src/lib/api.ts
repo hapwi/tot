@@ -354,6 +354,8 @@ export type ReleaseEvent = {
 export type TotState = {
   /** Changes after a persona is saved, edited or deleted on the host. */
   personasRevision?: string | null;
+  /** Recent routine executions and the exact chat messages each produced. */
+  routineRuns?: import("../../../src/routine-timeline.ts").RoutineTimelineRun[];
   harnessPending?: boolean;
   instanceId?: string;
   /** The service revision this snapshot was taken at (epoch-based, so a restart never reuses one). */

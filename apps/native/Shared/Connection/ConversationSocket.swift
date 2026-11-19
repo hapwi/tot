@@ -130,7 +130,30 @@ final class ConversationSocket {
             "dispatchMode": message.steerRunId.map { ["type": "steer_active", "targetRunId": $0] } ?? ["type": "start_immediately"]
         ]
         if let context = message.payload["context"] { command["context"] = context }
+        _ = try await connect()
+        link(message.id)
         return try await dispatch(command, key: message.id)
+    }
+
+    /// The command frame carries no device identity, so the host learns this browserless sender
+    /// through its authenticated HTTP link instead. It runs beside the write, never ahead of it,
+    /// and never resends the message; the host keeps the first owner of an input.
+    private func link(_ messageId: String) {
+        guard let body = try? JSONSerialization.data(withJSONObject: [
+            "id": messageId, "environmentId": target.environmentId, "threadId": target.threadId, "clientBrowser": "none"
+        ]) else { return }
+        Task { [api, session] in
+            for attempt in 0..<3 {
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(500 << attempt)) }
+                do {
+                    let (data, response) = try await session.data(for: api.request("/api/chat/input-client", method: "POST", data: body))
+                    try api.validate(response, data: data)
+                    return
+                } catch TotError.http(let status, _) where status < 500 {
+                    return
+                } catch {}
+            }
+        }
     }
 
     func steerQueued(run: String, into targetRun: String) async throws {

@@ -1,5 +1,6 @@
 import type { T3 } from "./t3.ts";
 import type { ReadStore } from "./store.ts";
+import { routineTimeline } from "./routine-timeline.ts";
 import type { MessageRow, WorkRow } from "./shared/records.ts";
 import type { ChatProviderSession } from "./shared/settings.ts";
 import { currentAgents } from "./agents.ts";
@@ -128,6 +129,7 @@ const fields: Record<string, string[]> = {
   knowledge: ["knowledge"],
   preferences: ["preferences", "companionChoices"],
   personas: ["personasRevision"],
+  routines: ["routineRuns"],
   connection: [
     "connection",
     "connectionError",
@@ -452,6 +454,7 @@ export class StateProjector {
         result.releases = releaseEvents(store, workerEnvironmentIds(this.t3));
       if (topic === "knowledge") result.knowledge = store.all("knowledge");
       if (topic === "personas") result.personasRevision = store.get("act-as-revision");
+      if (topic === "routines") result.routineRuns = routineTimeline(store);
       if (topic === "preferences") {
         result.preferences = this.preferences(store);
         // Lets the web app offer only what this host will accept; older hosts omit it.
@@ -625,8 +628,10 @@ export function changeTopics(table: string, key = "") {
 function feedTopics(table: string, key: string) {
   if (/^(native-mcp:|project-route:)/.test(key)) return ["hapstack"];
   if (key === "act-as-revision") return ["personas"];
+  if (table === "routines" || table === "routine-runs") return ["routines"];
+  if (/^act-as-(routine|runs|outcome):/.test(key)) return ["routines"];
   if (table === "messages") return ["messages"];
-  if (table === "work") return ["work", "messages"];
+  if (table === "work") return ["work", "messages", "routines"];
   if (table === "knowledge" || /^memory[-:]|^profile/.test(key)) return ["knowledge"];
   // Stream bookkeeping no view reads: rebuilding state for it would run on every backend event.
   if (
