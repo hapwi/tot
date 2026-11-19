@@ -11,6 +11,7 @@ import { isRecord } from "../src/shared/json.ts";
 import { Store } from "../src/store.ts";
 import {
   rememberFact,
+  rememberedOwnerName,
   mergeLegacyKnowledge,
   applyMemoryCandidates,
   memoryProfile,
@@ -757,4 +758,17 @@ test("progress-off skips intermediate completion wakes but preserves real attent
   ]);
   assert.equal(sent.length, 3);
   assert.match(sent[2].message, /"progressUpdates":false/);
+});
+
+test("a short owner name survives reopen and stays distinct from other saved details", (t) => {
+  const f = fixture(t);
+  const work = { id: "introduction", project_id: "__workspace__", request: "Jo", run_id: null };
+  const candidate = { key: "owner.name", category: "profile", value: "Jo", evidence: "Jo" };
+  const envelope = `<tot-facts>${JSON.stringify([candidate])}</tot-facts>`;
+  assert.equal(applyMemoryCandidates(f.store, work, envelope).saved, 1);
+  rememberFact(f.store, fact("owner.address", "123 Example Street", { category: "profile" }));
+  f.reopen();
+  assert.equal(rememberedOwnerName(f.store), "Jo");
+  assert.equal(memoryProfile(f.store, { query: "address" }).facts[0]?.value, "123 Example Street");
+  assert.equal(applyMemoryCandidates(f.store, { ...work, request: "Jordan" }, envelope).rejected, 1);
 });
