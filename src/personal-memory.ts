@@ -406,6 +406,16 @@ export function memorySearchTerms(query: string) {
     )
     .slice(0, 12);
 }
+/** Only the owner's name is always in the main chat context. Other personal facts are retrieved when relevant. */
+export function rememberedOwnerName(store: Store): string | null {
+  const row = store.db.prepare(
+    `SELECT value FROM memory_facts WHERE scope = ? AND category = 'profile' AND status = 'current'
+     AND key IN ('owner.name','user.name','profile.name','user.preferred-name','profile.preferred-name')
+     ORDER BY corrected DESC, updated_at DESC LIMIT 1`,
+  ).get(workspace);
+  return safeMemoryText(row?.value) ? row.value.trim().slice(0, 120) : null;
+}
+
 export function memoryProfile(
   store: Store,
   { projectId = workspace, query = "", budget = 7000 } = {},
@@ -557,7 +567,10 @@ export function applyMemoryCandidates(
         const category = typeof candidate.category === "string" ? candidate.category : "";
         const value = typeof candidate.value === "string" ? candidate.value : "";
         const quote = candidate.evidence;
-        if (typeof quote !== "string" || quote.length < 4 || quote.length > 2000)
+        const shortNameReply =
+          category === "profile" && candidate.key === "owner.name" && quote === value &&
+          value.length > 0 && work.request.split(/\n\n<tot-act-as>/, 1)[0]?.trim() === value;
+        if (typeof quote !== "string" || (quote.length < 4 && !shortNameReply) || quote.length > 2000)
           throw Error("Missing source quote.");
         const paragraphs = work.request
           .replace(/```[\s\S]*?```/g, "")

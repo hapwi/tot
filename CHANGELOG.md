@@ -86,6 +86,8 @@
 
 ## 0.33.2 - pending publication
 
+- Tot asks what to call you during introductions and carries your saved name across sessions. Other personal details you share, such as your address, are retrieved from host memory when relevant.
+
 - Messages sent to long, compacted conversations reach other devices sooner.
 - The host opens registered persona conversations in the iPhone read-only preview.
 - Personas use Tot’s browser when search leaves a required fact unchecked, including during scheduled runs.
