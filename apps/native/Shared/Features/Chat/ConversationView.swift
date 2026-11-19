@@ -260,7 +260,6 @@ private struct ConversationTranscript: View {
                 }
                 .dismissKeyboardOnScroll()
 
-                .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 // The transcript inset is the composer plus a fixed slot for one compact card (the working
                 // pill, an activity pill or a collapsed request), reserved even while idle. Cards float in
@@ -303,7 +302,7 @@ private struct ConversationTranscript: View {
         }
     }
 
-    /// Error, activity and request cards above the composer. Their bottom sits a card gap above the
+    /// Error, activity, request and connection cards above the composer. Their bottom sits a card gap above the
     /// composer and they grow upward over the reserved slot and, when taller, over the transcript.
     /// Empty space around them passes touches to the transcript behind.
     private func dockCards(height: CGFloat) -> some View {
@@ -321,6 +320,7 @@ private struct ConversationTranscript: View {
                                 openThread: { worker, key in workerQuestion = key; openWorker = worker },
                                 focus: $dockFocus)
                 }
+                DockSlot(present: store.reconnectingConversation) { connectionNotice }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -370,18 +370,15 @@ private struct ConversationTranscript: View {
     }
 
     /// Truthful stream state while the transcript stays visible (web "Reconnecting…" notice).
-    @ViewBuilder
     private var connectionNotice: some View {
-        if store.reconnectingConversation {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-                Text("Reconnecting to host")
-            }
-            .font(.tot(.caption))
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .glassEffect(.regular, in: .capsule)
-            .allowsHitTesting(false)
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text("Reconnecting to host")
         }
+        .font(.tot(.caption))
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .glassEffect(.regular, in: .capsule)
+        .allowsHitTesting(false)
     }
 
 }
@@ -420,10 +417,12 @@ private struct TranscriptScrollerLocator: UIViewRepresentable {
 /// What changes the floating cards above the composer.
 private struct DockLayout: Equatable {
     let activity: Bool
+    let reconnecting: Bool
     let personas: [String]
     let requests: [String]
     @MainActor init(store: TotStore, requests: [DockedRequest]) {
         activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil || !store.delegatedChildren.isEmpty
+        reconnecting = store.reconnectingConversation
         personas = store.personaActivity.map(\.id)
         self.requests = requests.map(\.id)
     }

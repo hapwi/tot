@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the reconnecting notice sits above the composer and the saved chat stays in place. Tot keeps retrying the saved host while the app is open and retries right away when the network changes or you return to the app.
+
 - Chat result cards on desktop and iPhone now show full values. On narrow screens, each value wraps below its label. Wider cards line up labels and values in columns.
 - On iPhone, finishing dictation places the cursor after the new text. Use the waveform next to Send to add more speech to the same draft.
 
