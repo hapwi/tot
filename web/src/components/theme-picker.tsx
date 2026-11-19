@@ -5,13 +5,14 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Theme } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import {
-  appThemeIds,
   appThemeLabels,
   bundledThemes,
   totBotBackgrounds,
   type AppThemeId,
   type AppThemePair,
 } from "../../../src/shared/app-themes.ts";
+
+const selectableThemes = ["tot-bot", "t3-code", "t3-chat"] as const;
 
 type Mode = "light" | "dark";
 type PreviewColors = {
@@ -125,7 +126,7 @@ export function ThemeLibrary({
       aria-label="Themes"
       className="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,8rem),1fr))] gap-2"
     >
-      {appThemeIds.map((id) => {
+      {selectableThemes.map((id) => {
         const label = appThemeLabels[id];
         const both = value.light === id && value.dark === id;
         const useBoth = () => onChange({ light: id, dark: id });
