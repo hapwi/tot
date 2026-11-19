@@ -46,6 +46,7 @@ test("Tot Chat instructions with saved follow-through stay within the native ses
   for (const [key, value] of Object.entries(settings)) store.set(key, value);
   const policy = providerInstructions(store);
   const { text } = policy;
+  assert.match(text, /If search\/fetch is blocked or misses requested facts, open the source with tot_browser_open and inspect the rendered page in this turn/);
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   assert.match(text, /Reuse what this chat established; fetch only what's missing/);
   assert.match(text, /Quick lookups need no preamble; announce only longer work/);
@@ -87,12 +88,13 @@ test("coordinator instructions make ownership, parallel work, proof and timers d
   });
   store.set("coordinator-backend", "tot-t3");
   const policy = providerInstructions(store);
-  assert.equal(policy.version, 64);
+  assert.equal(policy.version, 65);
   assert.match(policy.text, /Use tot_project_status for current status and production:true for what shipped/);
   assert.match(policy.text, /When repeated requests reveal one recurring job/);
   assert.match(policy.text, /reuse their private threads through tot_act_as read\/send/);
   assert.match(policy.text, /respect declines, and wait for opt-in before setup/);
   const { text } = policy;
+  assert.match(text, /If search\/fetch is blocked or misses requested facts, open the source with tot_browser_open and inspect the rendered page in this turn/);
   const guidance = [text, ...Object.values(policy.guides)].join("\n");
   for (const expected of [
     /Tools act for the current request/,

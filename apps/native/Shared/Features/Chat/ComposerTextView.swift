@@ -107,19 +107,7 @@ struct ComposerTextView: UIViewRepresentable {
         let font = view.font ?? TotTypography.uiFont(.callout, size: 16)
         let minimum = ceil(font.lineHeight) + 16
         let cap = ceil(font.lineHeight) * CGFloat(maximumLines) + 16
-        // UITextView's current bounds can still be the idle width. Measure its text container
-        // at the proposed width explicitly so long words and pasted text cannot expand it.
-        // Give the final empty line a glyph so TextKit measures the same line fragment
-        // before and after the first character is typed. This string is only for sizing.
-        let sizingText = text.isEmpty || text.last?.isNewline == true ? text + " " : text
-        let storage = NSTextStorage(string: sizingText, attributes: [.font: font, .kern: -0.15])
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: max(1, width), height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 5
-        container.lineBreakMode = .byWordWrapping
-        storage.addLayoutManager(layout); layout.addTextContainer(container)
-        layout.ensureLayout(for: container)
-        let measured = ceil(layout.usedRect(for: container).height) + 16
+        let measured = container.measuredHeight(for: text, width: width, font: font)
         let overflow = measured > cap + 1
         // Text has a scroll range, bounce and indicator only when it genuinely exceeds the height cap.
         if !view.isScrollEnabled { view.isScrollEnabled = true }
@@ -130,8 +118,33 @@ struct ComposerTextView: UIViewRepresentable {
 
     final class Container: UIView {
         let editor = Editor()
+        private let storage = NSTextStorage()
+        private let layout = NSLayoutManager()
+        private let sizingContainer = NSTextContainer(size: .zero)
+        private var measuredText: String?
+        private var measuredFont: UIFont?
+
+        func measuredHeight(for text: String, width: CGFloat, font: UIFont) -> CGFloat {
+            guard !text.isEmpty else { return ceil(font.lineHeight) + 16 }
+            if measuredText != text || measuredFont != font {
+                // The final empty line needs a glyph to measure its line fragment.
+                let sizingText = text.last?.isNewline == true ? text + " " : text
+                storage.setAttributedString(NSAttributedString(string: sizingText, attributes: [.font: font, .kern: -0.15]))
+                measuredText = text
+                measuredFont = font
+            }
+            let size = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
+            if sizingContainer.size != size { sizingContainer.size = size }
+            layout.ensureLayout(for: sizingContainer)
+            return ceil(layout.usedRect(for: sizingContainer).height) + 16
+        }
+
         override init(frame: CGRect) {
             super.init(frame: frame)
+            sizingContainer.lineFragmentPadding = 5
+            sizingContainer.lineBreakMode = .byWordWrapping
+            layout.addTextContainer(sizingContainer)
+            storage.addLayoutManager(layout)
             editor.contentInsetAdjustmentBehavior = .never
             addSubview(editor)
             if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
