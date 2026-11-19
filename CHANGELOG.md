@@ -6,14 +6,8 @@
 
 - The iPhone down arrow stops a history scroll and returns to the latest message as earlier rows finish loading.
 
-- On iPhone, messages sent directly to a persona show its icon and name above the bubble. On iPhone and desktop, the persona’s working timer appears with its card.
-
-- Desktop places the Tab hint immediately after the suggested reply.
-
-- Messages sent to a long conversation, including iPhone follow-ups, reach desktop sooner. After a compaction, the host checks a new message against recent turns instead of the whole history.
-
-- On iPhone, activity pills share the height of “Tot is working.” Opening a registered persona conversation shows its read-only history through the paired host.
-- Personas check missing research facts in Tot’s browser and explain what a source actually showed. Scheduled runs receive the reminder when they start.
+- On iPhone, messages sent directly to a persona show its icon and name above the bubble. Activity pills share the height of “Tot is working.”
+- The iPhone persona timer appears with its working card.
 
 - iPhone chat preserves your reading position when an earlier reply or card changes height above the viewport.
 
@@ -87,6 +81,13 @@
 - Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.33.2 - pending publication
+
+- Messages sent to long, compacted conversations reach other devices sooner.
+- The host opens registered persona conversations in the iPhone read-only preview.
+- Personas use Tot’s browser when search leaves a required fact unchecked, including during scheduled runs.
+- On desktop the persona timer appears with its working card, and the Tab hint sits next to the suggested reply.
 
 ## 0.33.1 - 2026-11-19
 
