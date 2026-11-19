@@ -67,6 +67,7 @@ final class TotStore {
     var jumpTarget: String?
     var error: String?
     private(set) var messages: [ChatMessage] = []
+    private(set) var precedingSpeakers: [String: Speaker] = [:]
     private(set) var conversationRows: [ConversationRow] = []
     private var activityByWork: [String: [LiveThread.Activity]] = [:]
     private(set) var activityStarts: [String: Date] = [:]
@@ -211,7 +212,10 @@ final class TotStore {
     private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow], order: [String])) {
         knownOrder = next.order
         if next.messages != messages { messages = next.messages }
-        if next.rows != conversationRows { conversationRows = next.rows }
+        if next.rows != conversationRows {
+            precedingSpeakers = ConversationRow.precedingSpeakers(next.rows)
+            conversationRows = next.rows
+        }
     }
 
     private func rebuildConversation() {

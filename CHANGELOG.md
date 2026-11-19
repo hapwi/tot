@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone chat does less layout work while scrolling through earlier messages.
+
 - Desktop theme changes apply text, buttons and backgrounds together immediately.
 
 - Tot can correct a missing user quote when saving specialist profiles or changing a custom style.

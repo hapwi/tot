@@ -174,7 +174,7 @@ private struct ConversationTranscript: View {
                             }
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
                         }
-                        let preceding = ConversationRow.precedingSpeakers(rows)
+                        let preceding = store.precedingSpeakers
                         ForEach(rows) { row in
                             rowView(row, after: preceding[row.id]).frame(maxWidth: 736).frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
@@ -182,6 +182,15 @@ private struct ConversationTranscript: View {
                         Color.clear.frame(height: 4)
                             .id("tot.transcript.end")
                             .accessibilityHidden(true)
+                            .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                atEnd = visible
+                                if visible {
+                                    following = true
+                                    returning = false
+                                } else if userScrolling {
+                                    following = false
+                                }
+                            }
                     }
                     .scrollTargetLayout()
                     .background(TranscriptScrollerLocator(scroller: scroller))
@@ -197,14 +206,6 @@ private struct ConversationTranscript: View {
                     ? "rows=\(rows.count) last=\(rows.last?.id ?? "-") following=\(following) atEnd=\(atEnd) scrolling=\(userScrolling)" : "")
                 #endif
                 .scrollPosition($position, anchor: .bottom)
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
-                    let visible = ids.contains("tot.transcript.end")
-                    atEnd = visible
-                    if visible { following = true; returning = false }
-                    else if userScrolling {
-                        following = false
-                    }
-                }
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(.bottom, for: .alignment)
