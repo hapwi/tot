@@ -92,7 +92,7 @@ function tail(path: string, bytes = 4000) {
 // Tot's own credentials, like TOT_PUSH_PRIVATE_KEY, stay out of commands it runs. The user's
 // environment passes through, so git over SSH, display access and version managers keep working.
 const TOT_SECRET_ENV = /^TOT_\w*(KEY|TOKEN|SECRET|PASSWORD|COOKIE|CREDENTIAL|PRIVATE)/i;
-const commandEnvironment = (source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
+export const commandEnvironment = (source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv =>
   Object.fromEntries(Object.entries(source).filter(([key]) => !TOT_SECRET_ENV.test(key)));
 
 export class Processes {

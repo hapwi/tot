@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot checks the registered project's checkout, remote branch, and recent pull requests before answering project-status questions. When asked what shipped, it also checks GitHub's production deployment and release records.
+- Earlier iPhone chat pages now load report and image-status cards alongside messages. Tap a routine in a chat report to open its schedule, run history, and controls. Persona setup replies show their status and let you answer a pending question or use the saved persona.
 - Provider-limit reports, routine lists, and image-generation status now appear inline in iPhone chat. Reports show what Tot captured when you asked, with a button to open live limits or manage routines.
 - Active personas now appear above the iPhone composer with their avatar, work status, and time in progress. Tap a card to see their conversations and workers. Project worker cards now appear as workers start and show when approval is needed.
 - Typing `/` in the iPhone composer now shows matching commands and saved personas. Choosing a persona attaches a removable chip with their name and avatar, and sends the message to them.

@@ -66,3 +66,11 @@ struct ConversationVisual: Codable, Equatable, Sendable {
         }
     }
 }
+
+/// Setup state comes from the desktop flow classifier and the host's saved persona catalog.
+struct PersonaSetup: Codable, Equatable, Sendable {
+    enum Phase: String, Codable, Sendable { case creating, input, review, draft, saved, failed }
+    let phase: Phase
+    let id, name, requestId: String?
+    let updating: Bool?
+}

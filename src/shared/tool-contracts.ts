@@ -406,6 +406,7 @@ export type TotToolArguments = {
     evidence?: string;
   };
   tot_run: { projectId: string; command: string; waitFor?: string; waitSeconds?: number };
+  tot_project_status: { projectId: string; localOnly?: boolean; production?: boolean };
   tot_process: { action: "list" | "read" | "stop"; id?: string };
   tot_agent_control: ChatRecord4;
   tot_tasks: { query?: string; projectId?: string; offset?: number; includeHistory?: boolean };

@@ -337,7 +337,8 @@ private struct ConversationTranscript: View {
         case .day(let date): DayMarker(date: date)
         case .user(let message): UserMessageView(message: message)
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
-        case .response(let workId, let messages): ResponseView(workId: workId, messages: messages, continues: speaker)
+        case .response(let workId, let messages):
+            ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })
         case .routine(let run, let messages): RoutineRunView(run: run, messages: messages)
         case .workLog(let workId): WorkLogRowView(workId: workId)
         case .task(let id): ConversationTaskCard(taskID: id)

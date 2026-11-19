@@ -192,6 +192,27 @@ final class ConversationSocket {
         throw CancellationError()
     }
 
+    func readHistory(before cursor: String) async throws -> Data {
+        _ = try await connect()
+        let origin = try ConnectionRecord.secureOrigin(api.record.endpoint)
+        var url = URLComponents(url: origin, resolvingAgainstBaseURL: false)
+        guard let thread = target.threadId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+            throw TotError.message("The conversation address is invalid.")
+        }
+        url?.percentEncodedPath = "/api/orchestration/threads/\(thread)/history"
+        url?.queryItems = [.init(name: "cursor", value: cursor)]
+        guard let address = url?.url else { throw TotError.message("The conversation address is invalid.") }
+        var request = URLRequest(url: address)
+        request.setValue("2", forHTTPHeaderField: "X-T3-Orchestration-Protocol")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        // The desktop history route uses the same scoped cookie as this socket.
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw TotError.message("Earlier chat cards could not load. Try again.")
+        }
+        return data
+    }
+
     private func dispatch(_ command: [String: Any], key: String) async throws -> Receipt {
         let channel = try await connect()
         guard writes[key] == nil else { throw TotError.message("This command is already sending.") }
