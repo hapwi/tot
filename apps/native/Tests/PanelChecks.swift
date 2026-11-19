@@ -20,7 +20,9 @@ private final class FixtureHost: URLProtocol, @unchecked Sendable {
                 value = ["instanceId": "fixture", "preferences": ["nickname": "Fixture"], "messages": [], "work": [],
                          "discovery": ["projects": [], "providers": []], "hapstack": ["version": "0.6.0"]]
             case "/api/machines": value = ["host": ["canManageDevices": false], "devices": []]
-            case "/api/projects": value = ["ready": true, "projects": [["id": "one", "title": "Mobile fixture", "workspaceRoot": "/demo"]]]
+            case "/api/projects":
+                value = ["ready": true, "projects": [["id": "one", "title": "Mobile fixture for international application development",
+                                                       "workspaceRoot": "/source/mobile/InternationalApplicationDevelopmentRepository"]]]
             case "/api/routines": value = ["owner": "tot", "routines": [], "runs": []]
             case "/api/act-as": value = ["personas": []]
             case "/api/preferences": status = 403; value = ["error": "Fixture grant is read only."]
@@ -65,8 +67,20 @@ struct PanelChecks {
                 try png.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
             }
         }
-        let overflow = try await web.evaluateJavaScript("document.documentElement.scrollWidth > innerWidth") as? Bool
-        guard overflow == false else { throw TotError.message("The project page overflows the phone width.") }
+        // An ellipsized row fits the viewport but hides its name. Check the text bounds too.
+        window.setContentSize(NSSize(width: 320, height: 844))
+        _ = try await web.evaluateJavaScript("document.documentElement.style.fontSize = '22px'")
+        let fits = try await web.evaluateJavaScript("""
+          const row = document.querySelector('.phone-project-row');
+          const labels = Array.from(row.querySelectorAll('.truncate'));
+          const action = row.querySelector('button').getBoundingClientRect();
+          labels.length === 2 && labels.every(el => el.scrollWidth <= el.clientWidth + 1
+            && getComputedStyle(el).whiteSpace === 'normal') && action.width >= 44 && action.height >= 44
+            && innerWidth === 320 && document.documentElement.scrollWidth === innerWidth
+          """) as? Bool
+        guard fits == true else { throw TotError.message("A project label or menu does not fit the narrow phone layout.") }
+        window.setContentSize(NSSize(width: 390, height: 844))
+        _ = try await web.evaluateJavaScript("document.documentElement.style.removeProperty('font-size')")
         let context = try await web.callAsyncJavaScript("return await webkit.messageHandlers.context.postMessage(null)", arguments: [:], in: nil, contentWorld: .page) as? [String: Any]
         guard context?["accessToken"] == nil, context?["deviceId"] as? String == "phone" else { throw TotError.message("Unexpected device metadata.") }
         let result = try await web.callAsyncJavaScript("""

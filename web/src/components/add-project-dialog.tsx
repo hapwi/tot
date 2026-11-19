@@ -38,10 +38,12 @@ const basename = (path: string) => path.replace(/\/+$/, "").split("/").pop() ?? 
  * comes from, a folder browser that marks repositories, and a name taken from the folder.
  */
 export function AddProjectDialog({
+  compact = false,
   open,
   onOpenChange,
   onAdd,
 }: {
+  compact?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onAdd: (input: { workspaceRoot: string; title: string }) => Promise<void>;
@@ -88,11 +90,15 @@ export function AddProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex flex-col gap-4 sm:max-w-lg">
+      <DialogContent
+        data-phone-folder-picker={compact || undefined}
+        className="flex flex-col gap-4 sm:max-w-lg"
+      >
         <DialogHeader>
           <DialogTitle>Add a project</DialogTitle>
           <DialogDescription>
-            Choose a folder on the computer where Tot runs. The code stays where it is.
+            Choose a folder on the computer where Tot runs.
+            {!compact && " The code stays where it is."}
           </DialogDescription>
         </DialogHeader>
 
@@ -101,7 +107,9 @@ export function AddProjectDialog({
           <span className="min-w-0 truncate">
             On <span className="font-medium">{listing?.machine ?? "the Tot host"}</span>
           </span>
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">Tot host</span>
+          {!compact && (
+            <span className="ml-auto shrink-0 text-xs text-muted-foreground">Tot host</span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -155,7 +163,13 @@ export function AddProjectDialog({
                     )}
                     <span className="min-w-0 flex-1 truncate">{folder.name}</span>
                     {folder.repository && (
-                      <span className="shrink-0 rounded bg-primary/10 px-1.5 text-[0.65rem] leading-4 font-medium text-primary">
+                      <span
+                        className={
+                          compact
+                            ? "sr-only"
+                            : "shrink-0 rounded bg-primary/10 px-1.5 text-[0.65rem] leading-4 font-medium text-primary"
+                        }
+                      >
                         Git
                       </span>
                     )}
@@ -211,7 +225,7 @@ export function AddProjectDialog({
             className={cn("pointer-coarse:min-h-11", listing?.repository && "shadow-xs")}
           >
             {adding && <Spinner data-icon="inline-start" />}
-            Add {listing ? `“${basename(listing.path)}”` : "project"}
+            Add {listing && !compact ? `“${basename(listing.path)}”` : "project"}
           </Button>
         </DialogFooter>
       </DialogContent>

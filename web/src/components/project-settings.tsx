@@ -1,5 +1,5 @@
 import { shortPath } from "@/lib/project-path";
-import { useEffect, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useState, type ReactNode } from "react";
 import {
   ArchiveIcon,
   ChevronRightIcon,
@@ -120,11 +120,13 @@ function lastImportLine(last: NonNullable<ReturnType<typeof importStatus>["last"
 export function ProjectSettings({
   onError,
   onboarding = false,
+  compact = false,
   importOpen,
   onImportChange,
 }: {
   onError: (message: string) => void;
   onboarding?: boolean;
+  compact?: boolean;
   importOpen?: boolean;
   onImportChange?: (open: boolean) => void;
 }) {
@@ -204,17 +206,25 @@ export function ProjectSettings({
       onRefresh={() => void action(async () => {})}
     />
   );
+  const Row = compact ? PhoneProjectRow : SettingsRow;
   const projectsSection = (
     <SettingsSection
+      className={compact ? "phone-project-list" : undefined}
       bare={onboarding}
       title={
-        onboarding ? (hasProjects && !connecting ? "Added projects" : undefined) : "Your projects"
+        onboarding
+          ? hasProjects && !connecting
+            ? "Added projects"
+            : undefined
+          : compact
+            ? "Repositories"
+            : "Your projects"
       }
       action={
         (!onboarding || (hasProjects && !connecting)) && (
           <Button
             size="sm"
-            variant="outline"
+            variant={compact ? "ghost" : "outline"}
             disabled={busy || !view?.ready}
             onClick={() => setAdding(true)}
           >
@@ -224,6 +234,7 @@ export function ProjectSettings({
       }
     >
       <AddProjectDialog
+        compact={compact}
         open={adding}
         onOpenChange={setAdding}
         onAdd={async (input) => {
@@ -235,6 +246,11 @@ export function ProjectSettings({
         <p className="flex items-start gap-2 px-4 py-3 text-sm text-muted-foreground" role="status">
           <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-(--tot-waiting)" />
           {view.error}
+        </p>
+      )}
+      {compact && view && !view.ready && !view.error && !hasProjects && (
+        <p className="px-3 py-2 text-sm text-muted-foreground" role="status">
+          Connect the project backend on your Tot host to see repositories here.
         </p>
       )}
       {view?.ready &&
@@ -263,7 +279,7 @@ export function ProjectSettings({
         ))}
       {!(onboarding && connecting) &&
         view?.projects.map((project) => (
-          <SettingsRow
+          <Row
             key={project.id}
             control={
               !onboarding &&
@@ -295,9 +311,7 @@ export function ProjectSettings({
                     )}
                   </span>
                   <span className="truncate font-mono text-ui-2xs font-normal text-muted-foreground">
-                    {project.location === "remote"
-                      ? (project.remoteWorkspaceRoot ?? "On another computer")
-                      : shortPath(project.workspaceRoot ?? "", home)}
+                    <ProjectPath project={project} home={home} wrap={compact} />
                   </span>
                 </span>
               </span>
@@ -311,7 +325,7 @@ export function ProjectSettings({
                 onError={onError}
               />
             )}
-          </SettingsRow>
+          </Row>
         ))}
       {onboarding && (
         <div className="flex min-w-0 flex-col gap-4">
@@ -351,30 +365,89 @@ export function ProjectSettings({
     </SettingsSection>
   );
   if (onboarding) return projectsSection;
+  const importSection = (
+    <T3CodeImport
+      compact={compact}
+      status={status}
+      projectCount={view?.projects.length ?? 0}
+      ready={Boolean(view?.ready)}
+      busy={busy}
+      connecting={connecting}
+      connectForm={connectForm}
+      onConnect={openConnect}
+      onImport={() =>
+        void action(async () => {
+          await post("/api/projects/import", {});
+        })
+      }
+      onDisconnect={() =>
+        void action(async () => {
+          await post("/api/projects/import/disconnect", {});
+          setConnecting(false);
+        })
+      }
+    />
+  );
   return (
     <>
       {projectsSection}
-      <T3CodeImport
-        status={status}
-        projectCount={view?.projects.length ?? 0}
-        ready={Boolean(view?.ready)}
-        busy={busy}
-        connecting={connecting}
-        connectForm={connectForm}
-        onConnect={openConnect}
-        onImport={() =>
-          void action(async () => {
-            await post("/api/projects/import", {});
-          })
-        }
-        onDisconnect={() =>
-          void action(async () => {
-            await post("/api/projects/import/disconnect", {});
-            setConnecting(false);
-          })
-        }
-      />
+      {compact ? (
+        <details className="phone-project-import">
+          <summary>
+            <DownloadIcon aria-hidden />
+            <span>Import from T3 Code</span>
+            <ChevronRightIcon aria-hidden />
+          </summary>
+          {importSection}
+        </details>
+      ) : (
+        importSection
+      )}
     </>
+  );
+}
+
+function ProjectPath({
+  project,
+  home,
+  wrap,
+}: {
+  project: Project;
+  home: string | null;
+  wrap: boolean;
+}) {
+  const path =
+    project.location === "remote"
+      ? (project.remoteWorkspaceRoot ?? "On another computer")
+      : shortPath(project.workspaceRoot ?? "", home);
+  if (!wrap) return path;
+  return path.split("/").map((part, index) => (
+    <Fragment key={index}>
+      {index > 0 && (
+        <>
+          /<wbr />
+        </>
+      )}
+      {part}
+    </Fragment>
+  ));
+}
+
+function PhoneProjectRow({
+  title,
+  control,
+  children,
+}: {
+  title: ReactNode;
+  control?: ReactNode;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="phone-project-row">
+      <div className="phone-project-identity">{title}</div>
+      {control}
+      {children && <div className="phone-project-detail">{children}</div>}
+    </div>
   );
 }
 
@@ -673,6 +746,7 @@ function usePreviousT3Work() {
 }
 
 function T3CodeImport({
+  compact,
   status,
   projectCount,
   ready,
@@ -683,6 +757,7 @@ function T3CodeImport({
   onImport,
   onDisconnect,
 }: {
+  compact: boolean;
   status: ReturnType<typeof importStatus>;
   projectCount: number;
   ready: boolean;
@@ -699,10 +774,15 @@ function T3CodeImport({
   const where = hostOf(status.endpoint);
   return (
     <SettingsSection
-      title="Import from T3 Code"
+      title={compact ? undefined : "Import from T3 Code"}
       description="Copies registered project folders into Tot. Threads and runs stay in T3 Code, and Tot never sends it new work."
     >
       <SettingsRow
+        description={
+          compact
+            ? "Copy project folders from T3 Code. Existing threads and runs stay there."
+            : undefined
+        }
         title={
           <span className="flex min-w-0 items-center gap-3">
             <span className="tot-card-tile size-8">
