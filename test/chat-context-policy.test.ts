@@ -37,6 +37,9 @@ test("native runtime carries Tot policy once while workspace files remain a smal
   const helper = (await readFile(path, "utf8")).replace(
     'import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";',
     `const totChatApplicationInstructions = () => ${JSON.stringify(policy)};`,
+  ).replace(
+    '"@t3tools/shared/t3McpToolPresentation"',
+    JSON.stringify(new URL("../backend/packages/shared/src/t3McpToolPresentation.ts", import.meta.url).href),
   );
   await writeFile(path, helper);
   const { totChatDeveloperInstructions, totChatAdditionalContext, totChatCoordinatorConfig } =

@@ -51,6 +51,14 @@ test("pending decision checks use the existing settings key index instead of sca
     () => {},
   );
   t.after(() => native.close());
+  store.set("chat-current-session", "chat");
+  store.set("chat-session:chat", {
+    id: "chat",
+    backend: "tot-t3",
+    state: "idle",
+    threadId: "thread",
+    updatedAt: "2026-10-21",
+  } as never);
   const reads = t.mock.method(store.db, "prepare");
   assert.deepEqual(chat.pending(), []);
   assert.deepEqual(native.pending(), []);
