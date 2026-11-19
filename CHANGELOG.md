@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- On iPhone, messages sent directly to a persona show its icon and name above the bubble. On iPhone and desktop, the persona’s working timer appears with its card.
+
+- Desktop places the Tab hint immediately after the suggested reply.
+
+- Messages sent to a long conversation, including iPhone follow-ups, reach desktop sooner. After a compaction, the host checks a new message against recent turns instead of the whole history.
+
+- On iPhone, activity pills share the height of “Tot is working.” Opening a registered persona conversation shows its read-only history through the paired host.
+- Personas check missing research facts in Tot’s browser and explain what a source actually showed. Scheduled runs receive the reminder when they start.
+
 - iPhone chat preserves your reading position when an earlier reply or card changes height above the viewport.
 
 - iPhone chat does less layout work while scrolling through earlier messages.

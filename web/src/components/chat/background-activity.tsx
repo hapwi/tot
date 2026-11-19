@@ -140,7 +140,7 @@ function PersonaActivityCard({
   const roots = personaActivityThreads(persona);
   const working = roots.length > 0;
   const card = useLingeringCard(working, animate);
-  const since = useSteadyStart(working && !persona.attention, persona.startedAt);
+  const since = useSteadyStart(working && !persona.attention, persona.startedAt, true);
   if (!card.mounted) return null;
   const children = environmentId
     ? [

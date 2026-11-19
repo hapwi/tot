@@ -1949,7 +1949,7 @@ function ComposerEditor({
       <label htmlFor="composer" className="sr-only">
         Message {prefs.nickname || "Tot"}
       </label>
-      <div className="flex w-full min-w-0 items-start">
+      <div className="grid w-full min-w-0">
         <InputGroupTextarea
           id="composer"
           data-testid="composer-editor"
@@ -1971,17 +1971,20 @@ function ComposerEditor({
               ? "Suggested next message. Press Tab to use it or Escape to dismiss it."
               : undefined
           }
-          className="max-h-[min(12rem,32dvh)] min-h-12 min-w-0 px-4 pt-3.5 pb-2 text-sm leading-relaxed"
+          className={cn(
+            "col-start-1 row-start-1 max-h-[min(12rem,32dvh)] min-h-12 min-w-0 px-4 pt-3.5 pb-2 text-sm leading-relaxed",
+            suggestion && !mobile && "placeholder:text-transparent",
+          )}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
         />
         {suggestion && !mobile && (
-          <Kbd
+          <div
             aria-hidden
-            className="mt-3 mr-3 shrink-0 border border-border bg-transparent px-1.5"
+            className="pointer-events-none relative col-start-1 row-start-1 max-h-[min(12rem,32dvh)] overflow-hidden px-4 pt-3.5 pb-2 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground select-none [overflow-wrap:anywhere]"
           >
-            Tab
-          </Kbd>
+            {suggestion}<Kbd className="ms-1.5 border border-border bg-transparent px-1.5 align-middle">Tab</Kbd>
+          </div>
         )}
       </div>
       {/* Phones have no Tab key, so the suggestion gets a tap target there. */}
