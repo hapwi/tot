@@ -85,6 +85,8 @@ struct ComposerTextView: UIViewRepresentable {
         if let caretRequest, context.coordinator.appliedCaret != caretRequest.id {
             context.coordinator.appliedCaret = caretRequest.id
             view.selectedRange = NSRange(location: min(max(0, caretRequest.location), view.text.utf16.count), length: 0)
+            view.needsSelectionReveal = true
+            view.setNeedsLayout()
         }
         context.coordinator.updating = false
         // Replacing the text resets typing attributes, so restore the kerning the sizing pass measures.

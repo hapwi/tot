@@ -40,14 +40,17 @@ struct ResultCardView: View {
                 .tint(theme.mutedForeground)
             }
             if let checked = card.checkedAt.flatMap(TotResultCard.moment) {
-                Text("Checked \(checked.formatted(date: .omitted, time: .shortened))")
+                Rectangle().fill(theme.border).frame(height: 1)
+                    .accessibilityHidden(true)
+                Text("Checked \(checked.formatted(date: .abbreviated, time: .shortened))")
                     .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.tot(.subheadline))
         .foregroundStyle(theme.foreground)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .background(theme.card, in: .rect(cornerRadius: 16))
         .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
         .textSelection(.enabled)
@@ -67,18 +70,7 @@ struct ResultCardView: View {
             AgendaBody(events: events, zone: zone)
         case .facts(let title, let detail, let rows):
             ResultHeader(title: title, subtitle: detail)
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(rows.indices, id: \.self) { index in
-                    let row = rows[index]
-                    HStack(spacing: 10) {
-                        if let logo = row.logoURL { ResultLogo(url: logo, name: row.label) }
-                        Text(row.label).foregroundStyle(theme.mutedForeground)
-                        Spacer(minLength: 12)
-                        Text(row.value).multilineTextAlignment(.trailing).monospacedDigit()
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
+            ResultFields(rows: rows)
         case .table(let title, let league, let columns, let rows):
             ResultHeader(title: title, subtitle: nil)
             TableBody(league: league, columns: columns, rows: rows)
@@ -127,9 +119,11 @@ private struct ResultHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.tot(.subheadline, weight: .medium)).accessibilityAddTraits(.isHeader)
+                Text(title).font(.tot(.callout, weight: .medium)).accessibilityAddTraits(.isHeader)
                 if let subtitle { Text(subtitle).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground) }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .layoutPriority(1)
             Spacer(minLength: 8)
             if let badge { ResultBadge(text: badge, tone: tone) }
         }
@@ -144,6 +138,7 @@ private struct ResultBadge: View {
     var body: some View {
         Text(text).font(.tot(.caption, weight: .medium))
             .foregroundStyle(tone ?? theme.foreground)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background((tone ?? theme.mutedForeground).opacity(0.14), in: .capsule)
     }
@@ -151,17 +146,35 @@ private struct ResultBadge: View {
 
 private struct ResultFields: View {
     @Environment(\.conversationTheme) private var theme
-    let fields: [TotResultCard.Field]
+    let rows: [TotResultCard.FactRow]
+
+    init(rows: [TotResultCard.FactRow]) {
+        self.rows = rows
+    }
+
+    init(fields: [TotResultCard.Field]) {
+        rows = fields.map { .init(label: $0.label, value: $0.value, logoURL: nil) }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(fields.indices, id: \.self) { index in
-                HStack(alignment: .firstTextBaseline) {
-                    Text(fields[index].label).foregroundStyle(theme.mutedForeground)
-                    Spacer(minLength: 12)
-                    Text(fields[index].value).multilineTextAlignment(.trailing).monospacedDigit()
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
+                if index > 0 {
+                    Rectangle().fill(theme.border).frame(height: 1)
+                        .accessibilityHidden(true)
                 }
-                .font(.tot(.footnote))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let logo = row.logoURL { ResultLogo(url: logo, name: row.label, size: 16) }
+                        Text(row.label)
+                            .font(.tot(.footnote, weight: .medium))
+                            .foregroundStyle(theme.mutedForeground)
+                    }
+                    Text(row.value).font(.tot(.subheadline)).monospacedDigit()
+                }
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
             }
         }

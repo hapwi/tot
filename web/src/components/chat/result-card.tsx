@@ -1,7 +1,7 @@
 import { keyedEntries } from "@/lib/keyed-entries";
 import { Badge } from "@/components/ui/badge";
 import { CalendarResultCard } from "./result-card-calendar";
-import { ResultFrame as Frame, ResultLogo as Logo } from "./result-card-frame";
+import { ResultFields, ResultFrame as Frame, ResultLogo as Logo } from "./result-card-frame";
 import { DomainResultCard } from "./result-card-layouts";
 import { cn } from "@/lib/utils";
 import {
@@ -76,15 +76,7 @@ export function ResultCard({ card }: { card: TotResultCard }) {
       checkedAt={card.checkedAt}
       description={card.detail}
     >
-      <dl className="flex flex-col gap-4">
-        {keyedEntries(card.rows).map(({ value: row, key }) => (
-          <div key={key} className="flex min-w-0 items-center gap-3">
-            {row.logoUrl && <Logo src={row.logoUrl} name={row.label} />}
-            <dt className="min-w-0 flex-1 text-muted-foreground">{row.label}</dt>
-            <dd className="max-w-[65%] text-right tabular-nums">{row.value}</dd>
-          </div>
-        ))}
-      </dl>
+      <ResultFields fields={card.rows} />
     </Frame>
   );
 }

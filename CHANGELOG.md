@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Chat result cards on desktop and iPhone now show full values. On narrow screens, each value wraps below its label. Wider cards line up labels and values in columns.
+- On iPhone, finishing dictation places the cursor after the new text. Use the waveform next to Send to add more speech to the same draft.
+
 - Earlier iPhone chat pages now load report and image-status cards alongside messages. Tap a routine in a chat report to open its schedule, run history, and controls. Persona setup replies show their status and let you answer a pending question or use the saved persona.
 - Provider-limit reports, routine lists, and image-generation status now appear inline in iPhone chat. Reports show what Tot captured when you asked, with a button to open live limits or manage routines.
 - Active personas now appear above the iPhone composer with their avatar, work status, and time in progress. Tap a card to see their conversations and workers. Project worker cards now appear as workers start and show when approval is needed.
