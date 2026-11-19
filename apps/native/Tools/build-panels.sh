@@ -18,4 +18,4 @@ else
   cp -R public/assets/brands "$dest/assets/"
   cp public/assets/inter-latin.woff2 public/assets/Inter-LICENSE.txt public/assets/tot-marble.png "$dest/assets/"
 fi
-for asset in index.html panel.js panel.css themes.json draft.js orb.js; do test -s "$dest/$asset"; done
+for asset in index.html panel.js panel.css themes.json draft.js orb.js limits.js; do test -s "$dest/$asset"; done

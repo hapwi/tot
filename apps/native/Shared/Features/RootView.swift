@@ -35,12 +35,9 @@ struct RootView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            HStack(spacing: 7) {
-                                CompanionView(working: store.marbleWorking, waiting: store.marbleWaiting)
-                                    .frame(width: 32, height: 32)
-                                Text(store.nickname).font(.tot(.headline)).lineLimit(1)
-                            }
-                            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                            CompanionView(working: store.marbleWorking, waiting: store.marbleWaiting)
+                                .frame(width: 32, height: 32)
+                                .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
                         }.sharedBackgroundVisibility(.hidden)
                         ToolbarItem(placement: .topBarTrailing) {
                             Button("Tasks", systemImage: "checklist") { section = .tasks }

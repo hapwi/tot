@@ -40,7 +40,7 @@ final class BackendClient {
         return result
     }
 
-    private func validate(_ response: URLResponse, data: Data = Data()) throws {
+    func validate(_ response: URLResponse, data: Data = Data()) throws {
         guard let http = response as? HTTPURLResponse else { throw TotError.message("The backend returned an invalid response.") }
         guard (200..<300).contains(http.statusCode) else {
             let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any]

@@ -311,7 +311,8 @@ final class TotStore {
         streamID = nil; api?.close(); refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
         connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
-        publishPending()
+        draft.parkSubmission()
+        for message in draft.outbox { publish(message) }
         workByID = [:]; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
@@ -580,7 +581,15 @@ final class TotStore {
         live.retire(durable: next.messages, work: next.work)
         for message in next.messages { optimistic.removeValue(forKey: message.id) }
         rebuildActivity(); rebuildConversation()
-        if let pending = draft.pending, next.messages.contains(where: { $0.id == pending.id }) { accepted() }
+        reconcileOutbox(next.messages)
+    }
+
+    private func reconcileOutbox(_ messages: [ChatMessage]) {
+        let ids = Set(messages.map(\.id))
+        if let pending = draft.pending, ids.contains(pending.id) { accepted() }
+        if draft.outbox.contains(where: { ids.contains($0.id) }) {
+            draft.forget(ids); persist(immediately: true)
+        }
     }
 
     func loadOlder() async {
@@ -590,6 +599,9 @@ final class TotStore {
         do {
             let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
             let page: Page = try await api.get("/api/messages?limit=100&before=" + encoded)
+            guard self.api === api else { return }
+            reconcileOutbox(page.messages)
+            for message in page.messages { optimistic.removeValue(forKey: message.id) }
             older = page.messages + older; self.cursor = page.cursor; rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
@@ -601,7 +613,6 @@ final class TotStore {
         }
         let text = TaskReference.attach(draft.text, draft.task, draft.extraTasks)
         guard text.utf16.count <= 30000 else { error = "Messages can contain at most 30,000 characters."; return }
-        let original = draft.snapshot
         let outgoingDraft = draft
         deliveryStarted = .now
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -627,52 +638,94 @@ final class TotStore {
             }
         }
         outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText)
-        publishPending()
+        guard let pending = outgoingDraft.pending else { return }
+        publish(pending)
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
-        do {
-            try await saveRecovery()
-            await retrySubmission()
-        } catch {
-            // A failed recovery write must not discard the message or a newly typed next draft.
-            if outgoingDraft.text.isEmpty && outgoingDraft.photos.isEmpty {
-                outgoingDraft.text = original.text; outgoingDraft.photos = original.photos
-                outgoingDraft.reply = original.reply; outgoingDraft.task = original.task
-                outgoingDraft.extraTasks = original.extraTasks ?? []; outgoingDraft.contextRecords = original.contextRecords
-                if let id = outgoingDraft.pending?.id { optimistic.removeValue(forKey: id) }
-                outgoingDraft.acceptSubmission(); rebuildConversation()
-            }
-            self.error = "Message was not sent because its recovery record could not be saved."
-        }
+        await dispatch(pending, from: outgoingDraft)
     }
 
-    func retrySubmission() async {
-        guard let api, let pending = draft.pending, !sending else { return }
+    func retrySubmission(_ id: String) async throws {
+        guard !sending, !uploading, draft.pending == nil, let api else { return }
+        // The host may have accepted the original send while the phone was disconnected.
+        try await refresh()
+        guard self.api === api, !sending, draft.pending == nil else { return }
+        draft.resumeSubmission(id)
+        if let pending = draft.pending { await dispatch(pending, from: draft) }
+    }
+
+    func editFailedAttachment(_ id: String) {
+        guard let message = draft.outbox.first(where: { $0.id == id && $0.needsAttachment == true }) else { return }
+        let tasks = TaskReference.unpack(message.text)
+        let text = TaskReference.attach(message.editorText ?? tasks.text, tasks.tasks.first, Array(tasks.tasks.dropFirst()))
+        let reply = message.editorReply ?? message.replyTo.map {
+            ComposerDraft.ReplyReference(messageId: $0, excerpt: durableMessage($0)?.visibleText ?? "Earlier message",
+                                         personaID: message.personaID, sourceID: message.personaReplyID)
+        }
+        do {
+            try restoreDraft(text, photos: [], records: message.contextRecords, reply: reply)
+            selectedPersona = message.personaID
+            draft.forget([id]); optimistic.removeValue(forKey: id)
+            rebuildConversation(); persist(immediately: true)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    private func dispatch(_ message: ComposerDraft.Submission, from outgoingDraft: ComposerState) async {
+        guard let api else { outgoingDraft.parkSubmission(); return }
         let eligibility = SendAvailability.evaluate(connection: connection,
             verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
             pairingRequired: phase == "Pairing required", busy: false, uploading: uploading,
-            pending: false, text: pending.text, photos: pending.photos.count)
-        guard eligibility == .ready else { error = eligibility.reason; return }
-        let outgoingDraft = draft
+            pending: false, text: message.text, photos: message.photos.count)
+        guard eligibility == .ready else { outgoingDraft.parkSubmission(); persist(immediately: true); return }
+        let current = { self.api === api && self.draft === outgoingDraft && outgoingDraft.pending?.id == message.id }
         sending = true; defer { sending = false }
+        var needsAttachment = false
         do {
-            // Retry uses the same saved ID; never dispatch an unpersisted mutation.
             try await saveRecovery()
+            guard current() else { return }
             deliveryMeasurement += " dispatch=\(elapsedDelivery())ms"
-            try await api.post(pending.endpoint, pending.payload)
-            guard self.api === api, self.draft === outgoingDraft else { return }
+            do {
+                try await api.post(message.endpoint, message.payload)
+            } catch let error as TotError where error.expiredAttachment {
+                guard current() else { return }
+                // Host rejected intake before claiming these files. Recover the originals in order.
+                needsAttachment = true
+                guard let originals = message.photoPreviews, !originals.isEmpty,
+                      originals.map(\.id) == message.photos else { throw TotError.message("Choose the attachment again.") }
+                var replacements: [Photo] = []
+                do {
+                    for photo in originals {
+                        let bytes = try await api.media(photo.url)
+                        guard current() else { throw CancellationError() }
+                        replacements.append(try await api.upload(bytes, name: photo.name, mime: photo.mimeType))
+                    }
+                    guard current() else { throw CancellationError() }
+                } catch {
+                    // None of these temporary replacements has been submitted.
+                    for photo in replacements { try? await api.post("/api/photo/discard", ["id": photo.id]) }
+                    throw error
+                }
+                outgoingDraft.replacePendingPhotos(replacements)
+                guard let renewed = outgoingDraft.pending else { return }
+                publish(renewed)
+                try await saveRecovery()
+                guard current() else { return }
+                needsAttachment = false
+                try await api.post(renewed.endpoint, renewed.payload)
+            }
+            guard current() else { return }
             deliveryMeasurement += " ack=\(elapsedDelivery())ms"
             accepted()
-            // HTTP 202 is the durable intake receipt. A full-history read is independent of
-            // delivery and may be slow/offline; it must never hold the composer spinner.
             scheduleRefresh()
         } catch {
+            guard current() else { return }
             if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
-            self.error = "Delivery needs confirmation. Your exact message is saved. Refresh before retrying. \(error.localizedDescription)"
+            outgoingDraft.parkSubmission(needsAttachment: needsAttachment || (error as? TotError)?.expiredAttachment == true)
+            persist(immediately: true)
+            scheduleRefresh()
         }
     }
 
-    private func publishPending() {
-        guard let pending = draft.pending else { return }
+    private func publish(_ pending: ComposerDraft.Submission) {
         optimistic[pending.id] = ChatMessage(id: pending.id, role: "user", text: pending.text,
             work_id: pending.id, run_id: nil, created_at: pending.createdAt ?? Date().ISO8601Format(),
             photos: pending.photoPreviews, reply_to_message_id: pending.replyTo, localEcho: true)

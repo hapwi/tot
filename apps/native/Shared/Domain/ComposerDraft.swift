@@ -11,6 +11,7 @@ struct ComposerDraft: Codable, Sendable {
     var contextRecords: Data?
     var pending: Submission?
     var pendingSeparated: Bool?
+    var outbox: [Submission]?
 
     struct ReplyReference: Codable, Equatable, Sendable {
         let messageId: String
@@ -23,7 +24,7 @@ struct ComposerDraft: Codable, Sendable {
         let id: String
         /// The exact wire text, including any task reference suffix.
         let text: String
-        let photos: [String]
+        var photos: [String]
         let replyTo: String?
         var createdAt: String? = nil
         var photoPreviews: [Photo]? = nil
@@ -31,6 +32,9 @@ struct ComposerDraft: Codable, Sendable {
         var personaText: String? = nil
         var personaReplyID: String? = nil
         var contextRecords: Data? = nil
+        var needsAttachment: Bool? = nil
+        var editorText: String? = nil
+        var editorReply: ReplyReference? = nil
 
         var endpoint: String {
             guard personaID != nil else { return contextRecords == nil ? "/api/message" : "/api/message/context" }

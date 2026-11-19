@@ -2,6 +2,26 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension ProtocolChecks {
+    @MainActor static func interruptedPhoto() throws {
+        let old = Photo(id: "expired", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=expired")
+        let fresh = Photo(id: "fresh", type: old.type, name: old.name, mimeType: old.mimeType, sizeBytes: old.sizeBytes, url: "/api/photo?id=fresh")
+        let previous = ComposerDraft.Submission(id: "old-send", text: "Look", photos: [old.id], replyTo: "reply", photoPreviews: [old])
+        let editor = ComposerState(.init(text: "Next draft", pending: previous, pendingSeparated: true))
+        editor.parkSubmission()
+        check(editor.text == "Next draft" && editor.pending == nil && editor.outbox.first?.photos == [old.id])
+        editor.beginSubmission(id: "new-send")
+        editor.parkSubmission()
+        editor.resumeSubmission(previous.id)
+        editor.replacePendingPhotos([fresh])
+        let restored = ComposerState(try JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(editor.snapshot)))
+        check(restored.pending?.id == previous.id && restored.pending?.photos == [fresh.id] && restored.pending?.replyTo == "reply")
+        restored.parkSubmission(needsAttachment: true)
+        check(restored.outbox.last?.needsAttachment == true && restored.pending == nil)
+        restored.forget([previous.id])
+        check(restored.outbox.map(\.id) == ["new-send"])
+        print("Interrupted iPhone photo recovery passed")
+    }
+
     @MainActor static func composerRecovery() async throws {
         var saved = ComposerDraft()
         saved.text = "Keep this exact message"

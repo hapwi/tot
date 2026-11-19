@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the limits chart can read from Tot 0.30.0 hosts. Expired chat attachments are recovered when the host still has the file. Interrupted sends stay with their message and leave the composer free. The chat header shows the orb without a clipped nickname.
+
 - iPhone Projects shows repository names and paths in compact, wrapping rows. T3 import settings expand on demand.
 
 - Answer questions and review approvals in the conversation that requested them. The desktop chart icon in the chat toolbar opens provider limits, remaining allowance and reset times.

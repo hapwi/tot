@@ -1,7 +1,7 @@
 import {
   collectLimitAccounts,
-  collectLimitNotices,
-  collectExternalUsageLinks,
+  phoneLimitSnapshot,
+  resetCreditKey,
   limitsSnapshot,
 } from "./shared/usage-limits.ts";
 import { stashFile } from "./chat/stash-files.ts";
@@ -631,14 +631,6 @@ async function body(req: IncomingMessage, limit = 100000) {
   const value: unknown = JSON.parse(raw || "{}");
   if (!isRecord(value)) throw new Error("Expected a JSON object.");
   return value;
-}
-function resetCreditKey(account: ReturnType<typeof collectLimitAccounts>[number]) {
-  if (!account.redeem) return undefined;
-  const pool = account.limits.resetCredits;
-  return (
-    pool?.nextCreditId ??
-    JSON.stringify([account.redeem, pool?.availableCount, account.limits.checkedAt])
-  );
 }
 const server = createServer(async (req, res) => {
   res.setHeader("cache-control", "no-store");
@@ -2255,23 +2247,7 @@ const server = createServer(async (req, res) => {
       if (!deviceControls)
         return json(res, 403, { error: "Provider account limits require full control access." });
       const config = await readUsageConfig(chatProvider);
-      const snapshot = limitsSnapshot(config.providers, config.usageLimitSources);
-      // The paired client needs display values, never the full provider configuration.
-      return json(res, 200, {
-        accounts: collectLimitAccounts(snapshot).map((account) => ({
-          id: account.key,
-          label: account.displayName || account.email || account.driver,
-          provider: account.driver,
-          plan: account.plan,
-          stale: account.stale,
-          checkedAt: account.limits.checkedAt,
-          windows: account.limits.windows,
-          credits: account.limits.resetCredits?.availableCount,
-          creditId: resetCreditKey(account),
-        })),
-        notices: collectLimitNotices(snapshot),
-        links: collectExternalUsageLinks(snapshot),
-      });
+      return json(res, 200, phoneLimitSnapshot(config.providers, config.usageLimitSources));
     }
     if (url.pathname === "/api/workflows") {
       const instanceId = store.get("chat-selection")?.providerId;

@@ -11,7 +11,10 @@ final class ComposerState {
     var contextRecords: Data?
     private(set) var pending: ComposerDraft.Submission?
 
+    private(set) var outbox: [ComposerDraft.Submission]
+
     init(_ saved: ComposerDraft = ComposerDraft()) {
+        outbox = saved.outbox ?? []
         extraTasks = saved.extraTasks ?? []; contextRecords = saved.contextRecords
         text = saved.text; photos = saved.photos; reply = saved.reply; task = saved.task; pending = saved.pending
         // Older builds left the outgoing message in the editor until its receipt arrived.
@@ -19,18 +22,39 @@ final class ComposerState {
     }
 
     var snapshot: ComposerDraft {
-        ComposerDraft(text: text, photos: photos, reply: reply, task: task, extraTasks: extraTasks, contextRecords: contextRecords, pending: pending, pendingSeparated: true)
+        ComposerDraft(text: text, photos: photos, reply: reply, task: task, extraTasks: extraTasks, contextRecords: contextRecords, pending: pending, pendingSeparated: true, outbox: outbox)
     }
 
     func beginSubmission(id: String, personaID: String? = nil, personaText: String? = nil, wireText: String? = nil) {
         guard pending == nil else { return }
         pending = .init(id: id, text: wireText ?? TaskReference.attach(text, task, extraTasks), photos: photos.map(\.id), replyTo: reply?.messageId,
                         createdAt: Date().ISO8601Format(), photoPreviews: photos, personaID: personaID, personaText: personaText,
-                        personaReplyID: personaID != nil && personaID == reply?.personaID ? reply?.sourceID : nil, contextRecords: contextRecords)
+                        personaReplyID: personaID != nil && personaID == reply?.personaID ? reply?.sourceID : nil, contextRecords: contextRecords, editorText: text, editorReply: reply)
         clearEditor()
     }
 
     func acceptSubmission() { pending = nil }
+
+    func parkSubmission(needsAttachment: Bool = false) {
+        guard var message = pending else { return }
+        message.needsAttachment = needsAttachment
+        forget([message.id])
+        outbox.append(message)
+        pending = nil
+    }
+
+    func resumeSubmission(_ id: String) {
+        guard pending == nil, let message = outbox.first(where: { $0.id == id }) else { return }
+        pending = message
+        forget([id])
+    }
+
+    func replacePendingPhotos(_ photos: [Photo]) {
+        pending?.photos = photos.map(\.id)
+        pending?.photoPreviews = photos
+    }
+
+    func forget(_ ids: Set<String>) { outbox.removeAll { ids.contains($0.id) } }
 
     private func clearEditor() { text = ""; photos = []; reply = nil; task = nil; extraTasks = []; contextRecords = nil }
 }
