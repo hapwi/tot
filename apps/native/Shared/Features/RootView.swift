@@ -35,8 +35,12 @@ struct RootView: View {
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            CompanionView(working: store.marbleWorking, waiting: store.marbleWaiting)
+                            CompanionView()
                                 .frame(width: 32, height: 32)
+                                .frame(width: 44, height: 44)
+                                .contentShape(.rect)
+                                // Absorb taps over the decoration before they reach the transcript behind the bar.
+                                .onTapGesture { }
                                 .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
                         }.sharedBackgroundVisibility(.hidden)
                         ToolbarItem(placement: .topBarTrailing) {

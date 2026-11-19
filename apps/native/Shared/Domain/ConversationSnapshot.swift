@@ -28,12 +28,23 @@ struct ConversationSnapshot: Codable, Sendable {
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    static func save(_ data: Data, instance: String) throws {
+    static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
         let allowed = ["instanceId", "rev", "messages", "history", "preferences", "workSummary", "service"]
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
+        if let messages {
+            safe["messages"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Array(messages.suffix(150))))
+        }
+        if let coordinator = source["coordinator"] as? [String: Any],
+           let backend = coordinator["backend"] as? String, let native = coordinator["nativeClient"] as? Bool,
+           let session = coordinator["session"] as? [String: Any],
+           let id = session["id"] as? String, let thread = session["threadId"] as? String,
+           let environment = session["environmentId"] as? String {
+            safe["coordinator"] = ["backend": backend, "nativeClient": native,
+                                   "session": ["id": id, "threadId": thread, "environmentId": environment, "state": "unknown"]]
+        }
         if let summary = source["workSummary"] as? [String: Any] {
             safe["workSummary"] = ["items": Array((summary["items"] as? [[String: Any]] ?? []).prefix(100))]
         }
@@ -53,5 +64,5 @@ struct ConversationSnapshot: Codable, Sendable {
 
 actor ConversationSnapshotWriter {
     static let shared = ConversationSnapshotWriter()
-    func save(_ data: Data, instance: String) throws { try ConversationSnapshot.save(data, instance: instance) }
+    func save(_ data: Data, instance: String, messages: [ChatMessage]) throws { try ConversationSnapshot.save(data, instance: instance, messages: messages) }
 }

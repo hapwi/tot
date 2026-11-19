@@ -22,7 +22,7 @@ interface PanelHost {
       path: string;
       method: string;
       body?: string;
-    }): Promise<{ status: number; json: string }>;
+    }): Promise<{ status: number; json?: string; base64?: string; type?: string }>;
   };
   copy: { postMessage(value: string): Promise<void> };
   proof: { postMessage(id: string): Promise<void> };
@@ -112,6 +112,18 @@ function Panel() {
   );
 }
 
+/**
+ * Settings never show conversation history or worker activity. The full snapshot carries every
+ * work record (~13 MB on a busy host), which outlasts the store's 15 s timeout over a phone link.
+ * The host's native view keeps settings metadata and assignments and drops chat rows and activity.
+ */
+function panelPath(path: string) {
+  if (path === "/api/state") return "/api/state?messages=1&native=1";
+  if (path.startsWith("/api/state/delta?") && !/[?&]native=1(&|$)/.test(path))
+    return path + "&native=1";
+  return path;
+}
+
 async function start() {
   const writeText = (text: string) => host.copy.postMessage(text);
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
@@ -119,11 +131,16 @@ async function start() {
   connectNativePanels(machine, async (path, options = {}) => {
     options.signal?.throwIfAborted();
     const value = await host.request.postMessage({
-      path: path === "/api/state" ? "/api/state?messages=1" : path,
+      path: panelPath(path),
       method: options.method ?? "GET",
       ...(typeof options.body === "string" ? { body: options.body } : {}),
     });
     options.signal?.throwIfAborted();
+    if (value.base64 !== undefined)
+      return new Response(Uint8Array.from(atob(value.base64), (c) => c.charCodeAt(0)), {
+        status: value.status,
+        headers: { "Content-Type": value.type ?? "application/octet-stream" },
+      });
     return new Response(value.json, {
       status: value.status,
       headers: { "Content-Type": "application/json" },

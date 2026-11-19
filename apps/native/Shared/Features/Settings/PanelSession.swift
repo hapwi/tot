@@ -126,6 +126,9 @@ final class PanelSession: NSObject, WKScriptMessageHandlerWithReply, WKURLScheme
                         }
                         bytes = try await api.postData(path, body)
                     }
+                    if method == "GET", let image = Self.imageType(address.path, bytes) {
+                        replyHandler(["status": 200, "base64": bytes.base64EncodedString(), "type": image], nil); return
+                    }
                     guard let json = String(data: bytes, encoding: .utf8) else { throw TotError.message("Expected a JSON response.") }
                     replyHandler(["status": 200, "json": json], nil)
                 } catch TotError.http(let status, let detail) {
@@ -135,6 +138,13 @@ final class PanelSession: NSObject, WKScriptMessageHandlerWithReply, WKURLScheme
             }
         default: replyHandler(nil, "Unknown action.")
         }
+    }
+
+    /// Icons and pictures are bytes, not JSON. SVG must keep its type to render; WebKit sniffs raster formats.
+    private static func imageType(_ path: String, _ bytes: Data) -> String? {
+        guard ["/api/act-as/picture", "/api/project-icon"].contains(path), bytes.count <= 8 * 1024 * 1024 else { return nil }
+        let head = String(decoding: bytes.prefix(512), as: UTF8.self)
+        return head.contains("<svg") ? "image/svg+xml" : "image/png"
     }
 
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {

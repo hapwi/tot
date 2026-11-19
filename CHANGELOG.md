@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- iPhone Settings loads a smaller host snapshot when opening projects, providers and other host-backed pages. Project icons and persona pictures can load through the native bridge.
+- iPhone chat reads messages, replies and run status from the same live conversation as desktop. The working card shows Tot’s orb, and tapping the header orb leaves the conversation in place.
+
 - On full-control iPhone pairings, Tot sends main-chat text over the host’s native conversation socket. You can steer a running response while an earlier message is awaiting acknowledgement. The send button uses a neutral foreground color in light and dark mode.
 
 - On iPhone, provider limits open with the last available allowances and refresh in place. The model picker supports search, and provider logos appear in chat, the model picker and limits.

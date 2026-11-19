@@ -10,7 +10,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     struct Artifact: Codable, Equatable, Identifiable, Sendable { let id, title: String }
     var artifacts: [Artifact]? = nil
     var streaming: Bool?
-    let photos: [Photo]?
+    var photos: [Photo]?
     /// The Tot response a user message replied to (`/api/state` from `message-reply`).
     var reply_to_message_id: String? = nil
     /// Local, immediately displayed receipt; replaced by the host row with the same ID.
