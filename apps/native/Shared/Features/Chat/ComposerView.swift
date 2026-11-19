@@ -4,7 +4,7 @@ import AVFAudio
 import UniformTypeIdentifiers
 
 /// Web `DirectComposer` + `ComposerToolbar`: the editor on top, the model strip and the attach and
-/// send controls underneath, on one opaque rounded surface that never shows the transcript through it.
+/// send controls underneath, on a floating glass surface over the transcript.
 struct ComposerView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
@@ -67,7 +67,12 @@ struct ComposerView: View {
                     focused: Binding(get: { focused }, set: { focused = $0 }),
                     editable: editable, maximumLines: focused ? maxEditorLines : min(3, maxEditorLines))
                     .overlay(alignment: .topLeading) {
-                        if store.draft.text.isEmpty {
+                        if dictation.phase == .recording {
+                            DictationWaveform(dictation: dictation)
+                                .padding(.horizontal, 5)
+                                .frame(maxHeight: .infinity)
+                                .allowsHitTesting(false)
+                        } else if store.draft.text.isEmpty {
                             Text(dictationPrompt ?? (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything")
                                 .font(.tot(.callout)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -340,7 +345,7 @@ struct ComposerView: View {
         switch dictation.phase {
         case .idle: nil
         case .preparing: "Preparing dictation…"
-        case .recording: "Listening…"
+        case .recording: nil
         case .transcribing: "Transcribing…"
         }
     }
@@ -389,5 +394,36 @@ struct ComposerView: View {
         .accessibilityIdentifier(voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
+    }
+}
+
+/// Keep metering updates local to the bars so the editor and transcript retain their layout.
+private struct DictationWaveform: View {
+    let dictation: ComposerDictation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var levels = Array(repeating: CGFloat.zero, count: 64)
+
+    var body: some View {
+        GeometryReader { geometry in
+            let count = min(levels.count, max(1, Int(geometry.size.width / 5)))
+            HStack(spacing: 2) {
+                ForEach(0..<count, id: \.self) { index in
+                    Capsule().fill(.primary)
+                        .frame(maxWidth: 3)
+                        .frame(height: 3 + levels[levels.count - count + index] * 23)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            .animation(reduceMotion ? nil : .linear(duration: 0.075), value: levels)
+        }
+        .frame(height: 28)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Recording dictation")
+        .task {
+            while !Task.isCancelled {
+                levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()]
+                do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
+            }
+        }
     }
 }

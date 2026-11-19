@@ -56,6 +56,7 @@ final class ComposerDictation {
                     AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
                     AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16
                 ])
+                recorder.isMeteringEnabled = true
                 self.recorder = recorder
                 guard recorder.record() else { throw TotError.message("The microphone could not start. Try again.") }
                 transcriber = module
@@ -72,6 +73,7 @@ final class ComposerDictation {
 
     func finish() {
         guard phase == .recording, let url = recordingURL, let module = transcriber, let id = sessionID else { return }
+        guard let recorder, recorder.currentTime >= 0.1 else { cancel(); return }
         operation?.cancel()
         stopMicrophone()
         phase = .transcribing
@@ -81,14 +83,20 @@ final class ComposerDictation {
                 guard sessionID == id else { return }
                 let deliver = insert
                 cancel()
-                if text.isEmpty { notice = "No speech was detected. Try again." }
-                else { deliver?(text) }
+                if !text.isEmpty { deliver?(text) }
             } catch {
                 guard sessionID == id, !Task.isCancelled else { return }
                 cancel()
                 notice = error.localizedDescription
             }
         }
+    }
+
+    /// Scale the recorder's decibel reading into a useful range for quiet and conversational speech.
+    func microphoneLevel() -> CGFloat {
+        guard let recorder, recorder.isRecording else { return 0 }
+        recorder.updateMeters()
+        return CGFloat(min(1, max(0, (recorder.averagePower(forChannel: 0) + 55) / 50)))
     }
 
     static func transcribe(_ url: URL, with module: SpeechTranscriber) async throws -> String {

@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- iPhone supports on-device voice dictation from the empty composer. Tap the waveform, speak, then tap the checkmark to review and send the text.
+- iPhone supports on-device voice dictation from the empty composer. The waveform responds to microphone volume while you speak. Tap the checkmark to review the text. Silent recordings leave the draft empty.
 - iPhone Settings opens as a full-height sheet. Chat and worker threads animate the return to the latest message, and reconnecting shows a compact status.
 - iPhone controls use a neutral tint in both appearances. The larger chat orb and the Settings orb share their activity state. Workers show Tot-owned threads with centered provider marks, and Active tasks follow desktop rules for running work and items needing attention.
-- iPhone chat scrolls to a newly sent bubble and sizes the composer against the docked keyboard. Settings add and refresh controls render their symbols with their glass background during navigation.
+- iPhone chat scrolls to a newly sent bubble and floats the glass composer above scrolling messages and the docked keyboard. Settings add and refresh controls render their symbols with their glass background during navigation.
 
 - iPhone chat inserts outgoing messages on tap and processes live history updates off the UI thread. Host-backed Settings pages reuse session data while refreshing.
 

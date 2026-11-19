@@ -17,12 +17,14 @@ struct ConversationView: View {
     @State private var workerQuestion: String?
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var keyboardOverlap: CGFloat = 0
+    @State private var dockHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
                 let rows = store.conversationRows
-                VStack(spacing: 0) {
+                let bottomInset = dockHeight + keyboardOverlap
+                ZStack(alignment: .bottom) {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             history(proxy: proxy, firstRow: rows.first?.id)
@@ -68,6 +70,9 @@ struct ConversationView: View {
                         }
                         .scrollTargetLayout()
                     }
+                    .contentMargins(.bottom, bottomInset + geometry.safeAreaInsets.bottom, for: .scrollContent)
+                    .scrollEdgeEffectHidden(true, for: .bottom)
+                    .ignoresSafeArea(.container, edges: .bottom)
                     .accessibilityIdentifier("tot.transcript")
                     .scrollPosition($position)
                     .scrollIndicators(.hidden)
@@ -85,7 +90,7 @@ struct ConversationView: View {
                     // while reading history, nothing moves the reader's place.
                     .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
                     .onScrollGeometryChange(for: Bool.self) { geometry in
-                        geometry.visibleRect.maxY - geometry.contentInsets.bottom >= geometry.contentSize.height - 40
+                        geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height + geometry.contentInsets.bottom - 40
                     } action: { _, end in
                         atEnd = end
                         if end {
@@ -147,6 +152,7 @@ struct ConversationView: View {
                         JumpToLatestButton(visible: initialBottomApplied && showJump && !atEnd) {
                             position.scrollTo(edge: .bottom)
                         }
+                        .padding(.bottom, bottomInset)
                     }
                     VStack(spacing: 8) {
                         ErrorBanner()
@@ -158,9 +164,9 @@ struct ConversationView: View {
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
-
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+                    .padding(.bottom, keyboardOverlap)
                 }
-                .padding(.bottom, keyboardOverlap)
             }
             .background { ChatKeyboardBoundary(overlap: $keyboardOverlap) }
         }

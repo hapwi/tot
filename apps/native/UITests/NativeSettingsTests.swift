@@ -10,6 +10,8 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 30))
         guard (editor.value as? String ?? "").isEmpty else { throw XCTSkip("Preserve the existing draft") }
         XCTAssertTrue(app.buttons["tot.dictate"].isHittable)
+        let transcript = app.scrollViews["tot.transcript"]
+        XCTAssertGreaterThan(transcript.frame.maxY, editor.frame.maxY, "Messages extend behind the glass composer")
         let resting = editor.frame.midY
         editor.tap()
         let keyboard = app.keyboards.firstMatch
@@ -19,7 +21,6 @@ final class NativeSettingsTests: XCTestCase {
         image.name = "Composer with docked keyboard"
         image.lifetime = .keepAlways
         add(image)
-        let transcript = app.scrollViews["tot.transcript"]
         let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
         let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
         start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
