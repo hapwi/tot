@@ -82,9 +82,10 @@ final class TotStore {
     var selectedPersona: String?
     private var loadedPersonas = false
     private var personaNames: [String: String] = [:]
+    /// Saved personas in host order, with what Tot needs to offer them in an ordinary message.
+    private(set) var personaSummaries: [PersonaSummary] = []
     /// Saved persona identity (picture or icon, color) for speaker headers.
     private(set) var personaProfiles: [String: PersonaProfile] = [:]
-    var personaCommands: [String] { personaNames.keys.sorted() }
     func personaName(_ id: String) -> String { personaNames[id] ?? id }
     private var cursor: String?
     private var foreground = false
@@ -436,7 +437,7 @@ final class TotStore {
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]; knownOrder = []
         draft.parkSubmission()
         for message in draft.outbox { publish(message) }
-        workByID = [:]; loadedPersonas = false; personaNames = [:]; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+        workByID = [:]; loadedPersonas = false; personaNames = [:]; personaSummaries = []; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         restoreCachedConversation()
         phase = "Connecting"
@@ -491,7 +492,7 @@ final class TotStore {
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; loadedPersonas = false; personaNames = [:]; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+            workByID = [:]; loadedPersonas = false; personaNames = [:]; personaSummaries = []; personaProfiles = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -740,6 +741,7 @@ final class TotStore {
             struct Persona: Decodable, Sendable {
                 let id: String; let name: String; let working: Bool?; let attention: String?; let threads: [Activity]?
                 let icon: String?; let color: String?; let updatedAt: String?
+                let description: String?; let threadId: String?
                 var activeThreads: [Activity] {
                     if let threads, !threads.isEmpty { return threads }
                     return [Activity(working: working, attention: attention)]
@@ -753,6 +755,9 @@ final class TotStore {
                 personaWorking = threads.contains { $0.working == true && $0.attention == nil }
                 loadedPersonas = true
                 personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
+                personaSummaries = catalog.personas.map {
+                    PersonaSummary(id: $0.id, name: $0.name, description: $0.description ?? "", threadId: $0.threadId)
+                }
                 personaProfiles = Dictionary(catalog.personas.map {
                     ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
                                            color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? ""))
@@ -798,6 +803,7 @@ final class TotStore {
         }
         let text = TaskReference.attach(draft.text, draft.task, draft.extraTasks)
         guard text.utf16.count <= 30000 else { error = "Messages can contain at most 30,000 characters."; return }
+        if let notice = composerNotice { error = notice; return }
         let outgoingDraft = draft
         deliveryStarted = .now
         let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -809,7 +815,10 @@ final class TotStore {
             recipient = route.id
             let plain = route.command ? command.map { String(trimmed[$0.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? trimmed : trimmed
             let decorated = try DesktopDraftRules.text(draft.text, context: draft.contextRecords)
-            wireText = TaskReference.attach(decorated.isEmpty && draft.contextRecords != nil ? "Review the attached context." : decorated, draft.task, draft.extraTasks)
+            let referenced = TaskReference.attach(decorated.isEmpty && draft.contextRecords != nil ? "Review the attached context." : decorated, draft.task, draft.extraTasks)
+            // A quoted Tot reply answers Tot; a hidden selection must not tell Tot to stay silent.
+            wireText = recipient != nil ? referenced
+                : try DesktopDraftRules.actAs(referenced, personas: personaSummaries, selected: draft.reply == nil ? selectedPersona : nil)
             guard wireText.utf16.count <= 30000 else { throw TotError.message("The message and its references exceed 30,000 characters.") }
             if recipient != nil {
                 let addressed = try DesktopDraftRules.text(plain, context: draft.contextRecords)
@@ -847,6 +856,25 @@ final class TotStore {
                 await dispatch(pending, from: outgoingDraft)
             }
         }
+    }
+
+    /// Desktop `/customize` keeps its command in the message and needs words describing the change.
+    var customizeRequest: String? {
+        guard let match = draft.text.firstMatch(of: /^\s*\/customize(?=\s|$)/.ignoresCase()) else { return nil }
+        return String(draft.text[match.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Whether messages currently go to the selected persona or Create a persona. A quoted reply
+    /// and `/customize` take precedence over the selection without clearing it.
+    var personaSelectionApplies: Bool { selectedPersona != nil && draft.reply == nil && customizeRequest == nil }
+
+    /// Desktop's composer notices that keep a draft from sending until it is corrected.
+    var composerNotice: String? {
+        if customizeRequest == "", draft.photos.isEmpty { return "Describe the change, like “make the chat text larger.”" }
+        if personaSelectionApplies, let id = selectedPersona, id != "actas", personaNames[id] == nil {
+            return loadedPersonas ? "The selected persona is unavailable. Remove it or choose another." : "Loading the selected persona…"
+        }
+        return nil
     }
 
     func awaitsSendEntrance(_ id: String) -> Bool { sendEntrances.contains(id) }
@@ -1266,6 +1294,12 @@ final class TotStore {
         link?.invalidate(); link = nil
         action()
     }
+}
+
+/// A saved persona as an ordinary message describes it to Tot.
+struct PersonaSummary: Equatable, Sendable {
+    let id, name, description: String
+    let threadId: String?
 }
 
 /// A persona's saved name and picture, as the transcript shows it beside its replies.

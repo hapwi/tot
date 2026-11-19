@@ -10,8 +10,11 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
     let state: String
     let blocked: Bool?
     let dismissedAt: String?
-    struct Review: Decodable, Sendable { let kind: String? }
+    struct Review: Decodable, Sendable { let kind: String?; let needs: String? }
     let review: Review?
+    struct StatusOverride: Decodable, Sendable { let reason: String? }
+    /// A host-recorded status that replaces the derived one (web `statusOverride`).
+    let statusOverride: StatusOverride?
     let finishedAt: String?
     let isWorking: Bool?
     let label: String
@@ -36,13 +39,14 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
     func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     private enum Key: String, CodingKey {
-        case projectId, review, blocked, dismissedAt, finishedAt, isWorking, id, title, project, state, label, reason, next, progress, activity, result, updatedAt
+        case projectId, review, statusOverride, blocked, dismissedAt, finishedAt, isWorking, id, title, project, state, label, reason, next, progress, activity, result, updatedAt
         case threads, pullRequests, shipments, remaining, workIds, chatRuns, chatMessages, resultSummaries
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: Key.self)
         review = try? container.decodeIfPresent(Review.self, forKey: .review)
+        statusOverride = try? container.decodeIfPresent(StatusOverride.self, forKey: .statusOverride)
         blocked = try? container.decodeIfPresent(Bool.self, forKey: .blocked)
         dismissedAt = try? container.decodeIfPresent(String.self, forKey: .dismissedAt)
         finishedAt = try? container.decodeIfPresent(String.self, forKey: .finishedAt)
@@ -103,10 +107,47 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
         return replies.first(where: { chatRuns.contains($0.run_id ?? "") })?.id
     }
 
+    /// Web `inlineOutcome(taskOutcome(item))`: inline in the conversation only once there is
+    /// something to inspect. Pending questions are host-side and not part of this summary.
     var showsConversationOutcome: Bool {
         guard !working, !["working", "checking", "queued", "held", "budget-wait"].contains(state) else { return false }
-        return [activity, result, reason].contains { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false } ||
-            !pullRequests.isEmpty || !shipments.isEmpty || remaining.contains { $0.gate == "check" }
+        let changed = outcomeChanged != nil
+        let links = !pullRequests.isEmpty || shipments.contains { $0.commitUrl?.isEmpty == false }
+        let reviewNeed = state == "ready-to-test" ? (review?.needs ?? reason) : nil
+        let waiting = reviewNeed?.isEmpty == false || remaining.contains { $0.gate == "check" }
+        return (state != "needs-input" || changed || links) && (changed || links || waiting || outcomeShipment != nil)
+    }
+
+    /// Web `taskOutcome().status`.
+    var outcomeStatus: String { statusOverride == nil && state == "ready-to-test" ? "Ready for review" : label }
+    /// Web `taskOutcome().shipment`: reviewable or merged work is never described as shipped.
+    var outcomeShipment: String? {
+        guard statusOverride == nil, state != "shipped", shipments.isEmpty else { return nil }
+        return state == "ready-to-test" || !pullRequests.isEmpty ? "Not shipped" : nil
+    }
+    /// Web `taskOutcome().changed`: one readable paragraph of what changed, without Markdown.
+    var outcomeChanged: String? {
+        let source = statusOverride != nil ? statusOverride?.reason
+            : ["failed", "blocked"].contains(state) ? (reason ?? result) : (activity ?? result)
+        return Self.plainSummary(source)
+    }
+
+    /// Web `plainSummary` (web/src/lib/outcomes.ts): the first non-heading paragraph with link
+    /// text kept, list/quote markers and emphasis removed, whitespace collapsed.
+    static func plainSummary(_ text: String?, limit: Int = 220) -> String? {
+        for part in (text ?? "").replacing(/\n\s*\n/, with: "\u{0}").split(separator: "\u{0}", omittingEmptySubsequences: false) {
+            if part.wholeMatch(of: /\s*#{1,6}\s[^\n]*/) != nil { continue }
+            let block = String(part)
+                .replacing(/!?\[([^\]\n]*)\]\([^)\n]*\)/) { String($0.output.1) }
+                .replacing(/^\s*(?:[#>]+|[-*+]|\d+\.)\s*/.anchorsMatchLineEndings(), with: "")
+                .replacing(/[*_`]/, with: "")
+                .replacing(/\s+/, with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !block.isEmpty else { continue }
+            guard block.count > limit else { return block }
+            return String(block.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+        }
+        return nil
     }
 
     struct PullRequest: Decodable, Identifiable, Sendable {

@@ -14,7 +14,16 @@ struct ComposerTextView: UIViewRepresentable {
     let placeholder: String
     let maximumLines: Int
     let pasteAttachments: ([NSItemProvider]) -> Void
+    /// The caret's UTF-16 offset as the person moves it; programmatic text changes do not report.
+    var caretChanged: ((Int) -> Void)? = nil
+    /// A one-time caret placement, applied after the text it belongs to.
+    var caretRequest: CaretRequest? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    struct CaretRequest: Equatable {
+        let id = UUID()
+        let location: Int
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -67,11 +76,17 @@ struct ComposerTextView: UIViewRepresentable {
         if view.bounces != (focused || view.overflows) { view.bounces = focused || view.overflows }
         if !view.isSelectable { view.isSelectable = true }
         if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }
+        context.coordinator.updating = true
         if view.text != text {
             let selection = view.selectedRange
             view.text = text
             view.selectedRange = NSRange(location: min(selection.location, view.text.utf16.count), length: 0)
         }
+        if let caretRequest, context.coordinator.appliedCaret != caretRequest.id {
+            context.coordinator.appliedCaret = caretRequest.id
+            view.selectedRange = NSRange(location: min(max(0, caretRequest.location), view.text.utf16.count), length: 0)
+        }
+        context.coordinator.updating = false
         // Replacing the text resets typing attributes, so restore the kerning the sizing pass measures.
         if view.typingAttributes[.kern] as? Double != -0.15 { view.typingAttributes[.kern] = -0.15 }
         // Interactive dismissal temporarily changes responder state while UIKit tracks the
@@ -230,6 +245,8 @@ struct ComposerTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: ComposerTextView
         var requestedFocus = false
+        var updating = false
+        var appliedCaret: UUID?
         init(_ parent: ComposerTextView) { self.parent = parent }
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             !parent.voiceActive
@@ -239,6 +256,10 @@ struct ComposerTextView: UIViewRepresentable {
             view.invalidateIntrinsicContentSize()
             (view as? Editor)?.needsSelectionReveal = true
             view.setNeedsLayout()
+        }
+        func textViewDidChangeSelection(_ view: UITextView) {
+            guard !updating else { return }
+            parent.caretChanged?(view.selectedRange.location + view.selectedRange.length)
         }
         func textViewDidBeginEditing(_ textView: UITextView) { if !parent.focused { parent.focused = true } }
         func textViewDidEndEditing(_ textView: UITextView) { if parent.focused { parent.focused = false } }

@@ -276,7 +276,7 @@ struct WorkerThreadView: View {
             }
         } else if item.isAssistant {
             VStack(alignment: .leading, spacing: 6) {
-                MarkdownView(text: text).foregroundStyle(theme.foreground.opacity(0.9))
+                ResultMarkdown(text: text).foregroundStyle(theme.foreground.opacity(0.9))
                 moreText(item)
             }
         } else {
