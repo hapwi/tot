@@ -85,7 +85,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.33.2 - pending publication
+## 0.33.2 - 2026-11-19
+
+Published as [`v0.33.2`](https://github.com/hapwi/tot/releases/tag/v0.33.2) from `8d77fcb1e20079f93c880f1d7162c3d82756dccc`. GitHub release `452005692` was marked Latest stable with twelve verified assets.
 
 - Tot asks what to call you during introductions and carries your saved name across sessions. Other personal details you share, such as your address, are retrieved from host memory when relevant.
 
