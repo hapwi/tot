@@ -204,12 +204,11 @@ struct ComposerView: View {
                 }
                 submissionControl
             }
-            DictationWaveform(phase: voicePhase, reveal: voiceActive ? 1 : 0, level: {
+            DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
                 previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
             })
                 .animation(voiceAnimation, value: voiceActive)
                 .allowsHitTesting(false)
-                .accessibilityHidden(!voiceActive)
                 .zIndex(-1)
         }
     }
@@ -488,6 +487,8 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 /// hands the interpolated value to the main-actor bars, which own the sampled levels.
 private nonisolated struct DictationWaveform: View, Animatable {
     let phase: ComposerDictation.Phase
+    /// Whether voice input is active; the waveform is an accessibility element only then.
+    let active: Bool
     var reveal: CGFloat
     let level: @MainActor () -> CGFloat
     var animatableData: CGFloat {
@@ -502,12 +503,13 @@ private nonisolated struct DictationWaveform: View, Animatable {
     }
 
     @MainActor var body: some View {
-        DictationBars(phase: phase, shown: min(1, max(0, reveal)), level: level)
+        DictationBars(phase: phase, active: active, shown: min(1, max(0, reveal)), level: level)
     }
 }
 
 private struct DictationBars: View {
     let phase: ComposerDictation.Phase
+    let active: Bool
     let shown: CGFloat
     let level: @MainActor () -> CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -535,9 +537,12 @@ private struct DictationBars: View {
             }
             .clipped()
         }
+        // Hide on the element node itself: hiding an ancestor inside the composer layout leaves this
+        // element in the tree once idle. The view stays mounted so the exit animation and levels keep.
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(phase == .recording ? "Recording dictation" : "Dictation")
-        .accessibilityIdentifier("tot.dictation.waveform")
+        .accessibilityIdentifier(active ? "tot.dictation.waveform" : "")
+        .accessibilityHidden(!active)
         // Reset synchronously so a new session never forms from the previous session's bars.
         .onChange(of: phase) { old, new in
             if old == .idle, new != .idle { levels = Array(repeating: 0, count: levels.count) }

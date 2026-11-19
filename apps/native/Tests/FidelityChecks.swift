@@ -161,6 +161,9 @@ extension ProtocolChecks {
         let latest = ChatMessage(id: "latest", role: "assistant", text: "Latest answer", work_id: "work", run_id: "run", created_at: "2026-11-02T01:30:35Z", photos: nil)
         let rows = ConversationRow.build(messages: [first, user, latest], activityStarts: [:])
         check(rows.firstIndex { $0.contains(message: user.id) }! < rows.firstIndex { $0.contains(message: latest.id) }!, "A reply after a steering message must stay after that message")
+        // A reply cut short by the steer can become durable after the answer that replaced it.
+        let late = ConversationInput(optimistic: [:], older: [], recent: [user, latest, first], replies: [], thread: [], activity: [:], tasks: []).project().rows
+        check(late == rows, "A late-durable reply cut short by a steer keeps its place above the steer")
         let persona = ChatMessage(id: "tot-chat-message:native:act-as-reply:run", role: "assistant", text: "[[act-as:fantasy]]\n\nTeam review", work_id: nil, run_id: nil, created_at: "2026-11-02T05:04:57Z", photos: nil)
         check(persona.visibleText == "Team review", "Persona attribution must not leak its wire marker into the answer")
         let history = ConversationHistory.reconcile(previous: [first, user], recent: [latest], older: [], cursor: "before-first", recentCursor: "before-latest")

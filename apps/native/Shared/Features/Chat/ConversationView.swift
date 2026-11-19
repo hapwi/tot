@@ -63,10 +63,16 @@ private struct ConversationTranscript: View {
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
+    /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
+    @ScaledMetric(relativeTo: .footnote) private var cardSlot: CGFloat = 50
+    private static let cardGap: CGFloat = 6
     // Following pauses only when the reader scrolls away, not when a message grows.
     @State private var following = true
     @State private var userScrolling = false
     @State private var atEnd = true
+    /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
+    @State private var returning = false
+    @State private var scroller = TranscriptScroller()
     @State private var initialBottomApplied = false
     @Binding var questionTarget: String?
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
@@ -105,6 +111,7 @@ private struct ConversationTranscript: View {
                             .accessibilityHidden(true)
                     }
                     .scrollTargetLayout()
+                    .background(TranscriptScrollerLocator(scroller: scroller))
                 }
                 .scrollEdgeEffectHidden(true, for: .bottom)
                 .accessibilityIdentifier("tot.transcript")
@@ -117,7 +124,7 @@ private struct ConversationTranscript: View {
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
                     let visible = ids.contains("tot.transcript.end")
                     atEnd = visible
-                    if visible { following = true }
+                    if visible { following = true; returning = false }
                     else if userScrolling {
                         following = false
                     }
@@ -125,12 +132,12 @@ private struct ConversationTranscript: View {
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(.bottom, for: .alignment)
-                // While following, keyboard, dock and streaming size changes keep the end in view;
+                // While following, keyboard, composer and streaming size changes keep the end in view;
                 // while reading history, nothing moves the reader's place.
                 .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
-                // The size-change anchor misses viewport changes while the keyboard is up (activity or a
-                // request docking, the keyboard returning during a send). A following reader is put back on
-                // the latest message; a history reader is never moved.
+                // The size-change anchor misses viewport changes while the keyboard is up (the keyboard
+                // returning during a send). A following reader is put back on the latest message; a history
+                // reader is never moved. Dock cards never change the viewport.
                 .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
                     TranscriptViewport(
                         height: (geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom).rounded(),
@@ -141,7 +148,9 @@ private struct ConversationTranscript: View {
                 }
                 .onScrollPhaseChange { _, phase in
                     let wasScrolling = userScrolling
-                    userScrolling = phase == .interacting || phase == .decelerating
+                    // A drag always belongs to the reader, including one that interrupts a jump to latest.
+                    if phase == .interacting { returning = false }
+                    userScrolling = !returning && (phase == .interacting || phase == .decelerating)
                     if userScrolling {
                         following = false
                     }
@@ -158,7 +167,7 @@ private struct ConversationTranscript: View {
                 }
                 .onChange(of: rows.last?.id) { _, last in
                     if let outgoing = store.lastOutgoingMessageId, last == "message:\(outgoing)" { return }
-                    if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
+                    if returning || (following && !userScrolling) { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: store.jumpTarget) { _, target in
                     // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
@@ -177,37 +186,35 @@ private struct ConversationTranscript: View {
 
                 .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }
                 .scrollEdgeEffectStyle(.soft, for: .top)
+                // The transcript inset is the composer plus a fixed slot for one compact card (the working
+                // pill, an activity pill or a collapsed request), reserved even while idle. Cards float in
+                // that slot and overlay any extra height, so neither the composer nor any transcript row
+                // moves when they arrive, change or leave; only the keyboard and the composer's own size
+                // change the inset.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    let docked = store.dockedRequests(for: nil)
-                    VStack(spacing: 8) {
-                        ErrorBanner()
-                        VStack(spacing: 6) {
-                            AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
-                            if !docked.isEmpty {
-                                // Bounded by the room above the keyboard; the transcript keeps a readable strip.
-                                RequestDock(requests: docked, maxHeight: min(520, max(200, geometry.size.height * 0.6)),
-                                            openThread: { worker, key in workerQuestion = key; openWorker = worker },
-                                            focus: $dockFocus)
-                            }
-                            ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
-                        }
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: cardSlot)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                        ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
                     }
+                    .overlay(alignment: .top) { dockCards(height: geometry.size.height) }
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
-                    // Activity and requests arrive and leave in one transaction with the transcript inset:
-                    // a following reader stays on the latest message, a history reader keeps their place.
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: DockLayout(store: store, requests: docked))
-                    .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
+                    .transformAnchorPreference(key: DockBounds.self, value: .bounds) { $0.append($1) }
                 }
-                .overlayPreferenceValue(ComposerBounds.self) { anchor in
-                    if let anchor {
+                .overlayPreferenceValue(DockBounds.self) { anchors in
+                    if !anchors.isEmpty {
                         GeometryReader { surface in
                             JumpToLatestButton(visible: initialBottomApplied && !following && !atEnd) {
-                                following = true
-                                proxy.scrollTo("tot.transcript.end", anchor: .bottom)
+                                // Coasting history keeps its own inertia, which fights the jump. End it first
+                                // so the jump's native animation alone carries the reader down.
+                                scroller.view?.stopScrollingAndZooming()
+                                returning = true
+                                userScrolling = false
+                                position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
                             }
-                            .position(x: surface.size.width / 2, y: surface[anchor].minY - 25)
+                            .position(x: surface.size.width / 2, y: anchors.map { surface[$0].minY }.min()! - 25)
                         }
                     }
                 }
@@ -217,6 +224,31 @@ private struct ConversationTranscript: View {
         .sheet(item: $openWorker) { worker in
             NavigationStack { WorkerThreadView(worker: worker, requestKey: workerQuestion).toolbar { Button("Done") { openWorker = nil } } }.sheetSizing()
         }
+    }
+
+    /// Error, activity and request cards above the composer. Their bottom sits a card gap above the
+    /// composer and they grow upward over the reserved slot and, when taller, over the transcript.
+    /// Empty space around them passes touches to the transcript behind.
+    private func dockCards(height: CGFloat) -> some View {
+        let docked = store.dockedRequests(for: nil)
+        return VStack(spacing: 8) {
+            ErrorBanner()
+            VStack(spacing: Self.cardGap) {
+                AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
+                if !docked.isEmpty {
+                    // Bounded by the room above the keyboard; the transcript keeps a readable strip.
+                    RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),
+                                openThread: { worker, key in workerQuestion = key; openWorker = worker },
+                                focus: $dockFocus)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        // Card changes animate locally; nothing outside the cards moves with them.
+        .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: DockLayout(store: store, requests: docked))
+        .anchorPreference(key: DockBounds.self, value: .bounds) { [$0] }
+        .frame(height: height, alignment: .bottom)
+        .alignmentGuide(.top) { $0[.bottom] - (cardSlot - Self.cardGap) }
     }
 
     @ViewBuilder
@@ -273,7 +305,36 @@ private struct ConversationTranscript: View {
 
 
 
-/// What changes the height of the dock above the composer, apart from typing.
+/// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
+@MainActor private final class TranscriptScroller {
+    weak var view: UIScrollView?
+}
+
+private struct TranscriptScrollerLocator: UIViewRepresentable {
+    let scroller: TranscriptScroller
+
+    func makeUIView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.scroller = scroller
+        probe.isUserInteractionEnabled = false
+        probe.isAccessibilityElement = false
+        return probe
+    }
+
+    func updateUIView(_ probe: Probe, context: Context) { probe.scroller = scroller }
+
+    final class Probe: UIView {
+        weak var scroller: TranscriptScroller?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            var view = superview
+            while let current = view, !(current is UIScrollView) { view = current.superview }
+            scroller?.view = view as? UIScrollView
+        }
+    }
+}
+
+/// What changes the floating cards above the composer.
 private struct DockLayout: Equatable {
     let activity: Bool
     let requests: [String]
@@ -291,9 +352,10 @@ private struct TranscriptViewport: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.height == rhs.height }
 }
 
-private struct ComposerBounds: PreferenceKey {
-    static let defaultValue: Anchor<CGRect>? = nil
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = nextValue() ?? value }
+/// The composer inset and the floating cards; jump-to-latest sits above whichever is higher.
+private struct DockBounds: PreferenceKey {
+    static let defaultValue: [Anchor<CGRect>] = []
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) { value += nextValue() }
 }
 
 /// Web `Marker` separator: a centered day label between hairlines.

@@ -93,10 +93,16 @@ final class ViewportTests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
         app.buttons["Activity"].tap()
         assertLatest(latest, above: app.scrollViews["tot.task-cards"])
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "Activity must not move a pinned reader")
+        XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1, "Activity must not move the composer")
         app.buttons["Activity"].tap()
         assertLatest(latest, above: composer)
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2)
+        XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
         dismissKeyboard(app, composer)
         assertLatest(latest, above: composer)
         XCTAssertEqual(latest.frame.maxY, restingY, accuracy: 2)
@@ -321,8 +327,9 @@ final class ViewportTests: XCTestCase {
         attachment.name = "tap-to-visible"; attachment.lifetime = .keepAlways; add(attachment)
     }
 
-    /// Activity pills arrive and leave with the transcript inset: sampled during the transition, the
-    /// latest message never slips under them, and a history reader never moves.
+    /// Activity pills float in the slot reserved above the composer: sampled during the transition,
+    /// neither the latest message nor the composer moves, the pill never covers the latest message,
+    /// and a history reader never moves.
     func testActivityInsetDuringTransitions() {
         continueAfterFailure = false
         let app = launch()
@@ -331,12 +338,15 @@ final class ViewportTests: XCTestCase {
         let composer = app.textViews["tot.composer"]
         let cards = app.scrollViews["tot.task-cards"]
         assertLatest(latest, above: composer)
-        app.buttons["Activity"].tap()
-        sampleLatest(latest, above: { cards.exists ? cards : composer })
-        assertLatest(latest, above: cards)
-        app.buttons["Activity"].tap()
-        sampleLatest(latest, above: { cards.exists ? cards : composer })
-        assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
+        for _ in 0..<2 {
+            app.buttons["Activity"].tap()
+            sampleSteady(latest, at: pinnedY)
+            sampleSteady(composer, at: composerY, "The composer moved")
+            if cards.exists { assertLatest(latest, above: cards) }
+        }
+        XCTAssertFalse(cards.exists)
 
         let reading = readingRow(app, composer)
         let position = reading.frame.minY
@@ -345,6 +355,41 @@ final class ViewportTests: XCTestCase {
             sampleSteady(reading, at: position)
         }
         capture("activity-inset-transitions")
+    }
+
+    /// The working pill appears on send and leaves when the reply completes. Its room is reserved
+    /// from the start, so a pinned reader, a history reader and the composer all stay put, and the
+    /// pill never covers the latest message.
+    func testWorkingPillNeverMovesThread() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let pill = app.descendants(matching: .any)["tot.coordinator-working"].firstMatch
+        assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
+        app.buttons["Working"].tap()
+        sampleSteady(latest, at: pinnedY)
+        sampleSteady(composer, at: composerY, "The composer moved")
+        XCTAssertTrue(pill.waitForExistence(timeout: 3))
+        assertLatest(latest, above: pill)
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2)
+        app.buttons["Working"].tap()
+        sampleSteady(latest, at: pinnedY)
+        sampleSteady(composer, at: composerY, "The composer moved")
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "Completion must not drop the thread")
+
+        let reading = readingRow(app, composer)
+        let position = reading.frame.minY
+        for _ in 0..<2 {
+            app.buttons["Working"].tap()
+            sampleSteady(reading, at: position)
+            sampleSteady(composer, at: composerY, "The composer moved")
+        }
+        capture("working-pill-steady")
     }
 
     /// T3 mobile-style docked question: bounded above the keyboard, collapsible without losing the
@@ -358,10 +403,18 @@ final class ViewportTests: XCTestCase {
         let draft = composer.value as? String
         let card = app.descendants(matching: .any)["tot.request.fixture-question"].firstMatch
         let bar = app.buttons["tot.request-dock.bar"]
+        assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
+        // The expanded card overlays the thread above the reserved slot; nothing behind it moves.
         app.buttons["Question"].tap()
-        sampleLatest(latest, above: { card.exists ? card : composer })
+        sampleSteady(latest, at: pinnedY)
+        sampleSteady(composer, at: composerY, "The composer moved")
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        assertLatest(latest, above: card)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "A docked request must not move a pinned reader")
+        XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
+        XCTAssertEqual(card.frame.maxY, composerY - 6, accuracy: 3, "The card floats just above the composer")
         XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.62, "The card stays bounded")
         XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'tot.request.fixture-question'")).count > 1)
 
@@ -385,6 +438,7 @@ final class ViewportTests: XCTestCase {
         XCTAssertTrue(bar.waitForExistence(timeout: 3))
         XCTAssertFalse(card.exists)
         XCTAssertEqual(composer.value as? String, draft, "Collapsing keeps the chat draft")
+        // The collapsed bar fits the reserved slot, so the latest message stays clear of it.
         assertLatest(latest, above: bar)
         capture("docked-question-collapsed")
         bar.tap()
@@ -404,15 +458,20 @@ final class ViewportTests: XCTestCase {
 
         let reading = readingRow(app, composer)
         let position = reading.frame.minY
+        let restingComposerY = composer.frame.minY
         app.buttons["tot.request-dock.collapse"].firstMatch.tap()
         sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
         bar.tap()
         sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
         app.buttons["Question"].tap()
         sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
         XCTAssertFalse(card.exists)
         app.buttons["Question"].tap()
         sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
         XCTAssertTrue(card.exists && narrow.isSelected, "A returning request keeps its draft")
         XCTAssertEqual(composer.value as? String, draft)
         capture("docked-question-reader-unmoved")
@@ -458,17 +517,11 @@ final class ViewportTests: XCTestCase {
         }
     }
 
-    /// Samples while the dock animates; each sample allows only the drift between two queries.
-    private func sampleLatest(_ latest: XCUIElement, above dock: () -> XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    /// Samples while the cards animate; nothing behind them may move.
+    private func sampleSteady(_ element: XCUIElement, at y: CGFloat, _ message: String = "The reader moved",
+                              file: StaticString = #filePath, line: UInt = #line) {
         for _ in 0..<6 {
-            XCTAssertLessThanOrEqual(latest.frame.maxY, dock().frame.minY + 6, "Latest message slipped under the dock", file: file, line: line)
-            Thread.sleep(forTimeInterval: 0.04)
-        }
-    }
-
-    private func sampleSteady(_ element: XCUIElement, at y: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
-        for _ in 0..<6 {
-            XCTAssertEqual(element.frame.minY, y, accuracy: 2, "The history reader moved", file: file, line: line)
+            XCTAssertEqual(element.frame.minY, y, accuracy: 2, message, file: file, line: line)
             Thread.sleep(forTimeInterval: 0.04)
         }
     }

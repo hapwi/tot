@@ -3,7 +3,7 @@
 TOT_IOS_BUNDLE_ID = dev.tot.native
 
 TOT_APP_VERSION = 0.6.0
-TOT_BUILD_NUMBER = 76
+TOT_BUILD_NUMBER = 77
 TOT_APNS_ENVIRONMENT = development
 
 #include? "Local.xcconfig"
