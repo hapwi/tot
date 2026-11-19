@@ -12,7 +12,7 @@ swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Domain/ComposerState.swift Shared/Domain/DraftWriter.swift Shared/Domain/BrowserAddress.swift Shared/Domain/DroppedAttachment.swift \
   Shared/Domain/ComposerConfiguration.swift \
   Shared/Domain/Agent.swift Shared/Domain/ProjectActivity.swift Shared/Domain/Lossy.swift Shared/Domain/Photo.swift Shared/Domain/ChatMessage.swift \
-  Shared/Domain/WorkerResult.swift Shared/Domain/TotResultCard.swift Shared/Domain/ConversationRow.swift Shared/Domain/ConversationHistory.swift Shared/Domain/ConversationSnapshot.swift Shared/Domain/ConnectionIssue.swift \
+  Shared/Domain/WorkerResult.swift Shared/Domain/TotResultCard.swift Shared/Domain/ConversationVisual.swift Shared/Domain/ConversationRow.swift Shared/Domain/ConversationHistory.swift Shared/Domain/ConversationSnapshot.swift Shared/Domain/ConnectionIssue.swift \
   Shared/Domain/LiveThread.swift Shared/Domain/PendingRequest.swift Shared/Domain/WorkerReference.swift \
   Shared/Upstream/NativeTimestampParser.swift Shared/Domain/TaskSummary.swift Shared/Domain/BackendState.swift \
   Shared/Domain/CompanionAppearance.swift Shared/Domain/CompanionAccent.swift \

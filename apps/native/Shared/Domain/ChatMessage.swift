@@ -15,6 +15,8 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     var reply_to_message_id: String? = nil
     /// Local, immediately displayed receipt; replaced by the host row with the same ID.
     var localEcho: Bool? = nil
+    /// A user-facing tool result occupies its own row in the native turn order.
+    var visual: ConversationVisual? = nil
 
     /// Desktop appends a JSON persona note after the user's text and any task references.
     var presentationText: String {
@@ -45,7 +47,7 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
 
     /// A message that is only a task reference shows nothing, as on the web.
     var hasContent: Bool {
-        !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos?.isEmpty == false || artifacts?.isEmpty == false || !taskReferences.isEmpty
+        visual != nil || !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos?.isEmpty == false || artifacts?.isEmpty == false || !taskReferences.isEmpty
     }
 }
 

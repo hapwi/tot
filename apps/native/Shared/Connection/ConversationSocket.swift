@@ -17,6 +17,7 @@ final class ConversationSocket {
         var requestId: String?
         var deadline: Task<Void, Never>?
     }
+    private typealias ItemReceipt = AsyncThrowingStream<Data, Error>
 
     private static let receiptDeadline: Duration = .seconds(45)
     private static let reconciliationGrace: Duration = .seconds(10)
@@ -36,6 +37,7 @@ final class ConversationSocket {
     private var writes: [String: Write] = [:]
     /// Live dispatch request id to message id, for the current channel only.
     private var requests: [String: String] = [:]
+    private var itemReads: [String: ItemReceipt.Continuation] = [:]
     private var subscription: String?
     private var synchronized = false
     /// Last applied thread sequence; resubscriptions resume after it.
@@ -163,6 +165,31 @@ final class ConversationSocket {
             "queuedRunId": run, "targetRunId": targetRun
         ], key: key)
         for try await _ in receipt {}
+    }
+
+    /// Reads the detail for a user-facing card on the existing authenticated conversation socket.
+    func readTurnItem(_ lookup: ConversationVisual.Lookup) async throws -> Data {
+        let channel = try await connect()
+        try Task.checkCancellation()
+        let id = nextRequestId()
+        let bytes = try JSONSerialization.data(withJSONObject: [
+            "_tag": "Request", "id": id, "tag": "orchestration.getTurnItem", "headers": [],
+            "payload": ["threadId": lookup.threadId, "itemId": lookup.itemId]
+        ])
+        let (receipt, continuation) = ItemReceipt.makeStream()
+        itemReads[id] = continuation
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled else { return }
+            itemReads.removeValue(forKey: id)?.finish(throwing: TotError.message("The host took too long to load this card."))
+        }
+        defer {
+            deadline.cancel()
+            itemReads.removeValue(forKey: id)
+        }
+        try await channel.send(.string(String(decoding: bytes, as: UTF8.self)))
+        for try await result in receipt { return result }
+        throw CancellationError()
     }
 
     private func dispatch(_ command: [String: Any], key: String) async throws -> Receipt {
@@ -360,6 +387,15 @@ final class ConversationSocket {
                         subscriptionEnded(on: channel)
                     } else if let messageId = requests.removeValue(forKey: requestId) {
                         finishDispatch(messageId, exit: frame["exit"] as? [String: Any])
+                    } else if let itemRead = itemReads.removeValue(forKey: requestId) {
+                        let exit = frame["exit"] as? [String: Any]
+                        if exit?["_tag"] as? String == "Success", let value = exit?["value"] as? [String: Any],
+                           let bytes = try? JSONSerialization.data(withJSONObject: value) {
+                            itemRead.yield(bytes)
+                            itemRead.finish()
+                        } else {
+                            itemRead.finish(throwing: TotError.message("The host could not load this card."))
+                        }
                     }
                 case "Defect", "ClientProtocolError":
                     return
@@ -389,6 +425,8 @@ final class ConversationSocket {
         // A lost receipt is not a failure: the resumed subscription reconciles it, or its deadline does.
         for messageId in requests.values { writes[messageId]?.requestId = nil }
         requests.removeAll()
+        for read in itemReads.values { read.finish(throwing: TotError.message("Connection interrupted.")) }
+        itemReads.removeAll()
         scheduleReconnect()
     }
 
