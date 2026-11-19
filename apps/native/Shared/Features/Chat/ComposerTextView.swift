@@ -51,7 +51,7 @@ struct ComposerTextView: UIViewRepresentable {
         view.voiceActive = voiceActive
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.font = font
-        view.placeholderLabel.isHidden = !text.isEmpty || voiceActive
+        view.placeholderLabel.isHidden = !text.isEmpty
         view.textColor = UIColor(theme.foreground)
         view.pasteAttachments = pasteAttachments
         view.isEditable = editable

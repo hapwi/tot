@@ -83,12 +83,16 @@ struct ConversationInput: Sendable {
 
     func project() -> (messages: [ChatMessage], rows: [ConversationRow]) {
         var items = optimistic
-        for message in older + recent + replies { items[message.id] = message }
+        for message in older + recent + replies {
+            if message.role == "user" && items[message.id] != nil && !message.hasContent { continue }
+            items[message.id] = message
+        }
         for var message in thread {
             let saved = items[message.id]
             message.artifacts = saved?.artifacts
             message.reply_to_message_id = saved?.reply_to_message_id
             message.photos = saved?.photos
+            if message.role == "user" && saved != nil && !message.hasContent { continue }
             items[message.id] = message
         }
         let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }

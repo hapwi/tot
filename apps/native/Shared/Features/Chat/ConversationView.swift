@@ -161,7 +161,8 @@ private struct ConversationTranscript: View {
                 .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
                     if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
-                .onChange(of: rows.last?.id) { _, _ in
+                .onChange(of: rows.last?.id) { _, last in
+                    if let outgoing = store.lastOutgoingMessageId, last == "message:\(outgoing)" { return }
                     if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: store.jumpTarget) { _, target in
@@ -173,10 +174,9 @@ private struct ConversationTranscript: View {
                     withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
                 }
                 .onChange(of: store.lastOutgoingMessageId) { _, pending in
-                    // The reader's own send always returns to the end, as on the web.
-                    guard pending != nil else { return }
+                    guard let pending else { return }
                     following = true
-                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
+                    proxy.scrollTo("message:\(pending)", anchor: .bottom)
                 }
                 .dismissKeyboardOnScroll()
 

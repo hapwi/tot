@@ -294,7 +294,6 @@ private struct TurnErrorRow: View {
 
 /// Web `MessageMeta`: copy with a brief confirmation, then the time.
 private struct MessageMeta: View {
-    @Environment(\.conversationTheme) private var theme
     let text: String
     let createdAt: String
     /// Web timeline reply button: Tot responses only, while no submission is pending.
@@ -302,29 +301,29 @@ private struct MessageMeta: View {
     @State private var copied = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 2) {
             Button {
                 Clipboard.copy(text)
                 copied = true
             } label: {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: 15)).frame(width: 44, height: 44).contentShape(.rect)
+                    .font(.caption).frame(width: 44, height: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(copied ? AnyShapeStyle(.tint) : AnyShapeStyle(theme.mutedForeground))
             .accessibilityLabel(copied ? "Copied" : "Copy message")
             if let reply {
                 Button(action: reply) {
-                    Image(systemName: "arrowshape.turn.up.left").font(.system(size: 15)).frame(width: 44, height: 44).contentShape(.rect)
+                    Image(systemName: "arrowshape.turn.up.left").font(.caption).frame(width: 44, height: 44).contentShape(.rect)
                 }
-                .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
+                .buttonStyle(.plain)
                 .accessibilityLabel("Reply to message")
             }
             if let date = NativeTimestampParser.parse(createdAt) {
-                Text(date, format: .dateTime.hour().minute()).monospacedDigit().foregroundStyle(theme.mutedForeground)
+                Text(date, format: .dateTime.hour().minute()).monospacedDigit()
             }
         }
-        .font(.tot(.caption))
+        .font(.tot(.caption2))
+        .foregroundStyle(Color(uiColor: .secondaryLabel))
         .task(id: copied) {
             guard copied else { return }
             try? await Task.sleep(for: .seconds(2))

@@ -2,6 +2,30 @@ import XCTest
 
 @MainActor
 final class NativeSettingsTests: XCTestCase {
+    func testPhysicalDictationButtons() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TOT_TEST_MICROPHONE"] == "1",
+                          "Run with explicit microphone access for this device check")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["tot.composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 30))
+        guard (editor.value as? String ?? "").isEmpty else { throw XCTSkip("Preserve the existing draft") }
+        for action in ["cancel", "finish"] {
+            if action == "finish" { editor.tap() }
+            app.buttons["tot.dictate"].tap()
+            let finish = app.buttons["tot.dictation.finish"]
+            let recording = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"), object: finish)
+            XCTAssertEqual(XCTWaiter.wait(for: [recording], timeout: 30), .completed)
+            let button = app.buttons["tot.dictation." + action]
+            XCTAssertTrue(button.isHittable)
+            button.coordinate(withNormalizedOffset: CGVector(dx: action == "cancel" ? 0.2 : 0.8, dy: 0.5)).tap()
+            XCTAssertTrue(button.waitForNonExistence(timeout: 30))
+            XCTAssertTrue(editor.isHittable)
+            if action == "cancel" { XCTAssertEqual(editor.value as? String ?? "", "") }
+        }
+    }
+
     func testConversationControlsAndKeyboard() throws {
         continueAfterFailure = false
         let app = XCUIApplication()

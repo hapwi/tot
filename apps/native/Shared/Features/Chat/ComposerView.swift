@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct ComposerView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
-    @Namespace private var glass
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var photo: PhotosPickerItem?
@@ -38,7 +37,6 @@ struct ComposerView: View {
     private var voiceActive: Bool { dictation.phase != .idle }
 
     var body: some View {
-        @Bindable var composer = store
         VStack(alignment: .leading, spacing: 0) {
             if let id = store.selectedPersona {
                 HStack { Label(store.personaName(id), systemImage: "theatermasks"); clearButton("Return to Tot") { store.selectedPersona = nil } }
@@ -62,75 +60,15 @@ struct ComposerView: View {
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 }.font(.subheadline).padding(.horizontal, 14)
             }
-            ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: showStop ? 88 : 44) {
-                attachmentControl
-                ComposerTextView(text: $composer.composerText,
-                    focused: Binding(get: { focused }, set: { focused = $0 }),
-                    editable: editable, voiceActive: voiceActive,
-                    placeholder: (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything",
-                    maximumLines: focused ? maxEditorLines : min(3, maxEditorLines),
-                    pasteAttachments: { providers in
-                        guard editable, !store.uploading, store.draft.pending == nil else { return }
-                        Task {
-                            for provider in providers {
-                                do {
-                                    let item: DroppedAttachment = try await withCheckedThrowingContinuation { continuation in
-                                        _ = provider.loadTransferable(type: DroppedAttachment.self) { continuation.resume(with: $0) }
-                                    }
-                                    await importAttachment(item, imageName: "Pasted image.png")
-                                } catch { store.error = error.localizedDescription }
-                            }
-                        }
-                    })
-                modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
-                    .allowsHitTesting(expanded).accessibilityHidden(!expanded)
-                HStack(spacing: 0) {
-                    if showStop {
-                        Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
-                            .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
-                            .accessibilityIdentifier("tot.stop")
-                    }
-                    submissionControl
-                }
-            }
-            .opacity(voiceActive ? 0 : 1)
-            .allowsHitTesting(!voiceActive)
-            .accessibilityHidden(voiceActive)
-            .frame(height: voiceActive ? 56 : nil)
-            .overlay {
-                if voiceActive {
-                    HStack(spacing: 10) {
-                        Button("Cancel dictation", systemImage: "xmark") { dictation.cancel() }
-                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                        DictationWaveform(dictation: dictation)
-                        Button("Finish dictation", systemImage: "checkmark") { dictation.finish() }
-                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
-                            .disabled(dictation.phase != .recording)
-                    }
-                    .padding(.horizontal, 6)
-                    .buttonStyle(.plain)
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
-                }
-            }
+            editorInput
             if let reason = blocked, !store.draft.text.isEmpty {
                 Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
-        .background {
-            GlassEffectContainer {
-                if voiceActive {
-                    Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
-                        .glassEffectID("input", in: glass)
-                } else {
-                    RoundedRectangle(cornerRadius: 26).fill(.clear).glassEffect(.regular, in: .rect(cornerRadius: 26))
-                        .glassEffectID("input", in: glass)
-                }
-            }
-            .allowsHitTesting(false)
-        }
-        .padding(.horizontal, voiceActive ? 8 : expanded ? 0 : 12)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: voiceActive)
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
+        .padding(.horizontal, expanded ? 0 : 12)
+        .animation(reduceMotion ? .linear(duration: 0.12) : .smooth(duration: 0.28), value: voiceActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
@@ -188,6 +126,52 @@ struct ComposerView: View {
             }
             return !items.isEmpty
         } isTargeted: { dropTargeted = $0 }
+    }
+
+    private var editorInput: some View {
+        @Bindable var composer = store
+        return ComposerInputLayout(expansion: expanded ? 1 : 0, voiceExpansion: voiceActive ? 1 : 0, actionsWidth: showStop ? 88 : 44) {
+            attachmentControl
+            ComposerTextView(text: $composer.composerText,
+                focused: Binding(get: { focused }, set: { focused = $0 }),
+                editable: editable, voiceActive: voiceActive,
+                placeholder: (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything",
+                maximumLines: focused ? maxEditorLines : min(3, maxEditorLines),
+                pasteAttachments: { providers in
+                    guard editable, !store.uploading, store.draft.pending == nil else { return }
+                    Task {
+                        for provider in providers {
+                            do {
+                                let item: DroppedAttachment = try await withCheckedThrowingContinuation { continuation in
+                                    _ = provider.loadTransferable(type: DroppedAttachment.self) { continuation.resume(with: $0) }
+                                }
+                                await importAttachment(item, imageName: "Pasted image.png")
+                            } catch { store.error = error.localizedDescription }
+                        }
+                    }
+                })
+                .opacity(voiceActive ? 0 : 1)
+                .allowsHitTesting(!voiceActive)
+                .accessibilityHidden(voiceActive)
+            ZStack {
+                modelControls.modifier(ComposerModelReveal(progress: expanded && !voiceActive ? 1 : 0))
+                    .allowsHitTesting(expanded && !voiceActive)
+                    .accessibilityHidden(!expanded || voiceActive)
+                DictationWaveform(dictation: dictation)
+                    .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
+                    .opacity(voiceActive ? 1 : 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(!voiceActive)
+            }
+            HStack(spacing: 0) {
+                if showStop {
+                    Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
+                        .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
+                        .accessibilityIdentifier("tot.stop")
+                }
+                submissionControl
+            }
+        }
     }
 
     private func focusEditor() {
@@ -301,9 +285,10 @@ struct ComposerView: View {
     }
 
     private var attachmentControl: some View {
-        AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
+        let cancelAction: (() -> Void)? = voiceActive ? { dictation.cancel() } : nil
+        return AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
                              enabled: editable && !store.busy && !store.uploading && store.draft.pending == nil,
-                             uploading: store.uploading) { action in
+                             uploading: store.uploading, cancel: cancelAction) { action in
             switch action {
             case .photos: choosingPhoto = true
             case .file: files = true
@@ -313,26 +298,28 @@ struct ComposerView: View {
             }
         }
         .frame(width: 44, height: 44)
+        .rotationEffect(.degrees(voiceActive ? 45 : 0))
+        .background {
+            Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
+        }
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
     }
 
     private var emptyInput: Bool {
         store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.draft.photos.isEmpty
     }
-    private var showStop: Bool { store.canStop && emptyInput && !store.sending }
+    private var showStop: Bool { !voiceActive && store.canStop && emptyInput && !store.sending }
 
     private var submissionControl: some View {
         let voice = dictation.phase != .idle || (emptyInput && !store.uploading && !store.sending)
-        let enabled = voice ? editable && store.draft.pending == nil : store.canSend
+        let enabled = voiceActive ? dictation.phase == .recording : voice ? editable && store.draft.pending == nil : store.canSend
         let symbol = switch dictation.phase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
-        case .recording: "checkmark"
-        case .preparing, .transcribing: "xmark"
+        case .preparing, .recording, .transcribing: "checkmark"
         }
         let label = switch dictation.phase {
         case .idle: voice ? "Dictate message" : store.sending ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
-        case .recording: "Finish dictation"
-        case .preparing, .transcribing: "Cancel dictation"
+        case .preparing, .recording, .transcribing: "Finish dictation"
         }
         return Button {
             if !voice { store.send(); return }
@@ -345,7 +332,7 @@ struct ComposerView: View {
                     store.composerText = text
                 }
             case .recording: dictation.finish()
-            case .preparing, .transcribing: dictation.cancel()
+            case .preparing, .transcribing: break
             }
         } label: {
             ZStack {
@@ -354,15 +341,16 @@ struct ComposerView: View {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                 }
             }
-            .frame(width: 32, height: 32)
-            .frame(width: 44, height: 44).contentShape(.circle)
+            .frame(width: voiceActive ? 34 : 32, height: voiceActive ? 34 : 32)
+            .frame(width: 44, height: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .disabled(!enabled || (!voice && store.busy))
-        .accessibilityIdentifier(voice ? "tot.dictate" : "tot.send")
+        .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
     }
@@ -376,26 +364,33 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     let personas: [(id: String, name: String)]
     let enabled: Bool
     let uploading: Bool
+    let cancel: (() -> Void)?
     let select: (ComposerAttachmentAction) -> Void
+
+    final class Coordinator { var cancel: (() -> Void)? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UIButton {
         let button = UIButton(type: .system)
         button.showsMenuAsPrimaryAction = true
         button.preferredMenuElementOrder = .fixed
-        button.accessibilityIdentifier = "tot.attach"
+        button.addAction(UIAction { [weak coordinator = context.coordinator] _ in coordinator?.cancel?() }, for: .primaryActionTriggered)
         return button
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: "plus")
-        configuration.showsActivityIndicator = uploading
+        configuration.showsActivityIndicator = uploading && cancel == nil
         configuration.baseForegroundColor = .secondaryLabel
         button.configuration = configuration
-        button.isEnabled = enabled
-        button.accessibilityLabel = uploading ? "Uploading attachments" : "Attach photos or files"
+        context.coordinator.cancel = cancel
+        button.isEnabled = cancel != nil || enabled
+        button.showsMenuAsPrimaryAction = cancel == nil
+        button.accessibilityIdentifier = cancel == nil ? "tot.attach" : "tot.dictation.cancel"
+        button.accessibilityLabel = cancel != nil ? "Cancel dictation" : uploading ? "Uploading attachments" : "Attach photos or files"
         guard !button.isHeld else { return }
-        button.menu = options(for: button)
+        button.menu = cancel == nil ? options(for: button) : nil
     }
 
     private func options(for button: UIButton) -> UIMenu {
@@ -435,7 +430,8 @@ private struct DictationWaveform: View {
                 ForEach(0..<count, id: \.self) { index in
                     Capsule().fill(.primary)
                         .frame(maxWidth: 3)
-                        .frame(height: 3 + levels[levels.count - count + index] * 23)
+                        .frame(height: 2 + levels[levels.count - count + index] * 26)
+                        .opacity(0.35 + Double(levels[levels.count - count + index]) * 0.65)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -444,9 +440,11 @@ private struct DictationWaveform: View {
         .frame(height: 28)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(dictation.phase == .recording ? "Recording dictation" : "Dictation")
-        .task {
+        .task(id: dictation.phase) {
+            if dictation.phase == .preparing { levels = Array(repeating: 0, count: levels.count) }
+            guard dictation.phase == .recording else { return }
             while !Task.isCancelled {
-                if dictation.phase == .recording { levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()] }
+                levels = Array(levels.dropFirst()) + [dictation.microphoneLevel()]
                 do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
             }
         }

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- iPhone chat brings each outgoing bubble into view on Send, keeps its text while the host confirms it and shows the working card when the host reports an active turn. Follow-ups use the same automatic steering policy as desktop.
+- Dictation turns the composer’s existing plus and waveform buttons into Cancel and Finish. Finishing reveals the transcribed draft in the same editor as the waveform recedes. Cancel and Finish have separate tap targets and distinct button styles. Message timestamps and the copy and reply icons use smaller, secondary styling.
+
 - iPhone history reuses formatted user messages, groups activity in one pass and measures prose before display. The compact composer expands with focus and stays above the keyboard during interactive dismissal. Provider limits show freshness beneath each account name. The plus button opens an anchored attachment menu over the compact or focused composer, and images can be pasted directly into the editor. Dictation morphs the composer into a glass waveform with cancel and finish controls, hides the caret and returns the transcript to the draft.
 - Tasks opens taller so the empty state clears search. Workers shows current workers, and worker details open in the same navigation stack. Settings supports swipe dismissal, gives switches a distinct on track and combines appearance and themes. Mode, palettes and orb motion update immediately and are saved only on this iPhone.
 
