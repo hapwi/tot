@@ -21,13 +21,25 @@ struct ConversationView: View {
     }
 }
 
-/// Give both the transcript and its composer the same viewport as the keyboard tracks a drag.
+/// Give both the transcript and its composer the same viewport as the keyboard moves.
 /// The hosted scroll view handles the composer inset; UIKit owns the keyboard boundary.
+///
+/// The hosted SwiftUI content does not take part in UIKit's keyboard animation: resizing the host
+/// inside that animation lays the content out at its final size at once, so the composer would
+/// jump to its resting place before the keyboard arrives. A plain UIKit view pinned to the keyboard
+/// layout guide receives the keyboard's own animation instead, and the host follows that view's
+/// on-screen extent frame by frame. Interactive dismissal moves the guide without an animation, so
+/// the host follows the finger directly, including a reversal or a cancelled dismissal.
 private struct KeyboardViewport<Content: View>: UIViewControllerRepresentable {
     @ViewBuilder var content: () -> Content
 
     final class Controller: UIViewController {
         let host: UIHostingController<Content>
+        /// Spans the keyboard's overlap with this view; UIKit animates it with the keyboard.
+        private let keyboard = UIView()
+        private var bottom: NSLayoutConstraint?
+        private var link: CADisplayLink?
+
         init(_ content: Content) {
             host = UIHostingController(rootView: content)
             super.init(nibName: nil, bundle: nil)
@@ -38,19 +50,74 @@ private struct KeyboardViewport<Content: View>: UIViewControllerRepresentable {
             super.viewDidLoad()
             view.backgroundColor = .clear
             view.keyboardLayoutGuide.usesBottomSafeArea = false
+            keyboard.isUserInteractionEnabled = false
+            keyboard.isAccessibilityElement = false
+            keyboard.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(keyboard)
             host.safeAreaRegions = .container
             addChild(host)
             let canvas = host.view!
             canvas.backgroundColor = .clear
             canvas.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(canvas)
+            let bottom = canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            self.bottom = bottom
             NSLayoutConstraint.activate([
+                keyboard.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                keyboard.widthAnchor.constraint(equalToConstant: 1),
+                keyboard.topAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor),
+                keyboard.bottomAnchor.constraint(equalTo: view.bottomAnchor),
                 canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
                 canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
                 canvas.topAnchor.constraint(equalTo: view.topAnchor),
-                canvas.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+                bottom
             ])
             host.didMove(toParent: self)
+        }
+
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            // An animated keyboard change has just been handed to the guide; follow it from the next frame.
+            // Otherwise the guide moved without animation (an interactive drag); this pass applies it.
+            if keyboardAnimating { startFollowing() } else { follow(keyboard.bounds.height, now: false) }
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            stopFollowing()
+        }
+
+        private var keyboardAnimating: Bool { keyboard.layer.animationKeys()?.isEmpty == false }
+
+        private func startFollowing() {
+            guard link == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(step))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+            link.add(to: .main, forMode: .common)
+            self.link = link
+        }
+
+        private func stopFollowing() {
+            link?.invalidate()
+            link = nil
+        }
+
+        @objc private func step() {
+            if keyboardAnimating, let shown = keyboard.layer.presentation() {
+                follow(shown.bounds.height)
+            } else {
+                stopFollowing()
+                follow(keyboard.bounds.height)
+            }
+        }
+
+        /// Fit the host above the keyboard's on-screen top edge, outside any running UIKit animation.
+        private func follow(_ overlap: CGFloat, now: Bool = true) {
+            guard let bottom, bottom.constant != -overlap else { return }
+            UIView.performWithoutAnimation {
+                bottom.constant = -overlap
+                if now { view.layoutIfNeeded() }
+            }
         }
     }
 

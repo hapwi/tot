@@ -32,7 +32,7 @@ final class DeviceReviewTests: XCTestCase {
         app.swipeDown(velocity: .fast); app.swipeUp(velocity: .fast)
         capture("phone-thread-scroll")
 
-        app.buttons["tot.settings"].tap()
+        app.openTotSettings()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         capture("phone-settings")
         reveal(app.buttons["Replies & instructions"], in: app)
@@ -51,7 +51,7 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(app.buttons["Photo library"].firstMatch.waitForExistence(timeout: 5))
         capture("phone-attachments")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.3)).tap()
-        app.buttons["tot.settings"].tap()
+        app.openTotSettings()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]

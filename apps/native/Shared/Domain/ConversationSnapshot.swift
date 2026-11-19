@@ -5,6 +5,13 @@ struct ConversationSnapshot: Codable, Sendable {
     let savedAt: Date
     let payload: Data
 
+    /// Message IDs in the turn order the live window last showed. Snapshots written before this field
+    /// existed have none, so their messages fall back to timestamp order until the window returns.
+    var order: [String] {
+        struct Saved: Decodable { let order: [String]? }
+        return (try? JSONDecoder().decode(Saved.self, from: payload))?.order ?? []
+    }
+
     private static func file(_ instance: String) throws -> URL {
         guard UUID(uuidString: instance) != nil else { throw TotError.message("Invalid host identity.") }
         let directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -28,14 +35,17 @@ struct ConversationSnapshot: Codable, Sendable {
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
     }
 
-    static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil) throws {
+    static func save(_ data: Data, instance: String, messages: [ChatMessage]? = nil, order: [String] = []) throws {
         guard let source = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               source["instanceId"] as? String == instance else { return }
         let allowed = ["instanceId", "rev", "messages", "history", "preferences", "workSummary", "service"]
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
         if let messages {
-            safe["messages"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Array(messages.suffix(150))))
+            let kept = Array(messages.suffix(150))
+            safe["messages"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(kept))
+            let ids = Set(kept.map(\.id))
+            safe["order"] = order.filter(ids.contains)
         }
         if let coordinator = source["coordinator"] as? [String: Any],
            let backend = coordinator["backend"] as? String, let native = coordinator["nativeClient"] as? Bool,
@@ -64,5 +74,7 @@ struct ConversationSnapshot: Codable, Sendable {
 
 actor ConversationSnapshotWriter {
     static let shared = ConversationSnapshotWriter()
-    func save(_ data: Data, instance: String, messages: [ChatMessage]) throws { try ConversationSnapshot.save(data, instance: instance, messages: messages) }
+    func save(_ data: Data, instance: String, messages: [ChatMessage], order: [String]) throws {
+        try ConversationSnapshot.save(data, instance: instance, messages: messages, order: order)
+    }
 }

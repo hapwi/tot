@@ -52,6 +52,8 @@ final class TotStore {
     private(set) var deliveryMeasurement = ""
     @ObservationIgnored private var deliveryStarted: ContinuousClock.Instant?
     @ObservationIgnored private var optimistic: [String: ChatMessage] = [:]
+    /// This host's last known turn order (message IDs). Reset with the host, saved with the snapshot.
+    @ObservationIgnored private var knownOrder: [String] = []
     /// Messages tapped Send on this device whose bubble has not yet shown its entrance.
     @ObservationIgnored private var sendEntrances: Set<String> = []
     /// When the host last delivered a full state projection; drives the freshness notice.
@@ -187,10 +189,11 @@ final class TotStore {
     private var transcriptInput: ConversationInput {
         ConversationInput(optimistic: optimistic, older: older, recent: state?.messages ?? [],
                         replies: live.replies.map(\.message), thread: threadWindow?.messages ?? [],
-                        activity: activityStarts, tasks: state?.tasks ?? [])
+                        activity: activityStarts, tasks: state?.tasks ?? [], known: knownOrder)
     }
 
-    private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow])) {
+    private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow], order: [String])) {
+        knownOrder = next.order
         if next.messages != messages { messages = next.messages }
         if next.rows != conversationRows { conversationRows = next.rows }
     }
@@ -414,7 +417,7 @@ final class TotStore {
         let savedDraft = try ComposerDraft.load(for: record.instanceId)
         streamID = nil; api?.close(); refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
         connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
-        state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
+        state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]; knownOrder = []
         draft.parkSubmission()
         for message in draft.outbox { publish(message) }
         workByID = [:]; loadedPersonas = false; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
@@ -422,7 +425,7 @@ final class TotStore {
         if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
            let saved = try? ConversationSnapshot.load(record.instanceId),
            let restored = try? JSONDecoder().decode(BackendState.self, from: saved.payload) {
-            state = restored; lastSynced = saved.savedAt; restoredSnapshot = true
+            state = restored; lastSynced = saved.savedAt; restoredSnapshot = true; knownOrder = saved.order
             cursor = restored.history?.cursor; rebuildConversation()
         }
         phase = "Connecting"
@@ -461,7 +464,7 @@ final class TotStore {
             limits?.close(forget: true)
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
-            state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; restoredSnapshot = false; connectionIssue = nil
+            state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; knownOrder = []; restoredSnapshot = false; connectionIssue = nil
             workByID = [:]; loadedPersonas = false; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
@@ -825,7 +828,9 @@ final class TotStore {
     private func saveConversationSnapshot() {
         guard let payload = snapshotPayload, let instance = connection?.instanceId else { return }
         let recent = Array(messages.lazy.filter { $0.localEcho != true }.suffix(150))
-        Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent) }
+        let saved = Set(recent.map(\.id))
+        let order = knownOrder.filter(saved.contains)
+        Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance, messages: recent, order: order) }
     }
 
     private func retireConversationSocket(keepMessages: Bool = false) {
