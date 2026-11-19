@@ -43,7 +43,6 @@ struct SettingsView: View {
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .searchable(text: $query, prompt: "Search settings")
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
-        .navigationDestination(for: HostPanel.self) { HostPanelView(panel: $0) }
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
     }
 
@@ -73,7 +72,7 @@ struct SettingsView: View {
         switch item.destination {
         case .browser: Button { showBrowser = true } label: { Label(item.title, systemImage: item.icon) }.accessibilityIdentifier("tot.browser")
         case .limits: NavigationLink { UsageLimitsView() } label: { Label(item.title, image: item.icon) }
-        case .panel(let panel): NavigationLink(value: panel) { Label(item.title, systemImage: item.icon) }
+        case .panel(let panel): NavigationLink { HostPanelView(panel: panel) } label: { Label(item.title, systemImage: item.icon) }
         default:
             NavigationLink {
                 switch item.destination {

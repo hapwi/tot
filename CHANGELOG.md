@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, a follow-up accepted while the provider starts can steer the same response as soon as it is ready. Settings opens host-backed pages directly.
+
 - iPhone Settings loads a smaller host snapshot when opening projects, providers and other host-backed pages. Project icons and persona pictures can load through the native bridge.
 - iPhone chat reads messages, replies and run status from the same live conversation as desktop. The working card shows Tot’s orb, and tapping the header orb leaves the conversation in place.
 
