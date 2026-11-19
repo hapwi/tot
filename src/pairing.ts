@@ -176,6 +176,7 @@ const reads = new Set([
   "/api/push/native",
   "/api/state",
   "/api/messages",
+  "/api/cards/sleeper-avatars",
   "/api/events",
   "/api/pending-input",
   "/api/routines",

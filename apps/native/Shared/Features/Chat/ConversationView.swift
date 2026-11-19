@@ -3,6 +3,7 @@ import SwiftUI
 struct ConversationView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
     /// One compact card (44pt collapsed request bar or 40pt activity pill) and the gap to the composer.
@@ -15,6 +16,10 @@ struct ConversationView: View {
     /// Jump-to-latest is carrying the reader to the end; cleared on arrival or by the reader's own drag.
     @State private var returning = false
     @State private var scroller = TranscriptScroller()
+    private static let historyBatch = 20
+    @State private var firstDisplayedID: String?
+    @State private var pageAnchor: String?
+    @State private var dockHeight: CGFloat = 0
     @State private var initialBottomApplied = false
     @Binding var questionTarget: String?
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
@@ -28,11 +33,14 @@ struct ConversationView: View {
     var body: some View {
         GeometryReader { geometry in
             ScrollViewReader { proxy in
-                let rows = store.conversationRows
-                VStack(spacing: 0) {
+                let allRows = store.conversationRows
+                let start = firstDisplayedID.flatMap { id in allRows.firstIndex { $0.id == id } }
+                    ?? max(0, allRows.count - Self.historyBatch)
+                let rows = allRows[start...]
+                ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(spacing: 0) {
-                            history(proxy: proxy, firstRow: rows.first?.id)
+                        VStack(spacing: 0) {
+                            history(firstRow: rows.first?.id, start: start)
                             // An empty saved copy is not an empty conversation; keep loading visible until
                             // the host confirms its history.
                             if store.state == nil || (rows.isEmpty && store.restoredSnapshot) {
@@ -50,19 +58,27 @@ struct ConversationView: View {
                                 }
                                 .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
                             }
-                            let preceding = store.precedingSpeakers
-                            ForEach(rows) { row in
-                                rowView(row, after: preceding[row.id]).frame(maxWidth: 736).frame(maxWidth: .infinity)
-                                    .padding(.horizontal, 16).padding(.bottom, 16)
-                                    .onGeometryChange(for: RowExtent.self) { RowExtent($0.frame(in: .scrollView(axis: .vertical))) } action: { old, new in
-                                        // While following, the bottom size-change anchor already keeps the end in place.
-                                        guard !following, !returning else { return }
-                                        scroller.keepReaderPlace(rowTop: new.top, grownBy: new.height - old.height)
-                                    }
-                                    .id(row.id)
-                            }
-                            Color.clear.frame(height: 4)
+                            // Measure the current page at its real height. Estimated heights in a long
+                            // lazy transcript can leave the viewport below its last rendered message.
+                            ForEach(rows) { row in transcriptRow(row) }
+                            Color.clear.frame(height: dockHeight + 4)
                                 .accessibilityHidden(true)
+                                .overlay(alignment: .bottom) {
+                                    // Observe the last 96 points of actual content. A long transcript’s
+                                    // estimated scroll geometry can disagree with the displayed bottom.
+                                    Color.clear.frame(height: 96)
+                                        .onScrollVisibilityChange(threshold: 0.5) { visible in
+                                            if visible {
+                                                atEnd = true
+                                                following = true
+                                                returning = false
+                                                if !rows.isEmpty { initialBottomApplied = true }
+                                            }
+                                        }
+                                        .onScrollVisibilityChange(threshold: 0.01) { visible in
+                                            if !visible { atEnd = false }
+                                        }
+                                }
                         }
                         .scrollTargetLayout()
                         .background(TranscriptScrollerLocator(scroller: scroller))
@@ -84,37 +100,27 @@ struct ConversationView: View {
                     // While following, keyboard, composer and streaming size changes keep the end in view;
                     // while reading history, nothing moves the reader's place.
                     .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
-                    .onScrollGeometryChange(for: Bool.self) { geometry in
-                        geometry.contentSize.height + geometry.contentInsets.bottom
-                            - geometry.contentOffset.y - geometry.containerSize.height <= 4
-                    } action: { _, isAtEnd in
-                        atEnd = isAtEnd
-                        if isAtEnd {
-                            following = true
-                            returning = false
-                        }
-                    }
                     .onScrollPhaseChange { _, phase in
                         let wasScrolling = userScrolling
                         // A drag always belongs to the reader, including one that interrupts a jump to latest.
-                        if phase == .interacting { returning = false }
+                        if phase == .interacting { returning = false; initialBottomApplied = true }
                         userScrolling = !returning && (phase == .interacting || phase == .decelerating)
                         if userScrolling {
                             following = false
                         }
                         if phase == .idle {
                             if returning && !atEnd {
-                                // Lazy rows can change the content extent during the glide.
+                                // Rendered text can change the content extent during the glide.
                                 position.scrollTo(edge: .bottom)
                             } else if wasScrolling {
                                 following = atEnd
                             }
                         }
                     }
-                    .task(id: rows.isEmpty) {
-                        guard !rows.isEmpty, !initialBottomApplied else { return }
-                        initialBottomApplied = true
-                        if following && questionTarget == nil { position.scrollTo(edge: .bottom) }
+                    .task(id: rows.isEmpty || scenePhase != .active) {
+                        guard !rows.isEmpty, scenePhase == .active, following, questionTarget == nil else { return }
+                        if firstDisplayedID == nil { firstDisplayedID = rows.first?.id }
+                        position.scrollTo(edge: .bottom)
                     }
                     // A notification opens its request in the composer dock; the reader's place is unchanged.
                     .onChange(of: questionTarget, initial: true) { _, key in
@@ -128,9 +134,20 @@ struct ConversationView: View {
                         // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
                         guard let target else { return }
                         store.jumpTarget = nil
-                        guard let row = rows.first(where: { $0.contains(message: target) }) else { return }
+                        guard let index = allRows.firstIndex(where: { $0.contains(message: target) }) else { return }
+                        let row = allRows[index]
                         following = false
-                        withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
+                        if index < start {
+                            pageAnchor = row.id
+                            firstDisplayedID = row.id
+                        } else {
+                            withAnimation(reduceMotion ? nil : .snappy) { proxy.scrollTo(row.id, anchor: .top) }
+                        }
+                    }
+                    .onChange(of: firstDisplayedID) { _, _ in
+                        guard let pageAnchor else { return }
+                        self.pageAnchor = nil
+                        if !following { proxy.scrollTo(pageAnchor, anchor: .top) }
                     }
                     .onChange(of: store.lastOutgoingMessageId) { _, pending in
                         guard pending != nil else { return }
@@ -140,7 +157,6 @@ struct ConversationView: View {
                     .dismissKeyboardOnScroll()
 
                     .scrollEdgeEffectStyle(.soft, for: .top)
-                    .scrollClipDisabled()
                     // Keep keyboard focus in a sibling of the scroll view, so focusing the editor
                     // only changes the viewport once. Working cards overlay a permanent compact slot.
                     VStack(spacing: 0) {
@@ -153,6 +169,7 @@ struct ConversationView: View {
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { dockHeight = $0 }
                     .transformAnchorPreference(key: DockBounds.self, value: .bounds) { $0.append($1) }
                 }
                 .overlayPreferenceValue(DockBounds.self) { anchors in
@@ -212,6 +229,17 @@ struct ConversationView: View {
         .alignmentGuide(.top) { $0[.bottom] - (cardSlot - Self.cardGap) }
     }
 
+    private func transcriptRow(_ row: ConversationRow) -> some View {
+        rowView(row, after: store.precedingSpeakers[row.id])
+            .frame(maxWidth: 736).frame(maxWidth: .infinity)
+            .padding(.horizontal, 16).padding(.bottom, 16)
+            .onGeometryChange(for: RowExtent.self) { RowExtent($0.frame(in: .scrollView(axis: .vertical))) } action: { old, new in
+                guard !following, !returning else { return }
+                scroller.keepReaderPlace(rowTop: new.top, grownBy: new.height - old.height)
+            }
+            .id(row.id)
+    }
+
     @ViewBuilder
     private func rowView(_ row: ConversationRow, after speaker: Speaker?) -> some View {
         switch row {
@@ -230,13 +258,13 @@ struct ConversationView: View {
     /// The top of the list: "Load earlier" while the host has older messages. The first row stays
     /// where the reader saw it once the older page is inserted above it.
     @ViewBuilder
-    private func history(proxy: ScrollViewProxy, firstRow: String?) -> some View {
-        if store.hasOlder {
+    private func history(firstRow: String?, start: Int) -> some View {
+        if start > 0 || store.hasOlder {
             Button {
                 following = false
                 Task {
-                    await store.loadOlder()
-                    if !following, let firstRow { proxy.scrollTo(firstRow, anchor: .top) }
+                    if start == 0 { await store.loadOlder() }
+                    revealEarlier(above: firstRow)
                 }
             } label: {
                 HStack(spacing: 6) {
@@ -247,7 +275,17 @@ struct ConversationView: View {
             }
             .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
             .disabled(store.busy).padding(.bottom, 8)
+            .onScrollVisibilityChange { visible in
+                if visible, start > 0, !following, userScrolling { revealEarlier(above: firstRow) }
+            }
         }
+    }
+
+    private func revealEarlier(above firstRow: String?) {
+        let rows = store.conversationRows
+        guard let firstRow, let index = rows.firstIndex(where: { $0.id == firstRow }), index > 0 else { return }
+        pageAnchor = firstRow
+        firstDisplayedID = rows[max(0, index - Self.historyBatch)].id
     }
 
     /// Truthful stream state while the transcript stays visible (web "Reconnecting…" notice).
@@ -285,7 +323,9 @@ struct ConversationView: View {
     /// like web `maintainVisibleContentPosition`; rows at or below the top edge keep normal layout.
     func keepReaderPlace(rowTop: CGFloat, grownBy delta: CGFloat) {
         guard rowTop < 0, abs(delta) >= 0.5, let view else { return }
-        view.contentOffset.y = max(-view.adjustedContentInset.top, view.contentOffset.y + delta)
+        let minimum = -view.adjustedContentInset.top
+        let maximum = max(minimum, view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+        view.contentOffset.y = min(maximum, max(minimum, view.contentOffset.y + delta))
     }
 }
 

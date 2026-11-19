@@ -1,3 +1,4 @@
+import type { StateProjector } from "./state-feed.ts";
 import type { ServerResponse } from "node:http";
 
 // Match T3's LiveStreamBudget approach: bound retained output and recover through the
@@ -12,4 +13,18 @@ export function writeEvent(response: ServerResponse, frame: string) {
   }
   response.write(frame);
   return true;
+}
+
+export function streamUserMessages(projector: StateProjector, clients: Set<ServerResponse>) {
+  return projector.store.subscribe((table, key) => {
+    if (table !== "messages" || !key || !clients.size) return;
+    // Intake can finish attaching photos and reply metadata in the same synchronous turn.
+    queueMicrotask(() => {
+      if (!clients.size) return;
+      const [row] = projector.store.all("messages", "id = ? AND role = 'user'", key);
+      if (!row) return;
+      const frame = `event: user-message\ndata: ${JSON.stringify(projector.message(row))}\n\n`;
+      for (const client of clients) writeEvent(client, frame);
+    });
+  });
 }

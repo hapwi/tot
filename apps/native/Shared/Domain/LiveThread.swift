@@ -1,6 +1,14 @@
 import Foundation
 
 struct LiveThread {
+    private(set) var users: [ChatMessage] = []
+    mutating func receiveUser(_ message: ChatMessage) {
+        guard message.role == "user" else { return }
+        users.removeAll { $0.id == message.id }
+        users.append(message)
+        if users.count > 150 { users.removeFirst() }
+    }
+
     private(set) var ready = false
     private(set) var replies: [Reply] = []
     private(set) var activity: [Activity] = []
@@ -91,6 +99,7 @@ struct LiveThread {
 
     mutating func retire(durable: [ChatMessage], work: [BackendState.Work] = []) {
         let saved = Set(durable.map(\.id)), active = Set(runs.map(\.id))
+        users.removeAll { saved.contains($0.id) }
         replies.removeAll { saved.contains($0.id) && !active.contains($0.runId) }
         let savedActivity = Set(work.flatMap { $0.threadActivity ?? [] }.map(\.itemId))
         activity.removeAll { item in

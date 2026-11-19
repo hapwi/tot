@@ -56,7 +56,7 @@ final class BrowserOverlayTests: XCTestCase {
             let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", URL(string: url)!.host!), object: diagnostics)
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 40), .completed)
             for fullScreen in [false, true] {
-                if fullScreen { app.buttons["Enter full screen"].tap() }
+                if fullScreen { app.buttons["Hide address bar"].tap() }
                 let mode = fullScreen ? "full-screen" : "normal"
                 let resized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "nativeFullScreen=\(fullScreen)"), object: diagnostics)
                 XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 10), .completed)
@@ -80,13 +80,8 @@ final class BrowserOverlayTests: XCTestCase {
                 print("TOT_BROWSER_FRESH_METRICS \(value)")
                 let layoutTop = Double(value.components(separatedBy: " nativeLayoutTop=").last?.components(separatedBy: " ").first ?? "") ?? -1
                 let layoutHeight = Double(value.components(separatedBy: " nativeLayoutHeight=").last ?? "") ?? -1
-                if fullScreen {
-                    XCTAssertEqual(layoutTop, 0, accuracy: 1)
-                    XCTAssertEqual(layoutHeight, metrics["screenHeight"] as? Double ?? -1, accuracy: 2)
-                } else {
-                    XCTAssertGreaterThan(layoutTop, 0)
-                    XCTAssertLessThan(layoutHeight, metrics["screenHeight"] as? Double ?? -1)
-                }
+                XCTAssertGreaterThan(layoutTop, 0)
+                XCTAssertLessThan(layoutHeight, metrics["screenHeight"] as? Double ?? -1)
                 XCTAssertLessThanOrEqual(metrics["visualHeight"] as? Double ?? 0, layoutHeight + 1)
                 XCTAssertEqual(metrics["scrollWidth"] as? Double, metrics["innerWidth"] as? Double)
                 print("TOT_NATIVE_BROWSER_METRICS mode=\(mode) \(value)")
@@ -94,7 +89,7 @@ final class BrowserOverlayTests: XCTestCase {
                 XCTAssertEqual(maximum, 0, accuracy: 1, "Fitting pages must not rubber-band sideways")
                 capture("mobile-viewport-" + URL(string: url)!.host! + "-" + mode)
             }
-            app.buttons["Leave full screen"].tap()
+            app.buttons["Show address bar"].tap()
         }
         app.buttons["tot.browser-test-overflow"].tap()
         let page = app.webViews.firstMatch
@@ -127,23 +122,24 @@ final class BrowserOverlayTests: XCTestCase {
         capture("normal-safe-area-before-assertion")
         print("TOT_BROWSER_FRAME normal=\(page.frame) app=\(app.frame)")
 
-        XCTAssertEqual(page.frame.maxY, app.frame.maxY, accuracy: 1)
+        XCTAssertLessThanOrEqual(page.frame.maxY, address.frame.minY + 1)
         XCTAssertGreaterThan(address.frame.minY, page.frame.minY)
         XCTAssertGreaterThan(address.frame.minY, app.frame.midY)
         XCTAssertEqual(address.frame.midY, app.buttons["tot.browser-forward"].frame.midY, accuracy: 2)
-        XCTAssertLessThan(app.buttons["Enter full screen"].frame.maxY, app.frame.midY)
+        XCTAssertGreaterThan(app.buttons["Hide address bar"].frame.minY, app.frame.midY)
         capture("light-website-floating-controls")
         let frame = page.frame
-        app.buttons["Enter full screen"].tap()
-        XCTAssertTrue(address.isHittable)
-        XCTAssertEqual(page.frame.minY, app.frame.minY, accuracy: 1)
-        XCTAssertEqual(page.frame.maxY, app.frame.maxY, accuracy: 1)
+        app.buttons["Hide address bar"].tap()
+        XCTAssertFalse(address.exists)
+        XCTAssertGreaterThan(page.frame.minY, app.frame.minY)
+        XCTAssertLessThan(page.frame.maxY, app.frame.maxY)
+        XCTAssertGreaterThanOrEqual(page.frame.height, frame.height)
 
         XCTAssertEqual(page.frame.width, frame.width)
-        XCTAssertTrue(app.buttons["Leave full screen"].isHittable)
+        XCTAssertTrue(app.buttons["Show address bar"].isHittable)
         XCTAssertTrue(app.buttons["tot.browser-close"].isHittable)
         capture("light-website-full-screen-floating-exit")
-        app.buttons["Leave full screen"].tap()
+        app.buttons["Show address bar"].tap()
         XCTAssertEqual(page.frame, frame)
         address.tap(); app.buttons["tot.browser-clear"].tap()
         address.typeText("native SwiftUI\n")

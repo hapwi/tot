@@ -1,3 +1,4 @@
+import { sleeperAvatars } from "./sleeper-avatars.ts";
 import {
   collectLimitAccounts,
   phoneLimitSnapshot,
@@ -36,7 +37,7 @@ import { hostIdentityView, hostUpdateBoundaryView } from "./host-update-boundary
 import { PrivateNetwork } from "./private-network.ts";
 import { BuiltinTailnet, tailnetHostname } from "./builtin-tailnet.ts";
 import { updateTaskActivity, acceptTaskFromHost } from "./task-activity.ts";
-import { writeEvent } from "./event-stream.ts";
+import { streamUserMessages, writeEvent } from "./event-stream.ts";
 import {
   strings,
   toolInput,
@@ -228,6 +229,7 @@ const previewRequests = new PreviewRequests(workArea);
 const coordinatorSourceForAction = (record: CoordinatorBinding) =>
   coordinatorSource(store, t3, record).verify();
 const clients = new Set<ServerResponse>();
+const userMessageClients = new Set<ServerResponse>();
 const nativeClients = new Set<ServerResponse>();
 let stateFeed: StateFeed;
 const notify = (topics?: string[]) => {
@@ -2335,6 +2337,8 @@ const server = createServer(async (req, res) => {
         nativeView && ("work" in delta || "coordinator" in delta) ? nativeStateView(delta) : delta,
       );
     }
+    if (url.pathname === "/api/cards/sleeper-avatars")
+      return json(res, 200, await sleeperAvatars(url.searchParams.get("league") ?? ""));
     if (url.pathname === "/api/messages") {
       await chatProvider.syncPublicFacts();
       return json(
@@ -2636,10 +2640,12 @@ const server = createServer(async (req, res) => {
       const revision = stateFeed.snapshot().rev;
       res.writeHead(200, { "content-type": "text/event-stream", connection: "keep-alive" });
       clients.add(res);
+      if (url.searchParams.get("userMessages") === "1") userMessageClients.add(res);
       if (nativeView) nativeClients.add(res);
       pairing.stream(access.device, res);
       res.once("close", () => {
         clients.delete(res);
+        userMessageClients.delete(res);
         nativeClients.delete(res);
       });
       if (
@@ -2879,6 +2885,7 @@ function projectError(error: unknown) {
 }
 // Tot's own thread events go to every open client as they arrive, separate from state changes.
 const threadFrame = (frame: ThreadFrame) => `event: thread\ndata: ${JSON.stringify(frame)}\n\n`;
+const stopUserMessages = streamUserMessages(projector, userMessageClients);
 const stopThread = chatProvider.live.subscribe((frame) => {
   if (!chatProvider.active()) return;
   const text = threadFrame(frame);
@@ -2988,6 +2995,7 @@ function close() {
   push.close();
   nativeWeb.close();
   stopThread();
+  stopUserMessages();
   stateFeed.close();
   engine.stopped = true;
   workerStream.close();

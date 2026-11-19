@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { getJson } from "@/lib/api";
 import { keyedEntries } from "@/lib/keyed-entries";
 import { Badge } from "@/components/ui/badge";
 import { CalendarResultCard } from "./result-card-calendar";
@@ -18,6 +20,24 @@ const SCORE_STATUS = {
 };
 type ScoreCard = Extract<TotResultCard, { type: "score" }>;
 function ScoreResult({ card }: { card: ScoreCard }) {
+  const source = card.source.url;
+  const league = source?.match(
+    /^https:\/\/(?:www\.)?sleeper\.(?:com|app)\/(?:beta\/)?leagues\/(\d{10,22})(?:[/?#]|$)/i,
+  )?.[1];
+  const needsArtwork = !!league && card.teams.some((team) => !team.logoUrl);
+  const [art, setArt] = useState<{ league: string; teams: Record<string, string> }>();
+  useEffect(() => {
+    if (!league || !needsArtwork) return;
+    const controller = new AbortController();
+    void getJson<Record<string, string>>(`/api/cards/sleeper-avatars?league=${league}`, {
+      signal: controller.signal,
+    })
+      .then((teams) => {
+        if (!controller.signal.aborted) setArt({ league, teams });
+      })
+      .catch(() => {}); // Initials remain available offline.
+    return () => controller.abort();
+  }, [league, needsArtwork]);
   const high = Math.max(...card.teams.map((team) => team.score ?? -1));
   // Fantasy points arrive as numbers, so 116.6 needs the matchup's precision to read as 116.60.
   const places = Math.min(
@@ -41,7 +61,12 @@ function ScoreResult({ card }: { card: ScoreCard }) {
         {keyedEntries(card.teams).map(({ value: team, key }) => (
           <div key={key} className="flex min-w-0 items-center gap-3">
             <Logo
-              src={team.logoUrl}
+              src={
+                team.logoUrl ??
+                (art && art.league === league && Object.hasOwn(art.teams, team.name)
+                  ? art.teams[team.name]
+                  : undefined)
+              }
               fallbackSrc={leagueTeamLogo(team.abbreviation, card.league)}
               name={team.name}
             />

@@ -61,7 +61,7 @@ struct ResultCardView: View {
 
     @ViewBuilder private var content: some View {
         switch card.body {
-        case .score(let score): ScoreBody(score: score)
+        case .score(let score): ScoreBody(score: score, source: card.source.url)
         case .event(let event, let date, let zone):
             ResultHeader(title: event.title, subtitle: date.flatMap { ResultFormat.day($0) })
             AgendaRow(event: event, zone: zone)
@@ -206,7 +206,19 @@ private struct ResultLogo: View {
 
 private struct ScoreBody: View {
     @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    @State private var artwork: [String: URL] = [:]
     let score: TotResultCard.Score
+    let source: URL?
+    private var leagueID: String? {
+        guard score.teams.contains(where: { $0.logoURL == nil }), let source,
+              source.scheme == "https", ["sleeper.com", "www.sleeper.com", "sleeper.app", "www.sleeper.app"].contains(source.host?.lowercased() ?? "") else { return nil }
+        var parts = source.path.split(separator: "/")[...]
+        if parts.first == "beta" { parts = parts.dropFirst() }
+        guard parts.first == "leagues", let id = parts.dropFirst().first,
+              (10...22).contains(id.count), id.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return String(id)
+    }
     private static let status = ["scheduled": "Upcoming", "live": "Live when checked", "final": "Final",
                                  "postponed": "Postponed", "cancelled": "Cancelled"]
 
@@ -223,7 +235,7 @@ private struct ScoreBody: View {
             ForEach(score.teams.indices, id: \.self) { index in
                 let team = score.teams[index]
                 HStack(spacing: 10) {
-                    ResultLogo(url: team.logoURL ?? TotResultCard.leagueTeamLogo(team.abbreviation, league: score.league), name: team.name, size: 28)
+                    ResultLogo(url: team.logoURL ?? artwork[team.name] ?? TotResultCard.leagueTeamLogo(team.abbreviation, league: score.league), name: team.name, size: 28)
                     Text(team.name).font(.tot(.subheadline, weight: .medium))
                     Spacer(minLength: 8)
                     Text(team.score.map { String(format: "%.\(places)f", $0) } ?? "–")
@@ -232,6 +244,13 @@ private struct ScoreBody: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+        }
+        .task(id: leagueID) {
+            artwork = [:]
+            guard let id = leagueID, let api = store.api,
+                  let urls: [String: URL] = try? await api.get("/api/cards/sleeper-avatars?league=\(id)"),
+                  !Task.isCancelled else { return }
+            artwork = urls
         }
         if let detail = score.detail { Text(detail).font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
     }

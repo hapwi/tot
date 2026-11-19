@@ -204,7 +204,7 @@ final class TotStore {
     }
     private var transcriptInput: ConversationInput {
         ConversationInput(optimistic: optimistic, older: older, recent: state?.messages ?? [],
-                        replies: live.replies.map(\.message), thread: threadWindow?.messages ?? [],
+                        replies: live.users + live.replies.map(\.message), thread: threadWindow?.messages ?? [],
                         activity: activityStarts, tasks: state?.tasks ?? [], routines: state?.routineRuns ?? [],
                         personaImages: phase == "Connected" ? personaImages : [], known: knownOrder)
     }
@@ -642,7 +642,11 @@ final class TotStore {
                 try await api.events { [weak self] event, data in
                     try Task.checkCancellation()
                     guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
-                    if event == "thread" {
+                    if event == "user-message" {
+                        let message = try JSONDecoder().decode(ChatMessage.self, from: data)
+                        self.live.receiveUser(message)
+                        self.scheduleConversation()
+                    } else if event == "thread" {
                         let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
                         guard self.live.apply(frame) else { throw TotError.message("Stream resynchronizing…") }
                         for run in (frame.runs ?? []) + [frame.run].compactMap({ $0 }) {
@@ -711,7 +715,9 @@ final class TotStore {
             // An event arriving during a read requires another read, not a dropped invalidation.
             while self.refreshNeeded && !Task.isCancelled {
                 do {
-                    try await Task.sleep(for: .milliseconds(self.threadCurrent ? 900 : 180))
+                    if self.state != nil && !self.restoredSnapshot {
+                        try await Task.sleep(for: .milliseconds(self.threadCurrent ? 900 : 180))
+                    }
                     self.refreshNeeded = false
                     try await self.refresh()
                     if self.error == refreshError { self.error = nil }

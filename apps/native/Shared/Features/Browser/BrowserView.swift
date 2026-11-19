@@ -6,7 +6,8 @@ struct BrowserView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Bindable var model: BrowserModel
     @FocusState private var addressFocused: Bool
-    @State private var isFullScreen = false
+    @State private var toolbarCollapsed = false
+    @State private var pageBackground: Color?
     #if DEBUG
     @State private var diagnosticGeneration = 0
     @State private var layoutDiagnostic = ""
@@ -15,9 +16,11 @@ struct BrowserView: View {
     #endif
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            // Keep WebKit inside the page viewport, including when the site uses viewport-fit=cover.
+            Color.clear.frame(height: 1).accessibilityHidden(true)
             if model.started {
-                GeometryReader { _ in
+                GeometryReader { bounds in
                     WebView(model.page)
                         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                         #if DEBUG
@@ -27,6 +30,7 @@ struct BrowserView: View {
                         }
                         #endif
                         // WebView expands its UIKit surface internally; clip it to this mode's visible bounds.
+                        .frame(width: bounds.size.width, height: bounds.size.height)
                         .clipped()
                         #if DEBUG
                         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
@@ -35,7 +39,6 @@ struct BrowserView: View {
                         #endif
                         .accessibilityIdentifier("tot.browser-page")
                 }
-                .ignoresSafeArea(.container, edges: isFullScreen ? .all : [.horizontal, .bottom])
             } else {
                 ContentUnavailableView {
                     Label("Browse with Tot", systemImage: "globe")
@@ -43,27 +46,45 @@ struct BrowserView: View {
                     Text("Search with Brave or enter a website address. Public sites and reachable private sites use their own sign-in session.")
                 }
             }
-        }
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: 0) {
-                Button(isFullScreen ? "Leave full screen" : "Enter full screen",
-                       systemImage: isFullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right") {
-                    addressFocused = false; isFullScreen.toggle()
+            if toolbarCollapsed {
+                HStack {
+                    Button { toolbarCollapsed = false } label: {
+                        Text(model.page.url?.host ?? "Address").lineLimit(1)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .accessibilityLabel("Show address bar")
+                    closeButton
                 }
-                Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
-                    .accessibilityIdentifier("tot.browser-close")
+                .padding(.horizontal, 12)
+            } else {
+                addressBar.padding(.horizontal, 12).padding(.vertical, 4)
             }
-            .labelStyle(.iconOnly).font(.tot(.body))
-            .buttonStyle(FloatingBrowserControlStyle())
-            .glassEffect(.regular.interactive(), in: .capsule)
-            .padding(.trailing, 12).padding(.top, 4)
         }
-        .overlay(alignment: .bottom) {
-            addressBar.padding(.horizontal, 12).padding(.bottom, 8)
+        // Only the page color extends behind the system indicators. Web content stays
+        // within the safe viewport, including sites with viewport-fit=cover.
+        .background((model.page.themeColor ?? pageBackground ?? Color(uiColor: .systemBackground)).ignoresSafeArea())
+        .preferredColorScheme(chromeScheme)
+        .task(id: model.page.isLoading) {
+            if model.page.isLoading { pageBackground = nil; return }
+            guard model.started, model.page.themeColor == nil, let url = model.page.url else { return }
+            let script = """
+            for (const element of [document.body, document.documentElement]) {
+              if (!element) continue;
+              const ctx = document.createElement('canvas').getContext('2d');
+              ctx.fillStyle = getComputedStyle(element).backgroundColor;
+              ctx.fillRect(0, 0, 1, 1);
+              const [r,g,b,a] = ctx.getImageData(0,0,1,1).data;
+              if (a === 255) return [r,g,b];
+            }
+            return null;
+            """
+            guard let rgb = try? await model.page.callJavaScript(script) as? [Double],
+                  !Task.isCancelled, model.page.url == url, rgb.count == 3 else { return }
+            pageBackground = Color(red: rgb[0]/255, green: rgb[1]/255, blue: rgb[2]/255)
         }
         .tint(.primary)
         #if DEBUG
-        .task(id: "\(model.page.isLoading)-\(isFullScreen)") {
+        .task(id: "\(model.page.isLoading)-\(toolbarCollapsed)") {
             guard ProcessInfo.processInfo.environment["TOT_UI_BROWSER_DIAGNOSTICS"] == "1",
                   ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1",
                   model.started, !model.page.isLoading else { return }
@@ -106,9 +127,22 @@ struct BrowserView: View {
     private func refreshDiagnostics() async {
         let value = try? await model.page.callJavaScript(BrowserViewportProbe.script)
         diagnosticGeneration += 1
-        model.viewportDiagnostic = (value as? String ?? "") + " nativeMeasurement=\(diagnosticGeneration) nativeContentMode=" + model.diagnosticContentMode + " nativeFullScreen=\(isFullScreen) nativeApplicationName=" + (WKWebViewConfiguration().applicationNameForUserAgent ?? "nil")
+        model.viewportDiagnostic = (value as? String ?? "") + " nativeMeasurement=\(diagnosticGeneration) nativeContentMode=" + model.diagnosticContentMode + " nativeFullScreen=\(toolbarCollapsed) nativeApplicationName=" + (WKWebViewConfiguration().applicationNameForUserAgent ?? "nil")
     }
     #endif
+
+    private var chromeScheme: ColorScheme? {
+        guard let color = model.page.themeColor ?? pageBackground else { return nil }
+        let rgb = color.resolve(in: EnvironmentValues())
+        let luminance = 0.2126 * rgb.linearRed + 0.7152 * rgb.linearGreen + 0.0722 * rgb.linearBlue
+        return luminance > 0.18 ? .light : .dark
+    }
+
+    private var closeButton: some View {
+        Button("Close browser", systemImage: "xmark") { model.stop(); dismiss() }
+            .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle())
+            .accessibilityIdentifier("tot.browser-close")
+    }
 
     private var addressBar: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -140,6 +174,10 @@ struct BrowserView: View {
                 }
                 .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 .accessibilityIdentifier("tot.browser-reload")
+                if model.started && !addressFocused {
+                    Button("Hide address bar", systemImage: "chevron.down") { toolbarCollapsed = true }
+                }
+                closeButton
             }
             .labelStyle(.iconOnly).buttonStyle(FloatingBrowserControlStyle())
             .padding(.horizontal, 4)

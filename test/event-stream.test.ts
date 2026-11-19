@@ -2,7 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, get } from "node:http";
 import { once } from "node:events";
-import { MAX_EVENT_STREAM_BYTES, writeEvent } from "../src/event-stream.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Store } from "../src/store.ts";
+import { StateProjector } from "../src/state-feed.ts";
+import { streamUserMessages, MAX_EVENT_STREAM_BYTES, writeEvent } from "../src/event-stream.ts";
 
 test("slow event consumers are disconnected before their queued output exceeds its budget", async (t) => {
   let accepted = 0;
@@ -51,4 +56,47 @@ test("a healthy event consumer receives the normal reconnect snapshot frame", as
   assert.ok(address && typeof address === "object");
   const response = await fetch(`http://127.0.0.1:${address.port}`);
   assert.equal(await response.text(), frame);
+});
+
+test("paired chat stream publishes committed user messages with their history metadata", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-chat-stream-"));
+  const store = new Store(directory);
+  const projector = new StateProjector({ store } as never);
+  const chunks: string[] = [];
+  const clients = new Set([
+    {
+      writableLength: 0,
+      write: (chunk: string) => chunks.push(chunk),
+    } as unknown as import("node:http").ServerResponse,
+  ]);
+  const stop = streamUserMessages(projector, clients);
+  t.after(() => {
+    stop();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const user = {
+    id: "incoming",
+    project_id: "local",
+    text: "Hello",
+    role: "user",
+    created_at: "2026-11-19T00:00:00Z",
+  } as const;
+  assert.throws(() =>
+    store.transaction(() => {
+      store.put("messages", { ...user, id: "rolled-back" });
+      throw new Error("roll back");
+    }),
+  );
+  store.transaction(() => {
+    store.put("messages", user);
+    store.set("message-reply:incoming", "earlier");
+    store.put("messages", { ...user, id: "assistant", role: "assistant" });
+  });
+  await Promise.resolve();
+  assert.equal(chunks.length, 1);
+  assert.match(chunks[0], /^event: user-message\n/);
+  const message = JSON.parse(chunks[0].split("\n")[1].slice(6));
+  assert.equal(message.id, "incoming");
+  assert.equal(message.reply_to_message_id, "earlier");
 });

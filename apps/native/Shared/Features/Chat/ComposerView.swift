@@ -101,7 +101,10 @@ struct ComposerView: View {
             GeometryReader { proxy in
                 if let slot {
                     let rect = proxy[slot]
-                    attachmentControl.frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
+                    attachmentControl
+                        .animation(voiceAnimation, value: voiceActive)
+                        .frame(width: rect.width, height: rect.height)
+                        .position(x: rect.midX, y: rect.midY)
                 }
             }
         }
@@ -172,7 +175,7 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: stopSlot ? 88 : 44) {
+        return ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -216,6 +219,18 @@ struct ComposerView: View {
                         .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
                         .accessibilityIdentifier("tot.stop")
                         .transition(.identity)
+                } else if !emptyInput && !voiceActive {
+                    Button(action: beginVoice) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(theme.foreground)
+                            .frame(width: 44, height: 44).contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Continue dictating")
+                    .accessibilityIdentifier("tot.dictate")
+                    .disabled(!canDictate)
+                    .transition(.identity)
                 }
             }
         }
@@ -472,17 +487,6 @@ struct ComposerView: View {
             .buttonStyle(.plain).layoutPriority(-1)
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
             Spacer(minLength: 0)
-            if !emptyInput {
-                Button("Continue dictating", systemImage: "waveform", action: beginVoice)
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(theme.foreground)
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
-                    .buttonStyle(.plain)
-                    .disabled(!canDictate)
-                    .accessibilityIdentifier("tot.dictate")
-            }
         }
     }
 
@@ -605,8 +609,7 @@ private struct AttachmentMenuButton: UIViewRepresentable {
 
     final class Coordinator {
         var cancel: (() -> Void)?
-        var symbol: String?
-        var showsActivity = false
+        var showsActivity: Bool?
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -619,19 +622,23 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        let symbol = cancel == nil ? "plus" : "xmark"
         let showsActivity = uploading && cancel == nil
-        if context.coordinator.symbol != symbol || context.coordinator.showsActivity != showsActivity {
+        if context.coordinator.showsActivity != showsActivity {
             var configuration = UIButton.Configuration.plain()
-            configuration.image = UIImage(systemName: symbol)
+            configuration.image = UIImage(systemName: "plus")
             configuration.showsActivityIndicator = showsActivity
             configuration.baseForegroundColor = .secondaryLabel
             UIView.performWithoutAnimation {
                 button.configuration = configuration
                 button.layoutIfNeeded()
             }
-            context.coordinator.symbol = symbol
             context.coordinator.showsActivity = showsActivity
+        }
+        if (context.coordinator.cancel == nil) != (cancel == nil) {
+            // Rotate the existing plus on the waveform’s animation transaction.
+            context.animate {
+                button.imageView?.transform = cancel == nil ? .identity : CGAffineTransform(rotationAngle: .pi / 4)
+            }
         }
         context.coordinator.cancel = cancel
         button.isEnabled = cancel != nil || enabled

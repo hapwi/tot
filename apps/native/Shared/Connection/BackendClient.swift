@@ -194,7 +194,7 @@ final class BackendClient {
     }
 
     func events(_ receive: @MainActor (String, Data) async throws -> Void) async throws {
-        var req = try request("/api/events")
+        var req = try request("/api/events?userMessages=1")
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         // The host sends a heartbeat every 25 seconds. A silent connection must reconnect.
         req.timeoutInterval = 65
