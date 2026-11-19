@@ -353,7 +353,7 @@ export function SettingsDialog({
       )}
       {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
       {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
-      {page("workers", <ProjectsPage onError={onError} />)}
+      {page("workers", <ProjectSettings compact={embedded} onError={onError} />)}
       {page(
         "hapstack",
         <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
@@ -487,11 +487,6 @@ export function SettingsDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-/** Repository folders, their T3 Code source, and per-project storage and deletion. */
-function ProjectsPage({ onError }: { onError: (message: string) => void }) {
-  return <ProjectSettings onError={onError} />;
 }
 
 /** This host and its devices, the computers that run work, then other Tot hosts. */

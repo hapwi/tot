@@ -36,6 +36,7 @@ const store = new TotStore();
 const fragment = decodeURIComponent(location.hash.slice(1));
 const page = fragment.split("/", 1)[0];
 const item = fragment.slice(page.length + 1);
+document.documentElement.dataset.panel = page;
 
 function Review({ id }: { id: string }) {
   const { task, error, loading } = useTaskDetail(id);
