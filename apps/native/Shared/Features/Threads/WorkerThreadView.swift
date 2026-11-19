@@ -178,7 +178,7 @@ struct WorkerThreadView: View {
     private var footer: some View {
         let docked = store.dockedRequests(for: worker)
         return VStack(spacing: 0) {
-            if !docked.isEmpty {
+            DockSlot(present: !docked.isEmpty) {
                 RequestDock(requests: docked, maxHeight: min(520, max(200, viewportHeight * 0.6)), focus: $dockFocus)
                     .frame(maxWidth: 720).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.bottom, 8)

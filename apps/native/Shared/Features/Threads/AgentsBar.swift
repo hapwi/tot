@@ -10,7 +10,8 @@ struct AgentsBar: View {
 
     var body: some View {
         let groups = store.projectActivity
-        if !groups.isEmpty || store.coordinatorActivityLabel != nil {
+        // The parent animates arrival and removal together with the transcript inset.
+        DockSlot(present: !groups.isEmpty || store.coordinatorActivityLabel != nil) {
             GlassEffectContainer(spacing: 8) {
                 ScrollView(.horizontal) {
                     HStack(spacing: 8) {
@@ -62,8 +63,6 @@ struct AgentsBar: View {
                 .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .accessibilityIdentifier("tot.task-cards")
             }
-            // The parent animates arrival and removal together with the transcript inset.
-            .transition(.move(edge: .bottom).combined(with: .opacity))
             .sheet(item: $selected) { group in
                 NavigationStack { ProjectActivityView(group: group) }.sheetSizing(expandable: true)
             }

@@ -18,17 +18,22 @@ struct RequestDock: View {
     @State private var collapsed: Set<String> = []
     @State private var sending: String?
     @State private var errors: [String: String] = [:]
+    /// Collapsing keeps the expanded card's height until it has closed, so it closes in place.
+    @State private var height: CGFloat = 0
+    @State private var collapseFloor: CGFloat = 0
     @FocusState private var answerFocus: String?
 
     private var current: DockedRequest? { requests.first { $0.id == selectedID } ?? requests.first }
     private var motion: Animation? { reduceMotion ? nil : .smooth(duration: 0.22) }
 
     var body: some View {
-        Group {
+        ZStack(alignment: .bottom) {
             if let current {
                 if collapsed.contains(current.id) { bar(current) } else { card(current) }
             }
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
+        .frame(minHeight: collapseFloor, alignment: .bottom)
         .onChange(of: focus, initial: true) { _, _ in reveal() }
         .onChange(of: requests.map(\.id)) { _, _ in reveal() }
     }
@@ -43,7 +48,13 @@ struct RequestDock: View {
     private func setCollapsed(_ docked: DockedRequest, _ value: Bool) {
         if value { answerFocus = nil }
         withAnimation(motion) {
+            if value, motion != nil { collapseFloor = height }
             if value { collapsed.insert(docked.id) } else { collapsed.remove(docked.id) }
+        }
+        guard value, motion != nil else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(DockContraction.duration))
+            withAnimation(motion) { collapseFloor = 0 }
         }
     }
 
@@ -87,7 +98,7 @@ struct RequestDock: View {
         .accessibilityLabel("\(title(request)), \(summary(request))")
         .accessibilityHint("Shows the request and your answers")
         .accessibilityIdentifier("tot.request-dock.bar")
-        .transition(.opacity)
+        .transition(.asymmetric(insertion: .opacity, removal: .dockContraction))
     }
 
     // MARK: Expanded
@@ -129,7 +140,7 @@ struct RequestDock: View {
         .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(theme.border) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.request." + request.key)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .dockContraction))
     }
 
     private func header(_ docked: DockedRequest) -> some View {
