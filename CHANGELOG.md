@@ -73,6 +73,8 @@
 
 ## 0.33.1 - pending publication
 
+- Appearance offers Tot Bot, T3 Code and T3 Chat. T3 Chat uses clearer text and controls in light and dark mode, and outlined buttons stand out from their cards.
+
 - Desktop shows a small Tab hint when the composer offers a suggested reply.
 - Tot can recover from a persona handoff rejected for missing or mismatched user evidence. The tool explains how to correct the call using the current message.
 - Chat result cards on desktop and iPhone now show full values. On narrow screens, each value wraps below its label. Wider cards line up labels and values in columns.

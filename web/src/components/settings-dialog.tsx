@@ -399,7 +399,7 @@ export function SettingsDialog({
                     }}
                     placeholder="Search settings"
                     aria-label="Search settings"
-                    className="h-8 bg-background/70 pl-8 text-ui"
+                    className="h-8 border-input bg-background pl-8 text-ui dark:bg-secondary"
                   />
                 </div>
               </div>

@@ -14,8 +14,7 @@ struct NativeThemes: View {
     @AppStorage(PhoneAppearance.dark) private var dark = "tot-bot"
     @AppStorage(PhoneAppearance.motion) private var motion = true
     private let palettes = [
-        ("tot-bot", "Tot Bot"), ("t3-code", "T3 Code"), ("t3-chat", "T3 Chat"),
-        ("grove", "Grove"), ("ocean", "Ocean"), ("ember", "Ember"), ("iris", "Iris")
+        ("tot-bot", "Tot Bot"), ("t3-code", "T3 Code"), ("t3-chat", "T3 Chat")
     ]
 
     var body: some View {
@@ -36,6 +35,10 @@ struct NativeThemes: View {
             .listRowBackground(theme.card)
         }
         .phoneListSurface()
+        .onAppear {
+            if !palettes.contains(where: { $0.0 == light }) { light = "tot-bot" }
+            if !palettes.contains(where: { $0.0 == dark }) { dark = "tot-bot" }
+        }
         .navigationTitle("Appearance").inlineNavigationTitle()
     }
 
