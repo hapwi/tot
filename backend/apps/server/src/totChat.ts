@@ -1,4 +1,33 @@
 import { totChatApplicationInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+
+/** Tot's main and background coordinators; personas and workers keep their own surfaces. */
+export function isTotChatCoordinatorThread(threadId?: string | null): boolean {
+  return Boolean(process.env.TOT_CHAT_GATEWAY_URL) && /^(tot-chat|tot-background):/.test(threadId ?? "");
+}
+
+/**
+ * A provider-connected T3 Code app (Codex `codex_apps.<name>.t3_*`) serves a separate T3
+ * installation under the same tool names as Tot's host-owned project and thread tools. In
+ * the coordinator those duplicates route project lookups to the wrong app and surface its
+ * auth errors as Tot's. Identify such connectors by their canonical T3 tool inventory, not
+ * by name, and disable only them for this thread. Other apps and other clients are untouched.
+ */
+export function totChatShadowedAppConfig(apps: unknown): Record<string, boolean> {
+  if (!Array.isArray(apps)) return {};
+  const config: Record<string, boolean> = {};
+  for (const app of apps) {
+    if (!app || typeof app !== "object") continue;
+    const { id, toolSummaries } = app as { id?: unknown; toolSummaries?: unknown };
+    if (typeof id !== "string" || !/^[\w-]+$/.test(id) || !Array.isArray(toolSummaries)) continue;
+    const t3Tools = toolSummaries.some((tool) => {
+      const name = tool && typeof tool === "object" ? (tool as { name?: unknown }).name : undefined;
+      return typeof name === "string" && resolveT3McpToolId(name)?.startsWith("t3_") === true;
+    });
+    if (t3Tools) config[`apps.${id}.enabled`] = false;
+  }
+  return config;
+}
 
 // Coordinators dispatch through MCP. Project workers and research children keep
 // native execution; their IDs never match this app-owned coordinator boundary.

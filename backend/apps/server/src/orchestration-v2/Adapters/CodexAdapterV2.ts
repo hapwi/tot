@@ -5,6 +5,8 @@ import {
   totChatAdditionalContext,
   totChatCoordinatorConfig,
   totChatDeveloperInstructions,
+  totChatShadowedAppConfig,
+  isTotChatCoordinatorThread,
 } from "../../totChat.ts";
 import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
@@ -1864,6 +1866,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             Boolean(config.openai_base_url || config.chatgpt_base_url || sessionEnvironment?.OPENAI_BASE_URL),
           );
         });
+        // Tot's coordinator reads projects through its own host tools. Hide provider-connected
+        // T3 Code apps from that thread only; a failed lookup leaves the existing surface.
+        const totShadowedApps = (threadId: string | null | undefined) =>
+          !isTotChatCoordinatorThread(threadId)
+            ? Effect.succeed({} as Record<string, boolean>)
+            : Effect.gen(function* () {
+                const installed = yield* client.raw.request("app/installed", { forceRefresh: false });
+                const appIds = (Predicate.isObject(installed) && Array.isArray(installed.apps) ? installed.apps : [])
+                  .flatMap((app) => (Predicate.isObject(app) && app.enabled === true && typeof app.id === "string" ? [app.id] : []))
+                  .slice(0, 100);
+                if (appIds.length === 0) return {} as Record<string, boolean>;
+                const metadata = yield* client.raw.request("app/read", { appIds, includeTools: true });
+                return totChatShadowedAppConfig(Predicate.isObject(metadata) ? metadata.apps : undefined);
+              }).pipe(
+                Effect.timeout("5 seconds"),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("orchestration-v2.codex-tot-shadowed-apps-unavailable", { cause }).pipe(
+                    Effect.as({} as Record<string, boolean>),
+                  ),
+                ),
+              );
         const now = yield* DateTime.now;
         const session = providerSession({
           providerSessionId: input.providerSessionId,
@@ -6711,8 +6734,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   mcpSession, modelSelection: threadInput.modelSelection, runtimePolicy: threadInput.runtimePolicy,
                 });
                 const transport = yield* totTransport(threadInput.threadId);
+                const shadowedApps = yield* totShadowedApps(threadInput.threadId);
                 return yield* client.request("thread/start", { ...params, ...transport,
-                  config: { ...params.config, ...transport.config } });
+                  config: { ...params.config, ...transport.config, ...shadowedApps } });
               })),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -6757,9 +6781,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   transport = { config: {} };
                 }
               }
+              const shadowedApps = yield* totShadowedApps(appThreadId);
               const resume = client.raw.request(nativeMethod, {
                 threadId: nativeThreadId, excludeTurns: true, ...params, ...transport,
-                config: { ...params.config, ...transport.config },
+                config: { ...params.config, ...transport.config, ...shadowedApps },
               });
               const response = yield* resume.pipe(
                 Effect.catchTags({
