@@ -130,7 +130,7 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expanded ? 1 : 0, voiceExpansion: voiceActive ? 1 : 0, actionsWidth: showStop ? 88 : 44) {
+        return ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: showStop ? 88 : 44) {
             attachmentControl
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
