@@ -326,13 +326,16 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (rawName === "tot_specialists") {
       if (!["list", "get"].includes(String(rawArgs.action))) {
+        if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("This background turn cannot authorize specialist changes.");
         if (
-          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
           typeof rawArgs.evidence !== "string" ||
           !rawArgs.evidence.trim() ||
           !work.request.includes(rawArgs.evidence)
         )
-          throw new Error("Specialist changes need the exact current user's instruction.");
+          throw new Error(
+            "Specialist change did not run. If authorized, retry with a verbatim excerpt of the current user's instruction in the evidence field.",
+          );
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();
@@ -341,13 +344,16 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     }
     if (rawName === "tot_ui_theme") {
       if (rawArgs.action !== "read") {
+        if (this.store.get(`work-kind:${work.id}`)?.endsWith("control"))
+          throw new Error("This background turn cannot authorize interface style changes.");
         if (
-          this.store.get(`work-kind:${work.id}`)?.endsWith("control") ||
           typeof rawArgs.evidence !== "string" ||
           !rawArgs.evidence.trim() ||
           !work.request.includes(rawArgs.evidence)
         )
-          throw new Error("Interface style changes need the exact current user's instruction.");
+          throw new Error(
+            "Interface style change did not run. If authorized, retry with a verbatim excerpt of the current user's instruction in the evidence field.",
+          );
         const authority = this.source(binding);
         await authority.verify();
         authority.assertCurrent();

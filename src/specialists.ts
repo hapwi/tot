@@ -25,7 +25,10 @@ export const specialistTools = [
       properties: {
         action: { enum: ["list", "get", "save", "delete"] },
         id: string,
-        evidence: string,
+        evidence: {
+          type: "string",
+          description: "For save and delete, quote the current user message authorizing this action verbatim.",
+        },
         name: string,
         job: string,
         antiJobs: string,

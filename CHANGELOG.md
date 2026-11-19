@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot can correct a missing user quote when saving specialist profiles or changing a custom style.
+
 - On iPhone, the reconnecting notice sits above the composer and the saved chat stays in place. Tot keeps retrying the saved host while the app is open and retries right away when the network changes or you return to the app.
 
 - On iPhone, finishing dictation places the cursor after the new text. Use the waveform next to Send to add more speech to the same draft.

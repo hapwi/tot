@@ -26,7 +26,10 @@ export const uiThemeTools = [
           description: "Revision returned by read. Include it when editing or reading later pages.",
         },
         css: { type: "string", maxLength: THEME_CSS_MAX },
-        evidence: { type: "string" },
+        evidence: {
+          type: "string",
+          description: "For append, set, undo and reset, quote the current user message authorizing this action verbatim.",
+        },
       },
     },
   },
