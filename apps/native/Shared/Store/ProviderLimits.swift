@@ -31,8 +31,7 @@ final class ProviderLimits {
     private let api: BackendClient
     private let cache: URL?
     private var authorized: Bool {
-        let scopes = ["read", "chat:write", "settings:write", "agents:operate", "approvals:answer", "t3:connect", "work:manage"]
-        return scopes.allSatisfy(api.record.scopes.contains) && (api.record.expiresAt.map { $0 > Date.now.timeIntervalSince1970 * 1000 } ?? true)
+        return api.record.fullControl && (api.record.expiresAt.map { $0 > Date.now.timeIntervalSince1970 * 1000 } ?? true)
     }
     var canRedeem: Bool { authorized && feed == nil && lastRead != nil && notice == nil && !busy }
 

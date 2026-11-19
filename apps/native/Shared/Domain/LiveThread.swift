@@ -35,7 +35,7 @@ struct LiveThread {
             else { self = .item(try container.decode(Activity.self)) }
         }
     }
-    struct Run: Decodable, Sendable { let id: String; let status: String; let workId: String?; let startedAt: String? }
+    struct Run: Decodable, Sendable { let id: String; let status: String; let workId: String?; var userMessageId: String? = nil; let startedAt: String? }
     struct Reply: Decodable, Sendable {
         let id: String
         let runId: String

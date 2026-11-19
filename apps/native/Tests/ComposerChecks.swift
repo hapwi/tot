@@ -2,6 +2,26 @@ import Foundation
 import UniformTypeIdentifiers
 
 extension ProtocolChecks {
+    @MainActor static func directSteeringReceipts() throws {
+        let target = ConversationTarget(environmentId: "paired-host", threadId: "main-chat")
+        let editor = ComposerState()
+        editor.text = "First"
+        editor.beginSubmission(id: "start", conversation: target)
+        editor.parkSubmission()
+        editor.text = "Correction"
+        editor.beginSubmission(id: "steer", conversation: target, steerRunId: "active-run")
+        editor.parkSubmission()
+        editor.text = "Next draft"
+
+        let restored = ComposerState(try JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(editor.snapshot)))
+        check(restored.pending == nil && restored.outbox.map(\.id) == ["start", "steer"])
+        check(restored.outbox.allSatisfy { $0.conversation == target })
+        check(restored.outbox.last?.steerRunId == "active-run")
+        restored.forget(["steer"])
+        check(restored.outbox.map(\.id) == ["start"] && restored.text == "Next draft")
+        print("Independent direct-send and steering receipts survived restoration and an out-of-order acknowledgement")
+    }
+
     @MainActor static func interruptedPhoto() throws {
         let old = Photo(id: "expired", type: "image", name: "Photo", mimeType: "image/jpeg", sizeBytes: 8, url: "/api/photo?id=expired")
         let fresh = Photo(id: "fresh", type: old.type, name: old.name, mimeType: old.mimeType, sizeBytes: old.sizeBytes, url: "/api/photo?id=fresh")

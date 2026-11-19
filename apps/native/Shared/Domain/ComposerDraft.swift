@@ -1,5 +1,7 @@
 import Foundation
 
+struct ConversationTarget: Codable, Equatable, Sendable { let environmentId, threadId: String }
+
 struct ComposerDraft: Codable, Sendable {
     var text = ""
     var photos: [Photo] = []
@@ -32,6 +34,8 @@ struct ComposerDraft: Codable, Sendable {
         var personaText: String? = nil
         var personaReplyID: String? = nil
         var contextRecords: Data? = nil
+        var conversation: ConversationTarget? = nil
+        var steerRunId: String? = nil
         var needsAttachment: Bool? = nil
         var editorText: String? = nil
         var editorReply: ReplyReference? = nil

@@ -10,6 +10,7 @@ struct ProtocolChecks {
     }
 
     static func main() async throws {
+        if CommandLine.arguments.contains("--direct-steering") { try directSteeringReceipts(); return }
         if CommandLine.arguments.contains("--interrupted-photo") { try interruptedPhoto(); return }
         if CommandLine.arguments.contains("--public-message-sync") { try publicMessageSync(); try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--saved-conversation") { try savedConversation(); return }
@@ -17,6 +18,7 @@ struct ProtocolChecks {
         if CommandLine.arguments.contains("--completion-cards") { try threadCards(); try completionRows(); return }
         if CommandLine.arguments.contains("--live-host") { try await liveHost(); return }
         try fidelity()
+        try directSteeringReceipts()
         try await composerRecovery()
         try await byteFraming()
         try streaming()

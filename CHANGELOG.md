@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On full-control iPhone pairings, Tot sends main-chat text over the host’s native conversation socket. You can steer a running response while an earlier message is awaiting acknowledgement. The send button uses a neutral foreground color in light and dark mode.
+
 - On iPhone, provider limits open with the last available allowances and refresh in place. The model picker supports search, and provider logos appear in chat, the model picker and limits.
 - The iPhone app switcher shows the current screen. Chat has neutral toolbar icons, a simpler composer without saved prompts, and continuous feedback while a sent message reaches its run. Settings search, empty lists and retry actions also received updates.
 

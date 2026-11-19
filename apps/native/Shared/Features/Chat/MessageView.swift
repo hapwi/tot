@@ -53,7 +53,7 @@ struct UserMessageView: View {
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
-            if let saved = store.draft.outbox.first(where: { $0.id == message.id }) {
+            if !store.directInFlight.contains(message.id), let saved = store.draft.outbox.first(where: { $0.id == message.id }) {
                 HStack(spacing: 8) {
                     if saved.needsAttachment == true {
                         Text("Attachment unavailable")
