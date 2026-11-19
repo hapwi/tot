@@ -996,7 +996,7 @@ final class TotStore {
 
     private func publish(_ pending: ComposerDraft.Submission, newSend: Bool = false) {
         let message = ChatMessage(id: pending.id, role: "user", text: pending.text,
-            work_id: pending.id, run_id: nil, created_at: pending.createdAt ?? Date().ISO8601Format(),
+            work_id: pending.id, run_id: nil, created_at: pending.transcriptTimestamp,
             photos: pending.photoPreviews, reply_to_message_id: pending.replyTo, localEcho: true)
         optimistic[pending.id] = message
         if newSend, let date = NativeTimestampParser.parse(message.created_at) {

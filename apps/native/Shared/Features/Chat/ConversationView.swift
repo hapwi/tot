@@ -73,7 +73,6 @@ private struct ConversationTranscript: View {
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
     @State private var position = ScrollPosition(edge: .bottom)
-    @State private var sendScroll: Task<Void, Never>?
 
     var body: some View {
         GeometryReader { geometry in
@@ -140,7 +139,6 @@ private struct ConversationTranscript: View {
                     atEnd = visible
                     if visible { following = true }
                     else if userScrolling {
-                        sendScroll?.cancel()
                         following = false
                     }
                 }
@@ -154,7 +152,6 @@ private struct ConversationTranscript: View {
                     let wasScrolling = userScrolling
                     userScrolling = phase == .interacting || phase == .decelerating
                     if userScrolling {
-                        sendScroll?.cancel()
                         following = false
                     }
                     if wasScrolling && phase == .idle { following = atEnd }
@@ -187,20 +184,9 @@ private struct ConversationTranscript: View {
                 }
                 .onChange(of: store.lastOutgoingMessageId) { _, pending in
                     guard pending != nil else { return }
-                    // Like T3 mobile, let the optimistic row commit before choosing the end offset.
-                    // Scrolling inside the insertion's own update leaves the lazy stack at its
-                    // previous layout: the offset moves, the new rows never render.
-                    sendScroll?.cancel()
-                    sendScroll = Task { @MainActor in
-                        for delay in [16, 250] {
-                            try? await Task.sleep(for: .milliseconds(delay))
-                            guard !Task.isCancelled, !userScrolling else { return }
-                            following = true
-                            proxy.scrollTo("tot.transcript.end", anchor: .bottom)
-                        }
-                    }
+                    following = true
+                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
                 }
-                .onDisappear { sendScroll?.cancel() }
                 .dismissKeyboardOnScroll()
 
                 .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }

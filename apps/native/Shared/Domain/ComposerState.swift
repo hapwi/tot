@@ -29,7 +29,7 @@ final class ComposerState {
                          conversation: ConversationTarget? = nil, steerRunId: String? = nil) {
         guard pending == nil else { return }
         pending = .init(id: id, text: wireText ?? TaskReference.attach(text, task, extraTasks), photos: photos.map(\.id), replyTo: reply?.messageId,
-                        createdAt: Date().ISO8601Format(.iso8601(timeZone: .gmt, includingFractionalSeconds: true)), photoPreviews: photos, personaID: personaID, personaText: personaText,
+                        createdAt: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(.now), photoPreviews: photos, personaID: personaID, personaText: personaText,
                         personaReplyID: personaID != nil && personaID == reply?.personaID ? reply?.sourceID : nil, contextRecords: contextRecords, conversation: conversation, steerRunId: steerRunId, editorText: text, editorReply: reply)
         clearEditor()
     }
