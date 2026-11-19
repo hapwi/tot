@@ -8,8 +8,7 @@ import UniformTypeIdentifiers
 struct ComposerView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
-    let openAttachments: () -> Void
-    @Binding var attachmentAction: ComposerAttachmentAction?
+    @Namespace private var glass
     @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var photo: PhotosPickerItem?
@@ -35,6 +34,8 @@ struct ComposerView: View {
         focused || !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
         store.draft.task != nil || store.draft.pending != nil || dynamicTypeSize.isAccessibilitySize
     }
+
+    private var voiceActive: Bool { dictation.phase != .idle }
 
     var body: some View {
         @Bindable var composer = store
@@ -65,7 +66,9 @@ struct ComposerView: View {
                 attachmentControl
                 ComposerTextView(text: $composer.composerText,
                     focused: Binding(get: { focused }, set: { focused = $0 }),
-                    editable: editable, maximumLines: focused ? maxEditorLines : min(3, maxEditorLines),
+                    editable: editable, voiceActive: voiceActive,
+                    placeholder: (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything",
+                    maximumLines: focused ? maxEditorLines : min(3, maxEditorLines),
                     pasteAttachments: { providers in
                         guard editable, !store.uploading, store.draft.pending == nil else { return }
                         Task {
@@ -79,21 +82,7 @@ struct ComposerView: View {
                             }
                         }
                     })
-                    .overlay(alignment: .topLeading) {
-                        if dictation.phase != .idle {
-                            DictationWaveform(dictation: dictation)
-                                .padding(.horizontal, 5)
-                                .frame(maxHeight: .infinity)
-                                .allowsHitTesting(false)
-                        } else if store.draft.text.isEmpty {
-                            Text((store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything")
-                                .font(.tot(.callout)).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 5).padding(.vertical, 8)
-                                .allowsHitTesting(false).accessibilityHidden(true)
-                        }
-                    }
-                modelControls.opacity(expanded ? 1 : 0)
+                modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
                     .allowsHitTesting(expanded).accessibilityHidden(!expanded)
                 HStack(spacing: 0) {
                     if showStop {
@@ -104,27 +93,47 @@ struct ComposerView: View {
                     submissionControl
                 }
             }
+            .opacity(voiceActive ? 0 : 1)
+            .allowsHitTesting(!voiceActive)
+            .accessibilityHidden(voiceActive)
+            .frame(height: voiceActive ? 56 : nil)
+            .overlay {
+                if voiceActive {
+                    HStack(spacing: 10) {
+                        Button("Cancel dictation", systemImage: "xmark") { dictation.cancel() }
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                        DictationWaveform(dictation: dictation)
+                        Button("Finish dictation", systemImage: "checkmark") { dictation.finish() }
+                            .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                            .disabled(dictation.phase != .recording)
+                    }
+                    .padding(.horizontal, 6)
+                    .buttonStyle(.plain)
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
+                }
+            }
             if let reason = blocked, !store.draft.text.isEmpty {
                 Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
-        .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .padding(.horizontal, expanded ? 0 : 12)
+        .background {
+            GlassEffectContainer {
+                if voiceActive {
+                    Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
+                        .glassEffectID("input", in: glass)
+                } else {
+                    RoundedRectangle(cornerRadius: 26).fill(.clear).glassEffect(.regular, in: .rect(cornerRadius: 26))
+                        .glassEffectID("input", in: glass)
+                }
+            }
+            .allowsHitTesting(false)
+        }
+        .padding(.horizontal, voiceActive ? 8 : expanded ? 0 : 12)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: voiceActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
-        }
-        .onChange(of: attachmentAction) { _, action in
-            guard let action else { return }
-            attachmentAction = nil
-            switch action {
-            case .photos: choosingPhoto = true
-            case .file: files = true
-            case .persona(let id):
-                store.composerText = "/" + id + " " + store.composerText
-                focusEditor()
-            }
         }
         .onDisappear { dictation.cancel() }
         .onChange(of: scene) { _, phase in
@@ -292,17 +301,18 @@ struct ComposerView: View {
     }
 
     private var attachmentControl: some View {
-        Button(action: openAttachments) {
-            Group {
-                if store.uploading { ProgressView().controlSize(.small) }
-                else { Image(systemName: "plus").font(.tot(.body)) }
+        AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
+                             enabled: editable && !store.busy && !store.uploading && store.draft.pending == nil,
+                             uploading: store.uploading) { action in
+            switch action {
+            case .photos: choosingPhoto = true
+            case .file: files = true
+            case .persona(let id):
+                store.composerText = "/" + id + " " + store.composerText
+                focusEditor()
             }
-            .foregroundStyle(theme.mutedForeground).frame(width: 44, height: 44).contentShape(.rect)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(store.uploading ? "Uploading attachments" : "Attach photos or files")
-        .accessibilityIdentifier("tot.attach")
-        .disabled(store.uploading || store.busy || store.draft.pending != nil || !editable)
+        .frame(width: 44, height: 44)
         .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
     }
 
@@ -358,55 +368,57 @@ struct ComposerView: View {
     }
 }
 
-enum ComposerAttachmentAction: Equatable {
-    case photos, file, persona(String)
-}
+private enum ComposerAttachmentAction { case photos, file, persona(String) }
 
-/// Draw within the chat so the editor keeps its first responder and its compact glass surface.
-struct ComposerAttachmentOptions: View {
-    @Environment(TotStore.self) private var store
-    @State private var pickingPersona = false
+/// Only the plus is the menu's source view. UIKit can lift it independently of the glass
+/// enclosing the editor, including when the keyboard occupies the bottom of the window.
+private struct AttachmentMenuButton: UIViewRepresentable {
+    let personas: [(id: String, name: String)]
+    let enabled: Bool
+    let uploading: Bool
     let select: (ComposerAttachmentAction) -> Void
 
-    var body: some View {
-        ViewThatFits(in: .vertical) {
-            options
-            ScrollView { options }
-        }
-        .frame(idealWidth: 232, maxWidth: 260)
-        .padding(6)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
-        .accessibilityElement(children: .contain)
-        .accessibilityAddTraits(.isModal)
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(type: .system)
+        button.showsMenuAsPrimaryAction = true
+        button.preferredMenuElementOrder = .fixed
+        button.accessibilityIdentifier = "tot.attach"
+        return button
     }
 
-    private var options: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if pickingPersona {
-                row("Back", symbol: "chevron.left") { pickingPersona = false }
-                ForEach(store.personaCommands, id: \.self) { id in
-                    row(store.personaName(id), symbol: "person") { select(.persona(id)) }
-                }
-            } else {
-                row("Photo library", symbol: "photo.on.rectangle") { select(.photos) }
-                row("Choose file", symbol: "folder") { select(.file) }
-                if !store.personaCommands.isEmpty {
-                    row("Personas", symbol: "theatermasks") { pickingPersona = true }
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
+    func updateUIView(_ button: UIButton, context: Context) {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: "plus")
+        configuration.showsActivityIndicator = uploading
+        configuration.baseForegroundColor = .secondaryLabel
+        button.configuration = configuration
+        button.isEnabled = enabled
+        button.accessibilityLabel = uploading ? "Uploading attachments" : "Attach photos or files"
+        guard !button.isHeld else { return }
+        button.menu = options(for: button)
     }
 
-    private func row(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label { Text(title).lineLimit(1) } icon: {
-                Image(systemName: symbol).frame(width: 30)
-            }
-            .font(.body).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .padding(.horizontal, 10).contentShape(.rect)
+    private func options(for button: UIButton) -> UIMenu {
+        var items: [UIMenuElement] = [
+            UIAction(title: "Photo library", image: UIImage(systemName: "photo.on.rectangle")) { _ in select(.photos) },
+            UIAction(title: "Choose file", image: UIImage(systemName: "folder")) { _ in select(.file) }
+        ]
+        if !personas.isEmpty {
+            items.append(UIAction(title: "Personas", image: UIImage(systemName: "theatermasks"),
+                                  attributes: .keepsMenuPresented) { [weak button] _ in
+                guard let button else { return }
+                let back = UIAction(title: "Back", image: UIImage(systemName: "chevron.left"),
+                                    attributes: .keepsMenuPresented) { [weak button] _ in
+                    guard let button else { return }
+                    button.contextMenuInteraction?.updateVisibleMenu { _ in options(for: button) }
+                }
+                let choices = personas.map { persona in
+                    UIAction(title: persona.name) { _ in select(.persona(persona.id)) }
+                }
+                button.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(children: [back] + choices) }
+            })
         }
-        .buttonStyle(.plain)
+        return UIMenu(children: items)
     }
 }
 

@@ -3,6 +3,64 @@ import SwiftUI
 struct ConversationView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.openURL) private var openURL
+    @Binding var questionTarget: String?
+    init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
+
+    var body: some View {
+        KeyboardViewport {
+            ConversationTranscript(questionTarget: $questionTarget)
+                .modifier(ConversationThemeModifier())
+                .environment(store)
+                .environment(\.openURL, openURL)
+                .font(.tot(.body))
+                .tint(Color(uiColor: .label))
+        }
+        .ignoresSafeArea(.all, edges: [.top, .bottom])
+        .background { theme.background.ignoresSafeArea() }
+    }
+}
+
+/// Give both the transcript and its composer the same viewport as the keyboard tracks a drag.
+/// The hosted scroll view handles the composer inset; UIKit owns the keyboard boundary.
+private struct KeyboardViewport<Content: View>: UIViewControllerRepresentable {
+    @ViewBuilder var content: () -> Content
+
+    final class Controller: UIViewController {
+        let host: UIHostingController<Content>
+        init(_ content: Content) {
+            host = UIHostingController(rootView: content)
+            super.init(nibName: nil, bundle: nil)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.backgroundColor = .clear
+            view.keyboardLayoutGuide.usesBottomSafeArea = false
+            host.safeAreaRegions = .container
+            addChild(host)
+            let canvas = host.view!
+            canvas.backgroundColor = .clear
+            canvas.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(canvas)
+            NSLayoutConstraint.activate([
+                canvas.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                canvas.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                canvas.topAnchor.constraint(equalTo: view.topAnchor),
+                canvas.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+            ])
+            host.didMove(toParent: self)
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Controller { Controller(content()) }
+    func updateUIViewController(_ controller: Controller, context: Context) { controller.host.rootView = content() }
+}
+
+private struct ConversationTranscript: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
     // Following pauses only when the reader scrolls away, not when a message grows.
@@ -14,8 +72,6 @@ struct ConversationView: View {
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
-    @State private var attachmentMenu = false
-    @State private var attachmentAction: ComposerAttachmentAction?
     @State private var position = ScrollPosition(edge: .bottom)
 
     var body: some View {
@@ -72,7 +128,7 @@ struct ConversationView: View {
                 }
                 .scrollEdgeEffectHidden(true, for: .bottom)
                 .accessibilityIdentifier("tot.transcript")
-                .scrollPosition($position)
+                .scrollPosition($position, anchor: .bottom)
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.1) { ids in
                     let visible = ids.contains("tot.transcript.end")
                     atEnd = visible
@@ -81,18 +137,20 @@ struct ConversationView: View {
                 }
                 .scrollIndicators(.hidden)
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.bottom, for: .alignment)
                 // While following, keyboard, dock and streaming size changes keep the end in view;
                 // while reading history, nothing moves the reader's place.
                 .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
                 .onScrollPhaseChange { _, phase in
-                    userScrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+                    let wasScrolling = userScrolling
+                    userScrolling = phase == .interacting || phase == .decelerating
                     if userScrolling { following = false }
-                    if phase == .idle { following = atEnd }
+                    if wasScrolling && phase == .idle { following = atEnd }
                 }
                 .task(id: rows.isEmpty) {
                     guard !rows.isEmpty, !initialBottomApplied else { return }
                     initialBottomApplied = true
-                    if following && questionTarget == nil { position.scrollTo(edge: .bottom) }
+                    if following && questionTarget == nil { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: questionTarget, initial: true) { _, key in
                     if let key {
@@ -101,10 +159,10 @@ struct ConversationView: View {
                     }
                 }
                 .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
-                    if following && !userScrolling { position.scrollTo(edge: .bottom) }
+                    if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: rows.last?.id) { _, _ in
-                    if following && !userScrolling { position.scrollTo(edge: .bottom) }
+                    if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
                 .onChange(of: store.jumpTarget) { _, target in
                     // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
@@ -118,7 +176,7 @@ struct ConversationView: View {
                     // The reader's own send always returns to the end, as on the web.
                     guard pending != nil else { return }
                     following = true
-                    position.scrollTo(edge: .bottom)
+                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
                 }
                 .dismissKeyboardOnScroll()
 
@@ -129,7 +187,7 @@ struct ConversationView: View {
                         ErrorBanner()
                         VStack(spacing: 4) {
                             AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
-                            ComposerView(openAttachments: { attachmentMenu = true }, attachmentAction: $attachmentAction, maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
+                            ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
                         }
                     }
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
@@ -140,28 +198,11 @@ struct ConversationView: View {
                 .overlayPreferenceValue(ComposerBounds.self) { anchor in
                     if let anchor {
                         GeometryReader { surface in
-                            ZStack(alignment: .topLeading) {
-                                JumpToLatestButton(visible: initialBottomApplied && !atEnd) {
-                                    following = true
-                                    proxy.scrollTo("tot.transcript.end", anchor: .bottom)
-                                }
-                                .position(x: surface.size.width / 2, y: surface[anchor].minY - 25)
-                                if attachmentMenu {
-                                    Color.clear.contentShape(.rect)
-                                        .onTapGesture { attachmentMenu = false }
-                                        .accessibilityHidden(true)
-                                    ComposerAttachmentOptions { action in
-                                        attachmentMenu = false
-                                        attachmentAction = action
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .frame(height: max(1, surface[anchor].minY - 4), alignment: .bottomLeading)
-                                    .transition(reduceMotion ? .opacity : .scale(scale: 0.92, anchor: .bottomLeading).combined(with: .opacity))
-                                    .accessibilityAction(.escape) { attachmentMenu = false }
-                                }
+                            JumpToLatestButton(visible: initialBottomApplied && !following && !atEnd) {
+                                following = true
+                                proxy.scrollTo("tot.transcript.end", anchor: .bottom)
                             }
-                            .animation(reduceMotion ? nil : .smooth(duration: 0.18), value: attachmentMenu)
+                            .position(x: surface.size.width / 2, y: surface[anchor].minY - 25)
                         }
                     }
                 }

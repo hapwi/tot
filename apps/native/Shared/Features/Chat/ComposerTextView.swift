@@ -9,6 +9,8 @@ struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var focused: Bool
     let editable: Bool
+    let voiceActive: Bool
+    let placeholder: String
     let maximumLines: Int
     let pasteAttachments: ([NSItemProvider]) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -19,6 +21,10 @@ struct ComposerTextView: UIViewRepresentable {
         let container = Container()
         let view = container.editor
         view.delegate = context.coordinator
+        view.placeholderLabel.textColor = .secondaryLabel
+        view.placeholderLabel.isAccessibilityElement = false
+        view.placeholderLabel.isUserInteractionEnabled = false
+        view.addSubview(view.placeholderLabel)
         view.backgroundColor = .clear
         view.textContainerInset = UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
         view.textContainer.lineFragmentPadding = 5
@@ -38,11 +44,14 @@ struct ComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ container: Container, context: Context) {
         let view = container.editor
-        container.alwaysBounceVertical = focused
         context.coordinator.parent = self
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
-        view.typingAttributes[.kern] = -0.15
+        if view.typingAttributes[.kern] as? Double != -0.15 { view.typingAttributes[.kern] = -0.15 }
+        view.voiceActive = voiceActive
+        view.placeholderLabel.text = placeholder
+        view.placeholderLabel.font = font
+        view.placeholderLabel.isHidden = !text.isEmpty || voiceActive
         view.textColor = UIColor(theme.foreground)
         view.pasteAttachments = pasteAttachments
         view.isEditable = editable
@@ -92,34 +101,27 @@ struct ComposerTextView: UIViewRepresentable {
         return CGSize(width: width, height: min(cap, max(minimum, measured)))
     }
 
-    final class Container: UIScrollView {
+    final class Container: UIView {
         let editor = Editor()
-        private weak var keyboardOwner: UIView?
-        init() {
-            super.init(frame: .zero)
-            backgroundColor = .clear
-            keyboardDismissMode = .interactive
-            contentInsetAdjustmentBehavior = .never
-            showsVerticalScrollIndicator = false
-            showsHorizontalScrollIndicator = false
-            alwaysBounceVertical = true
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            editor.contentInsetAdjustmentBehavior = .never
             addSubview(editor)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window == nil { keyboardOwner?.keyboardLayoutGuide.keyboardDismissPadding = 0 }
-            keyboardOwner = window?.rootViewController?.view
-        }
         override func layoutSubviews() {
             super.layoutSubviews()
-            keyboardOwner?.keyboardLayoutGuide.keyboardDismissPadding = editor.isFirstResponder ? bounds.height + 60 : 0
-            editor.frame = CGRect(origin: .zero, size: bounds.size)
-            if contentSize != bounds.size { contentSize = bounds.size }
+            if editor.frame != bounds { editor.frame = bounds }
         }
     }
 
     final class Editor: UITextView {
+        let placeholderLabel = UILabel()
+        var voiceActive = false
+        override func caretRect(for position: UITextPosition) -> CGRect {
+            voiceActive ? .zero : super.caretRect(for: position)
+        }
+
         var pasteAttachments: (([NSItemProvider]) -> Void)?
         private var clipboardHasAttachment: Bool {
             UIPasteboard.general.hasImages || UIPasteboard.general.contains(pasteboardTypes: [UTType.fileURL.identifier, UTType.pdf.identifier])
@@ -143,9 +145,13 @@ struct ComposerTextView: UIViewRepresentable {
         // actually resized, rather than scrolling against its previous collapsed bounds.
         override func layoutSubviews() {
             super.layoutSubviews()
+            let inset = textContainerInset
+            let padding = textContainer.lineFragmentPadding
+            placeholderLabel.frame = CGRect(x: inset.left + padding, y: inset.top,
+                width: max(0, bounds.width - inset.left - inset.right - 2 * padding), height: ceil(font?.lineHeight ?? 20))
             let resized = previousSize != bounds.size
             previousSize = bounds.size
-            if isScrollEnabled && isFirstResponder && (needsSelectionReveal || resized),
+            if showsVerticalScrollIndicator && isFirstResponder && (needsSelectionReveal || resized),
                let selection = selectedTextRange {
                 needsSelectionReveal = false
                 scrollRectToVisible(caretRect(for: selection.end), animated: false)
@@ -158,6 +164,9 @@ struct ComposerTextView: UIViewRepresentable {
         var parent: ComposerTextView
         var requestedFocus = false
         init(_ parent: ComposerTextView) { self.parent = parent }
+        func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            !parent.voiceActive
+        }
         func textViewDidChange(_ view: UITextView) {
             parent.text = view.text
             view.invalidateIntrinsicContentSize()

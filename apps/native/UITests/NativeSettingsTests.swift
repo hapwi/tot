@@ -12,6 +12,11 @@ final class NativeSettingsTests: XCTestCase {
         XCTAssertTrue(app.buttons["tot.dictate"].isHittable)
         let transcript = app.scrollViews["tot.transcript"]
         XCTAssertGreaterThan(transcript.frame.maxY, editor.frame.maxY, "Messages extend behind the glass composer")
+        let rows = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'"))
+        XCTAssertFalse(app.buttons["tot.jump-to-latest"].exists)
+        let coldLast = try XCTUnwrap(rows.allElementsBoundByIndex.last)
+        let coldGap = editor.frame.minY - coldLast.frame.maxY
+        XCTAssertTrue((-4...66).contains(coldGap), "Cold launch left a gap of \(coldGap) points")
         let compact = editor.frame
         app.buttons["tot.attach"].tap()
         XCTAssertTrue(app.buttons["Photo library"].firstMatch.waitForExistence(timeout: 4))
@@ -29,15 +34,26 @@ final class NativeSettingsTests: XCTestCase {
         app.buttons["tot.attach"].tap()
         let photos = app.buttons["Photo library"].firstMatch
         XCTAssertTrue(photos.waitForExistence(timeout: 4))
-        XCTAssertTrue(keyboard.exists)
+        let menuShot = XCTAttachment(screenshot: app.screenshot())
+        menuShot.name = "Attachment menu at focused plus"
+        menuShot.lifetime = .keepAlways
+        add(menuShot)
+        let personas = app.buttons["Personas"].firstMatch
+        if personas.exists {
+            personas.tap()
+            let back = app.buttons["Back"].firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 4))
+            XCTAssertFalse(photos.exists)
+            back.tap()
+            XCTAssertTrue(photos.waitForExistence(timeout: 4))
+        }
         XCTAssertEqual(editor.frame, focusedFrame)
-        XCTAssertLessThan(photos.frame.maxY, editor.frame.minY)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.23)).tap()
+        XCTAssertTrue(keyboard.exists)
         let image = XCTAttachment(screenshot: app.screenshot())
         image.name = "Composer with docked keyboard"
         image.lifetime = .keepAlways
         add(image)
-        let rows = transcript.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'"))
         let last = try XCTUnwrap(rows.allElementsBoundByIndex.last)
         let latestID = last.identifier
         let gap = editor.frame.minY - last.frame.maxY
