@@ -68,7 +68,7 @@ struct ComposerView: View {
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .padding(.horizontal, expanded ? 0 : 12)
-        .animation(reduceMotion ? .linear(duration: 0.12) : .smooth(duration: 0.28), value: voiceActive)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: voiceActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
@@ -153,24 +153,27 @@ struct ComposerView: View {
                 .opacity(voiceActive ? 0 : 1)
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
-            ZStack {
-                modelControls.modifier(ComposerModelReveal(progress: expanded && !voiceActive ? 1 : 0))
-                    .allowsHitTesting(expanded && !voiceActive)
-                    .accessibilityHidden(!expanded || voiceActive)
-                DictationWaveform(dictation: dictation)
-                    .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
-                    .opacity(voiceActive ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(!voiceActive)
-            }
+            modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
+                .opacity(voiceActive ? 0 : 1)
+                .animation(nil, value: voiceActive)
+                .allowsHitTesting(expanded && !voiceActive)
+                .accessibilityHidden(!expanded || voiceActive)
             HStack(spacing: 0) {
                 if showStop {
                     Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
                         .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
                         .accessibilityIdentifier("tot.stop")
+                        .transition(.identity)
                 }
-                submissionControl
+                if dictation.phase != .transcribing {
+                    submissionControl.transition(.identity)
+                }
             }
+            DictationWaveform(dictation: dictation)
+                .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
+                .opacity(voiceActive ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(!voiceActive)
         }
     }
 
@@ -298,7 +301,6 @@ struct ComposerView: View {
             }
         }
         .frame(width: 44, height: 44)
-        .rotationEffect(.degrees(voiceActive ? 45 : 0))
         .background {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
         }
@@ -336,13 +338,14 @@ struct ComposerView: View {
             }
         } label: {
             ZStack {
-                Circle().fill(enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
+                Circle().fill(voiceActive || enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 if store.sending {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
+                        .foregroundStyle(voiceActive || enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
+                        .contentTransition(.identity)
+                        .transaction { $0.animation = nil }
                 }
             }
             .frame(width: voiceActive ? 34 : 32, height: voiceActive ? 34 : 32)
@@ -367,7 +370,11 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     let cancel: (() -> Void)?
     let select: (ComposerAttachmentAction) -> Void
 
-    final class Coordinator { var cancel: (() -> Void)? }
+    final class Coordinator {
+        var cancel: (() -> Void)?
+        var symbol: String?
+        var showsActivity = false
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UIButton {
@@ -379,11 +386,20 @@ private struct AttachmentMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ button: UIButton, context: Context) {
-        var configuration = UIButton.Configuration.plain()
-        configuration.image = UIImage(systemName: "plus")
-        configuration.showsActivityIndicator = uploading && cancel == nil
-        configuration.baseForegroundColor = .secondaryLabel
-        button.configuration = configuration
+        let symbol = cancel == nil ? "plus" : "xmark"
+        let showsActivity = uploading && cancel == nil
+        if context.coordinator.symbol != symbol || context.coordinator.showsActivity != showsActivity {
+            var configuration = UIButton.Configuration.plain()
+            configuration.image = UIImage(systemName: symbol)
+            configuration.showsActivityIndicator = showsActivity
+            configuration.baseForegroundColor = .secondaryLabel
+            UIView.performWithoutAnimation {
+                button.configuration = configuration
+                button.layoutIfNeeded()
+            }
+            context.coordinator.symbol = symbol
+            context.coordinator.showsActivity = showsActivity
+        }
         context.coordinator.cancel = cancel
         button.isEnabled = cancel != nil || enabled
         button.showsMenuAsPrimaryAction = cancel == nil

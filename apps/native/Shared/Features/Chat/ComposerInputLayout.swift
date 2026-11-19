@@ -18,8 +18,9 @@ struct ComposerInputLayout: Layout {
         let width = proposal.width ?? 320
         let editorWidth = max(1, width - interpolate(68 + actionsWidth, 32))
         let editor = subviews[1].sizeThatFits(.init(width: editorWidth, height: nil))
-        let editorHeight = interpolate(max(44, editor.height) + 4, editor.height + 54)
-        return CGSize(width: width, height: editorHeight + (52 - editorHeight) * voiceExpansion)
+        let compactHeight = max(44, editor.height) + 4
+        let compactVoiceHeight = compactHeight + (52 - compactHeight) * voiceExpansion
+        return CGSize(width: width, height: interpolate(compactVoiceHeight, editor.height + 54))
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -32,6 +33,11 @@ struct ComposerInputLayout: Layout {
         subviews[2].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: 44))
         subviews[3].place(at: CGPoint(x: bounds.maxX - 8, y: rowY), anchor: .trailing, proposal: .init(width: actionsWidth, height: 44))
+        // With the keyboard open, speech occupies the editor line above the stationary buttons.
+        let waveY = interpolate(rowY, bounds.minY + 6 + editor.height / 2)
+        let waveWidth = interpolate(max(1, bounds.width - 72 - actionsWidth), max(1, bounds.width - 32))
+        subviews[4].place(at: CGPoint(x: bounds.minX + interpolate(56, 16), y: waveY), anchor: .leading,
+                          proposal: .init(width: waveWidth, height: 28))
     }
 }
 
