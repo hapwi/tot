@@ -64,7 +64,9 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.32.0 - pending publication
+## 0.32.0 - 2026-11-19
+
+Published as [`v0.32.0`](https://github.com/hapwi/tot/releases/tag/v0.32.0) from `a460427bcc261170032676fd3470d3d894b52529`. GitHub release `451803905` was marked Latest stable with twelve verified assets.
 
 Follow routine runs in chat and use your paired host’s browser from iPhone.
 
