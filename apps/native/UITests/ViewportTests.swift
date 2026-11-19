@@ -507,8 +507,8 @@ final class ViewportTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 0.5)
                 XCTAssertEqual(cancel.frame.midY, done.frame.midY, accuracy: 0.5)
                 XCTAssertEqual(wave.frame.midY, done.frame.midY, accuracy: 0.5, "Waveform must share the controls' centerline")
-                XCTAssertEqual(cancel.frame, attachFrame, "Cancel occupies the plus slot")
-                XCTAssertEqual(done.frame, dictateFrame, "Finish occupies the voice slot")
+                assertSameSlot(cancel.frame, attachFrame, "Cancel occupies the plus slot")
+                assertSameSlot(done.frame, dictateFrame, "Finish occupies the voice slot")
                 XCTAssertGreaterThan(wave.frame.minX, cancel.frame.maxX - 1)
                 XCTAssertLessThan(wave.frame.maxX, done.frame.minX + 1)
                 XCTAssertEqual(keyboard.exists, open, "Dictation must not change keyboard focus")
@@ -525,6 +525,16 @@ final class ViewportTests: XCTestCase {
                 XCTAssertEqual(storedRows(app), storeRows, "Finishing never sends")
             }
         }
+    }
+
+    /// Controls swapped into the same slot can report accessibility bounds that differ by a fraction
+    /// of a point; the slot is the same when centers match and sizes agree within a pixel.
+    private func assertSameSlot(_ actual: CGRect, _ slot: CGRect, _ message: String,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.midX, slot.midX, accuracy: 0.5, message, file: file, line: line)
+        XCTAssertEqual(actual.midY, slot.midY, accuracy: 0.5, message, file: file, line: line)
+        XCTAssertEqual(actual.width, slot.width, accuracy: 1, message, file: file, line: line)
+        XCTAssertEqual(actual.height, slot.height, accuracy: 1, message, file: file, line: line)
     }
 
     /// The fixture transcript probe's store row count and last row id, unaffected by what is rendered.
@@ -549,36 +559,64 @@ final class ViewportTests: XCTestCase {
         continueAfterFailure = false
         let app = launch()
         let editor = app.textViews["tot.composer"]
+        let state = app.descendants(matching: .any)["tot.composer.state"]
         let keyboard = app.keyboards.firstMatch
+        let resting = "offset=0 overflows=false focused=true"
         editor.tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         Thread.sleep(forTimeInterval: 0.6)
-        let resting = editor.frame
-        // A short drag over an empty editor must neither move the composer nor drop focus.
+        let restingFrame = editor.frame
+        XCTAssertEqual(state.value as? String, resting)
+        // A short drag over an empty editor must neither move the composer, scroll it, nor drop focus.
         let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -40)), withVelocity: .slow, thenHoldForDuration: 0.2)
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertTrue(keyboard.exists)
-        XCTAssertEqual(editor.frame, resting)
+        XCTAssertEqual(editor.frame, restingFrame)
+        XCTAssertEqual(state.value as? String, resting, "A drag over fitting text holds the resting offset")
+        // typeText hides the software keyboard on a device, so heights are compared while typing and
+        // positions only after the software keyboard is back.
         editor.typeText("One\nTwo")
+        Thread.sleep(forTimeInterval: 0.3)
         let twoLines = editor.frame
-        XCTAssertGreaterThan(twoLines.height, resting.height)
+        XCTAssertGreaterThan(twoLines.height, restingFrame.height)
+        XCTAssertEqual(state.value as? String, resting, "Text that fits holds the resting offset")
         editor.typeText((3...14).map { "\nLine \($0)" }.joined())
         Thread.sleep(forTimeInterval: 0.3)
         let capped = editor.frame
         XCTAssertGreaterThan(capped.height, twoLines.height)
+        let overflow = editorState(state)
+        XCTAssertTrue(overflow.overflows, "Text past the cap switches to scrolling")
+        XCTAssertGreaterThan(overflow.offset, 0, "Overflowing text follows the caret")
+        XCTAssertTrue(overflow.focused)
         capture("editor-overflow")
         let typed = (editor.value as? String)?.count ?? 0
         editor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed))
         Thread.sleep(forTimeInterval: 0.5)
-        XCTAssertEqual(editor.frame, resting, "Deleting to empty returns to the resting editor")
-        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(state.value as? String, resting, "Deleting to empty restores the resting offset and keeps focus")
+        restoreSoftwareKeyboard(app, field: editor, settling: editor)
+        XCTAssertEqual(editor.frame, restingFrame, "Deleting to empty returns to the resting editor")
+        XCTAssertEqual(state.value as? String, resting)
         editor.typeText("Send\nthis")
-        app.buttons["tot.send"].tap()
+        let send = app.buttons["tot.send"]
+        restoreSoftwareKeyboard(app, field: editor, settling: send)
+        send.tap()
         Thread.sleep(forTimeInterval: 0.8)
-        XCTAssertEqual(editor.frame, resting, "Send returns to the resting editor")
-        XCTAssertTrue(keyboard.exists, "Send keeps focus")
+        XCTAssertEqual(editor.value as? String ?? "", "", "Send clears the draft")
+        XCTAssertTrue(keyboard.exists && keyboard.frame.height > 150, "Send keeps the software keyboard")
+        XCTAssertEqual(editor.frame, restingFrame, "Send returns to the resting editor")
+        XCTAssertEqual(state.value as? String, resting, "Send keeps focus at the resting offset")
         capture("editor-after-send")
+    }
+
+    /// Parses the composer fixture probe: `offset=<points> overflows=<Bool> focused=<Bool>`.
+    private func editorState(_ probe: XCUIElement) -> (offset: Int, overflows: Bool, focused: Bool) {
+        var fields: [String: String] = [:]
+        for pair in (probe.value as? String ?? "").split(separator: " ") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 { fields[String(parts[0])] = String(parts[1]) }
+        }
+        return (Int(fields["offset"] ?? "") ?? -1, fields["overflows"] == "true", fields["focused"] == "true")
     }
 
     func testAttachmentMenuKeepsComposerInPlace() {
@@ -592,7 +630,8 @@ final class ViewportTests: XCTestCase {
                 editor.tap()
                 XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
                 editor.typeText("Kept draft")
-                Thread.sleep(forTimeInterval: 0.6)
+                // typeText hides the software keyboard on a device; the menu tap would bring it back.
+                restoreSoftwareKeyboard(app, field: editor, settling: editor)
             }
             let editorFrame = editor.frame, attachFrame = attach.frame
             attach.tap()

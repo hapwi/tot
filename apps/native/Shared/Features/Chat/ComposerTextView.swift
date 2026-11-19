@@ -117,11 +117,37 @@ struct ComposerTextView: UIViewRepresentable {
             super.init(frame: frame)
             editor.contentInsetAdjustmentBehavior = .never
             addSubview(editor)
+            if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" {
+                let probe = StateProbe(frame: CGRect(x: 0, y: 0, width: 1, height: 1))
+                probe.editor = editor
+                addSubview(probe)
+            }
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
         override func layoutSubviews() {
             super.layoutSubviews()
             if editor.frame != bounds { editor.frame = bounds }
+        }
+    }
+
+    /// Viewport-fixture probe: UI tests read the editor's live offset, overflow mode and focus,
+    /// which the text view's own accessibility value (its text) cannot carry.
+    final class StateProbe: UIView {
+        weak var editor: Editor?
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = true
+            accessibilityIdentifier = "tot.composer.state"
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+        override var accessibilityValue: String? {
+            get {
+                guard let editor else { return nil }
+                let offset = editor.contentOffset.y + editor.adjustedContentInset.top
+                return "offset=\(Int(offset.rounded())) overflows=\(editor.overflows) focused=\(editor.isFirstResponder)"
+            }
+            set {}
         }
     }
 
