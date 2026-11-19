@@ -33,13 +33,15 @@ struct TasksView: View {
             }.listRowBackground(theme.card)
             Section {
                 ForEach(filtered) { task in NavigationLink(value: task) { TaskRow(task: task) } }
-                if filtered.isEmpty {
+            }.listRowBackground(theme.card)
+            if filtered.isEmpty {
+                Group {
                     if query.isEmpty { ContentUnavailableView(filter == .finished ? "No finished tasks" : filter == .queued ? "Nothing queued" : "No active tasks", systemImage: "checkmark.circle") }
                     else { ContentUnavailableView.search(text: query) }
-                }
-            }.listRowBackground(theme.card)
+                }.listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
             if filter == .finished && !active.isEmpty && query.isEmpty && store.connection?.scopes.contains("settings:write") == true {
-                Button("Clear finished history", role: .destructive) { clearing = true }
+                Button("Clear finished history", role: .destructive) { clearing = true }.listRowBackground(theme.card)
             }
         }.phoneListSurface()
         .confirmationDialog("Clear finished task history on this host?", isPresented: $clearing) {

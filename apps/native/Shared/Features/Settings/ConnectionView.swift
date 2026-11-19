@@ -33,12 +33,18 @@ struct ConnectionView: View {
                     if let issue = store.connectionIssue {
                         Text(issue.guidance).font(.tot(.footnote)).foregroundStyle(.secondary)
                     }
-                    Button("Retry connection") { store.reconnect() }
                     LabeledContent("Access", value: connection.canChat ? "Chat enabled" : "Read only")
                     DisclosureGroup("Granted permissions") {
-                        ForEach(connection.scopes.sorted(), id: \.self) { Text($0).font(.footnote.monospaced()).textSelection(.enabled) }
+                        ForEach(connection.scopes.sorted(), id: \.self) { scope in
+                            Text(["read": "View conversations", "chat:write": "Send messages", "settings:write": "Change settings",
+                                  "agents:operate": "Manage workers", "approvals:answer": "Answer requests", "t3:connect": "Connect environments",
+                                  "work:manage": "Manage tasks"][scope] ?? scope)
+                        }
                     }
                     if let version = store.state?.service?.version { LabeledContent("Backend version", value: version) }
+                }.listRowBackground(theme.card)
+                Section {
+                    Button("Retry connection") { store.reconnect() }
                     Button("Refresh conversation") { Task { do { try await store.refresh() } catch { self.error = error.localizedDescription } } }
                     Button("Disconnect this \(TotPlatform.deviceName)", role: .destructive) { disconnecting = true }
                         .confirmationDialog("Disconnect from this backend? The server conversation is retained.", isPresented: $disconnecting, titleVisibility: .visible) {
@@ -65,7 +71,7 @@ struct ConnectionView: View {
                 Button(pairing ? "Connecting…" : "Connect") { connect() }
                     .disabled(pairing || store.busy || !isLinkValid)
             }.listRowBackground(theme.card)
-            if let error { Section { Text(error).foregroundStyle(.red) } }
+            if let error { Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card) }
             Section {
                 Text("Credentials stay in this device’s Keychain. To revoke access, remove this device on your host.")
                     .font(.tot(.footnote)).foregroundStyle(.secondary)

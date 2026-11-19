@@ -5,13 +5,17 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class TotStore {
     private(set) var connection: ConnectionRecord?
-    private(set) var api: BackendClient?
+    private(set) var limits: ProviderLimits?
+    private(set) var api: BackendClient? {
+        didSet { startingTurns = []; limits?.close(); limits = api.map { ProviderLimits(api: $0) } }
+    }
     private(set) var state: BackendState?
     private(set) var live = LiveThread()
     private(set) var phase = "Disconnected"
     private(set) var draft = ComposerState()
     private(set) var busy = false
     private(set) var uploading = false
+    private var startingTurns: Set<String> = []
     private(set) var sending = false
     private(set) var deliveryMeasurement = ""
     @ObservationIgnored private var deliveryStarted: ContinuousClock.Instant?
@@ -37,6 +41,7 @@ final class TotStore {
     private var personaWorking = false
     private var personaWaiting = false
     var selectedPersona: String?
+    private var loadedPersonas = false
     private var personaNames: [String: String] = [:]
     var personaCommands: [String] { personaNames.keys.sorted() }
     func personaName(_ id: String) -> String { personaNames[id] ?? id }
@@ -116,12 +121,6 @@ final class TotStore {
         persist(); composerFocusRequest += 1
     }
 
-    func savedReplyRecord(_ reply: ComposerDraft.ReplyReference) -> [String: Any]? {
-        guard let message = durableMessage(reply.messageId), let thread = state?.coordinator?.session?.threadId,
-              let environment = state?.coordinator?.session?.environmentId else { return nil }
-        return DesktopDraftRules.replyRecord(message: message, environment: environment, thread: thread)
-    }
-
     func clearSavedContext() { draft.contextRecords = nil; persist() }
 
     func insertPanelDraft(_ text: String) throws {
@@ -186,9 +185,9 @@ final class TotStore {
     var projectActivity: [ProjectActivity] { ProjectActivity.groups(agents) }
     var coordinatorActivityLabel: String? {
         guard phase == "Connected", coordinatorRequests.isEmpty else { return nil }
-        if sending { return "\(nickname) is working" }
-        guard live.coordinatorWorking else { return nil }
-        return "\(nickname) is working"
+        if live.coordinatorWorking { return "\(nickname) is working" }
+        if sending && draft.pending != nil { return "Sending message…" }
+        return startingTurns.isEmpty ? nil : "Starting response…"
     }
     var agentErrors: String? {
         let messages = state?.agents?.errors?.map(\.message) ?? []
@@ -228,7 +227,7 @@ final class TotStore {
             agents.contains { $0.ownedByTot == true && ["approval", "question"].contains($0.attention ?? "") })
     }
     var marbleWorking: Bool {
-        phase == "Connected" && (running || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
+        phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
     }
     var sendAvailability: SendAvailability {
         SendAvailability.evaluate(connection: connection, verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
@@ -243,12 +242,16 @@ final class TotStore {
         guard let selected = state?.selection else { return nil }
         return composerProviders.first { $0.id == selected.providerId }?.models.first { $0.id == selected.modelId }
     }
+    var selectedDriver: String? {
+        let id = state?.selection?.providerId
+        return composerProviders.first { $0.id == id }?.driverKind ?? id
+    }
     var modelLabel: String { composerModel?.label ?? state?.selection?.modelTitle ?? state?.selection?.modelId ?? "Tot chat" }
     var modelSettingsBlocker: String? {
         guard connection?.scopes.contains("settings:write") == true else { return "This device cannot change host settings." }
         guard state?.coordinator?.backend != "tot-provider" else { return "This host manages its coordinator model in the host settings." }
         guard live.runs.isEmpty, state?.coordinator?.session?.state != "running", decisionCount == 0 else {
-            return "Finish the current chat turn and decisions before changing its model."
+            return "You can change models once Tot finishes this turn and any open requests are answered."
         }
         guard phase == "Connected" else { return "Reconnect to the host before changing model settings." }
         return nil
@@ -313,7 +316,7 @@ final class TotStore {
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
         draft.parkSubmission()
         for message in draft.outbox { publish(message) }
-        workByID = [:]; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+        workByID = [:]; loadedPersonas = false; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
            let saved = try? ConversationSnapshot.load(record.instanceId),
@@ -351,10 +354,11 @@ final class TotStore {
     func disconnect() {
         do {
             if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
+            limits?.close(forget: true)
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+            workByID = [:]; loadedPersonas = false; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -452,6 +456,9 @@ final class TotStore {
                     if event == "thread" {
                         let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: data)
                         guard self.live.apply(frame) else { throw TotError.message("Stream resynchronizing…") }
+                        for run in (frame.runs ?? []) + [frame.run].compactMap({ $0 }) {
+                            if let id = run.workId { self.startingTurns.remove(id) }
+                        }
                         if frame.type == "activity" || frame.type == "snapshot" { self.rebuildActivity() }
                         self.scheduleConversation()
                         if frame.type == "run" || frame.type == "user" { self.scheduleRefresh() }
@@ -462,7 +469,9 @@ final class TotStore {
                             self.scheduleRefresh()
                         }
                     }
-                    if self.state != nil && !self.restoredSnapshot { self.phase = "Connected" }
+                    if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
+                        self.phase = "Connected"; self.limits?.load()
+                    }
                     if self.error == streamError { self.error = nil }
                     streamError = nil
                     failures = 0
@@ -473,7 +482,7 @@ final class TotStore {
                 guard !Task.isCancelled, self.api === api, streamID == id else { return }
                 if (error as? TotError)?.requiresPairing == true {
                     if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
-                    phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
+                    limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
                     return
                 }
                 phase = "Reconnecting"
@@ -540,7 +549,34 @@ final class TotStore {
         try Task.checkCancellation()
         guard self.api === api, next.instanceId == connection?.instanceId else { throw TotError.message("Backend identity changed.") }
         if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-        let readPersonas = personaWorking || personaWaiting || personaNames.isEmpty || state?.personasRevision != next.personasRevision
+        let readPersonas = personaWorking || personaWaiting || !loadedPersonas || state?.personasRevision != next.personasRevision
+        if state == nil || restoredSnapshot || resetHistory {
+            older = []; cursor = next.history?.cursor
+        } else {
+            let history = ConversationHistory.reconcile(previous: state?.messages ?? [], recent: next.messages,
+                                                        older: older, cursor: cursor, recentCursor: next.history?.cursor)
+            older = history.older; cursor = history.cursor
+        }
+        state = next
+        if foreground { limits?.load() }
+        restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
+        if let instance = connection?.instanceId {
+            Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance) }
+        }
+        workByID = Dictionary(next.work.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        startingTurns = startingTurns.filter { id in
+            if next.messages.contains(where: { $0.role == "assistant" && $0.work_id == id }) { return false }
+            guard let work = workByID[id] else { return draft.pending?.id == id || optimistic[id] != nil }
+            return ["sending", "queued", "preparing", "starting", "running"].contains(work.status ?? "")
+        }
+        lastSynced = .now
+        UserDefaults.standard.set(next.preferences.theme ?? "system", forKey: "Tot.theme")
+        UserDefaults.standard.set(next.preferences.appearance, forKey: "Tot.appearance")
+        UserDefaults.standard.set(next.preferences.color, forKey: "Tot.color")
+        live.retire(durable: next.messages, work: next.work)
+        for message in next.messages { optimistic.removeValue(forKey: message.id) }
+        rebuildActivity(); rebuildConversation()
+        reconcileOutbox(next.messages)
         if readPersonas {
             struct Activity: Decodable, Sendable { let working: Bool?; let attention: String? }
             struct Persona: Decodable, Sendable {
@@ -556,32 +592,11 @@ final class TotStore {
                 let threads = catalog.personas.flatMap(\.activeThreads)
                 personaWaiting = threads.contains { ["question", "approval"].contains($0.attention ?? "") }
                 personaWorking = threads.contains { $0.working == true && $0.attention == nil }
+                loadedPersonas = true
                 personaNames = Dictionary(catalog.personas.map { ($0.id, $0.name) }, uniquingKeysWith: { _, new in new })
             }
             guard self.api === api else { return }
         }
-        if !restoredSnapshot, let revision = next.rev, let current = state?.rev, revision < current { return }
-        if state == nil || restoredSnapshot || resetHistory {
-            older = []; cursor = next.history?.cursor
-        } else {
-            let history = ConversationHistory.reconcile(previous: state?.messages ?? [], recent: next.messages,
-                                                        older: older, cursor: cursor, recentCursor: next.history?.cursor)
-            older = history.older; cursor = history.cursor
-        }
-        state = next
-        restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
-        if let instance = connection?.instanceId {
-            Task { try? await ConversationSnapshotWriter.shared.save(payload, instance: instance) }
-        }
-        workByID = Dictionary(next.work.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-        lastSynced = .now
-        UserDefaults.standard.set(next.preferences.theme ?? "system", forKey: "Tot.theme")
-        UserDefaults.standard.set(next.preferences.appearance, forKey: "Tot.appearance")
-        UserDefaults.standard.set(next.preferences.color, forKey: "Tot.color")
-        live.retire(durable: next.messages, work: next.work)
-        for message in next.messages { optimistic.removeValue(forKey: message.id) }
-        rebuildActivity(); rebuildConversation()
-        reconcileOutbox(next.messages)
     }
 
     private func reconcileOutbox(_ messages: [ChatMessage]) {
@@ -639,7 +654,7 @@ final class TotStore {
         }
         outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText)
         guard let pending = outgoingDraft.pending else { return }
-        publish(pending)
+        publish(pending, newSend: true)
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
         await dispatch(pending, from: outgoingDraft)
     }
@@ -677,6 +692,7 @@ final class TotStore {
             pending: false, text: message.text, photos: message.photos.count)
         guard eligibility == .ready else { outgoingDraft.parkSubmission(); persist(immediately: true); return }
         let current = { self.api === api && self.draft === outgoingDraft && outgoingDraft.pending?.id == message.id }
+        if message.personaID == nil { startingTurns.insert(message.id) }
         sending = true; defer { sending = false }
         var needsAttachment = false
         do {
@@ -719,17 +735,30 @@ final class TotStore {
         } catch {
             guard current() else { return }
             if (error as? TotError)?.requiresPairing == true { phase = "Pairing required" }
+            startingTurns.remove(message.id)
             outgoingDraft.parkSubmission(needsAttachment: needsAttachment || (error as? TotError)?.expiredAttachment == true)
             persist(immediately: true)
             scheduleRefresh()
         }
     }
 
-    private func publish(_ pending: ComposerDraft.Submission) {
-        optimistic[pending.id] = ChatMessage(id: pending.id, role: "user", text: pending.text,
+    private func publish(_ pending: ComposerDraft.Submission, newSend: Bool = false) {
+        let message = ChatMessage(id: pending.id, role: "user", text: pending.text,
             work_id: pending.id, run_id: nil, created_at: pending.createdAt ?? Date().ISO8601Format(),
             photos: pending.photoPreviews, reply_to_message_id: pending.replyTo, localEcho: true)
-        rebuildConversation()
+        optimistic[pending.id] = message
+        if newSend, message.hasContent, let date = NativeTimestampParser.parse(message.created_at),
+           messages.last.map({ $0.created_at < message.created_at }) ?? true {
+            let previous = messages.last.flatMap { NativeTimestampParser.parse($0.created_at) }
+            messages.append(message)
+            if previous.map({ !Calendar.current.isDate($0, inSameDayAs: date) }) ?? true {
+                conversationRows.append(.day(date))
+            }
+            conversationRows.append(.user(message))
+            scheduleConversation()
+        } else {
+            rebuildConversation()
+        }
     }
 
     private func elapsedDelivery() -> Int {

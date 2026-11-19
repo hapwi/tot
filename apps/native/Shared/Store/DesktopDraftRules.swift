@@ -29,11 +29,4 @@ enum DesktopDraftRules {
         }
         return result.toString()
     }
-
-    static func replyRecord(message: ChatMessage, environment: String, thread: String) -> [String: Any]? {
-        var input: [String: Any] = ["environmentId": environment, "threadId": thread, "messageId": message.sourceID,
-                                    "runId": message.run_id as Any? ?? NSNull(), "text": message.visibleText]
-        input["personaId"] = message.personaReply?.id
-        return rules?.invokeMethod("replyRecord", withArguments: [input])?.toDictionary() as? [String: Any]
-    }
 }

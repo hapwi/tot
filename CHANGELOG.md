@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On iPhone, provider limits open with the last available allowances and refresh in place. The model picker supports search, and provider logos appear in chat, the model picker and limits.
+- The iPhone app switcher shows the current screen. Chat has neutral toolbar icons, a simpler composer without saved prompts, and continuous feedback while a sent message reaches its run. Settings search, empty lists and retry actions also received updates.
+
 - On iPhone, the limits chart can read from Tot 0.30.0 hosts. Expired chat attachments are recovered when the host still has the file. Interrupted sends stay with their message and leave the composer free. The chat header shows the orb without a clipped nickname.
 
 - iPhone Projects shows repository names and paths in compact, wrapping rows. T3 import settings expand on demand.

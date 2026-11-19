@@ -5,26 +5,57 @@ struct ComposerSettingsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var expandedProvider: String?
+    @State private var query = ""
     @State private var saving = false
     @State private var pendingBoolean: [String: Bool] = [:]
     @State private var error: String?
 
     var body: some View {
         Form {
-            if let error { Section { Text(error).foregroundStyle(.red) } }
-            if let reason = store.modelSettingsBlocker { Section { Text(reason).foregroundStyle(.secondary) } }
-            Section("Model") {
-                Text(store.modelLabel).font(.tot(.headline))
+            if let error { Section { Text(error).foregroundStyle(theme.destructive) }.listRowBackground(theme.card) }
+            if let reason = store.modelSettingsBlocker { Section { Text(reason).font(.callout).foregroundStyle(.secondary) }.listRowBackground(theme.card) }
+            Section("Conversation model") {
                 ForEach(store.composerProviders) { provider in
-                    Menu(provider.displayName ?? provider.id) {
-                        ForEach(provider.models) { model in
-                            Button(model.label ?? model.id) { change(provider: provider.id, model: model.id) }
+                    let name = provider.displayName ?? provider.id
+                    let models = query.isEmpty || name.localizedStandardContains(query) ? provider.models :
+                        provider.models.filter { ($0.label ?? $0.id).localizedStandardContains(query) }
+                    if !models.isEmpty {
+                        DisclosureGroup(isExpanded: Binding(get: { expandedProvider == provider.id || !query.isEmpty },
+                                                            set: { expandedProvider = $0 ? provider.id : nil })) {
+                            ForEach(models) { model in
+                                let selected = provider.id == store.state?.selection?.providerId && model.id == store.state?.selection?.modelId
+                                Button { change(provider: provider.id, model: model.id) } label: {
+                                    HStack {
+                                        Text(model.label ?? model.id).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+                                    }.foregroundStyle(theme.foreground).frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                                }
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .disabled(saving || store.modelSettingsBlocker != nil)
+                            }
+                        } label: {
+                            HStack(spacing: 10) {
+                                ProviderMark(driver: provider.driverKind ?? provider.id, size: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(name)
+                                    if provider.id == store.state?.selection?.providerId {
+                                        Text(store.modelLabel).font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }.foregroundStyle(theme.foreground)
                         }
-                    }.disabled(saving || store.modelSettingsBlocker != nil)
+                    }
                 }
-                if store.composerProviders.isEmpty { Text("The host has not advertised a model catalog.").foregroundStyle(.secondary) }
+                if store.composerProviders.isEmpty { Text("No models available from this host.").foregroundStyle(.secondary) }
+                else if !query.isEmpty && !store.composerProviders.contains(where: { provider in
+                    (provider.displayName ?? provider.id).localizedStandardContains(query) ||
+                    provider.models.contains { ($0.label ?? $0.id).localizedStandardContains(query) }
+                }) { Text("No matching models").foregroundStyle(.secondary) }
             }.listRowBackground(theme.card)
-            if let selected = store.state?.selection, let model = store.composerModel {
+            if query.isEmpty, let selected = store.state?.selection, let model = store.composerModel,
+               !(model.options ?? []).isEmpty || selected.runtimeMode != nil {
                 Section("Model settings") {
                     ForEach(model.options ?? []) { option in
                         if option.type == "boolean" {
@@ -47,11 +78,10 @@ struct ComposerSettingsView: View {
                         }
                     }
                     if let access = selected.runtimeMode { LabeledContent("Execution access", value: access) }
-                    Text("Changes use the host’s advertised settings and apply to new requests. Execution permissions stay under the host’s existing approval policy.")
-                        .font(.tot(.footnote)).foregroundStyle(.secondary)
                 }.listRowBackground(theme.card)
             }
         }.phoneListSurface()
+        .searchable(text: $query, prompt: "Search models")
         .navigationTitle("Model & options").inlineNavigationTitle()
         .toolbar { if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
     }

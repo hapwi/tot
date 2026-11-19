@@ -25,7 +25,6 @@ struct TotApp: App {
             .environment(store)
             .preferredColorScheme(preferredScheme)
             .tint(store.tintColor)
-            .background { SnapshotPrivacyShield() }
         }
     }
     private var preferredScheme: ColorScheme? {

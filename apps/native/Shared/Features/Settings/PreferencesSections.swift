@@ -22,6 +22,18 @@ struct PreferencesView: View {
     @State private var saving = false
     @State private var notice: String?
 
+    private enum Values: Equatable {
+        case appearance(String, String, Bool)
+        case conversation(String, Bool, Bool, Bool, String)
+    }
+    @State private var baseline: Values?
+    private var values: Values {
+        switch page {
+        case .appearance: .appearance(theme, color, motion)
+        case .conversation: .conversation(nickname, detailedReplies, promptSuggestions, progressUpdates, instructions)
+        }
+    }
+
     private var valid: Bool {
         let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         return !name.isEmpty && name.count <= 32 && instructions.count <= 6000
@@ -58,16 +70,18 @@ struct PreferencesView: View {
                 } header: { Text("Custom instructions") }.listRowBackground(palette.card)
             }
             Section {
-                Text("Changes apply to your Tot host when you save.").font(.tot(.footnote)).foregroundStyle(.secondary)
+                Text(store.connection?.scopes.contains("settings:write") == true ? "Changes apply to your Tot host when you save." : "This device has read-only access to host settings.").font(.tot(.footnote)).foregroundStyle(.secondary)
                 if let notice { Text(notice).font(.tot(.footnote)).accessibilityIdentifier("tot.settings-notice") }
             }.listRowBackground(palette.card)
         }.phoneListSurface()
         .navigationTitle(page.rawValue).inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(saving ? "Saving…" : "Save") { save() }.disabled(saving || !valid || store.connection?.scopes.contains("settings:write") != true)
+                Button(saving ? "Saving…" : "Save") { save() }.disabled(saving || baseline == values || !valid || store.connection?.scopes.contains("settings:write") != true)
             }
         }
+        .disabled(saving)
+        .onChange(of: values) { notice = nil }
         .onAppear(perform: load)
     }
 
@@ -79,6 +93,7 @@ struct PreferencesView: View {
         promptSuggestions = saved?.promptSuggestions ?? true
         progressUpdates = saved?.progressUpdates ?? true
         instructions = saved?.customInstructions ?? ""
+        baseline = values
     }
 
     private func save() {
@@ -92,6 +107,7 @@ struct PreferencesView: View {
                 case .conversation: values = ["nickname": nickname, "detailedReplies": detailedReplies, "progressUpdates": progressUpdates, "promptSuggestions": promptSuggestions, "customInstructions": instructions]
                 }
                 try await store.preferences(values)
+                baseline = self.values
                 notice = "Preferences saved."
             } catch { notice = error.localizedDescription }
         }
