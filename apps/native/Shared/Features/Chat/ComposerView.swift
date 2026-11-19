@@ -172,7 +172,9 @@ struct ComposerView: View {
                         .accessibilityIdentifier("tot.stop")
                         .transition(.identity)
                 }
-                submissionControl
+                if dictation.phase != .transcribing {
+                    submissionControl.transition(.identity)
+                }
             }
         }
     }
@@ -338,12 +340,12 @@ struct ComposerView: View {
             }
         } label: {
             ZStack {
-                Circle().fill(enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
+                Circle().fill(voiceActive || enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 if store.sending {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
+                        .foregroundStyle(voiceActive || enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
                 }
@@ -353,9 +355,6 @@ struct ComposerView: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled || (!voice && store.busy))
-        .opacity(dictation.phase == .transcribing ? 0 : 1)
-        .animation(nil, value: dictation.phase == .transcribing)
-        .accessibilityHidden(dictation.phase == .transcribing)
         .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
