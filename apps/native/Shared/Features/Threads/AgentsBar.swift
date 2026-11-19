@@ -7,6 +7,7 @@ struct AgentsBar: View {
     @State private var selected: ProjectActivity?
     @State private var selectedPersona: PersonaActivity?
     @State private var action: Agent?
+    private let pillHeight: CGFloat = 36
     var maxListHeight: CGFloat = 256
 
     var body: some View {
@@ -24,7 +25,7 @@ struct AgentsBar: View {
                                 Text(label).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : nil)
                             }
-                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .padding(.horizontal, 12).frame(minHeight: pillHeight)
                             .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("tot.coordinator-working")
@@ -39,7 +40,7 @@ struct AgentsBar: View {
                                 Text(child.title).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : 200)
                             }
-                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .padding(.horizontal, 12).frame(minHeight: pillHeight)
                             .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
                             .accessibilityLabel("\(child.title), still working")
@@ -60,7 +61,7 @@ struct AgentsBar: View {
                                             Image(systemName: "questionmark.circle.fill").foregroundStyle(theme.waiting)
                                         }
                                     }
-                                    .padding(.horizontal, 12).frame(minHeight: 36).contentShape(.capsule)
+                                    .padding(.horizontal, 12).frame(minHeight: pillHeight).contentShape(.capsule)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("tot.project-activity.\(group.id)")
@@ -70,7 +71,7 @@ struct AgentsBar: View {
                                     Divider().frame(height: 16)
                                     Button(agent.resumable == true ? "Resume project work" : "Pause project work",
                                            systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
-                                        .labelStyle(.iconOnly).font(.tot(.footnote)).frame(width: 36, height: 36).contentShape(.rect)
+                                        .labelStyle(.iconOnly).font(.tot(.footnote)).frame(width: pillHeight, height: pillHeight).contentShape(.rect)
                                         .disabled(!store.canControl(agent))
                                 }
                             }
@@ -113,30 +114,43 @@ struct AgentsBar: View {
         return Button { selectedPersona = persona } label: {
             HStack(spacing: 8) {
                 PersonaTile(id: persona.id, icon: profile?.icon, color: profile?.color ?? .slate,
-                            updatedAt: profile?.updatedAt ?? "", size: 23)
+                            updatedAt: profile?.updatedAt ?? "", size: 16)
                 Text(label).font(.tot(.footnote, weight: .medium))
                     .foregroundStyle(persona.needsInput ? theme.waiting : theme.foreground)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : 200)
-                if !persona.needsInput, let start = persona.startedAt, start <= .now {
-                    Text(timerInterval: start ... .distantFuture, countsDown: false)
-                        .font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
-                        .fixedSize().accessibilityHidden(true)
+                if !persona.needsInput {
+                    PersonaElapsed(reportedStart: persona.startedAt)
                 }
                 if count > 1 {
                     Text(count.formatted()).font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
                 }
             }
-            .padding(.leading, 7).padding(.trailing, 12)
+            .padding(.horizontal, 12)
+            .frame(minHeight: pillHeight)
+            .glassEffect(.regular.interactive(), in: .capsule)
             .frame(minHeight: 44)
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
         .disabled(store.personaEnvironment == nil)
-        .glassEffect(.regular.interactive(), in: .capsule)
         .accessibilityIdentifier("tot.persona-activity.\(persona.id)")
         .accessibilityLabel(label + (count > 1 ? ", \(count) threads" : ""))
         .accessibilityHint("Shows persona conversations and workers")
+    }
+}
+
+private struct PersonaElapsed: View {
+    let reportedStart: Date?
+    @State private var firstSeen = Date.now
+
+    var body: some View {
+        Text(timerInterval: min(firstSeen, reportedStart ?? firstSeen) ... .distantFuture, countsDown: false)
+            .font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
+            .fixedSize().accessibilityHidden(true)
+            .onChange(of: reportedStart, initial: true) {
+                if let reportedStart, reportedStart < firstSeen { firstSeen = reportedStart }
+            }
     }
 }
 

@@ -34,7 +34,7 @@ export async function readThreadWindow(
     });
     const count = metadata.thread.itemCount;
     if (!Number.isSafeInteger(count) || count < 0)
-      throw new Error("T3 did not return a valid thread item count.");
+      throw new Error("The host could not determine the length of this conversation.");
     start = Math.max(0, count - PAGE_SIZE);
   } else if (options.beforePosition !== undefined) {
     if (!Number.isSafeInteger(options.beforePosition) || options.beforePosition < 0)

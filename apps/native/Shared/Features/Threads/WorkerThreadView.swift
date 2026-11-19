@@ -205,7 +205,7 @@ struct WorkerThreadView: View {
             Spacer(minLength: 8)
             if agent?.isExecuting == true || status == "running" { ProgressView().controlSize(.mini) }
             Text(status.capitalized).lineLimit(1)
-            if store.connection?.canAnswer != true { Text("Read-only") }
+            Text("Read-only")
         }
         .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
         .padding(.horizontal, 20).frame(minHeight: 40)
@@ -395,7 +395,7 @@ struct WorkerThreadView: View {
             let id = itemId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
             let next: WorkerTranscript.Page = try await api.get("/api/agent?threadId=\(threadQuery)&itemId=\(id)&textOffset=\(offset)")
             guard let continuation = next.items.first(where: { $0.itemId == itemId }) else {
-                throw TotError.message("T3 did not return the requested text continuation.")
+                throw TotError.message("The host could not load the rest of this message.")
             }
             if let index = items.firstIndex(where: { $0.id == item.id }) {
                 items[index].text = (items[index].text ?? "") + (continuation.text ?? "")

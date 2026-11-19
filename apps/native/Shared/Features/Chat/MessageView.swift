@@ -19,11 +19,21 @@ struct UserMessageView: View {
         // Only a bubble this device just sent rises from the composer; the row's layout never moves.
         // It is fully visible in its first frame, so the rise never delays seeing the message.
         let entering = !entered && store.awaitsSendEntrance(message.id)
-        let content = store.userText.content(for: message.presentationText)
+        let presentation = message.userPresentation
+        let content = store.userText.content(for: presentation.text)
         let text = content.source
         let collapsible = content.collapsible
         VStack(alignment: .trailing, spacing: 6) {
             if let id = message.reply_to_message_id { ReplyQuote(messageId: id) }
+            if let recipient = presentation.recipient {
+                let profile = store.personaProfiles[recipient.id]
+                HStack(spacing: 6) {
+                    PersonaTile(id: recipient.id, icon: profile?.icon, color: profile?.color ?? .slate,
+                                updatedAt: profile?.updatedAt ?? "", size: 16)
+                    Text("To \(profile?.name ?? recipient.name)")
+                        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                }
+            }
             HStack(spacing: 0) {
                 Spacer(minLength: 48)
                 VStack(alignment: .leading, spacing: 8) {

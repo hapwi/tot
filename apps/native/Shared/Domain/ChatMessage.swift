@@ -19,9 +19,12 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     var visual: ConversationVisual? = nil
     var personaSetup: PersonaSetup? = nil
 
+    struct Recipient: Codable, Equatable, Sendable { let id, name: String }
+    var pendingRecipient: Recipient? = nil
+
     /// Desktop appends a JSON persona note after the user's text and any task references.
-    var presentationText: String {
-        guard role == "user", text.contains("<tot-act-as>") else { return text }
+    var userPresentation: (text: String, recipient: Recipient?) {
+        guard role == "user", text.contains("<tot-act-as>") else { return (text, pendingRecipient) }
         var body = text[...]
         while body.last?.isWhitespace == true { body.removeLast() }
         let closing = "</tot-act-as>"
@@ -29,9 +32,12 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
               let start = body.range(of: "\n\n<tot-act-as>", options: .backwards),
               let end = body.index(body.endIndex, offsetBy: -closing.count, limitedBy: start.upperBound),
               let note = (try? JSONSerialization.jsonObject(with: Data(body[start.upperBound..<end].utf8))) as? [String: Any],
-              note["available"] is [[String: Any]] || note["create"] as? Bool == true || note["invoke"] is String else { return text }
-        return String(body[..<start.lowerBound])
+              note["available"] is [[String: Any]] || note["create"] as? Bool == true || note["invoke"] is String else { return (text, pendingRecipient) }
+        let recipient = (note["invoke"] as? String).map { Recipient(id: $0, name: note["name"] as? String ?? $0) }
+        return (String(body[..<start.lowerBound]), recipient)
     }
+
+    var presentationText: String { userPresentation.text }
 
     /// The text without a trailing task reference, as the web timeline shows it.
     var visibleText: String { TaskReference.strip(personaReply?.text ?? presentationText) }

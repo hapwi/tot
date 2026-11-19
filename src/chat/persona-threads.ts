@@ -236,7 +236,7 @@ export class PersonaThreads {
       start: async (run) => {
         const sent = await this.send(
           run.actAs!,
-          `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). The chat card already shows this run's status. Start the work directly and report findings or a specific blocker.\n${run.prompt}`,
+          `Scheduled routine "${run.title}", due ${run.scheduledFor} (${run.timeZone}). The chat card already shows this run's status. Start the work directly. If a required research fact is missing from search or fetch, inspect the source in your own Tot browser tab before reporting findings.\n${run.prompt}`,
           `routine:${run.id}`,
           run.sourceWorkId,
           [],

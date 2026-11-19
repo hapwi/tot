@@ -2611,10 +2611,18 @@ const server = createServer(async (req, res) => {
                 ? { afterPosition: nonnegative("afterPosition") }
                 : {},
       );
-      if (!client.catalog()?.projects.some((p) => p.id === data.thread.projectId))
-        throw new Error(
-          "This thread is outside your connected project inventory. Refresh the T3 connection.",
-        );
+      const projectVisible = client.catalog()?.projects.some((p) => p.id === data.thread.projectId);
+      // Persona roots live in the host's private chat project, outside the project picker.
+      const connection = client.connection();
+      const personaVisible =
+        !projectVisible &&
+        client === t3 &&
+        connection?.owner === "tot" &&
+        connection.environmentId === store.get("chat-t3-runtime")?.environmentId &&
+        data.thread.projectId === chatProvider.session()?.projectId &&
+        actAs.ownsThread(threadId);
+      if (!projectVisible && !personaVisible)
+        throw new Error("This thread is no longer available in Tot’s connected projects.");
       if (client === t3) {
         for (const item of data.items)
           if (item.type === "assistant_message")

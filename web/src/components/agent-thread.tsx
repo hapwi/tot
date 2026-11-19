@@ -784,7 +784,7 @@ function MoreText({
         ),
       );
       const piece = res.items.find((piece) => piece.itemId === item.itemId);
-      if (!piece) throw new Error("T3 did not return the requested text continuation.");
+      if (!piece) throw new Error("The host could not load the rest of this message.");
       const chunk = piece.text ?? "";
       const next = piece.nextTextOffset ?? null;
       onExpanded({ ...item, text: `${item.text ?? ""}${chunk}`, nextTextOffset: next });

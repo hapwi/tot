@@ -39,7 +39,7 @@ test("persona briefs name native Tot browser tools and retain account-action bou
   assert.match(brief, /A crawler failure is not proof that the browser is blocked/);
   assert.match(
     brief,
-    /try its normal page in the managed Tot browser before declaring the source unavailable/,
+    /open the relevant source page in your own Tot browser tab and inspect the rendered content/,
   );
   assert.match(brief, /Close tabs you created with tot_browser_close tabId/);
   assert.match(brief, /coverage checklist before researching/);

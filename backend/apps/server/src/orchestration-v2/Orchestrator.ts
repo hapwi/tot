@@ -917,7 +917,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // This runs inside the write transaction for every command, so finished leaf
   // nodes of finished runs stay unread: busy threads hold thousands of them.
-  const readCommandProjection = (threadId: ThreadId) =>
+  const readCommandProjection = (
+    threadId: ThreadId,
+    recent?: ProjectionRecordFilter["sinceLastCompaction"],
+  ) =>
     projectionStore
       .getThreadRecords(
         threadId,
@@ -939,6 +942,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           turnItemTypes: ["user_message", "error"],
           messageRoles: ["user"],
           omitSettledLeafNodes: true,
+          ...(recent === undefined ? {} : { sinceLastCompaction: recent }),
         },
       )
       .pipe(
@@ -968,10 +972,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const getProjectionWithPendingEvents = (
     threadId: ThreadId,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    recent?: ProjectionRecordFilter["sinceLastCompaction"],
   ) =>
     Effect.gen(function* () {
       const pending = (yield* Ref.get(events)).filter((event) => event.threadId === threadId);
-      const stored = yield* Effect.option(readCommandProjection(threadId));
+      const stored = yield* Effect.option(readCommandProjection(threadId, recent));
       let projection: OrchestrationV2ThreadProjection;
       if (Option.isSome(stored)) {
         projection = stored.value;
@@ -4516,7 +4521,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) =>
     Effect.gen(function* () {
-      let projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+      // A compacted thread reads every run and turn item, but attempts, nodes, messages and
+      // provider turns only for its recent runs and the runs this command names. This read runs
+      // inside the write transaction, so a long conversation's history delays every send.
+      let recent: ProjectionRecordFilter["sinceLastCompaction"] = {
+        keepRunIds: [
+          command.manualContinuationOfRunId,
+          command.restartContinuationOfRunId,
+          command.usageLimitContinuationOfRunId,
+          command.delegatedCompletion?.parentRunId,
+          ...(command.dispatchMode.type === "steer_active" ||
+          command.dispatchMode.type === "restart_active"
+            ? [command.dispatchMode.targetRunId]
+            : []),
+        ].flatMap((runId) => (runId === undefined ? [] : [runId])),
+        keepMessageId: command.messageId,
+      };
+      let projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
+      const activeProviderInstanceId = projection.providerThreads.find(
+        (candidate) => candidate.id === projection.thread.activeProviderThreadId,
+      )?.providerInstanceId;
+      // Another provider is handed what ran since it last saw the thread, which can be older than
+      // the compaction, so a provider switch reads the whole history.
+      if (
+        activeProviderInstanceId !== undefined &&
+        activeProviderInstanceId !==
+          (command.modelSelection ?? projection.thread.modelSelection).instanceId
+      ) {
+        recent = undefined;
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+      }
       if (command.manualContinuationOfRunId !== undefined) {
         const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
         const limited = latestRootProviderFailure(source ?? null, projection.turnItems);
@@ -4640,7 +4674,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: thread,
         });
-        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
       }
       if (projection.thread.snoozedUntil != null) {
         const now = yield* DateTime.now;
@@ -4660,18 +4694,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: thread,
         });
-        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
       }
       const userMessages = projection.messages.filter((message) => message.role === "user");
+      // The recent runs of a compacted thread can hold only a `/compact` while an older prompt
+      // exists. Every prompt's turn item is loaded; without one, every user message is checked.
       const onlyMaintenanceHistory =
-        userMessages.length > 0 && userMessages.every(isNativeMaintenanceCommand);
+        recent === undefined
+          ? Effect.succeed(
+              userMessages.length > 0 && userMessages.every(isNativeMaintenanceCommand),
+            )
+          : userMessages.every(isNativeMaintenanceCommand) &&
+              projection.turnItems.every((item) => item.type !== "user_message" || isNativeMaintenanceCommand(item))
+            ? projectionStore
+                .getThreadRecords(command.threadId, ["messages"], { messageRoles: ["user"] })
+                .pipe(
+                  Effect.map(({ messages }) => [...messages, ...userMessages]),
+                  Effect.map((all) => all.length > 0 && all.every(isNativeMaintenanceCommand)),
+                  mapDispatchError(command),
+                )
+            : Effect.succeed(false);
       if (
         !isNativeMaintenanceCommand(command) &&
         ((command.titleSeed !== undefined &&
           (yield* projectionStore
             .getMessageCount(command.threadId)
             .pipe(mapDispatchError(command))) === 0) ||
-          (command.createdBy === "user" && onlyMaintenanceHistory))
+          (command.createdBy === "user" && (yield* onlyMaintenanceHistory)))
       ) {
         const now = yield* DateTime.now;
         const thread: OrchestrationV2AppThread = {
@@ -4697,7 +4746,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             messageId: command.messageId,
           }),
         ]);
-        projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+        projection = yield* getProjectionWithPendingEvents(command.threadId, events, recent);
       }
       const modelSelection = command.modelSelection ?? projection.thread.modelSelection;
       let dispatchMode = resolveMessageDispatchIntent(

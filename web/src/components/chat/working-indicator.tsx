@@ -42,12 +42,12 @@ export function useLingeringCard(visible: boolean, animate: boolean) {
  * One continuous stretch of work keeps one start: it only moves earlier while shown. A card that is
  * leaving keeps its last time while it fades; work that begins again starts from its own start.
  */
-export function useSteadyStart(visible: boolean, startedAt: string | null | undefined) {
-  const [since, setSince] = useState<number | null>(() => steadyStart(null, startedAt));
+export function useSteadyStart(visible: boolean, startedAt: string | null | undefined, timeFromAppearance = false) {
+  const [since, setSince] = useState<number | null>(() => steadyStart(visible && timeFromAppearance ? Date.now() : null, startedAt));
   const [shownFor, setShownFor] = useState(visible);
   if (visible !== shownFor) {
     setShownFor(visible);
-    if (visible) setSince(steadyStart(null, startedAt));
+    if (visible) setSince(steadyStart(timeFromAppearance ? Date.now() : null, startedAt));
   }
   useLayoutEffect(() => {
     if (visible) setSince((shown) => steadyStart(shown, startedAt));
