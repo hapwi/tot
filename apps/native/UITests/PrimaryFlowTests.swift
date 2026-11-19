@@ -13,7 +13,7 @@ final class PrimaryFlowTests: XCTestCase {
         app.launch()
         let pairing = app.secureTextFields["tot.pairing-link"]
         if ProcessInfo.processInfo.environment["TOT_TEST_RESET_CONNECTION"] == "1", !pairing.waitForExistence(timeout: 3) {
-            app.buttons["tot.settings"].tap()
+            app.openTotSettings()
             app.buttons["Connection & access"].tap()
             let disconnect = app.buttons["Disconnect this iPhone"]
             for _ in 0..<6 where !disconnect.isHittable { app.swipeUp() }
@@ -31,8 +31,8 @@ final class PrimaryFlowTests: XCTestCase {
             app.buttons["tot.connect"].tap()
         }
         UIPasteboard.general.string = ""
-        let settings = app.buttons["tot.settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 30), "The paired conversation must open")
+        let menu = app.totMenu
+        XCTAssertTrue(menu.waitForExistence(timeout: 30), "The paired conversation must open")
         let composer = app.descendants(matching: .any)["tot.composer"].firstMatch
         XCTAssertTrue(composer.waitForExistence(timeout: 30))
         XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 30))
@@ -69,20 +69,19 @@ final class PrimaryFlowTests: XCTestCase {
             XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
             capture("keyboard-large-text")
         }
-        settings.tap()
+        app.openTotSettings()
         app.buttons["Connection & access"].tap()
         if !visualOnly { XCTAssertTrue(app.staticTexts["Connected backend"].waitForExistence(timeout: 5)) }
         if !visualOnly { XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 15)) }
         capture("connection")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
-        XCTAssertEqual(app.buttons["tot.limits"].label, "Provider limits")
-        app.buttons["tot.limits"].tap()
+        app.openTotLimits()
         XCTAssertTrue(app.navigationBars["Provider limits"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Recorded usage"].exists)
         capture("provider-limits")
         app.navigationBars["Provider limits"].buttons["Done"].tap()
-        app.buttons["tot.tasks"].tap()
+        app.openTotTasks()
         XCTAssertTrue(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
         capture("tasks")
         app.buttons["Worker threads"].tap()
@@ -90,7 +89,7 @@ final class PrimaryFlowTests: XCTestCase {
         capture("workers")
         app.terminate()
         app.launch()
-        XCTAssertTrue(settings.waitForExistence(timeout: 15), "Keychain pairing must survive relaunch")
+        XCTAssertTrue(menu.waitForExistence(timeout: 15), "Keychain pairing must survive relaunch")
         XCTAssertTrue(app.scrollViews["tot.task-cards"].waitForExistence(timeout: 30))
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.'")).firstMatch.waitForExistence(timeout: 15))
         capture("reconnected")

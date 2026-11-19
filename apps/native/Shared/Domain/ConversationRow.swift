@@ -33,8 +33,12 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
         var representedWork: Set<String> = []
+        // `messages` is already in event order; a timestamp that runs behind it (a reply item started
+        // before a queued follow-up was promoted) must not lift the message back above it.
+        var floor = Date.distantPast
         for (order, message) in messages.enumerated() {
-            let at = NativeTimestampParser.parse(message.created_at) ?? .distantPast
+            let at = max(NativeTimestampParser.parse(message.created_at) ?? .distantPast, floor)
+            floor = at
             if WorkerResult(message) != nil {
                 entries.append(Entry(at: at, order: order, row: .workerResult(message)))
                 continue
@@ -80,8 +84,13 @@ struct ConversationInput: Sendable {
     let older, recent, replies, thread: [ChatMessage]
     let activity: [String: Date]
     let tasks: [TaskSummary]
+    /// Turn order this host's live window showed earlier, oldest first. It outlives the window
+    /// (reconnects, restores, messages that slid out) until newer window evidence replaces it.
+    var known: [String] = []
 
-    func project() -> (messages: [ChatMessage], rows: [ConversationRow]) {
+    static let knownLimit = 300
+
+    func project() -> (messages: [ChatMessage], rows: [ConversationRow], order: [String]) {
         var items = optimistic
         for message in older + recent + replies {
             if message.role == "user" && items[message.id] != nil && !message.hasContent { continue }
@@ -95,7 +104,24 @@ struct ConversationInput: Sendable {
             if message.role == "user" && saved != nil && !message.hasContent { continue }
             items[message.id] = message
         }
-        let next = items.values.filter(\.hasContent).sorted { ($0.created_at, $0.id) < ($1.created_at, $1.id) }
-        return (next, ConversationRow.build(messages: next, activityStarts: activity, tasks: tasks))
+        var next = items.values.filter(\.hasContent).map { (at: NativeTimestampParser.parse($0.created_at) ?? .distantPast, message: $0) }
+            .sorted { ($0.at, $0.message.id) < ($1.at, $1.message.id) }.map(\.message)
+        // The live thread lists messages in its visible turn order, as desktop and T3 draw them. Timestamps
+        // can disagree with it: a follow-up queued before the reply item started is stamped only when the
+        // host records or promotes it. Known messages take that order within the slots they occupy, and the
+        // current window then supersedes it for the messages it still shows. History the window never showed,
+        // worker results and unconfirmed sends keep their chronological places.
+        Self.arrange(&next, by: known)
+        Self.arrange(&next, by: thread.map(\.id))
+        let evidence = Set(known).union(thread.map(\.id))
+        let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
+        return (next, ConversationRow.build(messages: next, activityStarts: activity, tasks: tasks), Array(order))
+    }
+
+    private static func arrange(_ messages: inout [ChatMessage], by order: [String]) {
+        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
+        let slots = messages.indices.filter { rank[messages[$0].id] != nil }
+        let placed = slots.map { messages[$0] }.sorted { rank[$0.id, default: 0] < rank[$1.id, default: 0] }
+        for (slot, message) in zip(slots, placed) { messages[slot] = message }
     }
 }

@@ -34,24 +34,17 @@ struct RootView: View {
                     .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
-                        ToolbarItem(placement: .topBarLeading) {
+                        // Principal centers on the screen, not between the leading and trailing items.
+                        ToolbarItem(placement: .principal) {
                             CompanionView()
-                                .frame(width: 44, height: 44)
+                                .frame(width: 52, height: 52)
                                 .contentShape(.rect)
                                 // Absorb taps over the decoration before they reach the transcript behind the bar.
                                 .onTapGesture { }
                                 .accessibilityRepresentation { Text(store.nickname).accessibilityAddTraits(.isHeader) }
                         }.sharedBackgroundVisibility(.hidden)
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Tasks", systemImage: "checklist") { section = .tasks }
-                                .tint(.primary).accessibilityIdentifier("tot.tasks")
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            limitsButton
-                        }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Settings", systemImage: "gearshape") { section = .settings }
-                                .tint(.primary).accessibilityIdentifier("tot.settings")
+                            moreMenu
                         }
                     }
             }
@@ -114,12 +107,23 @@ struct RootView: View {
         }
     }
 
-    private var limitsButton: some View {
-        Button { section = .limits } label: {
-            Label("Provider limits", image: "LimitsChart")
+    @ViewBuilder private var moreMenu: some View {
+        #if canImport(UIKit)
+        MoreMenuButton { section = $0 }
+            .frame(width: 44, height: 44)
+        #else
+        Menu {
+            Button("Tasks", systemImage: "checklist") { section = .tasks }
+                .accessibilityIdentifier("tot.tasks")
+            Button { section = .limits } label: { Label("Provider limits", image: "LimitsChart") }
+                .accessibilityIdentifier("tot.limits")
+            Button("Settings", systemImage: "gearshape") { section = .settings }
+                .accessibilityIdentifier("tot.settings")
+        } label: {
+            Label("More", systemImage: "ellipsis").labelStyle(.iconOnly)
         }
-        .labelStyle(.iconOnly)
-        .tint(.primary).accessibilityIdentifier("tot.limits")
+        .tint(.primary).accessibilityIdentifier("tot.menu")
+        #endif
     }
 
     private func openNotification() {
@@ -166,3 +170,43 @@ struct RootView: View {
         }
     }
 }
+
+#if canImport(UIKit)
+/// UIKit reports `.menuActionTriggered` after the open gesture (tap or VoiceOver activate) and
+/// before the menu presents, so the keyboard drops with the menu instead of on a later frame.
+private struct MoreMenuButton: UIViewRepresentable {
+    let select: (TotSection) -> Void
+
+    final class Coordinator { var select: ((TotSection) -> Void)? }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: "ellipsis")
+        configuration.baseForegroundColor = .label
+        configuration.contentInsets = .zero
+        let button = UIButton(configuration: configuration)
+        button.showsMenuAsPrimaryAction = true
+        button.preferredMenuElementOrder = .fixed
+        button.accessibilityLabel = "More"
+        button.accessibilityIdentifier = "tot.menu"
+        button.addAction(UIAction { _ in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }, for: .menuActionTriggered)
+        let coordinator = context.coordinator
+        func item(_ title: String, _ image: UIImage?, _ id: String, _ section: TotSection) -> UIAction {
+            UIAction(title: title, image: image, identifier: UIAction.Identifier(id)) { _ in coordinator.select?(section) }
+        }
+        button.menu = UIMenu(children: [
+            item("Tasks", UIImage(systemName: "checklist"), "tot.tasks", .tasks),
+            item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
+            item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
+        ])
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.select = select
+    }
+}
+#endif

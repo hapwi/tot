@@ -97,8 +97,8 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
             app.buttons["tot.connect"].tap()
         }
-        XCTAssertTrue(app.buttons["tot.settings"].waitForExistence(timeout: 40))
-        app.buttons["tot.settings"].tap()
+        XCTAssertTrue(app.totMenu.waitForExistence(timeout: 40))
+        app.openTotSettings()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
@@ -286,8 +286,8 @@ final class ReviewBuildTests: XCTestCase {
         // Start the settings check after restoring the saved draft, independently of a
         // just-dismissed worker confirmation sheet's UIKit transition.
         app.terminate(); app.launch()
-        XCTAssertTrue(app.buttons["tot.settings"].waitForExistence(timeout: 30))
-        app.buttons["tot.settings"].tap()
+        XCTAssertTrue(app.totMenu.waitForExistence(timeout: 30))
+        app.openTotSettings()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8))
         capture("settings-sections")
         for (label, title) in [("Appearance", "Appearance"), ("Replies & instructions", "Conversation")] {
@@ -308,7 +308,7 @@ final class ReviewBuildTests: XCTestCase {
         app.navigationBars["Connection"].buttons["BackButton"].tap()
         app.navigationBars["Settings"].swipeDown(velocity: .fast)
 
-        app.buttons["tot.settings"].tap()
+        app.openTotSettings()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
@@ -343,7 +343,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
 
-        app.buttons["tot.tasks"].tap(); app.buttons["Worker threads"].tap()
+        app.openTotTasks(); app.buttons["Worker threads"].tap()
         XCTAssertTrue(app.navigationBars["Workers"].waitForExistence(timeout: 5))
         capture("workers-area")
         app.navigationBars["Workers"].buttons["BackButton"].tap()

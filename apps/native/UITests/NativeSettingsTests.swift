@@ -106,9 +106,8 @@ final class NativeSettingsTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let settings = app.buttons["tot.settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 30))
-        settings.tap()
+        XCTAssertTrue(app.totMenu.waitForExistence(timeout: 30))
+        app.openTotSettings()
         for title in ["Appearance", "Projects", "Personas", "Routines", "Hapstack",
                       "Providers", "Apps & connections", "Host & devices", "Host updates"] {
             let search = app.searchFields.firstMatch
@@ -130,5 +129,36 @@ final class NativeSettingsTests: XCTestCase {
             }, title)
             bar.buttons.firstMatch.tap()
         }
+    }
+}
+
+extension XCUIApplication {
+    /// The connected conversation's header menu; its existence is the screen-readiness signal.
+    var totMenu: XCUIElement { buttons["tot.menu"] }
+
+    /// Opens the header menu and returns its native item. UIKit `UIMenu` entries may not expose their
+    /// `UIAction` identifier, so this falls back to the item's visible title.
+    func totMenuItem(_ identifier: String, title: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        XCTAssertTrue(totMenu.waitForExistence(timeout: 10), "The header menu must exist", file: file, line: line)
+        totMenu.tap()
+        let byIdentifier = buttons[identifier]
+        if byIdentifier.waitForExistence(timeout: 1) { return byIdentifier }
+        let titled = buttons.matching(NSPredicate(format: "label == %@", title))
+        XCTAssertTrue(titled.firstMatch.waitForExistence(timeout: 5), "Menu item \(title) must appear", file: file, line: line)
+        return titled.allElementsBoundByIndex.first(where: { $0.isHittable }) ?? titled.firstMatch
+    }
+
+    func openTotSettings(file: StaticString = #filePath, line: UInt = #line) {
+        totMenuItem("tot.settings", title: "Settings", file: file, line: line).tap()
+    }
+
+    func openTotTasks(file: StaticString = #filePath, line: UInt = #line) {
+        totMenuItem("tot.tasks", title: "Tasks", file: file, line: line).tap()
+    }
+
+    func openTotLimits(file: StaticString = #filePath, line: UInt = #line) {
+        let item = totMenuItem("tot.limits", title: "Provider limits", file: file, line: line)
+        XCTAssertEqual(item.label, "Provider limits", file: file, line: line)
+        item.tap()
     }
 }
