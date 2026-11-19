@@ -177,7 +177,13 @@ private struct ConversationTranscript: View {
                         let preceding = store.precedingSpeakers
                         ForEach(rows) { row in
                             rowView(row, after: preceding[row.id]).frame(maxWidth: 736).frame(maxWidth: .infinity)
-                                .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
+                                .padding(.horizontal, 16).padding(.bottom, 16)
+                                .onGeometryChange(for: RowExtent.self) { RowExtent($0.frame(in: .scrollView(axis: .vertical))) } action: { old, new in
+                                    // While following, the bottom size-change anchor already keeps the end in place.
+                                    guard !following, !returning else { return }
+                                    scroller.keepReaderPlace(rowTop: new.top, grownBy: new.height - old.height)
+                                }
+                                .id(row.id)
                         }
                         Color.clear.frame(height: 4)
                             .id("tot.transcript.end")
@@ -389,6 +395,25 @@ private struct ConversationTranscript: View {
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
 @MainActor private final class TranscriptScroller {
     weak var view: UIScrollView?
+
+    /// A history row's rich text renders after the row appears (the Markdown SDK starts every new text
+    /// view empty) and cards finish loading late, so a row realized at the top edge while scrolling up
+    /// grows after its first layout. With the top-anchored history scroll, that growth pushed everything
+    /// the reader sees down. A row whose top is above the viewport grows upward out of view instead,
+    /// like web `maintainVisibleContentPosition`; rows at or below the top edge keep normal layout.
+    func keepReaderPlace(rowTop: CGFloat, grownBy delta: CGFloat) {
+        guard rowTop < 0, abs(delta) >= 0.5, let view else { return }
+        view.contentOffset.y = max(-view.adjustedContentInset.top, view.contentOffset.y + delta)
+    }
+}
+
+/// A row's height and its top edge in the visible scroll area. Only a height change counts as a change,
+/// so scrolling does not invoke the place keeper.
+private struct RowExtent: Equatable {
+    let top: CGFloat
+    let height: CGFloat
+    init(_ frame: CGRect) { top = frame.minY; height = frame.height }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.height == rhs.height }
 }
 
 private struct TranscriptScrollerLocator: UIViewRepresentable {

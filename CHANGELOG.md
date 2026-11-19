@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- iPhone chat preserves your reading position when an earlier reply or card changes height above the viewport.
+
 - iPhone chat does less layout work while scrolling through earlier messages.
 
 - Desktop theme changes apply text, buttons and backgrounds together immediately.
