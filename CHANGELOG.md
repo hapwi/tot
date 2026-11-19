@@ -19,10 +19,6 @@
 
 - iPhone chat does less layout work while scrolling through earlier messages.
 
-- Desktop theme changes apply text, buttons and backgrounds together immediately.
-
-- Tot can correct a missing user quote when saving specialist profiles or changing a custom style.
-
 - On iPhone, the reconnecting notice sits above the composer and the saved chat stays in place. Tot keeps retrying the saved host while the app is open and retries right away when the network changes or you return to the app.
 
 - On iPhone, finishing dictation places the cursor after the new text. Use the waveform next to Send to add more speech to the same draft.
@@ -92,7 +88,12 @@
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
-## 0.33.1 - pending publication
+## 0.33.1 - 2026-11-19
+
+Published as [`v0.33.1`](https://github.com/hapwi/tot/releases/tag/v0.33.1) from `0cab0ef2a6d74bdd943ff5ac2ffd58db1c41ba4e`. GitHub release `451966708` was marked Latest stable with twelve verified assets.
+
+- Desktop theme changes apply text, buttons and backgrounds together immediately.
+- Tot can correct a missing user quote when saving specialist profiles or changing a custom style.
 
 - Appearance offers Tot Bot, T3 Code and T3 Chat. T3 Chat uses clearer text and controls in light and dark mode, and outlined buttons stand out from their cards.
 
