@@ -10,7 +10,7 @@ struct NativeRoutines: View {
     private var canChat: Bool { store.connection?.canChat == true }
 
     var body: some View {
-        Group {
+        ZStack {
             if store.api == nil {
                 ContentUnavailableView("Host unavailable", systemImage: "network.slash",
                                        description: Text("Reconnect to manage routines."))
@@ -30,11 +30,15 @@ struct NativeRoutines: View {
         .background { theme.background.ignoresSafeArea() }
         .navigationTitle("Routines").inlineNavigationTitle()
         .toolbar {
-            if model.loading { ProgressView() } else {
-                Button("Refresh routines", systemImage: "arrow.clockwise") { Task { await model.load(store, force: true) } }
-            }
-            if canChat {
-                Button("New routine", systemImage: "plus") { compose("Set up a routine that ") }
+            PhoneToolbarActions {
+                Button { Task { await model.load(store, force: true) } } label: {
+                    PhoneToolbarSymbol(title: "Refresh routines", name: "arrow.clockwise")
+                }.disabled(model.loading)
+                if canChat {
+                    Button { compose("Set up a routine that ") } label: {
+                        PhoneToolbarSymbol(title: "New routine", name: "plus")
+                    }
+                }
             }
         }
         .task(id: store.connection?.deviceId) {
@@ -97,7 +101,7 @@ struct NativeRoutines: View {
                                 Button(routine.enabled ? "Pause" : "Resume", systemImage: routine.enabled ? "pause" : "play") {
                                     Task { await model.act(store, routine, ["action": routine.enabled ? "pause" : "resume"]) }
                                 }
-                                .tint(routine.enabled ? .orange : .green)
+                                .tint(routine.enabled ? .orange : .gray)
                             }
                         }
                 }
@@ -571,8 +575,8 @@ private struct WeekdayPicker: View {
                     Text(Calendar.current.veryShortWeekdaySymbols[day])
                         .font(.callout.weight(.medium))
                         .frame(maxWidth: .infinity, minHeight: 36)
-                        .foregroundStyle(on ? Color.white : Color.primary)
-                        .background(on ? Color.accentColor : Color.secondary.opacity(0.15), in: .circle)
+                        .foregroundStyle(on ? Color(uiColor: .systemBackground) : Color.primary)
+                        .background(on ? Color.primary : Color.secondary.opacity(0.15), in: .circle)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Calendar.current.weekdaySymbols[day])

@@ -47,7 +47,7 @@ struct PreferencesView: View {
                     Picker("Theme", selection: $theme) {
                         Text("System").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
                     }
-                    Picker("Accent", selection: $color) {
+                    Picker("Host accent", selection: $color) {
                         ForEach(CompanionAccent.all) { Text($0.label).tag($0.id) }
                     }
                 }.listRowBackground(palette.card)

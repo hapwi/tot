@@ -128,7 +128,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Reload'"), object: reload)], timeout: 30), .completed)
         reload.tap()
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
     }
 
     func testKeyboardLayout() throws {
@@ -305,7 +305,7 @@ final class ReviewBuildTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("connection-access")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
 
         app.buttons["tot.settings"].tap()
         for _ in 0..<6 where !app.buttons["tot.browser"].isHittable { app.swipeUp() }
@@ -338,7 +338,7 @@ final class ReviewBuildTests: XCTestCase {
             capture("browser-reachable-tailscale")
         }
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         if !visualOnly { XCTAssertTrue((composer.value as? String ?? "").hasPrefix("Review draft")) }
 

@@ -80,7 +80,7 @@ struct WorkerThreadView: View {
                 atEnd = end
                 if end {
                     showJump = false
-                    if userScrolling { following = true }
+                    following = true
                 } else if userScrolling {
                     following = false
                     showJump = true
@@ -113,23 +113,10 @@ struct WorkerThreadView: View {
                 if following && !userScrolling { position.scrollTo(edge: .bottom) }
             }
             .overlay(alignment: .bottom) {
-                if initialBottomApplied && showJump && !atEnd {
-                    Button {
-                        following = true
-                        showJump = false
-                        withAnimation(reduceMotion ? nil : .snappy) { position.scrollTo(edge: .bottom) }
-                    } label: {
-                        Label("Jump to latest", systemImage: "arrow.down").font(.tot(.footnote, weight: .medium))
-                            .padding(.horizontal, 14).frame(height: 36)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .frame(minHeight: 44)
-                    .padding(.bottom, 8)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                JumpToLatestButton(visible: initialBottomApplied && showJump && !atEnd) {
+                    position.scrollTo(edge: .bottom)
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showJump && !atEnd)
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         }
         .background(theme.background)
@@ -281,7 +268,7 @@ struct WorkerThreadView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(item.isTaskUpdate ? theme.muted : store.tintColor.opacity(colorScheme == .dark ? 0.26 : 0.12),
+                    .background(item.isTaskUpdate ? theme.muted : Color.primary.opacity(colorScheme == .dark ? 0.26 : 0.12),
                                 in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18))
                 }
             }

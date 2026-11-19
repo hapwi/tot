@@ -2,6 +2,40 @@ import XCTest
 
 @MainActor
 final class NativeSettingsTests: XCTestCase {
+    func testConversationControlsAndKeyboard() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["tot.composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 30))
+        guard (editor.value as? String ?? "").isEmpty else { throw XCTSkip("Preserve the existing draft") }
+        XCTAssertTrue(app.buttons["tot.dictate"].isHittable)
+        let resting = editor.frame.midY
+        editor.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        XCTAssertLessThan(editor.frame.maxY, keyboard.frame.minY)
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Composer with docked keyboard"
+        image.lifetime = .keepAlways
+        add(image)
+        let transcript = app.scrollViews["tot.transcript"]
+        let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+        start.press(forDuration: 0, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.5)
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        let anchored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            MainActor.assumeIsolated { abs(editor.frame.midY - resting) < 4 }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [anchored], timeout: 5), .completed)
+        let jump = app.buttons["tot.jump-to-latest"]
+        if !jump.isHittable { transcript.swipeDown(velocity: .slow) }
+        XCTAssertTrue(jump.isHittable)
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String ?? "", "")
+    }
+
     func testNativeSettingsSections() {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -14,7 +48,11 @@ final class NativeSettingsTests: XCTestCase {
             let search = app.searchFields.firstMatch
             XCTAssertTrue(search.waitForExistence(timeout: 5))
             search.tap()
-            if search.buttons.firstMatch.exists { search.buttons.firstMatch.tap() }
+            let clear = search.buttons["Clear text"]
+            if clear.exists {
+                clear.tap()
+                search.tap()
+            }
             search.typeText(title)
             let row = app.buttons[title].firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 5), title)

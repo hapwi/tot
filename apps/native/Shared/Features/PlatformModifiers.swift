@@ -77,3 +77,59 @@ private struct PhoneListSurface: ViewModifier {
         content.scrollContentBackground(.hidden).background(theme.background)
     }
 }
+
+/// Render the glass and its symbols in the same toolbar view during navigation.
+struct PhoneToolbarActions<Actions: View>: ToolbarContent {
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: 0, content: actions)
+                .buttonStyle(.plain)
+                .foregroundStyle(.primary)
+                .tint(.primary)
+                .glassEffect(.regular.interactive(), in: .capsule)
+        }
+        .sharedBackgroundVisibility(.hidden)
+    }
+}
+
+struct PhoneToolbarSymbol: View {
+    let title: LocalizedStringKey
+    let name: String
+
+    var body: some View {
+        Label(title, systemImage: name)
+            .labelStyle(.iconOnly)
+            .contentTransition(.identity)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(.rect)
+    }
+}
+
+/// Keep the hit target inside the transcript, above the composer and keyboard.
+struct JumpToLatestButton: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let visible: Bool
+    let scroll: () -> Void
+
+    var body: some View {
+        ZStack {
+            if visible {
+                Button {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.38), scroll)
+                } label: {
+                    Image(systemName: "arrow.down").font(.body.weight(.medium))
+                        .frame(width: 44, height: 44).contentShape(.circle)
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel("Scroll to latest message")
+                .accessibilityIdentifier("tot.jump-to-latest")
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.78).combined(with: .opacity))
+            }
+        }
+        .padding(.bottom, 6)
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0.16), value: visible)
+    }
+}

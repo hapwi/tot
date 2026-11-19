@@ -8,10 +8,6 @@ extension TotStore {
         default: nil
         }
     }
-
-    var tintColor: Color {
-        Color(hex: accent.hex)
-    }
 }
 
 /// The web app's surface tokens (`web/src/index.css` `:root` and `.dark`), so the native chat

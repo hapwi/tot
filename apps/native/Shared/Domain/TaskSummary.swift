@@ -151,7 +151,14 @@ struct TaskSummary: Decodable, Identifiable, Hashable, Sendable {
 
     var needsUser: Bool { state == "needs-input" || state == "ready-to-test" }
     // Match web/src/lib/task-presentation.ts, including its explicit flag semantics.
-    var working: Bool { isWorking ?? ["working", "checking"].contains(state) }
+    var working: Bool { isWorking ?? (state == "working") }
+    /// Same membership as the desktop Active tab in src/shared/task-presentation.ts.
+    var isActiveTask: Bool {
+        guard dismissedAt == nil, !finished, state != "queued" else { return false }
+        return working || blocked == true || review != nil ||
+            ["needs-input", "ready-to-test", "blocked", "failed", "budget-wait"].contains(state) ||
+            (state == "partial" && next?.isEmpty == false)
+    }
     var isBlocked: Bool { blocked == true || ["blocked", "needs-input", "budget-wait"].contains(state) }
     /// Web `taskStatus`: the state a task's mark shows.
     var status: String { state == "failed" ? "failed" : isBlocked ? "blocked" : state }

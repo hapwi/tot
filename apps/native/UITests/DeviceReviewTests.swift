@@ -45,7 +45,7 @@ final class DeviceReviewTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 10))
         capture("phone-host-connection")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
 
         app.buttons["tot.attach"].tap()
         XCTAssertTrue(app.staticTexts["Add to message"].waitForExistence(timeout: 5))
@@ -93,7 +93,7 @@ final class DeviceReviewTests: XCTestCase {
             capture("phone-reachable-tailscale")
         }
         app.buttons["tot.browser-close"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertTrue(composer.waitForExistence(timeout: 5))
         XCTAssertTrue((composer.value as? String) == original, "The phone's existing draft must remain unchanged")
         capture("phone-draft-retained")

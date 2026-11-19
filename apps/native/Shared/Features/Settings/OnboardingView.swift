@@ -75,7 +75,7 @@ struct OnboardingView: View {
                     connect()
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(store.tintColor)
+                .foregroundStyle(Color.primary)
                 #endif
                 PasteButton(payloadType: String.self) { strings in
                     Task { @MainActor in
@@ -107,7 +107,7 @@ struct OnboardingView: View {
 
     private var fieldBorder: Color {
         if problem != nil { return .red.opacity(0.7) }
-        if fieldFocused { return store.tintColor.opacity(0.8) }
+        if fieldFocused { return Color.primary.opacity(0.8) }
         return .primary.opacity(0.12)
     }
 

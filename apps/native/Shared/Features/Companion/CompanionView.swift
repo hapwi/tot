@@ -1,16 +1,32 @@
 import SwiftUI
 import WebKit
 
+extension EnvironmentValues {
+    @Entry var companionMood = "idle"
+    @Entry var companionMoves = false
+}
+
 struct CompanionView: View {
+    @Environment(\.companionMood) private var sharedMood
+    @Environment(\.companionMoves) private var moving
+    var working = false
+    var waiting = false
+
+    var body: some View {
+        let mood = waiting || sharedMood == "waiting" ? "waiting" : working ? "working" : sharedMood
+        OrbCanvas(mood: mood, moving: moving).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Keep the transition clock alive while navigating between chat, sheets and Settings.
+struct CompanionActivity: ViewModifier {
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scene
-    var working = false
-    var waiting = false
-    @State private var shown = "idle"
+    @State private var shown: String?
     @State private var previous: Set<String>?
     @State private var completion: Date?
-    private var raw: String { waiting || store.marbleWaiting ? "waiting" : working || store.marbleWorking ? "working" : "idle" }
+    private var raw: String { store.marbleWaiting ? "waiting" : store.marbleWorking ? "working" : "idle" }
     private var moving: Bool { !reduceMotion && store.state?.preferences.motion != false && scene == .active }
     private var signatures: Set<String>? {
         guard store.phase == "Connected", !store.restoredSnapshot, store.state != nil else { return nil }
@@ -19,9 +35,10 @@ struct CompanionView: View {
     }
     private struct Signal: Equatable { let raw: String; let moving: Bool; let completion: Date? }
 
-    var body: some View {
-        OrbCanvas(mood: raw == "waiting" ? "waiting" : moving ? shown : raw, moving: moving)
-            .allowsHitTesting(false).accessibilityHidden(true)
+    func body(content: Content) -> some View {
+        content
+            .environment(\.companionMood, raw == "waiting" || !moving ? raw : shown ?? raw)
+            .environment(\.companionMoves, moving)
             .onChange(of: signatures, initial: true) { _, next in
                 if moving, let previous, let next, !next.isSubset(of: previous) { completion = .now }
                 if let next { previous = (previous ?? []).union(next) }
@@ -32,7 +49,7 @@ struct CompanionView: View {
                         shown = "settled"
                         try await Task.sleep(for: .milliseconds(2400))
                         self.completion = nil
-                    } else if moving && shown != raw && raw != "waiting" {
+                    } else if moving && shown != nil && shown != raw && raw != "waiting" {
                         let delay = raw == "working" ? (shown == "idle" ? 350 : 200) : (shown == "working" ? 900 : 250)
                         try await Task.sleep(for: .milliseconds(delay))
                     }

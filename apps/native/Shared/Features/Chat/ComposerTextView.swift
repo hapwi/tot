@@ -147,3 +147,57 @@ struct ComposerTextView: UIViewRepresentable {
         func textViewDidEndEditing(_ textView: UITextView) { if parent.focused { parent.focused = false } }
     }
 }
+
+/// Measure only the docked keyboard's overlap with the chat's actual viewport.
+struct ChatKeyboardBoundary: UIViewRepresentable {
+    @Binding var overlap: CGFloat
+
+    func makeUIView(context: Context) -> Boundary {
+        let view = Boundary()
+        view.report = { value in overlap = value }
+        return view
+    }
+
+    func updateUIView(_ view: Boundary, context: Context) {}
+
+    final class Boundary: UIView {
+        private let covered = UIView()
+        private var published: CGFloat = 0
+        var report: ((CGFloat) -> Void)?
+
+        init() {
+            super.init(frame: .zero)
+            isUserInteractionEnabled = false
+            accessibilityElementsHidden = true
+            keyboardLayoutGuide.usesBottomSafeArea = false
+            covered.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(covered)
+            NSLayoutConstraint.activate([
+                covered.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+                covered.bottomAnchor.constraint(equalTo: bottomAnchor),
+                covered.leadingAnchor.constraint(equalTo: leadingAnchor),
+                covered.widthAnchor.constraint(equalToConstant: 1),
+            ])
+            NotificationCenter.default.addObserver(self, selector: #selector(recheck),
+                name: UIApplication.didBecomeActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(recheck),
+                name: UIResponder.keyboardDidHideNotification, object: nil)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+        @objc private func recheck() { setNeedsLayout() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let intersection = bounds.intersection(covered.frame)
+            let height = intersection.isNull ? 0 : intersection.height
+            guard published != height else { return }
+            published = height
+            Task { @MainActor [weak self] in
+                guard let self, window != nil, published == height else { return }
+                report?(height)
+            }
+        }
+    }
+}

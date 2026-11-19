@@ -1,0 +1,127 @@
+import AVFAudio
+import Observation
+import Speech
+
+/// Apple supplies the language model. The recording is temporary and never enters the attachment queue.
+@MainActor @Observable
+final class ComposerDictation {
+    enum Phase { case idle, preparing, recording, transcribing }
+    private(set) var phase = Phase.idle
+    var notice: String?
+    private var operation: Task<Void, Never>?
+    private var sessionID: UUID?
+    private var recorder: AVAudioRecorder?
+    private var recordingURL: URL?
+    private var ownsAudioSession = false
+    private var transcriber: SpeechTranscriber?
+    private var insert: ((String) -> Void)?
+
+    func start(insert: @escaping (String) -> Void) {
+        guard phase == .idle else { return }
+        let id = UUID()
+        sessionID = id
+        self.insert = insert
+        notice = nil
+        phase = .preparing
+        operation = Task {
+            do {
+                guard SpeechTranscriber.isAvailable else {
+                    throw TotError.message("On-device dictation is unavailable on this iPhone.")
+                }
+                var language: Locale?
+                for identifier in Locale.preferredLanguages {
+                    if let supported = await SpeechTranscriber.supportedLocale(equivalentTo: Locale(identifier: identifier)) {
+                        language = supported
+                        break
+                    }
+                }
+                guard let language else { throw TotError.message("On-device dictation is unavailable for your preferred languages.") }
+                try Task.checkCancellation()
+                guard await AVAudioApplication.requestRecordPermission() else {
+                    throw TotError.message("Allow microphone access for Tot in iPhone Settings to dictate.")
+                }
+                try Task.checkCancellation()
+                let module = SpeechTranscriber(locale: language, transcriptionOptions: [], reportingOptions: [], attributeOptions: [])
+                if let download = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
+                    try await download.downloadAndInstall()
+                }
+                try Task.checkCancellation()
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.record, mode: .measurement)
+                try session.setActive(true)
+                ownsAudioSession = true
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("tot-dictation-" + id.uuidString + ".caf")
+                recordingURL = url
+                let recorder = try AVAudioRecorder(url: url, settings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+                    AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16
+                ])
+                self.recorder = recorder
+                guard recorder.record() else { throw TotError.message("The microphone could not start. Try again.") }
+                transcriber = module
+                phase = .recording
+                try await Task.sleep(for: .seconds(300))
+                finish()
+            } catch {
+                guard sessionID == id, !Task.isCancelled else { return }
+                cancel()
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    func finish() {
+        guard phase == .recording, let url = recordingURL, let module = transcriber, let id = sessionID else { return }
+        operation?.cancel()
+        stopMicrophone()
+        phase = .transcribing
+        operation = Task {
+            do {
+                let text = try await Self.transcribe(url, with: module)
+                guard sessionID == id else { return }
+                let deliver = insert
+                cancel()
+                if text.isEmpty { notice = "No speech was detected. Try again." }
+                else { deliver?(text) }
+            } catch {
+                guard sessionID == id, !Task.isCancelled else { return }
+                cancel()
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    static func transcribe(_ url: URL, with module: SpeechTranscriber) async throws -> String {
+        let analyzer = SpeechAnalyzer(modules: [module])
+        let results = module.results
+        return try await withTaskCancellationHandler {
+            try await analyzer.start(inputAudioFile: AVAudioFile(forReading: url), finishAfterFile: true)
+            var segments: [String] = []
+            for try await result in results {
+                segments.append(String(result.text.characters).trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            return segments.filter { !$0.isEmpty }.joined(separator: " ")
+        } onCancel: { Task { await analyzer.cancelAndFinishNow() } }
+    }
+
+    func cancel() {
+        sessionID = nil
+        operation?.cancel()
+        operation = nil
+        stopMicrophone()
+        if let recordingURL { try? FileManager.default.removeItem(at: recordingURL) }
+        recordingURL = nil
+        transcriber = nil
+        insert = nil
+        phase = .idle
+    }
+
+    private func stopMicrophone() {
+        recorder?.stop()
+        recorder = nil
+        if ownsAudioSession {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            ownsAudioSession = false
+        }
+    }
+}

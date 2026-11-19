@@ -19,7 +19,7 @@ struct NativePersonas: View {
     private var canChat: Bool { store.connection?.canChat == true }
 
     var body: some View {
-        Group {
+        ZStack {
             if store.api == nil {
                 ContentUnavailableView("Host unavailable", systemImage: "network.slash",
                                        description: Text("Reconnect to manage personas."))
@@ -40,10 +40,12 @@ struct NativePersonas: View {
         .navigationTitle("Personas").inlineNavigationTitle()
         .toolbar {
             if canWrite || canChat {
-                Menu {
-                    if canWrite { Button("New persona", systemImage: "plus") { editing = PersonaDraft() } }
-                    if canChat { Button("Create with Tot", systemImage: "bubble.left") { compose("/actas ") } }
-                } label: { Label("Add persona", systemImage: "plus") }
+                PhoneToolbarActions {
+                    Menu {
+                        if canWrite { Button("New persona", systemImage: "plus") { editing = PersonaDraft() } }
+                        if canChat { Button("Create with Tot", systemImage: "bubble.left") { compose("/actas ") } }
+                    } label: { PhoneToolbarSymbol(title: "Add persona", name: "plus") }
+                }
             }
         }
         .task(id: store.connection?.deviceId) {
@@ -237,7 +239,7 @@ private struct PersonaEditor: View {
                             .frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 14))
                             .overlay(alignment: .bottomTrailing) {
                                 Image(systemName: "pencil.circle.fill").font(.title3).symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, Color.accentColor).offset(x: 6, y: 6)
+                                    .foregroundStyle(Color(uiColor: .systemBackground), Color.primary).offset(x: 6, y: 6)
                             }
                         }
                         .buttonStyle(.plain).accessibilityLabel("Choose icon")

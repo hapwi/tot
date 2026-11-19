@@ -245,8 +245,13 @@ final class TotStore {
         if !startingTurns.isEmpty { return "\(nickname) is working" }
         return sending && draft.pending != nil ? "Sending message…" : nil
     }
-    var agentErrors: String? {
-        let messages = state?.agents?.errors?.map(\.message) ?? []
+    var localWorkers: [Agent] {
+        guard let environment = state?.coordinator?.session?.environmentId else { return [] }
+        return agents.filter { $0.environmentId == environment && $0.ownedByTot == true }
+    }
+    var localWorkerError: String? {
+        guard let environment = state?.coordinator?.session?.environmentId else { return nil }
+        let messages = state?.agents?.errors?.filter { $0.environmentId == environment }.map(\.message) ?? []
         return messages.isEmpty ? nil : messages.joined(separator: "\n")
     }
     func activity(forWork id: String) -> [LiveThread.Activity] { activityByWork[id] ?? [] }
@@ -264,13 +269,11 @@ final class TotStore {
         return workByID[id]
     }
     /// Truthful connection state for the transcript: nil while live and current.
-    var connectionNotice: String? {
+    var reconnectingConversation: Bool {
+        guard state != nil, connection != nil else { return false }
         switch phase {
-        case "Connected" where !restoredSnapshot: nil
-        case "Paused", "Disconnected": nil
-        case "Pairing required": "This device needs a new pairing link."
-        case "Connecting" where state == nil: nil
-        default: restoredSnapshot ? "Saved conversation · Reconnecting to your host…" : (connectionIssue?.title ?? "Reconnecting… Your conversation is retained.")
+        case "Paused", "Disconnected", "Pairing required": return false
+        default: return phase != "Connected" || restoredSnapshot
         }
     }
     var running: Bool {

@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import AVFAudio
 import UniformTypeIdentifiers
 
 /// Web `DirectComposer` + `ComposerToolbar`: the editor on top, the model strip and the attach and
@@ -18,6 +19,8 @@ struct ComposerView: View {
     @State private var dropTargeted = false
     @State private var settings = false
     @State private var openTask: TaskSheet?
+    @Environment(\.scenePhase) private var scene
+    @State private var dictation = ComposerDictation()
     @State private var focused = false
     var maxEditorLines = 7
 
@@ -58,14 +61,14 @@ struct ComposerView: View {
                         .labelStyle(.iconOnly).frame(width: 44, height: 44)
                 }.font(.subheadline).padding(.horizontal, 14)
             }
-            ComposerInputLayout(expanded: expanded) {
+            ComposerInputLayout(expanded: expanded, actionsWidth: showStop ? 88 : 44) {
                 attachmentControl
                 ComposerTextView(text: $composer.composerText,
                     focused: Binding(get: { focused }, set: { focused = $0 }),
                     editable: editable, maximumLines: focused ? maxEditorLines : min(3, maxEditorLines))
                     .overlay(alignment: .topLeading) {
                         if store.draft.text.isEmpty {
-                            Text(blocked ?? "Ask \(store.nickname) anything")
+                            Text(dictationPrompt ?? (store.reconnectingConversation ? nil : blocked) ?? "Ask \(store.nickname) anything")
                                 .font(.tot(.callout)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 5).padding(.vertical, 8)
@@ -74,7 +77,14 @@ struct ComposerView: View {
                     }
                 modelControls.opacity(expanded ? 1 : 0)
                     .allowsHitTesting(expanded).accessibilityHidden(!expanded)
-                submissionControl
+                HStack(spacing: 0) {
+                    if showStop {
+                        Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
+                            .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
+                            .accessibilityIdentifier("tot.stop")
+                    }
+                    submissionControl
+                }
             }
             if let reason = blocked, !store.draft.text.isEmpty {
                 Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
@@ -83,7 +93,7 @@ struct ComposerView: View {
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .overlay {
-            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(store.tintColor, lineWidth: 2) }
+            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
         .sheet(isPresented: $workflows) {
             NavigationStack {
@@ -91,6 +101,24 @@ struct ComposerView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { workflows = false } } }
             }.sheetSizing()
         }
+        .onDisappear { dictation.cancel() }
+        .onChange(of: scene) { _, phase in
+            if phase == .background { dictation.cancel() }
+        }
+        .onChange(of: store.connection?.instanceId) { _, _ in dictation.cancel() }
+        .onChange(of: editable) { _, allowed in if !allowed { dictation.cancel() } }
+        .onChange(of: store.draft.text) { _, text in
+            if !text.isEmpty, dictation.phase != .idle { dictation.cancel() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+            if let raw = event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               AVAudioSession.InterruptionType(rawValue: raw) == .began, dictation.phase == .recording {
+                dictation.finish()
+            }
+        }
+        .alert("Dictation", isPresented: Binding(get: { dictation.notice != nil }, set: { if !$0 { dictation.notice = nil } })) {
+            Button("OK") { dictation.notice = nil }
+        } message: { Text(dictation.notice ?? "") }
         .onChange(of: store.composerFocusRequest) { _, _ in
             focusEditor()
         }
@@ -303,33 +331,63 @@ struct ComposerView: View {
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { attachmentMenu = false } } }
     }
 
-    /// Web `ComposerSendButton`: an accent circle with an arrow, a muted circle while there is
-    /// nothing to send, a foreground circle with a filled square to stop, a spinner while sending.
-    @ViewBuilder
+    private var emptyInput: Bool {
+        store.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && store.draft.photos.isEmpty
+    }
+    private var showStop: Bool { store.canStop && emptyInput && !store.sending }
+
+    private var dictationPrompt: String? {
+        switch dictation.phase {
+        case .idle: nil
+        case .preparing: "Preparing dictation…"
+        case .recording: "Listening…"
+        case .transcribing: "Transcribing…"
+        }
+    }
+
     private var submissionControl: some View {
-        let stopAction = store.canStop && store.draft.text.isEmpty && store.draft.photos.isEmpty && !store.sending
-        Button {
-            if stopAction { Task { await store.stop() } } else { store.send() }
+        let voice = dictation.phase != .idle || (emptyInput && !store.uploading && !store.sending)
+        let enabled = voice ? editable && store.draft.pending == nil : store.canSend
+        let symbol = switch dictation.phase {
+        case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
+        case .recording: "checkmark"
+        case .preparing, .transcribing: "xmark"
+        }
+        let label = switch dictation.phase {
+        case .idle: voice ? "Dictate message" : store.sending ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
+        case .recording: "Finish dictation"
+        case .preparing, .transcribing: "Cancel dictation"
+        }
+        return Button {
+            if !voice { store.send(); return }
+            switch dictation.phase {
+            case .idle:
+                let original = store.composerText
+                let host = store.connection?.instanceId
+                dictation.start { text in
+                    guard store.connection?.instanceId == host, store.composerText == original, editable else { return }
+                    store.composerText = text
+                }
+            case .recording: dictation.finish()
+            case .preparing, .transcribing: dictation.cancel()
+            }
         } label: {
             ZStack {
-                Circle().fill(stopAction || store.canSend || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
+                Circle().fill(enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 if store.sending {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
-                } else if stopAction {
-                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(Color(uiColor: .systemBackground))
                 } else {
-                    Image(systemName: store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up").font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(store.canSend ? Color(uiColor: .systemBackground) : theme.mutedForeground.opacity(0.7))
+                    Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                 }
             }
             .frame(width: 32, height: 32)
             .frame(width: 44, height: 44).contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .disabled(store.busy || !(stopAction || store.canSend))
-        .accessibilityIdentifier("tot.send")
+        .disabled(!enabled || (!voice && store.busy))
+        .accessibilityIdentifier(voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
-        .accessibilityLabel(store.sending ? "Sending message" : stopAction ? "Stop response" : store.activeChatRunId != nil ? "Steer response" : "Send message")
-        .accessibilityHint(stopAction ? "Stops the current work" : store.sendAvailability.reason ?? "Send this message to your Tot host")
+        .accessibilityLabel(label)
     }
 }

@@ -75,7 +75,7 @@ final class PrimaryFlowTests: XCTestCase {
         if !visualOnly { XCTAssertTrue(app.staticTexts["Status, Connected"].waitForExistence(timeout: 15)) }
         capture("connection")
         app.navigationBars["Connection"].buttons["BackButton"].tap()
-        app.navigationBars["Settings"].buttons["BackButton"].tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
         XCTAssertEqual(app.buttons["tot.limits"].label, "Provider limits")
         app.buttons["tot.limits"].tap()
         XCTAssertTrue(app.navigationBars["Provider limits"].waitForExistence(timeout: 5))

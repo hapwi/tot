@@ -24,7 +24,7 @@ struct TotApp: App {
             .modifier(ConversationThemeModifier(preferences: store.state?.preferences))
             .environment(store)
             .preferredColorScheme(preferredScheme)
-            .tint(store.tintColor)
+            .tint(Color(uiColor: .label))
         }
     }
     private var preferredScheme: ColorScheme? {

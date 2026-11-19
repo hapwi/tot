@@ -22,7 +22,7 @@ struct NativeProjects: View {
     private var canWrite: Bool { store.connection?.scopes.contains("settings:write") == true }
 
     var body: some View {
-        Group {
+        ZStack {
             if store.api == nil {
                 ContentUnavailableView("Host unavailable", systemImage: "network.slash",
                                        description: Text("Reconnect to manage projects."))
@@ -43,15 +43,18 @@ struct NativeProjects: View {
         .navigationTitle("Projects").inlineNavigationTitle()
         .toolbar {
             if canWrite {
-                Button("Add project", systemImage: "plus") { adding = true }
-                    .disabled(busy || view?.ready != true)
+                PhoneToolbarActions {
+                    Button { adding = true } label: { PhoneToolbarSymbol(title: "Add project", name: "plus") }
+                        .disabled(busy)
+                }
             }
         }
         .task(id: store.connection?.deviceId) { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $adding) {
-            AddProjectSheet { workspaceRoot, title in
-                try await store.api?.post("/api/projects/add", ["workspaceRoot": workspaceRoot, "title": title])
+            AddProjectSheet(hostReady: view?.ready == true && canWrite) { workspaceRoot, title in
+                guard canWrite, view?.ready == true, let api = store.api else { throw TotError.message("Reconnect to add a project.") }
+                try await api.post("/api/projects/add", ["workspaceRoot": workspaceRoot, "title": title])
                 await load()
             }
         }
@@ -274,6 +277,7 @@ private struct AddProjectSheet: View {
     @Environment(TotStore.self) private var store
     @Environment(\.conversationTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    let hostReady: Bool
     let add: (String, String) async throws -> Void
     @State private var listing: FolderListing?
     @State private var typed = ""
@@ -311,10 +315,10 @@ private struct AddProjectSheet: View {
                             Button { browse(folder.path) } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: folder.repository ? "folder.fill.badge.gearshape" : "folder")
-                                        .foregroundStyle(folder.repository ? Color.accentColor : .secondary)
+                                        .foregroundStyle(folder.repository ? Color.primary : .secondary)
                                     Text(folder.name).foregroundStyle(theme.foreground).lineLimit(1)
                                     Spacer()
-                                    if folder.repository { Text("Git").font(.caption2.weight(.medium)).foregroundStyle(Color.accentColor) }
+                                    if folder.repository { Text("Git").font(.caption2.weight(.medium)).foregroundStyle(Color.primary) }
                                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
                                 }
                                 .contentShape(.rect)
@@ -349,7 +353,7 @@ private struct AddProjectSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(adding) }
                 ToolbarItem(placement: .confirmationAction) {
                     if adding { ProgressView() } else {
-                        Button("Add") { Task { await submit() } }.disabled(listing == nil || loading)
+                        Button("Add") { Task { await submit() } }.disabled(!hostReady || listing == nil || loading)
                     }
                 }
             }
@@ -383,7 +387,7 @@ private struct AddProjectSheet: View {
     }
 
     private func submit() async {
-        guard let listing else { return }
+        guard hostReady, let listing else { return }
         adding = true; error = nil
         defer { adding = false }
         do {

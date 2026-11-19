@@ -55,7 +55,7 @@ struct BackendState: Decodable, Sendable {
         let agents: [Lossy<Agent>]
         let paused: [Lossy<Agent>]?
         let errors: [Failure]?
-        struct Failure: Decodable, Sendable { let message: String }
+        struct Failure: Decodable, Sendable { let environmentId: String?; let message: String }
         var all: [Agent] { (agents + (paused ?? [])).compactMap(\.value) }
     }
 

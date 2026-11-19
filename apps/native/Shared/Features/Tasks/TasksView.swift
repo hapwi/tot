@@ -15,7 +15,7 @@ struct TasksView: View {
             switch filter {
             case .finished: return task.finished
             case .queued: return !task.finished && task.state == "queued"
-            case .active: return !task.finished && task.state != "queued"
+            case .active: return task.isActiveTask
             }
         }
         let filtered = active.filter { query.isEmpty || $0.title.localizedStandardContains(query) || ($0.project ?? "").localizedStandardContains(query) }
@@ -53,9 +53,11 @@ struct TasksView: View {
             }
         }
         .toolbar {
-            Button("Add a task", systemImage: "plus") {
-                do { try store.insertPanelDraft("I'd like you to ") } catch { store.error = error.localizedDescription }
-            }.disabled(store.connection?.canChat != true || store.draft.pending != nil)
+            PhoneToolbarActions {
+                Button {
+                    do { try store.insertPanelDraft("I'd like you to ") } catch { store.error = error.localizedDescription }
+                } label: { PhoneToolbarSymbol(title: "Add a task", name: "plus") }.disabled(store.connection?.canChat != true || store.draft.pending != nil)
+            }
         }
         .searchable(text: $query, prompt: "Search tasks or projects")
         .navigationTitle("Tasks")
