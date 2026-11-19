@@ -68,6 +68,9 @@ test("private children sharing Tot's workspace receive an execution role rather 
   const helper = (await readFile(helperPath, "utf8")).replace(
     '"@t3tools/provider-core/server/runtimeInstructions"',
     JSON.stringify(pathToFileURL(runtimePath).href),
+  ).replace(
+    '"@t3tools/shared/t3McpToolPresentation"',
+    JSON.stringify(new URL("../backend/packages/shared/src/t3McpToolPresentation.ts", import.meta.url).href),
   );
   await writeFile(helperPath, helper);
   const { totChatAdditionalContext } = await import(pathToFileURL(helperPath).href);
