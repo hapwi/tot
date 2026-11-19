@@ -16,13 +16,27 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     /// Local, immediately displayed receipt; replaced by the host row with the same ID.
     var localEcho: Bool? = nil
 
+    /// Desktop appends a JSON persona note after the user's text and any task references.
+    var presentationText: String {
+        guard role == "user", text.contains("<tot-act-as>") else { return text }
+        var body = text[...]
+        while body.last?.isWhitespace == true { body.removeLast() }
+        let closing = "</tot-act-as>"
+        guard body.hasSuffix(closing),
+              let start = body.range(of: "\n\n<tot-act-as>", options: .backwards),
+              let end = body.index(body.endIndex, offsetBy: -closing.count, limitedBy: start.upperBound),
+              let note = (try? JSONSerialization.jsonObject(with: Data(body[start.upperBound..<end].utf8))) as? [String: Any],
+              note["available"] is [[String: Any]] || note["create"] as? Bool == true || note["invoke"] is String else { return text }
+        return String(body[..<start.lowerBound])
+    }
+
     /// The text without a trailing task reference, as the web timeline shows it.
-    var visibleText: String { TaskReference.strip(personaReply?.text ?? text) }
+    var visibleText: String { TaskReference.strip(personaReply?.text ?? presentationText) }
     var personaReply: (id: String, text: String)? {
         guard role == "assistant", let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }
         return (String(match.1), String(text[match.range.upperBound...]))
     }
-    var taskReferences: [TaskReference] { TaskReference.unpack(text).tasks }
+    var taskReferences: [TaskReference] { TaskReference.unpack(presentationText).tasks }
     var taskReference: TaskReference? { taskReferences.first }
 
     var sourceID: String {

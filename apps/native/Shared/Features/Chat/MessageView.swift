@@ -19,7 +19,7 @@ struct UserMessageView: View {
         // Only a bubble this device just sent rises from the composer; the row's layout never moves.
         // It is fully visible in its first frame, so the rise never delays seeing the message.
         let entering = !entered && store.awaitsSendEntrance(message.id)
-        let content = store.userText.content(for: message.text)
+        let content = store.userText.content(for: message.presentationText)
         let text = content.source
         let collapsible = content.collapsible
         VStack(alignment: .trailing, spacing: 6) {

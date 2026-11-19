@@ -22,7 +22,9 @@ export function totChatShadowedAppConfig(apps: unknown): Record<string, boolean>
     if (typeof id !== "string" || !/^[\w-]+$/.test(id) || !Array.isArray(toolSummaries)) continue;
     const t3Tools = toolSummaries.some((tool) => {
       const name = tool && typeof tool === "object" ? (tool as { name?: unknown }).name : undefined;
-      return typeof name === "string" && resolveT3McpToolId(name)?.startsWith("t3_") === true;
+      if (typeof name !== "string") return false;
+      const toolName = name.replace(/^(?:codex_apps\.[\w-]+\.|mcp__codex_apps__[\w-]+__)/, "");
+      return resolveT3McpToolId(toolName)?.startsWith("t3_") === true;
     });
     if (t3Tools) config[`apps.${id}.enabled`] = false;
   }

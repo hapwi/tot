@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, messages sent from desktop show your words and attached tasks. Internal persona details stay out of the bubble, copied text and reply preview.
+
 - The centered iPhone chat orb is slightly larger and sits farther below the Dynamic Island.
 
 - On iPhone, the working, activity and request cards above the composer now close in place when they go away. Each card shrinks slightly and closes onto its own center line instead of sliding down and fading out. Cards stay where they are while they close, including the last card, and any card above moves down only after it is gone. A collapsing question closes the same way while its "Input needed" bar appears. Arrival, the reserved space, the composer and the chat position are unchanged, and Reduce Motion still removes cards at once.
@@ -56,7 +58,7 @@
 
 Tot can check your projects directly, and a paired iPhone can answer questions from the main chat.
 
-- Ask what happened most recently in a project. Tot reads its own project threads for updates. Its Codex chat filters out the duplicate T3 connector when it identifies one, so an expired connector login no longer interrupts that lookup.
+- Ask what happened most recently in a project. Tot looks up connected projects by name in its registry before searching elsewhere, reads their threads for updates, and checks browser access when you ask to see a page. Its Codex chat filters out the duplicate T3 connector when it identifies one, so an expired connector login no longer interrupts that lookup.
 - Answer a main-chat question from a paired iPhone. The host delivers the answer to the request that asked for it and flags questions that changed while you were answering.
 - Files saved with chat drafts on iPhone can be retrieved from the host when they are still available.
 - On desktop, when you send a follow-up while Tot is writing, the text you already saw stays above your message. Tot’s next reply appears below it, including after you reopen the chat.

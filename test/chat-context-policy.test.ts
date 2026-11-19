@@ -42,8 +42,13 @@ test("native runtime carries Tot policy once while workspace files remain a smal
     JSON.stringify(new URL("../backend/packages/shared/src/t3McpToolPresentation.ts", import.meta.url).href),
   );
   await writeFile(path, helper);
-  const { totChatDeveloperInstructions, totChatAdditionalContext, totChatCoordinatorConfig } =
+  const { totChatDeveloperInstructions, totChatAdditionalContext, totChatCoordinatorConfig, totChatShadowedAppConfig } =
     await import(pathToFileURL(path).href);
+  assert.deepEqual(totChatShadowedAppConfig([
+    { id: "projects", toolSummaries: [{ name: "codex_apps.t3.t3_thread_search" }] },
+    { id: "code", toolSummaries: [{ name: "mcp__codex_apps__t3code__t3_project_list" }] },
+    { id: "repos", toolSummaries: [{ name: "codex_apps.github.search" }] },
+  ]), { "apps.projects.enabled": false, "apps.code.enabled": false });
   const previous = process.env.TOT_CHAT_GATEWAY_URL;
   t.after(() => {
     if (previous === undefined) delete process.env.TOT_CHAT_GATEWAY_URL;
