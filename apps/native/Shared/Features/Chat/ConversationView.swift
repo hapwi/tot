@@ -186,17 +186,7 @@ private struct ConversationTranscript: View {
                                 .id(row.id)
                         }
                         Color.clear.frame(height: 4)
-                            .id("tot.transcript.end")
                             .accessibilityHidden(true)
-                            .onScrollVisibilityChange(threshold: 0.1) { visible in
-                                atEnd = visible
-                                if visible {
-                                    following = true
-                                    returning = false
-                                } else if userScrolling {
-                                    following = false
-                                }
-                            }
                     }
                     .scrollTargetLayout()
                     .background(TranscriptScrollerLocator(scroller: scroller))
@@ -224,10 +214,16 @@ private struct ConversationTranscript: View {
                 .onScrollGeometryChange(for: TranscriptViewport.self) { geometry in
                     TranscriptViewport(
                         height: (geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom).rounded(),
-                        remaining: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
-                } action: { _, new in
-                    guard following, !userScrolling, new.remaining > 1 else { return }
-                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
+                        atEnd: geometry.contentSize.height + geometry.contentInsets.bottom
+                            - geometry.contentOffset.y - geometry.containerSize.height <= 4)
+                } action: { old, new in
+                    atEnd = new.atEnd
+                    if new.atEnd {
+                        following = true
+                        returning = false
+                    } else if following && !userScrolling && old.height != new.height {
+                        position.scrollTo(edge: .bottom)
+                    }
                 }
                 .onScrollPhaseChange { _, phase in
                     let wasScrolling = userScrolling
@@ -237,12 +233,19 @@ private struct ConversationTranscript: View {
                     if userScrolling {
                         following = false
                     }
-                    if wasScrolling && phase == .idle { following = atEnd }
+                    if phase == .idle {
+                        if returning && !atEnd {
+                            // Lazy rows can change the content extent during the glide.
+                            position.scrollTo(edge: .bottom)
+                        } else if wasScrolling {
+                            following = atEnd
+                        }
+                    }
                 }
                 .task(id: rows.isEmpty) {
                     guard !rows.isEmpty, !initialBottomApplied else { return }
                     initialBottomApplied = true
-                    if following && questionTarget == nil { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
+                    if following && questionTarget == nil { position.scrollTo(edge: .bottom) }
                 }
                 // A notification opens its request in the composer dock; the reader's place is unchanged.
                 .onChange(of: questionTarget, initial: true) { _, key in
@@ -250,7 +253,7 @@ private struct ConversationTranscript: View {
                 }
                 .onChange(of: rows.last?.id) { _, last in
                     if let outgoing = store.lastOutgoingMessageId, last == "message:\(outgoing)" { return }
-                    if returning || (following && !userScrolling) { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
+                    if returning || (following && !userScrolling) { position.scrollTo(edge: .bottom) }
                 }
                 .onChange(of: store.jumpTarget) { _, target in
                     // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
@@ -263,7 +266,7 @@ private struct ConversationTranscript: View {
                 .onChange(of: store.lastOutgoingMessageId) { _, pending in
                     guard pending != nil else { return }
                     following = true
-                    position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
+                    position.scrollTo(edge: .bottom)
                 }
                 .dismissKeyboardOnScroll()
 
@@ -292,10 +295,18 @@ private struct ConversationTranscript: View {
                             JumpToLatestButton(visible: initialBottomApplied && !following && !atEnd) {
                                 // Coasting history keeps its own inertia, which fights the jump. End it first
                                 // so the jump's native animation alone carries the reader down.
-                                scroller.view?.stopScrollingAndZooming()
                                 returning = true
                                 userScrolling = false
-                                position.scrollTo(id: "tot.transcript.end", anchor: .bottom)
+                                following = true
+                                if let view = scroller.view {
+                                    view.stopScrollingAndZooming()
+                                    view.layoutIfNeeded()
+                                    let bottom = max(-view.adjustedContentInset.top,
+                                                     view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+                                    view.setContentOffset(CGPoint(x: view.contentOffset.x, y: bottom), animated: !reduceMotion)
+                                } else {
+                                    position.scrollTo(edge: .bottom)
+                                }
                             }
                             .position(x: surface.size.width / 2, y: anchors.map { surface[$0].minY }.min()! - 25)
                         }
@@ -458,8 +469,7 @@ private struct DockLayout: Equatable {
 /// change counts as a change, so scrolling does not invoke the repair.
 private struct TranscriptViewport: Equatable {
     let height: CGFloat
-    let remaining: CGFloat
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.height == rhs.height }
+    let atEnd: Bool
 }
 
 /// The composer inset and the floating cards; jump-to-latest sits above whichever is higher.
