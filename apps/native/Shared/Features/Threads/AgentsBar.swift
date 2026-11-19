@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct AgentsBar: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selected: ProjectActivity?
@@ -37,7 +38,7 @@ struct AgentsBar: View {
                                             Text("\(group.agents.count)").font(.tot(.caption)).monospacedDigit().foregroundStyle(.secondary)
                                         }
                                         if group.needsAnswer {
-                                            Image(systemName: "questionmark.circle.fill").foregroundStyle(TotPalette.waiting)
+                                            Image(systemName: "questionmark.circle.fill").foregroundStyle(theme.waiting)
                                         } else if group.active {
                                             Circle().fill(store.tintColor).frame(width: 5, height: 5).accessibilityHidden(true)
                                         }
@@ -56,7 +57,7 @@ struct AgentsBar: View {
                                         .disabled(!store.canControl(agent))
                                 }
                             }
-                            .foregroundStyle(TotPalette.foreground)
+                            .foregroundStyle(theme.foreground)
                             .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
                         }
                     }.padding(.horizontal, 4).padding(.vertical, 4)
@@ -85,15 +86,16 @@ struct AgentsBar: View {
 
 /// Web `StateMark`: one icon and tone per task state.
 struct TaskStateMark: View {
+    @Environment(\.conversationTheme) private var theme
     let state: String
 
-    static func tone(_ state: String) -> Color {
+    private func tone(_ state: String) -> Color {
         switch state {
-        case "needs-input", "blocked", "budget-wait": TotPalette.waiting
-        case "failed": TotPalette.destructive
-        case "ready-to-test", "done", "shipped": TotPalette.settled
+        case "needs-input", "blocked", "budget-wait": theme.waiting
+        case "failed": theme.destructive
+        case "ready-to-test", "done", "shipped": theme.settled
         case "working", "checking": .accentColor
-        default: TotPalette.mutedForeground
+        default: theme.mutedForeground
         }
     }
 
@@ -110,7 +112,7 @@ struct TaskStateMark: View {
             default: Image(systemName: "circle.dashed")
             }
         }
-        .font(.tot(.caption)).foregroundStyle(Self.tone(state)).tint(Self.tone(state))
+        .font(.tot(.caption)).foregroundStyle(tone(state)).tint(tone(state))
         .accessibilityHidden(true)
     }
 }

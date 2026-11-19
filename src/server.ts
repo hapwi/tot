@@ -1,3 +1,10 @@
+import {
+  collectLimitAccounts,
+  collectLimitNotices,
+  collectExternalUsageLinks,
+  limitsSnapshot,
+} from "./shared/usage-limits.ts";
+import { stashFile } from "./chat/stash-files.ts";
 import { readUsageConfig } from "./chat/usage.ts";
 import { usageLimits } from "./shared/usage.ts";
 import { keepIdleConnections } from "./http-keepalive.ts";
@@ -112,7 +119,7 @@ import { TaskCheckVerifier } from "./task-checks.ts";
 import { WorkerTransport } from "./worker-transport.ts";
 import { NativeWebClient, isNativeRequest } from "./chat/web-client.ts";
 import { stopAgent, resumeAgent } from "./job-control.ts";
-import { uploadPhoto, photoBytes, discardPhoto } from "./photos.ts";
+import { uploadPhoto, photoBytes, discardPhoto, pendingPhotos } from "./photos.ts";
 import { MAX_PHOTO_BYTES } from "./photo-limits.ts";
 import { ProviderMaintenance } from "./provider-maintenance.ts";
 import { ProviderPlugins } from "./provider-plugins.ts";
@@ -625,6 +632,14 @@ async function body(req: IncomingMessage, limit = 100000) {
   if (!isRecord(value)) throw new Error("Expected a JSON object.");
   return value;
 }
+function resetCreditKey(account: ReturnType<typeof collectLimitAccounts>[number]) {
+  if (!account.redeem) return undefined;
+  const pool = account.limits.resetCredits;
+  return (
+    pool?.nextCreditId ??
+    JSON.stringify([account.redeem, pool?.availableCount, account.limits.checkedAt])
+  );
+}
 const server = createServer(async (req, res) => {
   res.setHeader("cache-control", "no-store");
   res.setHeader("x-content-type-options", "nosniff");
@@ -1053,7 +1068,32 @@ const server = createServer(async (req, res) => {
         return json(res, 200, uiThemeCommand(store, input));
       }
       const input = await body(req);
-      if (url.pathname === "/api/act-as/message") {
+      if (url.pathname === "/api/prompt-stash/file")
+        return json(res, 200, await stashFile(chatProvider, store, promptStash, input));
+      if (url.pathname === "/api/usage/refresh" || url.pathname === "/api/usage/redeem") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Managing account limits requires full control access." });
+        if (url.pathname.endsWith("/refresh")) {
+          await chatProvider.rpc.request("server.refreshProviders", { fresh: true });
+          return json(res, 200, { ok: true });
+        }
+        const config = await readUsageConfig(chatProvider);
+        const account = collectLimitAccounts(
+          limitsSnapshot(config.providers, config.usageLimitSources),
+        ).find((entry) => entry.key === input.account && resetCreditKey(entry) === input.creditId);
+        if (!account?.redeem || typeof input.creditId !== "string")
+          return json(res, 409, {
+            error: "This reset credit changed. Refresh the account before continuing.",
+          });
+        return json(
+          res,
+          200,
+          await chatProvider.rpc.request("provider.consumeResetCredit", account.redeem, {
+            mutation: true,
+          }),
+        );
+      }
+      if (url.pathname === "/api/act-as/message" || url.pathname === "/api/act-as/photo-message") {
         // A message to a persona: recorded in the conversation for Tot to see, then delivered
         // straight to the persona's thread. Tot takes no turn for it.
         const persona = actAs.get(input.id);
@@ -1075,7 +1115,7 @@ const server = createServer(async (req, res) => {
           typeof input.replyTo === "string"
             ? await personaThreads.replyThread(persona.id, input.replyTo)
             : undefined;
-        const attachments = (
+        let attachments = (
           Array.isArray(input.attachments) ? input.attachments : []
         ) as ChatMessage["attachments"];
         let context: NonNullable<ChatMessage["context"]> | undefined;
@@ -1091,6 +1131,85 @@ const server = createServer(async (req, res) => {
               error: "The reply context is unreadable. Your draft is retained.",
             });
           context = { version: 1, records: input.context.records };
+        }
+        if (url.pathname === "/api/act-as/photo-message") {
+          const session = chatProvider.session();
+          if (
+            !session ||
+            !chatProvider.active() ||
+            !Array.isArray(input.photos) ||
+            !input.photos.length
+          )
+            return json(res, 409, {
+              error: "Reconnect to the conversation and attach the photos again.",
+            });
+          const ids = input.photos;
+          const owner = JSON.stringify([
+            session.id,
+            session.environmentId,
+            session.threadId,
+            access.device?.deviceId,
+            persona.id,
+            text,
+            input.replyTo,
+            ids,
+          ]);
+          const checkSession = () => {
+            const current = chatProvider.session();
+            if (
+              !chatProvider.active() ||
+              !current ||
+              current.id !== session.id ||
+              current.epoch !== session.epoch ||
+              current.threadId !== session.threadId ||
+              chatProvider.rpc.runtime().environmentId !== session.environmentId
+            )
+              throw new Error(
+                "The conversation changed. Reconnect before delivering this message.",
+              );
+          };
+          checkSession();
+          const photos = store.transaction(() => {
+            const key = `persona-photo-intake:${messageId}`;
+            const accepted = store.get<string>(key);
+            if (accepted !== null) {
+              if (accepted !== owner)
+                throw new Error("This message already has a different recipient or attachments.");
+              return ids.map((id) => {
+                const photo = store.get(`photo:${id}`);
+                if (!photo || photo.claimed !== messageId)
+                  throw new Error("The saved photo binding changed.");
+                return photo;
+              });
+            }
+            if (
+              store.get(`message-photos:${messageId}`) ||
+              store.all("messages", "id=?", messageId).length
+            )
+              throw new Error("This message already has a different delivery receipt.");
+            const picked = pendingPhotos(store, ids, t3, session.id);
+            if (picked.some((photo) => photo.providerSessionId !== session.id))
+              throw new Error("These files belong to another conversation.");
+            store.set(key, owner);
+            store.set(
+              `message-photos:${messageId}`,
+              picked.map((photo) => photo.id),
+            );
+            for (const photo of picked)
+              store.set(`photo:${photo.id}`, { ...photo, claimed: messageId });
+            return picked;
+          });
+          attachments = [];
+          for (const photo of photos) {
+            checkSession();
+            // Keep upload order and stop at the first failed receipt. Retries reuse Tot's upload IDs.
+            attachments.push(
+              (await chatProvider.rpc.upload(photo, session.id)) as NonNullable<
+                ChatMessage["attachments"]
+              >[number],
+            );
+          }
+          checkSession();
         }
         workArea.bind(messageId, input.clientToken, access);
         const note = JSON.stringify({ invoke: persona.id, name: persona.name }).replaceAll(
@@ -1436,11 +1555,7 @@ const server = createServer(async (req, res) => {
       if (url.pathname === "/api/projects/clean-storage") {
         if (!deviceControls)
           return json(res, 403, { error: "Cleaning project storage requires control access." });
-        return json(
-          res,
-          200,
-          await projects.cleanStorage(strings(input, ["projectId"]).projectId),
-        );
+        return json(res, 200, await projects.cleanStorage(strings(input, ["projectId"]).projectId));
       }
       if (url.pathname === "/api/projects/import/disconnect") {
         if (!deviceControls)
@@ -1831,15 +1946,31 @@ const server = createServer(async (req, res) => {
           200,
           await providerHandoff.rollback(strings(input, ["epoch", "targetAck"])),
         );
-      if (url.pathname === "/api/message") {
+      if (url.pathname === "/api/message" || url.pathname === "/api/message/context") {
         const message = messageInput(input);
         goalCorrection(store, t3, message.id, message.goalWorkId);
         workArea.bind(message.id, message.clientToken, access);
-        const work = await engine.submit(
+        const sender = url.pathname.endsWith("/context") ? chatProvider : engine;
+        let context: ChatMessage["context"];
+        if (sender === chatProvider) {
+          if (!chatProvider.active() || store.get("coordinator-backend") !== "tot-t3")
+            return json(res, 409, { error: "Reconnect to Tot Chat to send saved context." });
+          if (
+            !isRecord(input.context) ||
+            input.context.version !== 1 ||
+            !Array.isArray(input.context.records) ||
+            input.context.records.length > 20 ||
+            JSON.stringify(input.context).length > 20000
+          )
+            return json(res, 400, { error: "The saved context exceeds the message limit." });
+          context = { version: 1, records: input.context.records };
+        }
+        const work = await sender.submit(
           message.text,
           message.id,
           message.photos ?? [],
           message.replyTo ?? message.replyToMessageId ?? null,
+          context,
         );
         if (message.goalWorkId) {
           const goal = goalView(store, store.all("work", "id=?", message.goalWorkId)[0]);
@@ -2120,6 +2251,28 @@ const server = createServer(async (req, res) => {
           url.searchParams.get("refresh") === "1",
         ),
       );
+    if (url.pathname === "/api/usage/limits") {
+      if (!deviceControls)
+        return json(res, 403, { error: "Provider account limits require full control access." });
+      const config = await readUsageConfig(chatProvider);
+      const snapshot = limitsSnapshot(config.providers, config.usageLimitSources);
+      // The paired client needs display values, never the full provider configuration.
+      return json(res, 200, {
+        accounts: collectLimitAccounts(snapshot).map((account) => ({
+          id: account.key,
+          label: account.displayName || account.email || account.driver,
+          provider: account.driver,
+          plan: account.plan,
+          stale: account.stale,
+          checkedAt: account.limits.checkedAt,
+          windows: account.limits.windows,
+          credits: account.limits.resetCredits?.availableCount,
+          creditId: resetCreditKey(account),
+        })),
+        notices: collectLimitNotices(snapshot),
+        links: collectExternalUsageLinks(snapshot),
+      });
+    }
     if (url.pathname === "/api/workflows") {
       const instanceId = store.get("chat-selection")?.providerId;
       let connections: { id: string; name?: string; state: string }[] = [];
@@ -2565,9 +2718,11 @@ const server = createServer(async (req, res) => {
     const name = url.pathname === "/" ? "index.html" : decodeURIComponent(url.pathname).slice(1);
     // These versioned icons also belong to the host's push payload. Serve them with
     // the host even when a development checkout has an older compiled web client.
-    const hostArtwork = name === "assets/tot-marble.png" ||
+    const hostArtwork =
+      name === "assets/tot-marble.png" ||
       /^assets\/pwa\/tot-v4-(?:32|180|192|512|maskable-512)\.png$/.test(name);
-    const publicDir = !hostArtwork && existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;
+    const publicDir =
+      !hostArtwork && existsSync(join(builtDir, "index.html")) ? builtDir : fallbackDir;
     const path = resolve(publicDir, name);
     if (
       !path.startsWith(publicDir.endsWith(sep) ? publicDir : publicDir + sep) ||

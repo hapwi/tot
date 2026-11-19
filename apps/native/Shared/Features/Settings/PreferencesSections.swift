@@ -15,6 +15,7 @@ struct PreferencesView: View {
     @State private var color = "blue"
     @State private var motion = true
     @State private var detailedReplies = false
+    @State private var promptSuggestions = true
     @State private var progressUpdates = true
     @State private var instructions = ""
     @State private var saving = false
@@ -46,6 +47,7 @@ struct PreferencesView: View {
                 Section { TextField("Assistant name", text: $nickname) }
                 Section("Replies") {
                     Toggle("Detailed replies", isOn: $detailedReplies)
+                    Toggle("Suggest my next message", isOn: $promptSuggestions)
                     Toggle("Progress updates", isOn: $progressUpdates)
                 }
                 Section {
@@ -62,7 +64,7 @@ struct PreferencesView: View {
         .navigationTitle(page.rawValue).inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button(saving ? "Saving…" : "Save") { save() }.disabled(saving || !valid)
+                Button(saving ? "Saving…" : "Save") { save() }.disabled(saving || !valid || store.connection?.scopes.contains("settings:write") != true)
             }
         }
         .onAppear(perform: load)
@@ -73,6 +75,7 @@ struct PreferencesView: View {
         nickname = store.nickname; theme = store.theme; color = store.accent.id
         motion = saved?.motion ?? true
         detailedReplies = saved?.detailedReplies ?? false
+        promptSuggestions = saved?.promptSuggestions ?? true
         progressUpdates = saved?.progressUpdates ?? true
         instructions = saved?.customInstructions ?? ""
     }
@@ -85,7 +88,7 @@ struct PreferencesView: View {
                 let values: [String: Any]
                 switch page {
                 case .appearance: values = ["theme": theme, "color": color, "motion": motion]
-                case .conversation: values = ["nickname": nickname, "detailedReplies": detailedReplies, "progressUpdates": progressUpdates, "customInstructions": instructions]
+                case .conversation: values = ["nickname": nickname, "detailedReplies": detailedReplies, "progressUpdates": progressUpdates, "promptSuggestions": promptSuggestions, "customInstructions": instructions]
                 }
                 try await store.preferences(values)
                 notice = "Preferences saved."

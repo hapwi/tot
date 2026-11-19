@@ -5,8 +5,10 @@ import UniformTypeIdentifiers
 /// Web `DirectComposer` + `ComposerToolbar`: the editor on top, the model strip and the attach and
 /// send controls underneath, on one opaque rounded surface that never shows the transcript through it.
 struct ComposerView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var workflows = false
+    @State private var dismissedSuggestion: String?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var photo: PhotosPickerItem?
     @State private var files = false
@@ -14,7 +16,6 @@ struct ComposerView: View {
     @State private var dropTargeted = false
     @State private var settings = false
     @State private var openTask: TaskSheet?
-        @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 22
     @State private var focused = false
     var maxEditorLines = 7
 
@@ -41,12 +42,31 @@ struct ComposerView: View {
                         Button("Retry exact message") { Task { await store.retrySubmission() } }.disabled(store.busy)
                     }.frame(minHeight: 32)
                 }
-                .font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
+                .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 .padding(.horizontal, 16).padding(.top, 12)
+            }
+            if let id = store.selectedPersona {
+                HStack { Label(store.personaName(id), systemImage: "theatermasks"); clearButton("Return to Tot") { store.selectedPersona = nil } }
+                    .font(.footnote).padding(.horizontal, 12)
             }
             if let reply = store.draft.reply { replyPreview(reply) }
             if let task = store.draft.task { taskPreview(task) }
+            ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
+            if store.draft.contextRecords != nil {
+                HStack { Label("Saved context", systemImage: "paperclip"); clearButton("Remove saved context") { store.clearSavedContext() } }
+                    .font(.footnote)
+            }
             if !store.draft.photos.isEmpty { attachments }
+            if let hint = store.suggestedReply, hint.runId != dismissedSuggestion {
+                HStack {
+                    Button { store.composerText = hint.text; focusEditor() } label: {
+                        Label(hint.text, systemImage: "text.bubble").lineLimit(2).multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Dismiss suggestion", systemImage: "xmark") { dismissedSuggestion = hint.runId }
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }.font(.subheadline).padding(.horizontal, 14)
+            }
             ComposerInputLayout(expanded: expanded) {
                 attachmentControl
                 ComposerTextView(text: $composer.composerText,
@@ -66,17 +86,20 @@ struct ComposerView: View {
                 submissionControl
             }
             if let reason = blocked, !store.draft.text.isEmpty {
-                Text(reason).font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+                Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
         }
-        .background(TotPalette.card.opacity(0.65), in: .rect(cornerRadius: 12))
-        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+        .glassEffect(.regular, in: .rect(cornerRadius: 26))
         .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(dropTargeted ? store.tintColor : colorScheme == .dark ? Color.white.opacity(0.07) : TotPalette.foreground.opacity(0.08), lineWidth: dropTargeted ? 2 : 1)
+            if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(store.tintColor, lineWidth: 2) }
         }
-        .shadow(color: .black.opacity(colorScheme == .dark ? 0 : 0.12), radius: 14, y: 8)
+        .sheet(isPresented: $workflows) {
+            NavigationStack {
+                EverydayWorkflowsView()
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { workflows = false } } }
+            }.sheetSizing()
+        }
         .onChange(of: store.composerFocusRequest) { _, _ in
             focusEditor()
         }
@@ -131,10 +154,10 @@ struct ComposerView: View {
             Button { store.jumpTarget = reply.messageId } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "arrowshape.turn.up.left").imageScale(.small)
-                        .foregroundStyle(TotPalette.foreground.opacity(0.7))
-                    Text("Replying to \(store.nickname)").fontWeight(.medium).foregroundStyle(TotPalette.foreground)
+                        .foregroundStyle(theme.foreground.opacity(0.7))
+                    Text("Replying to \(store.nickname)").fontWeight(.medium).foregroundStyle(theme.foreground)
                         .fixedSize()
-                    Text(reply.excerpt).lineLimit(1).foregroundStyle(TotPalette.foreground.opacity(0.8))
+                    Text(reply.excerpt).lineLimit(1).foregroundStyle(theme.foreground.opacity(0.8))
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: 36).contentShape(.rect)
@@ -145,8 +168,8 @@ struct ComposerView: View {
             clearButton("Cancel reply") { store.clearReply() }
         }
         .font(.tot(.caption)).padding(.leading, 10)
-        .background(TotPalette.muted, in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(TotPalette.border) }
+        .background(theme.muted, in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
         .padding(.horizontal, 12).padding(.top, 10)
     }
 
@@ -155,25 +178,25 @@ struct ComposerView: View {
         HStack(spacing: 4) {
             Button { openTask = TaskSheet(id: task.taskId) } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "checklist").imageScale(.small).foregroundStyle(TotPalette.foreground.opacity(0.7))
-                    Text(task.title).fontWeight(.medium).lineLimit(1).foregroundStyle(TotPalette.foreground)
+                    Image(systemName: "checklist").imageScale(.small).foregroundStyle(theme.foreground.opacity(0.7))
+                    Text(task.title).fontWeight(.medium).lineLimit(1).foregroundStyle(theme.foreground)
                 }
                 .frame(minHeight: 36).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Open task: \(task.title)\(task.project.isEmpty ? "" : ", \(task.project)")")
-            clearButton("Remove task reference") { store.clearTask() }
+            clearButton("Remove task reference") { store.clearTask(task.taskId) }
         }
         .font(.tot(.caption)).padding(.leading, 10)
-        .background(TotPalette.muted, in: .rect(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(TotPalette.border) }
+        .background(theme.muted, in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12).padding(.top, 10)
     }
 
     private func clearButton(_ label: String, action: @escaping @MainActor () -> Void) -> some View {
         Button(label, systemImage: "xmark", action: action)
-            .labelStyle(.iconOnly).imageScale(.small).foregroundStyle(TotPalette.mutedForeground)
+            .labelStyle(.iconOnly).imageScale(.small).foregroundStyle(theme.mutedForeground)
             .frame(width: 36, height: 36).contentShape(.rect)
             .disabled(store.draft.pending != nil)
     }
@@ -191,10 +214,10 @@ struct ComposerView: View {
                         }
                         Text(photo.name).lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                         Button("Remove \(photo.name)", systemImage: "xmark.circle.fill") { Task { await store.remove(photo) } }
-                            .labelStyle(.iconOnly).foregroundStyle(TotPalette.mutedForeground).frame(width: 44, height: 44)
+                            .labelStyle(.iconOnly).foregroundStyle(theme.mutedForeground).frame(width: 44, height: 44)
                     }
                     .font(.tot(.caption)).padding(.leading, 6)
-                    .background(TotPalette.muted, in: .rect(cornerRadius: 12))
+                    .background(theme.muted, in: .rect(cornerRadius: 12))
                 }
             }.padding(.horizontal, 12)
         }
@@ -210,13 +233,13 @@ struct ComposerView: View {
                     Text(store.modelLabel).lineLimit(1)
                     Image(systemName: "chevron.down").imageScale(.small)
                 }
-                .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+                .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 .padding(.horizontal, 6).frame(minHeight: 44).contentShape(.rect)
             }
             .buttonStyle(.plain).layoutPriority(-1)
             .accessibilityLabel("Choose conversation model, \(store.modelLabel)")
-            Button("Conversation settings", systemImage: "gearshape") { settings = true }
-                .labelStyle(.iconOnly).font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
+            Button("Workflows & saved prompts", systemImage: "bookmark") { workflows = true }
+                .labelStyle(.iconOnly).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 .frame(width: 44, height: 44).contentShape(.rect)
             Spacer(minLength: 0)
         }
@@ -228,19 +251,33 @@ struct ComposerView: View {
                 if store.uploading { ProgressView().controlSize(.small) }
                 else { Image(systemName: "plus").font(.tot(.body)) }
             }
-            .foregroundStyle(TotPalette.mutedForeground).frame(width: 44, height: 44).contentShape(.rect)
+            .foregroundStyle(theme.mutedForeground).frame(width: 44, height: 44).contentShape(.rect)
         }
         .accessibilityLabel(store.uploading ? "Uploading attachments" : "Attach photos or files")
         .accessibilityIdentifier("tot.attach")
         .disabled(store.uploading || store.busy || store.draft.pending != nil || !editable)
         .popover(isPresented: $attachmentMenu, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Add an attachment").font(.tot(.headline)).padding(.horizontal, 12).padding(.vertical, 8)
+                Text("Add to message").font(.tot(.headline)).padding(.horizontal, 12).padding(.vertical, 8)
                 PhotosPicker(selection: $photo, matching: .images) {
                     Label("Photo library", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
                 Button { attachmentMenu = false; files = true } label: {
                     Label("Choose file", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                }
+                Button { attachmentMenu = false; workflows = true } label: {
+                    Label("Workflows & saved prompts", systemImage: "bookmark").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                }
+                if !store.personaCommands.isEmpty {
+                    Menu {
+                        ForEach(store.personaCommands, id: \.self) { id in
+                            Button(store.personaName(id)) {
+                                attachmentMenu = false
+                                store.composerText = "/" + id + " " + store.composerText
+                                focusEditor()
+                            }
+                        }
+                    } label: { Label("Message a persona", systemImage: "theatermasks").frame(minHeight: 44) }
                 }
                 PasteButton(payloadType: DroppedAttachment.self) { items in
                     attachmentMenu = false
@@ -272,14 +309,14 @@ struct ComposerView: View {
             Task { if stopAction { await store.stop() } else { await store.send() } }
         } label: {
             ZStack {
-                RoundedRectangle(cornerRadius: 8).fill(stopAction ? TotPalette.foreground : store.canSend || store.sending ? store.tintColor : TotPalette.muted)
+                Circle().fill(stopAction ? theme.foreground : store.canSend || store.sending ? store.tintColor : theme.muted)
                 if store.sending {
                     ProgressView().controlSize(.small).tint(.white)
                 } else if stopAction {
-                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(TotPalette.background)
+                    Image(systemName: "stop.fill").font(.system(size: 11, weight: .medium)).foregroundStyle(theme.background)
                 } else {
                     Image(systemName: "arrow.up").font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(store.canSend ? TotPalette.background : TotPalette.mutedForeground.opacity(0.7))
+                        .foregroundStyle(store.canSend ? theme.background : theme.mutedForeground.opacity(0.7))
                 }
             }
             .frame(width: 32, height: 32)

@@ -25,7 +25,7 @@ struct TotApp: App {
 
                 .font(.tot(.body))
                 .tracking(-0.15)
-                .foregroundStyle(TotPalette.foreground)
+                .modifier(ConversationThemeModifier(preferences: store.state?.preferences))
                 .environment(store)
                 .preferredColorScheme(preferredScheme)
                 .tint(store.tintColor)

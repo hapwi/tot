@@ -1,9 +1,9 @@
 import SwiftUI
 
 struct RootView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var section: TotSection?
     @State private var showPairing = false
     @State private var browser = BrowserModel()
@@ -33,33 +33,33 @@ struct RootView: View {
                 ConnectionStatusView(showPairing: $showPairing)
             } else {
                 ConversationView()
-                    .navigationTitle(store.nickname)
+                    .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .topBarLeading) {
-                            Button("Settings", systemImage: "gearshape") { section = .settings }
-                                .foregroundStyle(.primary).tint(.primary)
-                                .accessibilityIdentifier("tot.settings")
-                        }
-                        ToolbarItem(placement: .principal) {
-                            HStack(spacing: 8) {
-                                if !dynamicTypeSize.isAccessibilitySize {
-                                    CompanionView(working: store.marbleWorking, waiting: store.marbleWaiting)
-                                        .frame(width: 38, height: 38).accessibilityHidden(true)
-                                }
+                            HStack(spacing: 7) {
+                                CompanionView(working: store.marbleWorking, waiting: store.marbleWaiting)
+                                    .frame(width: 32, height: 32)
                                 Text(store.nickname).font(.tot(.headline)).lineLimit(1)
                             }
-                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                        }.sharedBackgroundVisibility(.hidden)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Tasks", systemImage: "checklist") { section = .tasks }
+                                .accessibilityIdentifier("tot.tasks")
                         }
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Open web browser", systemImage: "globe") { showBrowser = true }
-                                .foregroundStyle(.primary).tint(.primary)
-                                .accessibilityIdentifier("tot.browser")
+                            Menu {
+                                Button("Usage & limits", systemImage: "gauge.with.dots.needle.50percent") { section = .usage }
+                                Button("Decisions (\(store.decisionCount))", systemImage: "questionmark.bubble") { section = .decisions }
+                                Button("Workers", systemImage: "person.2") { section = .workers }
+                                Button("Open web browser", systemImage: "globe") { showBrowser = true }
+                                    .accessibilityIdentifier("tot.browser")
+                            } label: { Label("More", systemImage: "ellipsis") }
                         }
-                        ToolbarOverflowMenu {
-                            Button("Tasks", systemImage: "checklist") { section = .tasks }
-                            Button("Decisions (\(store.decisionCount))", systemImage: "questionmark.bubble") { section = .decisions }
-                            Button("Workers", systemImage: "person.2") { section = .workers }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Settings", systemImage: "gearshape") { section = .settings }
+                                .accessibilityIdentifier("tot.settings")
                         }
                     }
             }
@@ -76,7 +76,7 @@ struct RootView: View {
             }
             .sheetSizing()
         }
-        .background { TotPalette.background.ignoresSafeArea() }
+        .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
             if BrowserAddress.permits(url) {
                 browser.open(url.absoluteString); showBrowser = true
@@ -110,6 +110,8 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationWorker = nil } } }
             }
         }
+        .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil; notificationTask = nil } }
+        .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
         .onChange(of: NativeNotifications.shared.route) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
@@ -120,7 +122,9 @@ struct RootView: View {
                 Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
             }
         }
-        .onChange(of: store.connection?.deviceId) { _, _ in showPairing = false }
+        .onChange(of: store.connection?.deviceId) { _, _ in
+            showPairing = false; section = nil; notificationDecision = nil; notificationTask = nil; notificationWorker = nil
+        }
     }
 
     private func openNotification() {
@@ -162,6 +166,7 @@ struct RootView: View {
         case .decisions: DecisionsView()
         case .workers: ThreadsView()
         case .settings: SettingsView()
+        case .usage: UsageLimitsView()
         }
     }
 }

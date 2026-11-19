@@ -48,9 +48,10 @@ final class DeviceReviewTests: XCTestCase {
         app.buttons["Done"].tap()
 
         app.buttons["tot.attach"].tap()
-        XCTAssertTrue(app.staticTexts["Add an attachment"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Add to message"].waitForExistence(timeout: 5))
         capture("phone-attachments")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        if !app.buttons["tot.browser"].isHittable { app.buttons["More"].tap() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))

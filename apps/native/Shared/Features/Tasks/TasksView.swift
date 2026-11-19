@@ -1,46 +1,66 @@
 import SwiftUI
 
-/// The canonical task projection and visibility rules used by the web composer task bar.
 struct TasksView: View {
     @Environment(TotStore.self) private var store
-    @State private var showFinished = false
+    @State private var query = ""
+
+    private enum Filter: String, CaseIterable { case active = "Active", queued = "Up next", finished = "Done" }
+    @State private var filter: Filter = .active
+    @State private var clearing = false
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 15)) { context in
-            let items = store.visibleTasks(at: context.date)
-            let active = items.filter { !$0.finished }
-            let done = items.filter(\.finished)
-            List {
-                ForEach(active) { task in
-                    NavigationLink(value: task) { TaskRow(task: task) }
-                }
-                if !done.isEmpty {
-                    DisclosureGroup("\(done.count) finished", isExpanded: $showFinished) {
-                        ForEach(done) { task in
-                            NavigationLink(value: task) { TaskRow(task: task) }
-                        }
+        let active = store.tasks.filter { task in
+            guard task.dismissedAt == nil else { return false }
+            switch filter {
+            case .finished: return task.finished
+            case .queued: return !task.finished && task.state == "queued"
+            case .active: return !task.finished && task.state != "queued"
+            }
+        }
+        let filtered = active.filter { query.isEmpty || $0.title.localizedStandardContains(query) || ($0.project ?? "").localizedStandardContains(query) }
+        List {
+            if query.isEmpty {
+                Section {
+                    NavigationLink { HostPanelView(panel: .routines) } label: { Label("Schedules", systemImage: "calendar.badge.clock") }
+                    NavigationLink { ThreadsView() } label: { Label("Worker threads", systemImage: "person.2") }
+                    NavigationLink { DecisionsView() } label: {
+                        LabeledContent { Text(store.decisionCount, format: .number) } label: { Label("Decisions", systemImage: "questionmark.bubble") }
                     }
                 }
             }
-            .overlay {
-                if items.isEmpty {
-                    ContentUnavailableView("No tasks", systemImage: "checklist",
-                                           description: Text("Current tasks appear here, matching the host’s task bar."))
+            Section {
+                Picker("Task status", selection: $filter) {
+                    ForEach(Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+            }
+            Section {
+                ForEach(filtered) { task in NavigationLink(value: task) { TaskRow(task: task) } }
+                if filtered.isEmpty {
+                    if query.isEmpty { ContentUnavailableView(filter == .finished ? "No finished tasks" : filter == .queued ? "Nothing queued" : "No active tasks", systemImage: "checkmark.circle") }
+                    else { ContentUnavailableView.search(text: query) }
+                }
+            }
+            if filter == .finished && !active.isEmpty && query.isEmpty && store.connection?.scopes.contains("settings:write") == true {
+                Button("Clear finished history", role: .destructive) { clearing = true }
+            }
+        }
+        .confirmationDialog("Clear finished task history on this host?", isPresented: $clearing) {
+            Button("Clear history", role: .destructive) {
+                Task {
+                    do { guard let api = store.api else { return }; try await api.post("/api/tasks/history", [:]); try await store.refresh() }
+                    catch { store.error = error.localizedDescription }
                 }
             }
         }
-        .navigationTitle("Tasks")
-        .navigationDestination(for: TaskSummary.self) { task in TaskDetailView(taskID: task.id) }
-        .navigationDestination(for: WorkerReference.self) { worker in WorkerThreadView(worker: worker) }
-        .refreshable { await reload() }
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await reload() } }
-            }
+            Button("Add a task", systemImage: "plus") {
+                do { try store.insertPanelDraft("I'd like you to ") } catch { store.error = error.localizedDescription }
+            }.disabled(store.connection?.canChat != true || store.draft.pending != nil)
         }
-    }
-
-    private func reload() async {
-        do { try await store.refresh() } catch { store.error = error.localizedDescription }
+        .searchable(text: $query, prompt: "Search tasks or projects")
+        .navigationTitle("Tasks")
+        .navigationDestination(for: TaskSummary.self) { TaskDetailView(taskID: $0.id) }
+        .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
+        .refreshable { do { try await store.refresh() } catch { store.error = error.localizedDescription } }
     }
 }

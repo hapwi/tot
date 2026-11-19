@@ -8,6 +8,7 @@ import AppKit
 /// A user message: web `UserChatRow` — a muted bubble on the trailing edge, long text folded
 /// behind Show more, and its copy action and time underneath.
 struct UserMessageView: View {
+    @Environment(\.conversationTheme) private var theme
     let message: ChatMessage
     @State private var expanded = false
 
@@ -22,7 +23,7 @@ struct UserMessageView: View {
             HStack(spacing: 0) {
                 Spacer(minLength: 48)
                 VStack(alignment: .leading, spacing: 8) {
-                    if let task = message.taskReference { TaskReferenceLabel(task: task) }
+                    ForEach(message.taskReferences, id: \.taskId) { task in TaskReferenceLabel(task: task) }
                     MessageAttachments(photos: message.photos ?? [])
                     if !text.isEmpty {
                         // The same synchronous renderer must measure optimistic and saved text.
@@ -40,12 +41,12 @@ struct UserMessageView: View {
                     }
                     if collapsible {
                         Button(expanded ? "Show less" : "Show more") { expanded.toggle() }
-                            .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground).buttonStyle(.plain)
+                            .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
                             .frame(minHeight: 28)
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                .background(TotPalette.muted, in: .rect(cornerRadius: 12))
+                .background(theme.muted, in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
             }
@@ -61,6 +62,7 @@ struct UserMessageView: View {
 /// their time order; consecutive activity folds into one work log; a turn error and the reply's
 /// copy action and time close the group.
 struct ResponseView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     let workId: String?
     let messages: [ChatMessage]
@@ -107,15 +109,18 @@ struct ResponseView: View {
                     let text = message.visibleText
                     VStack(alignment: .leading, spacing: 8) {
                         MessageAttachments(photos: message.photos ?? [])
+                        ForEach(message.artifacts ?? []) { artifact in
+                            PublishedResultButton(id: artifact.id, title: artifact.title, artifact: true)
+                        }
                         if let result = WorkerResult(message) {
                             WorkerResultCard(message: message, result: result)
                         } else if !text.isEmpty {
                             if let persona = message.personaReply {
                                 Text("Response from \(store.personaName(persona.id))")
-                                    .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+                                    .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                                     .accessibilityIdentifier("tot.persona.\(persona.id)")
                             }
-                            MarkdownView(text: text).foregroundStyle(TotPalette.foreground.opacity(0.9))
+                            PublishedMessageBody(message: message).foregroundStyle(theme.foreground.opacity(0.9))
                                 .contextMenu {
                                     Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
                                     if store.canReply(to: message) {
@@ -133,6 +138,7 @@ struct ResponseView: View {
                 case .activity(let items): WorkLogView(items: items, settled: settled)
                 }
             }
+            if let workId { ConversationResults(workId: workId) }
             if let error = work?.error { TurnErrorRow(text: error) }
             if let last = messages.last, last.streaming != true, WorkerResult(last) == nil {
                 MessageMeta(text: last.visibleText, createdAt: last.created_at,
@@ -170,6 +176,7 @@ struct WorkLogRowView: View {
 
 /// Web `InlineActivity`: one step shows inline; several fold behind the live step or a count.
 struct WorkLogView: View {
+    @Environment(\.conversationTheme) private var theme
     let items: [LiveThread.Activity]
     let settled: Bool
     @State private var expanded = false
@@ -185,11 +192,11 @@ struct WorkLogView: View {
                     HStack(spacing: 8) {
                         if let live { ProgressView().controlSize(.mini); Text(live.label).lineLimit(1) }
                         else { Image(systemName: "wrench").imageScale(.small); Text("\(items.count) activity steps") }
-                        if failed > 0 { Text("\(failed) failed").font(.tot(.caption)).foregroundStyle(TotPalette.destructive) }
+                        if failed > 0 { Text("\(failed) failed").font(.tot(.caption)).foregroundStyle(theme.destructive) }
                         Image(systemName: "chevron.right").imageScale(.small).rotationEffect(.degrees(expanded ? 90 : 0))
                         Spacer(minLength: 0)
                     }
-                    .font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
+                    .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -207,6 +214,7 @@ struct WorkLogView: View {
 }
 
 private struct ActivityEntryRow: View {
+    @Environment(\.conversationTheme) private var theme
     let item: LiveThread.Activity
     let running: Bool
     @State private var open = false
@@ -222,14 +230,14 @@ private struct ActivityEntryRow: View {
                 HStack(spacing: 8) {
                     icon.frame(width: 16)
                     Text(item.type == "reasoning" && !running ? "Thought" : item.label)
-                        .lineLimit(1).foregroundStyle(item.failed ? TotPalette.destructive : TotPalette.mutedForeground)
+                        .lineLimit(1).foregroundStyle(item.failed ? theme.destructive : theme.mutedForeground)
                     if detail != nil {
-                        Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(TotPalette.mutedForeground.opacity(0.6))
+                        Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(theme.mutedForeground.opacity(0.6))
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                     Spacer(minLength: 0)
-                    if item.failed { Text("Failed").font(.tot(.caption)).foregroundStyle(TotPalette.destructive) }
-                    else if running { Text("Running").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground) }
+                    if item.failed { Text("Failed").font(.tot(.caption)).foregroundStyle(theme.destructive) }
+                    else if running { Text("Running").font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
                 }
                 .font(.tot(.footnote)).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(.rect)
             }
@@ -238,30 +246,32 @@ private struct ActivityEntryRow: View {
             if open, let detail {
                 Text(verbatim: detail).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     .lineLimit(40).frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                    .background(TotPalette.muted, in: .rect(cornerRadius: 10))
+                    .background(theme.muted, in: .rect(cornerRadius: 10))
             }
         }
     }
 
     @ViewBuilder private var icon: some View {
         if running { ProgressView().controlSize(.mini) }
-        else if item.failed { Image(systemName: "exclamationmark.circle").foregroundStyle(TotPalette.destructive) }
-        else if item.type == "reasoning" { Image(systemName: "brain").foregroundStyle(TotPalette.mutedForeground) }
-        else if item.type == "command_execution" { Image(systemName: "terminal").foregroundStyle(TotPalette.mutedForeground) }
-        else { Image(systemName: "checkmark").foregroundStyle(TotPalette.mutedForeground) }
+        else if item.failed { Image(systemName: "exclamationmark.circle").foregroundStyle(theme.destructive) }
+        else if item.type == "reasoning" { Image(systemName: "brain").foregroundStyle(theme.mutedForeground) }
+        else if item.type == "command_execution" { Image(systemName: "terminal").foregroundStyle(theme.mutedForeground) }
+        else { Image(systemName: "checkmark").foregroundStyle(theme.mutedForeground) }
     }
 }
 
 private struct TurnErrorRow: View {
+    @Environment(\.conversationTheme) private var theme
     let text: String
     var body: some View {
         Label { Text(text).textSelection(.enabled) } icon: { Image(systemName: "exclamationmark.circle") }
-            .font(.tot(.footnote)).foregroundStyle(TotPalette.destructive)
+            .font(.tot(.footnote)).foregroundStyle(theme.destructive)
     }
 }
 
 /// Web `MessageMeta`: copy with a brief confirmation, then the time.
 private struct MessageMeta: View {
+    @Environment(\.conversationTheme) private var theme
     let text: String
     let createdAt: String
     /// Web timeline reply button: Tot responses only, while no submission is pending.
@@ -278,17 +288,17 @@ private struct MessageMeta: View {
                     .font(.system(size: 15)).frame(width: 44, height: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .foregroundStyle(copied ? AnyShapeStyle(.tint) : AnyShapeStyle(TotPalette.mutedForeground))
+            .foregroundStyle(copied ? AnyShapeStyle(.tint) : AnyShapeStyle(theme.mutedForeground))
             .accessibilityLabel(copied ? "Copied" : "Copy message")
             if let reply {
                 Button(action: reply) {
                     Image(systemName: "arrowshape.turn.up.left").font(.system(size: 15)).frame(width: 44, height: 44).contentShape(.rect)
                 }
-                .buttonStyle(.plain).foregroundStyle(TotPalette.mutedForeground)
+                .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
                 .accessibilityLabel("Reply to message")
             }
             if let date = NativeTimestampParser.parse(createdAt) {
-                Text(date, format: .dateTime.hour().minute()).monospacedDigit().foregroundStyle(TotPalette.mutedForeground)
+                Text(date, format: .dateTime.hour().minute()).monospacedDigit().foregroundStyle(theme.mutedForeground)
             }
         }
         .font(.tot(.caption))
@@ -302,6 +312,7 @@ private struct MessageMeta: View {
 
 /// The response a user message replied to, quoted above its bubble; tapping scrolls to it.
 private struct ReplyQuote: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     let messageId: String
 
@@ -313,9 +324,9 @@ private struct ReplyQuote: View {
                 Image(systemName: "arrowshape.turn.up.left").imageScale(.small)
                 Text(excerpt.map { "\(store.nickname): \($0)" } ?? "Replying to an earlier message").lineLimit(1)
             }
-            .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+            .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
             .padding(.horizontal, 10).frame(minHeight: 28)
-            .overlay(alignment: .trailing) { Rectangle().fill(TotPalette.border).frame(width: 2) }
+            .overlay(alignment: .trailing) { Rectangle().fill(theme.border).frame(width: 2) }
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -326,17 +337,19 @@ private struct ReplyQuote: View {
 
 /// The task a message refers to (web composer task chip, shown on the sent message).
 private struct TaskReferenceLabel: View {
+    @Environment(\.conversationTheme) private var theme
     let task: TaskReference
 
     var body: some View {
         Label(task.title, systemImage: "checklist").lineLimit(1)
-            .font(.tot(.caption, weight: .medium)).foregroundStyle(TotPalette.foreground.opacity(0.8))
+            .font(.tot(.caption, weight: .medium)).foregroundStyle(theme.foreground.opacity(0.8))
             .accessibilityLabel("About task: \(task.title)")
     }
 }
 
 /// Images show as the picture at a readable size; other files keep a compact chip (web `MessageAttachments`).
 struct MessageAttachments: View {
+    @Environment(\.conversationTheme) private var theme
     let photos: [Photo]
     @State private var preview: Photo?
 
@@ -348,8 +361,8 @@ struct MessageAttachments: View {
                         if photo.type == "file" {
                             Label(photo.name, systemImage: "paperclip").font(.tot(.caption)).lineLimit(1)
                                 .padding(.horizontal, 10).frame(minHeight: 36)
-                                .background(TotPalette.card, in: .rect(cornerRadius: 10))
-                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(TotPalette.border) }
+                                .background(theme.card, in: .rect(cornerRadius: 10))
+                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
                         } else {
                             AttachmentImage(photo: photo, edge: 400).frame(height: 140).frame(maxWidth: .infinity)
                                 .clipShape(.rect(cornerRadius: 12))

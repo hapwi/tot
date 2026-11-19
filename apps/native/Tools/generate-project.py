@@ -133,7 +133,10 @@ for name, platform in platforms.items():
     objects.append((config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(config_ids)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
     target = ident('target', name)
     targets[name] = target
-    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},); buildRules = (); dependencies = (); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
+    panels_phase = ident('phase', name, 'panels')
+    panels_script = 'exec /bin/sh "$SRCROOT/Tools/build-panels.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/HostPanels"'
+    objects.append((panels_phase, f'{{ isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); name = "Bundle host settings"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {q(panels_script)}; }}'))
+    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},{panels_phase},); buildRules = (); dependencies = (); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
 
 test_target = ident('target', 'UITests')
 test_product = ident('product', 'UITests')

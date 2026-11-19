@@ -2,54 +2,69 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(TotStore.self) private var store
+    @State private var query = ""
 
     var body: some View {
         List {
-            Section {
-                HStack(spacing: 16) {
-                    CompanionView().frame(width: 64, height: 64)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(store.nickname).font(.tot(.title2, weight: .medium))
-                        Text("Your head developer").font(.tot(.subheadline)).foregroundStyle(.secondary)
-                    }
-                }.padding(.vertical, 6)
-            }
-            Section("Personalize") {
-                preferencesLink("Appearance", symbol: "circle.lefthalf.filled", page: .appearance)
-            }
-            Section("Conversation") {
-                preferencesLink("Replies & instructions", symbol: "text.bubble", page: .conversation)
-                NavigationLink { ComposerSettingsView(showsDone: false) } label: {
-                    Label("Model & options", systemImage: "slider.horizontal.3")
+            if query.isEmpty {
+                Section {
+                    HStack(spacing: 14) {
+                        CompanionView().frame(width: 50, height: 50)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(store.nickname).font(.tot(.title2, weight: .medium))
+                            Text(store.connection.flatMap { URL(string: $0.endpoint)?.host } ?? store.phase)
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }.padding(.vertical, 4)
                 }
             }
-            Section("Everyday work") {
-                NavigationLink { EverydayWorkflowsView() } label: { Label("Workflows & connections", systemImage: "sparkles") }
+            Section("Personal") {
+                link("Appearance", "circle.lefthalf.filled") { PreferencesView(page: .appearance) }
+                panel(.themes)
+                link("Replies & instructions", "text.bubble") { PreferencesView(page: .conversation) }
+                link("Model & options", "slider.horizontal.3") { ComposerSettingsView(showsDone: false) }
+                link("Notifications", "bell") { NotificationSettingsView() }
             }
-            Section("Host & security") {
-                NavigationLink { NotificationSettingsView() } label: { Label("Notifications", systemImage: "bell") }
-                NavigationLink { ConnectionView() } label: {
-                    Label("Connection & access", systemImage: "network")
-                }
-                LabeledContent("Status", value: store.phase)
-                    .font(.tot(.subheadline)).foregroundStyle(.secondary)
+            Section("Projects & automation") {
+                panel(.projects)
+                panel(.personas)
+                panel(.routines)
+                panel(.hapstack)
             }
-            Section {
-                LabeledContent("Tot for iPhone", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
-                    .font(.tot(.footnote)).foregroundStyle(.secondary)
-                if store.connection?.scopes.contains("settings:write") != true {
-                    Text("This device can view settings. Changing host preferences requires settings access.")
-                        .font(.tot(.footnote)).foregroundStyle(.secondary)
-                }
+            Section("Integrations") {
+                panel(.providers)
+                panel(.apps)
+                link("Workflows & saved prompts", "bookmark") { EverydayWorkflowsView() }
+            }
+            Section("System") {
+                panel(.devices)
+                panel(.updates)
+                link("Connection & access", "lock.shield") { ConnectionView() }
+            }
+            if query.isEmpty {
+                Section {
+                    LabeledContent("Tot for iPhone", value: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") (\(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""))")
+                }.font(.footnote).foregroundStyle(.secondary)
             }
         }
+        .searchable(text: $query, prompt: "Search settings")
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.large)
+        .navigationDestination(for: HostPanel.self) { HostPanelView(panel: $0) }
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
     }
 
-    private func preferencesLink(_ title: String, symbol: String, page: PreferencePage) -> some View {
-        NavigationLink { PreferencesView(page: page) } label: { Label(title, systemImage: symbol) }
-            .disabled(store.connection?.scopes.contains("settings:write") != true)
+    private func matches(_ title: String) -> Bool {
+        query.isEmpty || title.localizedStandardContains(query)
+    }
+
+    @ViewBuilder private func panel(_ page: HostPanel) -> some View {
+        if matches(page.title) {
+            NavigationLink(value: page) { Label(page.title, systemImage: page.symbol) }
+        }
+    }
+
+    @ViewBuilder private func link<Destination: View>(_ title: String, _ icon: String,
+                                                       @ViewBuilder destination: () -> Destination) -> some View {
+        if matches(title) { NavigationLink(destination: destination) { Label(title, systemImage: icon) } }
     }
 }

@@ -17,7 +17,7 @@ import type { WorkerWake } from "./worker-events.ts";
 import type { RouteReceipt, ContinuationLink } from "./routing.ts";
 import type { CoordinatorCatalog } from "../provider/catalog.ts";
 import type { RetainedRequest, RequestReview } from "../chat/requests.ts";
-import type { ChatCatalog, SavedChatRequest, ChatCommand } from "../chat/contracts.ts";
+import type { ChatCatalog, SavedChatRequest, ChatCommand, ChatMessage } from "../chat/contracts.ts";
 import type {
   Discovery,
   Preferences,
@@ -695,6 +695,7 @@ export interface Settings {
   };
   [key: `chat-message-work:${string}`]: string;
   [key: `chat-message-input:${string}`]: string;
+  [key: `chat-draft-context:${string}`]: NonNullable<ChatMessage["context"]>;
   [key: `chat-intake:${string}`]: {
     delivery: "steer" | "start" | "pending";
     afterWorkId?: string;

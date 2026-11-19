@@ -5,12 +5,26 @@ struct TaskDetailView: View {
     @Environment(\.openURL) private var openURL
     let taskID: String
 
-    private var task: TaskSummary? { store.tasks.first { $0.id == taskID } }
+    @State private var saved: TaskSummary?
+    @State private var failure: String?
+    private struct Page: Decodable, Sendable { let items: [TaskSummary] }
+    private var task: TaskSummary? { store.tasks.first { $0.id == taskID } ?? saved }
 
     var body: some View {
         Group {
             if let task { content(task) }
-            else { ContentUnavailableView("This task is no longer listed", systemImage: "checklist") }
+            else if let failure { ContentUnavailableView(failure, systemImage: "checklist") }
+            else { ProgressView("Loading task…") }
+        }
+        .task(id: taskID) {
+            guard let api = store.api else { failure = "Reconnect to read this task."; return }
+            var path = URLComponents()
+            path.path = "/api/tasks"; path.queryItems = [URLQueryItem(name: "taskId", value: taskID)]
+            do {
+                let page: Page = try await api.get(path.string!)
+                saved = page.items.first { $0.id == taskID || $0.workIds.contains(taskID) }
+                if saved == nil { failure = "This task is no longer available." }
+            } catch { failure = error.localizedDescription }
         }
         .navigationTitle("Task").inlineNavigationTitle()
     }
@@ -29,7 +43,12 @@ struct TaskDetailView: View {
             if let next = task.next { detail("Next", next) }
             if let progress = task.progress { detail("Progress", progress) }
             if let activity = task.activity { detail("Activity", activity) }
-            if let result = task.result { detail("Result", result) }
+            if let result = saved?.result ?? task.result { detail("Result", result) }
+            Section {
+                NavigationLink { HostPanelView(panel: .review, taskID: task.id) } label: {
+                    Label("Review & follow-through", systemImage: "checklist")
+                }
+            }
             if !task.remaining.isEmpty {
                 Section("Still to do") {
                     ForEach(task.remaining) { step in

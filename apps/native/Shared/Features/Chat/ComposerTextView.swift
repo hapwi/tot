@@ -4,6 +4,7 @@ import UIKit
 /// A width-constrained native editor. TextKit wraps before measurement and enables vertical
 /// scrolling only after the height cap; updating the draft never replaces the first responder.
 struct ComposerTextView: UIViewRepresentable {
+    @Environment(\.conversationTheme) private var theme
     @Binding var text: String
     @Binding var focused: Bool
     let editable: Bool
@@ -40,7 +41,7 @@ struct ComposerTextView: UIViewRepresentable {
         let font = TotTypography.uiFont(.callout, size: 16)
         if view.font != font { view.font = font }
         view.typingAttributes[.kern] = -0.15
-        view.textColor = UIColor(TotPalette.foreground)
+        view.textColor = UIColor(theme.foreground)
         view.isEditable = editable
         view.isSelectable = true
         if view.keyboardDismissMode != .interactive { view.keyboardDismissMode = .interactive }

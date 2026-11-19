@@ -1,0 +1,29 @@
+html,
+body {
+  height: auto;
+  min-height: 100%;
+  overflow: auto;
+}
+html {
+  font: -apple-system-body;
+  color-scheme: light dark;
+}
+body {
+  font-family: -apple-system, system-ui, sans-serif;
+}
+#root {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1rem;
+  max-width: 44rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+#root :is(input, textarea, select) {
+  font-size: max(1em, 16px);
+}
+#root button,
+#root [role="combobox"] {
+  min-height: 44px;
+}

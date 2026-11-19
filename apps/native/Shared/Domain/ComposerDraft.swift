@@ -7,12 +7,16 @@ struct ComposerDraft: Codable, Sendable {
     var reply: ReplyReference?
     /// The task this draft is about. Sent as the web `<tot-task-reference>` suffix of the message text.
     var task: TaskReference?
+    var extraTasks: [TaskReference]?
+    var contextRecords: Data?
     var pending: Submission?
     var pendingSeparated: Bool?
 
     struct ReplyReference: Codable, Equatable, Sendable {
         let messageId: String
         let excerpt: String
+        var personaID: String? = nil
+        var sourceID: String? = nil
     }
 
     struct Submission: Codable, Sendable {
@@ -23,9 +27,27 @@ struct ComposerDraft: Codable, Sendable {
         let replyTo: String?
         var createdAt: String? = nil
         var photoPreviews: [Photo]? = nil
+        var personaID: String? = nil
+        var personaText: String? = nil
+        var personaReplyID: String? = nil
+        var contextRecords: Data? = nil
+
+        var endpoint: String {
+            guard personaID != nil else { return contextRecords == nil ? "/api/message" : "/api/message/context" }
+            return photos.isEmpty ? "/api/act-as/message" : "/api/act-as/photo-message"
+        }
 
         var payload: [String: Any] {
+            let context = contextRecords.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] }
+            if let personaID, let personaText {
+                var value: [String: Any] = ["id": personaID, "messageId": id, "text": personaText]
+                if let context { value["context"] = ["version": 1, "records": context] }
+                if !photos.isEmpty { value["photos"] = photos }
+                if let personaReplyID { value["replyTo"] = personaReplyID }
+                return value
+            }
             var value: [String: Any] = ["id": id, "text": text, "photos": photos]
+            if let context { value["context"] = ["version": 1, "records": context] }
             if let replyTo { value["replyTo"] = replyTo }
             return value
         }
@@ -79,6 +101,28 @@ struct TaskReference: Codable, Equatable, Sendable {
         return "\(strip(text))\n\n\(open)\(json.replacingOccurrences(of: "<", with: "\\u003c"))\(close)"
     }
 
+    static func attach(_ text: String, _ first: Self?, _ extra: [Self]) -> String {
+        guard let first, !extra.isEmpty else { return attach(text, first) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = (try? encoder.encode([first] + extra.prefix(4))) ?? Data()
+        let json = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "<", with: "\\u003c")
+        return "\(strip(text))\n\n<tot-task-references>\(json)</tot-task-references>"
+    }
+
+    static func unpack(_ text: String) -> (text: String, tasks: [Self]) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let close = "</tot-task-references>"
+        if trimmed.hasSuffix(close), let start = trimmed.range(of: "<tot-task-references>", options: .backwards),
+           let end = trimmed.index(trimmed.endIndex, offsetBy: -close.count, limitedBy: start.upperBound),
+           let tasks = try? JSONDecoder().decode([Self].self, from: Data(trimmed[start.upperBound..<end].utf8)),
+           !tasks.isEmpty, tasks.count <= 5 {
+            return (String(trimmed[..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines), tasks)
+        }
+        let value = split(text)
+        return (value.text, value.reference.map { [$0] } ?? [])
+    }
+
     /// Web `taskMessage`: the text without a trailing reference, and the reference it names.
     static func split(_ text: String) -> (text: String, reference: Self?) {
         var trimmed = Substring(text)
@@ -94,7 +138,7 @@ struct TaskReference: Codable, Equatable, Sendable {
         return (String(visible), reference)
     }
 
-    static func strip(_ text: String) -> String { split(text).text }
+    static func strip(_ text: String) -> String { unpack(text).text }
 
     init(taskId: String, title: String, projectId: String?, project: String, workIds: [String], threadIds: [String]) {
         self.taskId = taskId; self.title = title; self.projectId = projectId; self.project = project
