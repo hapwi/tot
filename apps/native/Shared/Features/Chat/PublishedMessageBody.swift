@@ -3,10 +3,19 @@ import SwiftUI
 /// Published host media has a message-scoped URL. Ordinary Markdown keeps the native renderer.
 struct PublishedMessageBody: View, Equatable {
     let message: ChatMessage
-    private enum Part { case text(String), media(Photo) }
+    private enum Part { case text(String), media(Photo), card(TotResultCard) }
 
+    /// Reply order is kept: prose, host media and native result cards interleave as written.
     private var parts: [Part] {
-        let source = message.visibleText
+        ResultSegment.split(message.visibleText).flatMap { segment -> [Part] in
+            switch segment {
+            case .markdown(let text): media(in: text)
+            case .card(let card): [.card(card)]
+            }
+        }
+    }
+
+    private func media(in source: String) -> [Part] {
         guard source.contains("![") else { return [.text(source)] }
         var parts: [Part] = [], lines: [Substring] = []
         var fence: Substring?
@@ -43,6 +52,7 @@ struct PublishedMessageBody: View, Equatable {
             switch content[index] {
             case .text(let text): MarkdownView(text: text)
             case .media(let photo): MessageAttachments(photos: [photo])
+            case .card(let card): ResultCardView(card: card)
             }
         }
     }

@@ -27,6 +27,19 @@ enum DesktopDraftRules {
         return (value["id"] as? String, next?.isString == true ? next?.toString() : nil, value["command"] != nil)
     }
 
+    /// Desktop `withActAs`: the hidden note that tells Tot about `/actas`, an addressed persona or
+    /// the saved personas it may hand the request to. Ordinary text without personas is unchanged.
+    static func actAs(_ text: String, personas: [PersonaSummary], selected: String?) throws -> String {
+        if personas.isEmpty && selected == nil && !text.contains("/") { return text }
+        guard let rules else { throw TotError.message("The bundled composer rules could not be loaded.") }
+        let list: [[String: Any]] = personas.map {
+            ["id": $0.id, "name": $0.name, "description": $0.description, "threadId": $0.threadId as Any? ?? NSNull()]
+        }
+        guard let result = rules.invokeMethod("actAsText", withArguments: [text, list, selected as Any? ?? NSNull()]),
+              result.isString else { throw TotError.message("Could not determine the recipient.") }
+        return result.toString()
+    }
+
     static func text(_ text: String, context: Data?) throws -> String {
         guard let context else { return text }
         guard let records = try JSONSerialization.jsonObject(with: context) as? [[String: Any]],

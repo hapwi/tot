@@ -20,6 +20,11 @@ struct ComposerView: View {
     @State private var dictation = ComposerDictation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var focused = false
+    /// The caret's UTF-16 offset, for the command list that follows a typed "/".
+    @State private var caret = 0
+    @State private var caretRequest: ComposerTextView.CaretRequest?
+    /// Desktop `dismissedSlash`: the "/" token, by position and query, the person closed.
+    @State private var dismissedSlash: String?
     /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
     @State private var previewVoice = false
     var maxEditorLines = 7
@@ -42,7 +47,7 @@ struct ComposerView: View {
 
     private var expanded: Bool {
         focused || !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
-        store.draft.task != nil || store.draft.pending != nil || dynamicTypeSize.isAccessibilitySize
+        store.draft.task != nil || store.draft.pending != nil || store.personaSelectionApplies || dynamicTypeSize.isAccessibilitySize
     }
 
     private var voicePhase: ComposerDictation.Phase { previewVoice ? .recording : dictation.phase }
@@ -60,10 +65,8 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let id = store.selectedPersona {
-                HStack { Label(store.personaName(id), systemImage: "theatermasks"); clearButton("Return to Tot") { store.selectedPersona = nil } }
-                    .font(.footnote).padding(.horizontal, 12)
-            }
+            if let token = slashToken, !slashOptions(token).isEmpty { slashMenu(token) }
+            if store.personaSelectionApplies, let id = store.selectedPersona { personaChip(id) }
             if let reply = store.draft.reply { replyPreview(reply) }
             if let task = store.draft.task { taskPreview(task) }
             ForEach(store.draft.extraTasks, id: \.taskId) { taskPreview($0) }
@@ -83,7 +86,7 @@ struct ComposerView: View {
                 }.font(.subheadline).padding(.horizontal, 14)
             }
             editorInput
-            if let reason = blocked, !store.draft.text.isEmpty {
+            if let reason = blocked.flatMap({ store.draft.text.isEmpty ? nil : $0 }) ?? store.composerNotice {
                 Text(reason).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                     .padding(.horizontal, 16).padding(.bottom, 2)
             }
@@ -192,7 +195,7 @@ struct ComposerView: View {
                             } catch { store.error = error.localizedDescription }
                         }
                     }
-                })
+                }, caretChanged: { caret = $0 }, caretRequest: caretRequest)
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
@@ -224,6 +227,158 @@ struct ComposerView: View {
     }
 
     private struct TaskSheet: Identifiable { let id: String }
+
+    // MARK: Commands
+
+    /// Desktop's "/" token immediately before the caret: where its slash starts and what follows it.
+    private struct SlashToken {
+        let start: Int
+        let end: Int
+        let query: String
+        let atStart: Bool
+        var key: String { "\(start):\(query)" }
+    }
+
+    private struct SlashOption: Identifiable {
+        let id: String
+        let name: String
+        var persona: Bool { id != "actas" && id != "customize" }
+    }
+
+    private var slashToken: SlashToken? {
+        guard editable, !voiceActive, store.draft.pending == nil, !store.sending else { return nil }
+        let text = store.composerText
+        let utf16 = text.utf16
+        let end = min(max(0, caret), utf16.count)
+        guard let index = utf16.index(utf16.startIndex, offsetBy: end).samePosition(in: text),
+              let match = text[..<index].firstMatch(of: /(^|\s)\/([a-zA-Z0-9-]*)$/) else { return nil }
+        let start = utf16.distance(from: utf16.startIndex, to: match.output.1.endIndex)
+        let token = SlashToken(start: start, end: end, query: String(match.output.2).lowercased(),
+                               atStart: text[..<match.output.1.endIndex].allSatisfy(\.isWhitespace))
+        return token.key == dismissedSlash ? nil : token
+    }
+
+    private func slashOptions(_ token: SlashToken) -> [SlashOption] {
+        var options = [SlashOption(id: "actas", name: "Create a persona")]
+        if token.atStart { options.append(SlashOption(id: "customize", name: "Customize \(store.nickname)'s look")) }
+        options += store.personaSummaries.map { SlashOption(id: $0.id, name: $0.name) }
+        return options.filter { $0.id.hasPrefix(token.query) || $0.name.lowercased().contains(token.query) }
+    }
+
+    /// Desktop's command list: picking a persona attaches it, Create a persona attaches persona
+    /// creation, and Customize stays in the message as Tot's own request.
+    private func slashMenu(_ token: SlashToken) -> some View {
+        let options = slashOptions(token)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Commands").font(.tot(.caption, weight: .medium)).foregroundStyle(theme.mutedForeground)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button("Hide commands", systemImage: "xmark") { dismissedSlash = token.key }
+                    .labelStyle(.iconOnly).imageScale(.small).foregroundStyle(theme.mutedForeground)
+                    .frame(width: 44, height: 36).contentShape(.rect)
+            }
+            .padding(.leading, 12)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(options) { option in
+                        Button { chooseSlash(option.id, token: token) } label: {
+                            HStack(spacing: 10) {
+                                commandTile(option.id, size: 28)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(option.name).font(.tot(.subheadline, weight: .medium)).foregroundStyle(theme.foreground)
+                                    Text("/" + option.id).font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
+                                }
+                                .lineLimit(1)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12).frame(minHeight: 48).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(option.name), /\(option.id)")
+                        .accessibilityHint(option.id == "customize" ? "Adds the command to your message"
+                                           : option.persona ? "Sends your messages to this persona" : "Starts creating a persona")
+                        .accessibilityIdentifier("tot.command.\(option.id)")
+                    }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: min(CGFloat(options.count) * 48, 216))
+        }
+        .padding(.top, 4).padding(.bottom, 6)
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.border).frame(height: 1).padding(.horizontal, 12) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Commands")
+    }
+
+    /// Desktop `chooseSlash`, with the caret placed where the command was.
+    private func chooseSlash(_ id: String, token: SlashToken) {
+        let text = store.composerText
+        let utf16 = text.utf16
+        guard token.end <= utf16.count,
+              let start = utf16.index(utf16.startIndex, offsetBy: token.start).samePosition(in: text),
+              let end = utf16.index(utf16.startIndex, offsetBy: token.end).samePosition(in: text) else { return }
+        let head = String(text[..<start])
+        let after = String(text[end...].drop(while: \.isWhitespace))
+        if id == "customize" {
+            let command = head + "/customize "
+            store.composerText = command + after
+            dismissedSlash = "\(token.start):customize"
+            place(caret: command.utf16.count)
+            return
+        }
+        var next = head + after
+        if next.last?.isWhitespace == true {
+            while next.last?.isWhitespace == true { next.removeLast() }
+            if after.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { next += " " }
+        }
+        store.composerText = next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : next
+        store.selectedPersona = id
+        place(caret: token.start)
+    }
+
+    private func place(caret location: Int) {
+        let location = min(location, store.composerText.utf16.count)
+        caret = location
+        caretRequest = .init(location: location)
+        focusEditor()
+    }
+
+    /// A persona's own tile, or the plain mask for Create a persona and the palette for Customize.
+    @ViewBuilder private func commandTile(_ id: String, size: CGFloat) -> some View {
+        if let profile = store.personaProfiles[id] {
+            PersonaTile(id: id, icon: profile.icon, color: profile.color, updatedAt: profile.updatedAt, size: size)
+        } else {
+            Image(systemName: id == "customize" ? "paintpalette" : "theatermasks")
+                .font(.system(size: size * 0.45, weight: .medium)).foregroundStyle(theme.mutedForeground)
+                .frame(width: size, height: size)
+                .background(theme.muted, in: .rect(cornerRadius: size * 0.28))
+                .accessibilityHidden(true)
+        }
+    }
+
+    /// Desktop `composer-act-as`: who the next message goes to, and a remove button that returns to Tot.
+    private func personaChip(_ id: String) -> some View {
+        let known = id == "actas" || store.personaSummaries.contains { $0.id == id }
+        let name = id == "actas" ? "Create a persona" : known ? store.personaName(id) : "/" + id
+        return HStack(spacing: 2) {
+            HStack(spacing: 8) {
+                commandTile(id, size: 22)
+                Text(name).fontWeight(.medium).lineLimit(1).foregroundStyle(theme.foreground)
+            }
+            .padding(.leading, 6)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(id == "actas" ? "Creating a persona" : "Sending to \(name)")
+            .accessibilityIdentifier("tot.persona.selected")
+            clearButton("Remove persona") { store.selectedPersona = nil }
+                .accessibilityIdentifier("tot.persona.remove")
+        }
+        .font(.tot(.caption))
+        .background(theme.muted, in: .rect(cornerRadius: 10))
+        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(theme.border) }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12).padding(.top, 10)
+    }
 
     /// Web `composer-reply`: the quoted response, which scrolls the transcript to it, and a clear button.
     private func replyPreview(_ reply: ComposerDraft.ReplyReference) -> some View {
@@ -330,14 +485,14 @@ struct ComposerView: View {
 
     private var attachmentControl: some View {
         let cancelAction: (() -> Void)? = voiceActive ? { cancelVoice() } : nil
-        return AttachmentMenuButton(personas: store.personaCommands.map { ($0, store.personaName($0)) },
+        return AttachmentMenuButton(personas: store.personaSummaries.map { ($0.id, $0.name) },
                              enabled: editable && !store.busy && !store.uploading && store.draft.pending == nil,
                              uploading: store.uploading, cancel: cancelAction) { action in
             switch action {
             case .photos: choosingPhoto = true
             case .file: files = true
             case .persona(let id):
-                store.composerText = "/" + id + " " + store.composerText
+                store.selectedPersona = id
                 focusEditor()
             }
         }
@@ -353,7 +508,7 @@ struct ComposerView: View {
 
     private var submissionControl: some View {
         let voice = voiceActive || (emptyInput && !store.uploading && !store.sending)
-        let enabled = voiceActive ? voicePhase == .recording : voice ? editable && store.draft.pending == nil : store.canSend
+        let enabled = voiceActive ? voicePhase == .recording : voice ? editable && store.draft.pending == nil : store.canSend && store.composerNotice == nil
         let symbol = switch voicePhase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
@@ -467,21 +622,20 @@ private struct AttachmentMenuButton: UIViewRepresentable {
             UIAction(title: "Photo library", image: UIImage(systemName: "photo.on.rectangle")) { _ in select(.photos) },
             UIAction(title: "Choose file", image: UIImage(systemName: "folder")) { _ in select(.file) }
         ]
-        if !personas.isEmpty {
-            items.append(UIAction(title: "Personas", image: UIImage(systemName: "theatermasks"),
-                                  attributes: .keepsMenuPresented) { [weak button] _ in
+        items.append(UIAction(title: "Personas", image: UIImage(systemName: "theatermasks"),
+                              attributes: .keepsMenuPresented) { [weak button] _ in
+            guard let button else { return }
+            let back = UIAction(title: "Back", image: UIImage(systemName: "chevron.left"),
+                                attributes: .keepsMenuPresented) { [weak button] _ in
                 guard let button else { return }
-                let back = UIAction(title: "Back", image: UIImage(systemName: "chevron.left"),
-                                    attributes: .keepsMenuPresented) { [weak button] _ in
-                    guard let button else { return }
-                    button.contextMenuInteraction?.updateVisibleMenu { _ in options(for: button) }
-                }
-                let choices = personas.map { persona in
-                    UIAction(title: persona.name) { _ in select(.persona(persona.id)) }
-                }
-                button.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(children: [back] + choices) }
-            })
-        }
+                button.contextMenuInteraction?.updateVisibleMenu { _ in options(for: button) }
+            }
+            let create = UIAction(title: "Create a persona", image: UIImage(systemName: "plus")) { _ in select(.persona("actas")) }
+            let choices = [create] + personas.map { persona in
+                UIAction(title: persona.name, subtitle: "/" + persona.id) { _ in select(.persona(persona.id)) }
+            }
+            button.contextMenuInteraction?.updateVisibleMenu { _ in UIMenu(children: [back] + choices) }
+        })
         return UIMenu(children: items)
     }
 }

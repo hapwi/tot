@@ -113,6 +113,22 @@ extension ProtocolChecks {
         check(inline.runs.contains { $0.link?.absoluteString == "https://tot.example" })
         print("Markdown: block quote separation, headings, literal fenced and partial streamed code, lists, native links: passed")
 
+        let facts = #"{"type":"facts","title":"Week 11 injury update","rows":[{"label":"Bijan Robinson","value":"Questionable"}],"source":{"label":"ESPN","url":"https://espn.com"}}"#
+        let reply = "Here is the update.\n\n```tot-result\n\(facts)\n```\n\nStart **Bijan** if he plays.\n\n```json\n{\"literal\": true}\n```"
+        let segments = ResultSegment.split(reply)
+        check(segments.count == 3, "Prose, card and later prose with genuine code keep their order")
+        if case .card(let card) = segments[1] { check(card.title == "Week 11 injury update") } else { check(false, "A valid tot-result block is a native card") }
+        if case .markdown(let code) = segments[2] { check(code.hasPrefix("Start **Bijan**") && code.contains("```json")) } else { check(false, "Other fenced code stays Markdown") }
+        check(ResultSegment.split("Before\n\n```tot-result\n{\"type\":\"facts\"}\n```") == [.markdown("Before")], "Invalid presentation data is hidden, not shown as code")
+        check(ResultSegment.split("Streaming\n\n```tot-result\n{\"type\":\"fa") == [.markdown("Streaming")], "A still-streaming block stays hidden")
+        check(ResultSegment.split("````md\n```tot-result\n\(facts)\n```\n````").count == 1, "An example inside a longer fence stays literal")
+        check(!ResultSegment.prose(reply).contains("tot-result"))
+        check(TotResultCard(json: #"{"type":"score","league":"NFL","status":"final","teams":[{"name":"A","score":116.6},{"name":"B","score":98.25}],"source":{"label":"Sleeper"}}"#) != nil)
+        check(TotResultCard(json: #"{"type":"score","league":"NFL","status":"final","teams":[{"name":"A","score":null},{"name":"B","score":3}],"source":{"label":"Sleeper"}}"#) == nil, "A final score needs both scores")
+        check(TotResultCard(json: #"{"type":"agenda","title":"Today","timeZone":"America/New_York","events":[{"title":"Standup","allDay":null}],"source":{"label":"Calendar"}}"#) != nil)
+        check(TotResultCard(json: #"{"type":"facts","title":"x","rows":[{"label":"a","value":"b"}],"source":{"label":"s","url":"http://insecure.example"}}"#) == nil, "Source links must be HTTPS")
+        print("Result cards: shared contract shapes, ordering, hidden invalid or streaming blocks, literal code: passed")
+
         let sample = #"{"instanceId":"i","messages":[],"preferences":{},"selection":{"providerId":"codex","modelId":"sol","options":{"reasoningEffort":"low","fastMode":true}},"coordinator":{"backend":"tot-t3","composerCatalog":{"providers":[{"providerInstanceId":"codex","models":[{"id":"sol","label":"Sol","options":[{"id":"reasoningEffort","label":"Reasoning","type":"select","options":[{"id":"low","label":"Low"}],"currentValue":"low"}]}]}]}}}"#
         let state = try JSONDecoder().decode(BackendState.self, from: Data(sample.utf8))
         check(state.selection?.options?["fastMode"] == .flag(true))
@@ -144,6 +160,9 @@ extension ProtocolChecks {
         check(fallback.conversationHost(in: [result]) == fallback.conversationHost(in: [result, later]), "Unrelated later replies must not move a result card")
         let rows = ConversationRow.build(messages: [result, later], activityStarts: [:], tasks: [task])
         check(!rows.contains { if case .task("task") = $0 { return true }; return false }, "A worker result hosts its task actions without a duplicate task card")
+        check(TaskSummary.plainSummary("**Hex** research: see [the report](https://hex.example/r) for details") == "Hex research: see the report for details", "Task previews never show Markdown furniture")
+        let unnamed = try JSONDecoder().decode(TaskSummary.self, from: Data(#"{"id":"hex","title":"Research","project":"","state":"done","label":"Done","activity":"Found **three** sources"}"#.utf8))
+        check(unnamed.outcomeStatus == "Done" && unnamed.outcomeChanged == "Found three sources")
         var live = LiveThread()
         func apply(_ text: String) throws { check(live.apply(try JSONDecoder().decode(LiveThread.Frame.self, from: Data(text.utf8)))) }
         try apply(#"{"type":"snapshot","runs":[{"id":"r","status":"running"}],"replies":[],"activity":[]}"#)

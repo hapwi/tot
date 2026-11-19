@@ -17,8 +17,10 @@ struct WorkerResultCard: View {
         task?.resultSummaries.first { $0.messageId == message.sourceID }?.summary ?? result.result
     }
 
+    /// The first prose line; a result card is presentation data, never preview text.
     private var preview: String {
-        String((result.unreported ? result.summary : narrative.split(separator: "\n").first.map(String.init) ?? "").prefix(240))
+        let prose = ResultSegment.prose(narrative).trimmingCharacters(in: .whitespacesAndNewlines)
+        return String((result.unreported ? result.summary : prose.split(separator: "\n").first.map(String.init) ?? "").prefix(240))
     }
 
     private var hasDetails: Bool {
@@ -56,7 +58,7 @@ struct WorkerResultCard: View {
             }.font(.tot(.caption)).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
             if showsDetails {
                 Divider()
-                MarkdownView(text: narrative, resultDetails: true)
+                ResultMarkdown(text: narrative, resultDetails: true)
                 HStack {
                     if task != nil {
                         Button("Work details", systemImage: "checklist") { taskDetails = true }
