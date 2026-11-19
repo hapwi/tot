@@ -8,6 +8,7 @@ import {
   usageLimits,
   type UsageSummary,
 } from "../src/shared/usage.ts";
+import { usageVisualSnapshot, usageVisualView } from "../web/src/lib/chat/usage-visual.ts";
 import { readUsage } from "../src/chat/usage.ts";
 
 const bucket = {
@@ -68,7 +69,7 @@ const config = {
             kind: "session",
             label: "Five hours",
             usedPercent: 100,
-            resetsAt: "2026-11-17T05:00:00Z",
+            resetsAt: new Date(Date.now() + 3_600_000).toISOString(),
           },
         ],
       },
@@ -119,12 +120,21 @@ test("usage windows use the viewer's calendar and explicit 24-hour bounds across
   assert.equal(hourly.resolution, "hour");
 });
 
-function fixture(allUnpriced = false) {
+function fixture(
+  allUnpriced = false,
+  initial = config,
+  onRefresh?: (input: unknown) => typeof config,
+) {
+  let snapshot = initial;
   const calls: string[] = [];
   const rpc = {
-    request: async (method: string, _input: unknown, options?: any) => {
+    request: async (method: string, input: unknown, options?: any) => {
       calls.push(method);
-      if (method === "server.getConfig") return structuredClone(config);
+      if (method === "server.getConfig") return structuredClone(snapshot);
+      if (method === "server.refreshProviders") {
+        snapshot = onRefresh?.(input) ?? snapshot;
+        return { providers: snapshot.providers };
+      }
       if (method === "server.getUsageSummary")
         return allUnpriced
           ? {
@@ -155,7 +165,10 @@ test("Tot's read-only usage tool exposes real reset evidence without transcript 
   const result = await readUsage(f.chat, { days: 7, timeZone: "America/Phoenix" }, () => {});
   const value = result.structuredContent as any;
   assert.equal(value.limits[0].limits.windows[0].usedPercent, 100);
-  assert.equal(value.limits[0].limits.windows[0].resetsAt, "2026-11-17T05:00:00Z");
+  assert.equal(
+    value.limits[0].limits.windows[0].resetsAt,
+    config.providers[0]!.usageLimits.windows[0]!.resetsAt,
+  );
   assert.equal(value.usage.tokens, 400);
   assert.doesNotMatch(JSON.stringify(value), /private\/not-for-model/);
   assert.deepEqual(f.calls, [
@@ -221,10 +234,66 @@ test("a usage read the user asked to see carries its own limits snapshot, narrow
   assert.deepEqual((other.structuredContent as any).unmatchedProviders, ["grok"]);
   await assert.rejects(
     readUsage(fixture().chat, { show: "yes" }, () => {}),
-    /show as a boolean/,
+    /show and refresh as booleans/,
   );
   await assert.rejects(
     readUsage(fixture().chat, { providers: "codex" }, () => {}),
     /driver names/,
   );
+});
+
+test("a Claude window past reset triggers a fresh scoped probe before answering", async () => {
+  const old = structuredClone(config);
+  const provider = old.providers[0]!;
+  Object.assign(provider, {
+    instanceId: "work-claude",
+    driver: "claudeAgent",
+    installed: true,
+    auth: { status: "authenticated" },
+  });
+  const session = provider.usageLimits.windows[0]!;
+  Object.assign(session, {
+    label: "Session",
+    resetsAt: new Date(Date.now() - 1000).toISOString(),
+    usedPercent: 98,
+  });
+  provider.usageLimits.windows.push({
+    ...session,
+    id: "weekly",
+    kind: "weekly",
+    label: "Weekly",
+    resetsAt: new Date(Date.now() + 86400000).toISOString(),
+    usedPercent: 45,
+  });
+  const updated = structuredClone(old);
+  Object.assign(updated.providers[0]!.usageLimits.windows[0]!, {
+    usedPercent: 3,
+    resetsAt: new Date(Date.now() + 3600000).toISOString(),
+  });
+  for (const fresh of [true, false]) {
+    const f = fixture(false, old, (input) => {
+      assert.deepEqual(input, { fresh: true, instanceId: "work-claude" });
+      if (!fresh) throw new Error("quota service offline");
+      return updated;
+    });
+    const result = await readUsage(f.chat, { providers: ["claude"] }, () => {});
+    const value = result.structuredContent as any;
+    assert.equal(f.calls.filter((call) => call === "server.refreshProviders").length, 1);
+    assert.deepEqual(
+      value.limits[0].limits.windows.map((w: any) => w.usedPercent),
+      fresh ? [3, 45] : [45],
+    );
+    if (!fresh) {
+      assert.deepEqual(value.limits[0].limits.awaitingPostResetReading, ["Session"]);
+      assert.ok(value.refreshError);
+    }
+  }
+  const f = fixture(false, old);
+  const card = await readUsage(f.chat, { providers: ["claude"], show: true }, () => {});
+  const view = usageVisualView(usageVisualSnapshot(card.structuredContent)!, Date.now());
+  assert.deepEqual(
+    view.pools[0]!.windows.map((w) => w.remainingPercent),
+    [55],
+  );
+  assert.ok(view.notices.some((n) => n.message.includes("Session")));
 });

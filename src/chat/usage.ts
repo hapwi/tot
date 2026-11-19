@@ -1,3 +1,4 @@
+import { limitsSnapshot, resetPassed, usageSnapshotAt } from "../shared/usage-limits.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { McpTool, McpResult } from "../shared/worker-mcp.ts";
 import {
@@ -7,22 +8,24 @@ import {
   usageLimits,
   usageWindow,
 } from "../shared/usage.ts";
-export const usageTool: McpTool & { annotations: { readOnlyHint: true; destructiveHint: false } } = {
-  name: "tot_usage",
-  annotations: { readOnlyHint: true, destructiveHint: false },
-  description:
-    "Read this Tot host's provider limits, checked times and reset windows before planning work near an account limit. Defaults to current limit snapshots only. Set days (1,7,30,90) for recorded token use, estimated cost, sessions and per-model totals, using the user's IANA timeZone. Limits and transcript usage are different: token/cost totals do not establish remaining account quota, and missing or stale limits are unknown. Unpriced records are not free usage. This is read-only, never switches providers, grants retries, redeems credits, or overrides a stop or budget wait. Fresh native limit/reset evidence remains authoritative. Set show:true only when the user asks to see their limits or usage: the chat then renders this exact snapshot as a limits visual, so reply with the takeaway instead of restating each window. Planning checks omit show and stay quiet. providers narrows the result (and visual) to the drivers the user named, such as codex, claudeAgent, cursor, grok, opencode or antigravity; omit it for all providers.",
-  inputSchema: {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      days: { type: "integer", enum: [1, 7, 30, 90] },
-      timeZone: { type: "string" },
-      show: { type: "boolean" },
-      providers: { type: "array", items: { type: "string" }, maxItems: 12 },
+export const usageTool: McpTool & { annotations: { readOnlyHint: true; destructiveHint: false } } =
+  {
+    name: "tot_usage",
+    annotations: { readOnlyHint: true, destructiveHint: false },
+    description:
+      "Read this Tot host's provider limits, checked times and reset windows before planning work near an account limit. Showing limits or encountering an expired window requests a fresh provider reading. Set refresh:true for a recheck even when the saved window has time left. Set days (1,7,30,90) for recorded token use, estimated cost, sessions and per-model totals, using the user's IANA timeZone. Limits and transcript usage are different: token/cost totals do not establish remaining account quota, and missing or stale limits are unknown. Unpriced records are not free usage. This is read-only, never switches providers, grants retries, redeems credits, or overrides a stop or budget wait. Fresh native limit/reset evidence remains authoritative. Set show:true only when the user asks to see their limits or usage: the chat then renders this exact snapshot as a limits visual, so reply with the takeaway instead of restating each window. Planning checks omit show and stay quiet. providers narrows the result (and visual) to the drivers the user named, such as codex, claudeAgent, cursor, grok, opencode or antigravity; omit it for all providers.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        days: { type: "integer", enum: [1, 7, 30, 90] },
+        timeZone: { type: "string" },
+        show: { type: "boolean" },
+        refresh: { type: "boolean" },
+        providers: { type: "array", items: { type: "string" }, maxItems: 12 },
+      },
     },
-  },
-};
+  };
 export async function readUsageConfig(chat: T3ChatCoordinator, assertCurrent?: () => void) {
   const config = await chat.rpc.request("server.getConfig", {});
   assertCurrent?.();
@@ -73,8 +76,11 @@ export async function readUsage(
 ): Promise<McpResult> {
   assertCurrent();
   if (
-    Object.keys(args).some((key) => !["days", "timeZone", "show", "providers"].includes(key)) ||
+    Object.keys(args).some(
+      (key) => !["days", "timeZone", "show", "refresh", "providers"].includes(key),
+    ) ||
     (args.show !== undefined && typeof args.show !== "boolean") ||
+    (args.refresh !== undefined && typeof args.refresh !== "boolean") ||
     (args.providers !== undefined &&
       (!Array.isArray(args.providers) ||
         args.providers.length > 12 ||
@@ -85,7 +91,7 @@ export async function readUsage(
       (typeof args.timeZone !== "string" || args.timeZone.length > 80))
   )
     throw new Error(
-      "Choose days 1, 7, 30 or 90 (or omit days for limits only), show as a boolean and providers as driver names.",
+      "Choose days 1, 7, 30 or 90 (or omit days for limits only), show and refresh as booleans and providers as driver names.",
     );
   const drivers = args.providers as string[] | undefined;
   const wanted = drivers?.length
@@ -100,7 +106,43 @@ export async function readUsage(
     typeof args.timeZone === "string"
       ? args.timeZone
       : Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const config = await readUsageConfig(chat, assertCurrent);
+  let config = await readUsageConfig(chat, assertCurrent);
+  const selectedLimits = usageLimits(config.providers, config.usageLimitSources).filter((entry) =>
+    includes(entry.provider),
+  );
+  const now = Date.now();
+  let refreshError: string | undefined;
+  if (
+    args.refresh === true ||
+    args.show === true ||
+    selectedLimits.some(({ limits }) => limits?.windows.some((w) => w && resetPassed(w, now)))
+  ) {
+    const refreshAll =
+      !wanted ||
+      config.usageLimitSources?.some((source) =>
+        source?.accounts.some((account) => account && includes(account.driver)),
+      );
+    const targets = refreshAll
+      ? [undefined]
+      : config.providers.flatMap((provider) =>
+          provider?.enabled && includes(provider.driver) ? [provider.instanceId] : [],
+        );
+    if (targets.length) {
+      const results = await Promise.allSettled(
+        targets.map((instanceId) =>
+          chat.rpc.request("server.refreshProviders", {
+            fresh: true,
+            ...(instanceId ? { instanceId } : {}),
+          }),
+        ),
+      );
+      assertCurrent();
+      if (results.some((result) => result.status === "rejected"))
+        refreshError =
+          "The host could not refresh all requested limits. Check the time of each reading.";
+      config = await readUsageConfig(chat, assertCurrent);
+    }
+  }
   let usage;
   if (args.days !== undefined) {
     const range = usageWindow(Number(args.days), timeZone);
@@ -131,12 +173,20 @@ export async function readUsage(
       pricing: summary.pricing,
     };
   }
-  const limits = usageLimits(config.providers, config.usageLimitSources).filter((entry) =>
+  const current = usageSnapshotAt(
+    limitsSnapshot(config.providers, config.usageLimitSources),
+    Date.now(),
+  );
+  const limits = usageLimits(current.providers, current.sources).filter((entry) =>
     includes(entry.provider),
   );
-  const visual = args.show === true ? limitsVisual(config, wanted) : undefined;
+  const visual =
+    args.show === true
+      ? limitsVisual({ providers: current.providers, usageLimitSources: current.sources }, wanted)
+      : undefined;
   const value = {
     limits,
+    ...(refreshError ? { refreshError } : {}),
     ...(usage ? { usage } : {}),
     ...(wanted
       ? {
