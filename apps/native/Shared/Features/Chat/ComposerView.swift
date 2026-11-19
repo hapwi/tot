@@ -130,7 +130,8 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: showStop ? 88 : 44) {
+        return ComposerInputLayout(expansion: expanded ? 1 : 0, recordingRow: expanded && voiceActive ? 1 : 0,
+                                   actionsWidth: showStop ? 88 : 44) {
             attachmentControl
             ComposerTextView(text: $composer.composerText,
                 focused: Binding(get: { focused }, set: { focused = $0 }),
@@ -446,14 +447,13 @@ private struct DictationWaveform: View {
                 ForEach(0..<count, id: \.self) { index in
                     Capsule().fill(.primary)
                         .frame(maxWidth: 3)
-                        .frame(height: 2 + levels[levels.count - count + index] * 26)
+                        .frame(height: 2 + levels[levels.count - count + index] * max(0, geometry.size.height - 2))
                         .opacity(0.35 + Double(levels[levels.count - count + index]) * 0.65)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .animation(reduceMotion ? nil : .linear(duration: 0.075), value: levels)
         }
-        .frame(height: 28)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(dictation.phase == .recording ? "Recording dictation" : "Dictation")
         .task(id: dictation.phase) {
