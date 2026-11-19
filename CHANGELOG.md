@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Desktop theme changes apply text, buttons and backgrounds together immediately.
+
 - Tot can correct a missing user quote when saving specialist profiles or changing a custom style.
 
 - On iPhone, the reconnecting notice sits above the composer and the saved chat stays in place. Tot keeps retrying the saved host while the app is open and retries right away when the network changes or you return to the app.

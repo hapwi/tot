@@ -1348,3 +1348,10 @@ html[data-tot-overlay-pending]
 .tot-mini-chat[data-minimized] .tot-composer-main textarea {
   scrollbar-width: none;
 }
+
+html.tot-switching-theme,
+html.tot-switching-theme *,
+html.tot-switching-theme *::before,
+html.tot-switching-theme *::after {
+  transition: none !important;
+}
