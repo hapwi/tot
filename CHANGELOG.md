@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Checking provider limits in chat now refreshes expired readings. After a reset, the limits card shows which allowance is awaiting confirmation and keeps the other reported windows visible.
+
 - On iPhone, the dictation waveform beside Send lines up with the stop square. Starting voice turns the plus into Cancel along with the waveform, with the keyboard open or closed.
 - Scrolling the iPhone conversation back to the newest message by hand hides the down arrow. Small movements near the bottom keep it hidden.
 - The iPhone transcript lays out recent history on opening and scrolls behind the composer without cutting rows off early.

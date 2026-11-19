@@ -25,6 +25,7 @@ export interface LimitWindow {
 
 export interface Limits {
   readonly checkedAt: string;
+  readonly awaitingPostResetReading?: readonly string[];
   readonly windows: readonly LimitWindow[];
   readonly credentialFingerprint?: string;
   readonly resetCredits?: {
@@ -61,6 +62,13 @@ export function parseLimits(raw: RawLimits | null | undefined): Limits | undefin
   const credits = raw.resetCredits;
   return {
     checkedAt: raw.checkedAt,
+    ...(Array.isArray(raw.awaitingPostResetReading)
+      ? {
+          awaitingPostResetReading: raw.awaitingPostResetReading.filter(
+            (label): label is string => typeof label === "string",
+          ),
+        }
+      : {}),
     windows,
     ...(raw.credentialFingerprint ? { credentialFingerprint: raw.credentialFingerprint } : {}),
     ...(credits
@@ -291,8 +299,14 @@ export function collectLimitAccounts(snapshot: LimitsSnapshot): readonly LimitAc
 export function limitsNotice(limits: Limits): string | null {
   if (limits.unavailable?.reason === "unsupported")
     return limits.unavailable.message ?? "This account has no subscription limits.";
+  const pending = limits.awaitingPostResetReading?.length
+    ? `${limits.awaitingPostResetReading.join(", ")}: Waiting for a post-reset reading.`
+    : null;
   if (limits.unavailable?.reason === "probeFailed")
-    return limits.unavailable.message ?? "Could not read limits.";
+    return [limits.unavailable.message ?? "Could not read limits.", pending]
+      .filter(Boolean)
+      .join(" ");
+  if (pending) return pending;
   return limits.windows.length === 0 ? "No limits reported." : null;
 }
 
@@ -698,9 +712,8 @@ export function remainingPercent(window: LimitWindow): number {
 }
 
 /** A reset time that has passed means the reported value predates the reset. */
-export function resetPassed(window: LimitWindow, now: number): boolean {
-  const at = resetMillis(window);
-  return at !== null && at <= now;
+export function resetPassed(window: { readonly resetsAt?: string | null }, now: number): boolean {
+  return !!window.resetsAt && Date.parse(window.resetsAt) <= now;
 }
 
 export function elapsedShare(window: LimitWindow, now: number): number | null {
@@ -754,11 +767,42 @@ export function resetCreditKey(account: ReturnType<typeof collectLimitAccounts>[
   );
 }
 
+/** A previous allowance is no longer evidence once that window's reset has passed. */
+function currentWindows(limits: RawLimits, now: number): RawLimits {
+  const windows = limits.windows ?? [];
+  const expired = windows.flatMap((window) =>
+    window && resetPassed(window, now) ? [window.label] : [],
+  );
+  if (!expired.length) return limits;
+  return {
+    ...limits,
+    windows: windows.filter((window) => window && !resetPassed(window, now)),
+    awaitingPostResetReading: expired,
+  };
+}
+
+/** Use the capture time for saved chat cards, and the current time for live views. */
+export function usageSnapshotAt(snapshot: LimitsSnapshot, now: number) {
+  return {
+    providers: snapshot.providers.map((provider) =>
+      provider.usageLimits
+        ? { ...provider, usageLimits: currentWindows(provider.usageLimits, now) }
+        : provider,
+    ),
+    sources: snapshot.sources.map((source) => ({
+      ...source,
+      accounts: source.accounts.map((account) =>
+        account ? { ...account, usageLimits: currentWindows(account.usageLimits, now) } : account,
+      ),
+    })),
+  };
+}
+
 export function phoneLimitSnapshot(
   providers: Config["providers"],
   sources: Config["usageLimitSources"],
 ) {
-  const snapshot = limitsSnapshot(providers, sources);
+  const snapshot = usageSnapshotAt(limitsSnapshot(providers, sources), Date.now());
   return {
     accounts: collectLimitAccounts(snapshot).map((account) => ({
       id: account.key,

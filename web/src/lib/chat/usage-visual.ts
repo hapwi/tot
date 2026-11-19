@@ -2,6 +2,7 @@ import {
   collectExternalUsageLinks,
   collectLimitAccounts,
   collectLimitNotices,
+  usageSnapshotAt,
   collectLimitPools,
   resetMillis,
   type LimitsSnapshot,
@@ -96,9 +97,10 @@ const SNAPSHOT_AGE_MS = 10 * 60_000;
 /** Present the limits exactly as one tot_usage read captured them, never the host's later state. */
 export function usageVisualView(visual: UsageVisualSnapshot, now: number) {
   const readAt = Date.parse(visual.readAt);
-  const accounts = collectLimitAccounts(visual.snapshot);
+  const current = usageSnapshotAt(visual.snapshot, readAt);
+  const accounts = collectLimitAccounts(current);
+  const notices = collectLimitNotices(current);
   const pools = collectLimitPools(accounts, readAt);
-  const notices = collectLimitNotices(visual.snapshot);
   const links = collectExternalUsageLinks(visual.snapshot);
   let firstReset = Infinity;
   for (const account of accounts) {

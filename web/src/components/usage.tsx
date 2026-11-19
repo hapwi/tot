@@ -48,6 +48,7 @@ import {
   collectExternalUsageLinks,
   collectLimitAccounts,
   collectLimitNotices,
+  usageSnapshotAt,
   collectLimitPools,
   cursorUsageWindowDetails,
   displayLimitWindows,
@@ -790,8 +791,9 @@ export function UsageView({
 
   const view = useMemo(() => {
     if (!snapshot) return null;
-    const pools = collectLimitPools(collectLimitAccounts(snapshot), now);
-    const notices = collectLimitNotices(snapshot);
+    const current = usageSnapshotAt(snapshot, now);
+    const pools = collectLimitPools(collectLimitAccounts(current), now);
+    const notices = collectLimitNotices(current);
     const links = collectExternalUsageLinks(snapshot);
     const drivers = [
       ...new Set([

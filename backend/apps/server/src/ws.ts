@@ -2195,8 +2195,9 @@ const layerWsRpc = (
           ),
         [WS_METHODS.serverRefreshProviders]: (input) =>
           Effect.gen(function* () {
-            if (input.refreshModels) {
-              yield* modelManifest.forceRefresh;
+            if (input.refreshModels) yield* modelManifest.forceRefresh;
+            // Workspace refreshes invalidate their own cache in the registry.
+            if (input.refreshModels || (input.fresh && !(input.cwd && input.instanceId))) {
               const instances = yield* providerInstances.listInstances;
               yield* Effect.forEach(
                 instances.filter(
@@ -2206,6 +2207,7 @@ const layerWsRpc = (
                 (instance) =>
                   Effect.gen(function* () {
                     yield* instance.invalidateCaches ?? Effect.void;
+                    if (!input.refreshModels) return;
                     const maintenance = yield* instance.snapshot.resolveMaintenance({
                       fresh: true,
                     });
