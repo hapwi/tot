@@ -9,6 +9,8 @@ import type { Store } from "../store.ts";
 import type { WorkRow } from "../shared/records.ts";
 import type { CoordinatorBinding } from "../provider/coordinator-base.ts";
 import type { T3ChatCoordinator } from "./coordinator.ts";
+import type { answerInput } from "../http-input.ts";
+import { answerValues } from "../shared/client-answers.ts";
 
 export class Coordinators {
   store;
@@ -98,12 +100,23 @@ export class Coordinators {
   reconcile(id: string) {
     return (this.chat.session(id) ? this.chat : this.native).reconcile(id);
   }
-  answer(
-    input: Parameters<T3ChatCoordinator["answer"]>[0] &
-      Parameters<ProviderCoordinator["answer"]>[0],
-  ) {
-    const request = this.store.get(`chat-request:${input.key}`);
-    return (request ? this.chat : this.native).answer(input);
+  /** Each owner receives answers in its own wire shape; the request key decides the owner. */
+  answer(input: ReturnType<typeof answerInput>) {
+    if (this.store.get(`chat-request:${input.key}`)) return this.chat.answer(input);
+    const { schemaHash: _schemaHash, answers, ...rest } = input;
+    return this.native.answer({
+      ...rest,
+      ...(answers === undefined
+        ? {}
+        : {
+            answers: Object.fromEntries(
+              Object.entries(answers).map(([id, answer]) => [
+                id,
+                { answers: answerValues(answer) },
+              ]),
+            ),
+          }),
+    });
   }
   // Only Tot Chat's own backend records facts; the older direct-provider coordinator cannot.
   recordFact(fact: Parameters<T3ChatCoordinator["recordFact"]>[0]) {

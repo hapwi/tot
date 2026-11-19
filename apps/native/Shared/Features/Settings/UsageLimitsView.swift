@@ -10,7 +10,13 @@ struct UsageLimitsView: View {
         Group {
             if let limits = store.limits {
                 if let snapshot = limits.snapshot, !snapshot.isEmpty {
+                    let freshness = Freshness(snapshot.accounts)
                     List {
+                        if let caption = freshness.caption {
+                            Section {} header: {
+                                caption.font(.tot(.caption2)).foregroundStyle(.secondary).textCase(nil)
+                            }
+                        }
                         ForEach(snapshot.accounts) { account in
                             Section {
                                 ForEach(account.windows) { window in
@@ -32,13 +38,10 @@ struct UsageLimitsView: View {
                                     VStack(alignment: .leading, spacing: 3) {
                                         Text([account.label, account.plan].compactMap { $0 }.joined(separator: " · "))
                                             .accessibilityAddTraits(.isHeader)
-                                        if let date = NativeTimestampParser.parse(account.checkedAt) {
-                                            Group {
-                                                if account.stale { Text("Last known limits · \(date, format: .relative(presentation: .named))") }
-                                                else { Text("Checked \(date, format: .relative(presentation: .named))") }
-                                            }
-                                            .font(.tot(.caption2))
-                                            .foregroundStyle(.secondary)
+                                        if account.stale, freshness.mixed, let date = NativeTimestampParser.parse(account.checkedAt) {
+                                            Text("Last known limits · \(date, format: .relative(presentation: .named))")
+                                                .font(.tot(.caption2))
+                                                .foregroundStyle(.secondary)
                                         }
                                     }
                                 }.textCase(nil)
@@ -81,5 +84,29 @@ struct UsageLimitsView: View {
         .confirmationDialog("Use a reset credit?", item: $redeeming) { account in
             Button("Use one credit for \(account.label)") { Task { await store.limits?.redeem(account) } }
         }
+    }
+}
+
+/// One freshness caption for the page. Current accounts report the oldest check among them; when every
+/// account is showing last known limits, the caption says so. Stale accounts beside current ones keep
+/// their own date because it differs from the page caption.
+private struct Freshness {
+    let checked: Date?
+    let lastKnown: Date?
+    let mixed: Bool
+
+    init(_ accounts: [ProviderLimits.Account]) {
+        func oldest(_ stale: Bool) -> Date? {
+            accounts.filter { $0.stale == stale }.compactMap { NativeTimestampParser.parse($0.checkedAt) }.min()
+        }
+        checked = oldest(false)
+        lastKnown = oldest(true)
+        mixed = accounts.contains(where: \.stale) && accounts.contains(where: { !$0.stale })
+    }
+
+    var caption: Text? {
+        if let checked { return Text("Checked \(checked, format: .relative(presentation: .named))") }
+        if let lastKnown, !mixed { return Text("Last known limits · \(lastKnown, format: .relative(presentation: .named))") }
+        return nil
     }
 }

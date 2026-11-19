@@ -2,6 +2,7 @@ import { coordinatorTools } from "./provider/coordinator.ts";
 import { isRecord } from "./shared/json.ts";
 import type { TotToolArguments, TotToolName } from "./shared/tool-contracts.ts";
 import type { RouteInput } from "./shared/routing.ts";
+import type { ClientAnswer } from "./shared/client-answers.ts";
 
 /** Validate the public catalog at the HTTP boundary; ownership checks remain in each service. */
 function matches(schema: unknown, value: unknown, root = false, depth = 0): boolean {
@@ -103,8 +104,11 @@ export function selectionInput(value: Record<string, unknown>) {
     throw new Error("Invalid model options.");
   return { ...fields, options: options as Record<string, string | boolean> | undefined };
 }
+const stringList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
 export function answerInput(value: Record<string, unknown>) {
-  const { key, decision } = strings(value, ["key"], ["decision"]);
+  const { key, decision, schemaHash } = strings(value, ["key"], ["decision", "schemaHash"]);
   const decisions = ["accept", "acceptForSession", "acceptAlways", "decline", "cancel"] as const;
   const chosen = decisions.find((choice) => choice === decision);
   if (decision !== undefined && !chosen) throw new Error("Invalid provider decision.");
@@ -114,16 +118,17 @@ export function answerInput(value: Record<string, unknown>) {
     (!isRecord(answers) ||
       Object.values(answers).some(
         (answer) =>
-          !isRecord(answer) ||
-          !Array.isArray(answer.answers) ||
-          answer.answers.some((entry) => typeof entry !== "string"),
+          typeof answer !== "string" &&
+          !stringList(answer) &&
+          !(isRecord(answer) && stringList(answer.answers)),
       ))
   )
     throw new Error("Invalid provider answers.");
   return {
     key,
     decision: chosen,
-    answers: answers as Record<string, { answers: string[] }> | undefined,
+    schemaHash,
+    answers: answers as Record<string, ClientAnswer> | undefined,
   };
 }
 export function messageInput(value: Record<string, unknown>) {

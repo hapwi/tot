@@ -2,8 +2,11 @@ import XCTest
 
 @MainActor
 final class ViewportTests: XCTestCase {
-    private func launch(result: Bool = false, completion: Bool = false) -> XCUIApplication {
+    private func launch(result: Bool = false, completion: Bool = false, voicePreview: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
+        // Microphone-free dictation stand-in (debug builds): Dictate shows the live-style waveform
+        // with synthetic levels; Cancel and Finish return to the editor without inserting text.
+        if voicePreview { app.launchEnvironment["TOT_UI_VOICE_PREVIEW"] = "1" }
         app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
         app.launchEnvironment["TOT_UI_RESULT_FIXTURE"] = result ? "1" : "0"
         app.launchEnvironment["TOT_UI_COMPLETION_FIXTURE"] = completion ? "1" : "0"
@@ -90,19 +93,21 @@ final class ViewportTests: XCTestCase {
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
         app.buttons["Activity"].tap()
         assertLatest(latest, above: app.scrollViews["tot.task-cards"])
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "Activity must not move a pinned reader")
+        XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1, "Activity must not move the composer")
         app.buttons["Activity"].tap()
         assertLatest(latest, above: composer)
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2)
+        XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
         dismissKeyboard(app, composer)
         assertLatest(latest, above: composer)
         XCTAssertEqual(latest.frame.maxY, restingY, accuracy: 2)
 
-        let list = app.scrollViews["tot.transcript"]
-        list.swipeDown(velocity: .slow)
-        list.swipeDown(velocity: .slow)
-        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
-        let reading = rows.allElementsBoundByIndex.first { $0.frame.minY > 150 && $0.frame.maxY < composer.frame.minY - 120 }!
+        let reading = readingRow(app, composer, clearance: 120)
         let position = reading.frame.minY
         composer.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
@@ -194,10 +199,7 @@ final class ViewportTests: XCTestCase {
         card.buttons["Less"].tap()
         capture("live-completion-after-recent-chat")
 
-        let list = app.scrollViews["tot.transcript"]
-        list.swipeDown(velocity: .slow); list.swipeDown(velocity: .slow)
-        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
-        let reading = rows.allElementsBoundByIndex.first { $0.frame.minY > 150 && $0.frame.maxY < composer.frame.minY - 100 }!
+        let reading = readingRow(app, composer, clearance: 100)
         let position = reading.frame.minY
         app.buttons["Result"].tap()
         XCTAssertEqual(reading.frame.minY, position, accuracy: 2)
@@ -292,11 +294,414 @@ final class ViewportTests: XCTestCase {
         capture("draft-restored-after-process-termination")
     }
 
+    /// Tap-to-visible for a send and a follow-up with the keyboard open: the probe reports the
+    /// bubble's first appearance and the first display refresh after that frame was committed.
+    func testTapToVisibleSendAndFollowUp() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_TEST_SEND_PROBE"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["Short"].waitForExistence(timeout: 10))
+        let editor = app.textViews["tot.composer"]
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let control = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["tot.send", "tot.dictate"])).firstMatch
+        var report: [String] = []
+        for message in ["Tap to visible", "Tap to visible follow-up"] {
+            editor.typeText(message)
+            app.buttons["tot.send"].tap()
+            let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'visible='"), object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 5), .completed, "The bubble must reach the screen")
+            let value = control.value as? String ?? ""
+            report.append(value)
+            guard let start = value.range(of: "visible=")?.upperBound, let visible = Int(value[start...].prefix(while: \.isNumber)) else {
+                return XCTFail("No visible measurement in \(value)")
+            }
+            print("TOT_TAP_TO_VISIBLE \(message): \(value)")
+            // Six 60 Hz frames: the send must not wait on the network, disk, a script load or an entrance fade.
+            XCTAssertLessThanOrEqual(visible, 100, value)
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Send must keep the keyboard open")
+        }
+        let attachment = XCTAttachment(string: report.joined(separator: "\n"))
+        attachment.name = "tap-to-visible"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    /// Activity pills float in the slot reserved above the composer: sampled during the transition,
+    /// neither the latest message nor the composer moves, the pill never covers the latest message,
+    /// and a history reader never moves.
+    func testActivityInsetDuringTransitions() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let cards = app.scrollViews["tot.task-cards"]
+        assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
+        for _ in 0..<2 {
+            app.buttons["Activity"].tap()
+            sampleSteady(latest, at: pinnedY)
+            sampleSteady(composer, at: composerY, "The composer moved")
+            if cards.exists { assertLatest(latest, above: cards) }
+        }
+        XCTAssertFalse(cards.exists)
+
+        let reading = readingRow(app, composer)
+        let position = reading.frame.minY
+        for _ in 0..<2 {
+            app.buttons["Activity"].tap()
+            sampleSteady(reading, at: position)
+        }
+        capture("activity-inset-transitions")
+    }
+
+    /// The working pill appears on send and leaves when the reply completes. Its room is reserved
+    /// from the start, so a pinned reader, a history reader and the composer all stay put, and the
+    /// pill never covers the latest message.
+    func testWorkingPillNeverMovesThread() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let pill = app.descendants(matching: .any)["tot.coordinator-working"].firstMatch
+        assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
+        app.buttons["Working"].tap()
+        sampleSteady(latest, at: pinnedY)
+        sampleSteady(composer, at: composerY, "The composer moved")
+        XCTAssertTrue(pill.waitForExistence(timeout: 3))
+        assertLatest(latest, above: pill)
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2)
+        app.buttons["Working"].tap()
+        sampleSteady(latest, at: pinnedY)
+        sampleSteady(composer, at: composerY, "The composer moved")
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "Completion must not drop the thread")
+
+        let reading = readingRow(app, composer)
+        let position = reading.frame.minY
+        for _ in 0..<2 {
+            app.buttons["Working"].tap()
+            sampleSteady(reading, at: position)
+            sampleSteady(composer, at: composerY, "The composer moved")
+        }
+        capture("working-pill-steady")
+    }
+
+    /// T3 mobile-style docked question: bounded above the keyboard, collapsible without losing the
+    /// answers or the chat draft, and arriving or leaving without moving either kind of reader.
+    func testDockedQuestionKeepsPlaceAndDrafts() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let draft = composer.value as? String
+        let card = app.descendants(matching: .any)["tot.request.fixture-question"].firstMatch
+        let bar = app.buttons["tot.request-dock.bar"]
+        assertLatest(latest, above: composer)
+        let pinnedY = latest.frame.minY
+        let composerY = composer.frame.minY
+        // The expanded card overlays the thread above the reserved slot; nothing behind it moves.
+        app.buttons["Question"].tap()
+        sampleSteady(latest, at: pinnedY)
+        sampleSteady(composer, at: composerY, "The composer moved")
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(latest.frame.minY, pinnedY, accuracy: 2, "A docked request must not move a pinned reader")
+        XCTAssertEqual(composer.frame.minY, composerY, accuracy: 1)
+        XCTAssertEqual(card.frame.maxY, composerY - 6, accuracy: 3, "The card floats just above the composer")
+        XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.62, "The card stays bounded")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'tot.request.fixture-question'")).count > 1)
+
+        let narrow = card.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrow'")).firstMatch
+        narrow.tap()
+        XCTAssertTrue(narrow.isSelected)
+        let notes = card.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
+        for _ in 0..<3 where !notes.isHittable { card.swipeUp(velocity: .slow) }
+        notes.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        notes.typeText("Keep it small")
+        let collapse = app.buttons["tot.request-dock.collapse"].firstMatch
+        restoreSoftwareKeyboard(app, field: notes, settling: collapse)
+        XCTAssertLessThanOrEqual(card.frame.maxY, keyboard.frame.minY + 1, "The card stays above the keyboard")
+        XCTAssertGreaterThanOrEqual(card.frame.minY, 0)
+        XCTAssertTrue(app.buttons["tot.request-dock.send"].isHittable)
+        capture("docked-question-keyboard")
+
+        collapse.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        XCTAssertFalse(card.exists)
+        XCTAssertEqual(composer.value as? String, draft, "Collapsing keeps the chat draft")
+        // The collapsed bar fits the reserved slot, so the latest message stays clear of it.
+        assertLatest(latest, above: bar)
+        capture("docked-question-collapsed")
+        bar.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 3))
+        XCTAssertTrue(narrow.isSelected, "Expanding restores the chosen option")
+        XCTAssertEqual(notes.value as? String, "Keep it small", "Expanding restores the typed answer")
+        if keyboard.exists { dismissKeyboard(app, composer) }
+        // The header chevron collapses the same way as the title.
+        let chevron = card.buttons["Collapse request"]
+        settle(chevron)
+        chevron.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        XCTAssertFalse(card.exists)
+        bar.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 3))
+        XCTAssertTrue(narrow.isSelected)
+
+        let reading = readingRow(app, composer)
+        let position = reading.frame.minY
+        let restingComposerY = composer.frame.minY
+        app.buttons["tot.request-dock.collapse"].firstMatch.tap()
+        sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
+        bar.tap()
+        sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
+        app.buttons["Question"].tap()
+        sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
+        XCTAssertFalse(card.exists)
+        app.buttons["Question"].tap()
+        sampleSteady(reading, at: position)
+        sampleSteady(composer, at: restingComposerY, "The composer moved")
+        XCTAssertTrue(card.exists && narrow.isSelected, "A returning request keeps its draft")
+        XCTAssertEqual(composer.value as? String, draft)
+        capture("docked-question-reader-unmoved")
+    }
+
+    /// Scrolls into history and pins one visible row by its own identifier. An element taken from
+    /// `allElementsBoundByIndex` re-resolves by index, so it would follow whichever row the lazy
+    /// stack puts at that index after the next layout.
+    private func readingRow(_ app: XCUIApplication, _ composer: XCUIElement, clearance: CGFloat = 160,
+                            file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let list = app.scrollViews["tot.transcript"]
+        list.swipeDown(velocity: .slow)
+        list.swipeDown(velocity: .slow)
+        Thread.sleep(forTimeInterval: 0.5)
+        let limit = composer.frame.minY - clearance
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
+        guard let id = rows.allElementsBoundByIndex.first(where: { $0.frame.minY > 150 && $0.frame.maxY < limit })?.identifier else {
+            XCTFail("No history row is fully visible above the composer", file: file, line: line)
+            return rows.firstMatch
+        }
+        return app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", id)).firstMatch
+    }
+
+    /// On a device, `typeText` drives the hardware-keyboard path and hides the software keyboard; the
+    /// next touch brings it back and moves everything above it mid-tap. Restore it the way a typing
+    /// user sees it, then wait for the element about to be tapped to stop moving.
+    private func restoreSoftwareKeyboard(_ app: XCUIApplication, field: XCUIElement, settling element: XCUIElement) {
+        field.tap()
+        let keyboard = app.keyboards.firstMatch
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in keyboard.exists && keyboard.frame.height > 150 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed, "The software keyboard must return")
+        Thread.sleep(forTimeInterval: 0.4)
+        settle(element)
+    }
+
+    private func settle(_ element: XCUIElement) {
+        var last = element.frame
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.15)
+            let next = element.frame
+            if abs(next.minY - last.minY) < 0.5 && abs(next.height - last.height) < 0.5 { return }
+            last = next
+        }
+    }
+
+    /// Samples while the cards animate; nothing behind them may move.
+    private func sampleSteady(_ element: XCUIElement, at y: CGFloat, _ message: String = "The reader moved",
+                              file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<6 {
+            XCTAssertEqual(element.frame.minY, y, accuracy: 2, message, file: file, line: line)
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+    }
+
     private func assertLatest(_ latest: XCUIElement, above dock: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         Thread.sleep(forTimeInterval: 0.7)
         XCTAssertTrue(latest.exists, file: file, line: line)
         XCTAssertLessThanOrEqual(latest.frame.maxY, dock.frame.minY + 2, file: file, line: line)
         XCTAssertGreaterThan(latest.frame.maxY, 140, file: file, line: line)
+    }
+
+    func testVoicePreviewSharesCenterlineAndKeepsComposer() {
+        continueAfterFailure = false
+        let app = launch(voicePreview: true)
+        let editor = app.textViews["tot.composer"]
+        let keyboard = app.keyboards.firstMatch
+        // Store rows, not rendered ones: the lazy stack renders a different set once the keyboard opens.
+        let storeRows = storedRows(app)
+        for open in [false, true] {
+            if open {
+                editor.tap()
+                XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+                Thread.sleep(forTimeInterval: 0.6)
+            }
+            let attach = app.buttons["tot.attach"], dictate = app.buttons["tot.dictate"]
+            XCTAssertTrue(dictate.waitForExistence(timeout: 5))
+            let editorFrame = editor.frame, attachFrame = attach.frame, dictateFrame = dictate.frame
+            let reading = visibleRow(app, above: editor)
+            let readingY = reading.frame.minY
+            for finish in [false, true] {
+                dictate.tap()
+                capture("voice-start-\(open ? "expanded" : "compact")")
+                let cancel = app.buttons["tot.dictation.cancel"], done = app.buttons["tot.dictation.finish"]
+                let wave = app.descendants(matching: .any)["tot.dictation.waveform"]
+                XCTAssertTrue(done.waitForExistence(timeout: 2) && cancel.exists && wave.waitForExistence(timeout: 2))
+                Thread.sleep(forTimeInterval: 0.5)
+                XCTAssertEqual(cancel.frame.midY, done.frame.midY, accuracy: 0.5)
+                XCTAssertEqual(wave.frame.midY, done.frame.midY, accuracy: 0.5, "Waveform must share the controls' centerline")
+                assertSameSlot(cancel.frame, attachFrame, "Cancel occupies the plus slot")
+                assertSameSlot(done.frame, dictateFrame, "Finish occupies the voice slot")
+                XCTAssertGreaterThan(wave.frame.minX, cancel.frame.maxX - 1)
+                XCTAssertLessThan(wave.frame.maxX, done.frame.minX + 1)
+                XCTAssertEqual(keyboard.exists, open, "Dictation must not change keyboard focus")
+                XCTAssertEqual(reading.frame.minY, readingY, accuracy: 1, "Dictation must not move the transcript")
+                capture("voice-recording-\(open ? "expanded" : "compact")")
+                (finish ? done : cancel).tap()
+                XCTAssertTrue(dictate.waitForExistence(timeout: 2))
+                Thread.sleep(forTimeInterval: 0.5)
+                XCTAssertFalse(wave.exists, "The waveform leaves the accessibility tree once idle")
+                XCTAssertEqual(editor.frame, editorFrame, "Dictation must keep the composer's frame")
+                XCTAssertEqual(attach.frame, attachFrame)
+                XCTAssertEqual(keyboard.exists, open)
+                XCTAssertEqual(reading.frame.minY, readingY, accuracy: 1, "Ending dictation must not move the transcript")
+                XCTAssertEqual(storedRows(app), storeRows, "Finishing never sends")
+            }
+        }
+    }
+
+    /// Controls swapped into the same slot can report accessibility bounds that differ by a fraction
+    /// of a point; the slot is the same when centers match and sizes agree within a pixel.
+    private func assertSameSlot(_ actual: CGRect, _ slot: CGRect, _ message: String,
+                                file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(actual.midX, slot.midX, accuracy: 0.5, message, file: file, line: line)
+        XCTAssertEqual(actual.midY, slot.midY, accuracy: 0.5, message, file: file, line: line)
+        XCTAssertEqual(actual.width, slot.width, accuracy: 1, message, file: file, line: line)
+        XCTAssertEqual(actual.height, slot.height, accuracy: 1, message, file: file, line: line)
+    }
+
+    /// The fixture transcript probe's store row count and last row id, unaffected by what is rendered.
+    private func storedRows(_ app: XCUIApplication) -> String {
+        let value = app.scrollViews["tot.transcript"].value as? String ?? ""
+        return value.components(separatedBy: " following=").first ?? value
+    }
+
+    /// The lowest history row fully visible above `element`, pinned by its own identifier.
+    private func visibleRow(_ app: XCUIApplication, above element: XCUIElement,
+                            file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let limit = element.frame.minY - 8
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
+        guard let id = rows.allElementsBoundByIndex.last(where: { $0.frame.minY > 100 && $0.frame.maxY < limit })?.identifier else {
+            XCTFail("No history row is fully visible above the composer", file: file, line: line)
+            return rows.firstMatch
+        }
+        return app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@", id)).firstMatch
+    }
+
+    func testEditorHoldsOffsetUntilTextOverflows() {
+        continueAfterFailure = false
+        let app = launch()
+        let editor = app.textViews["tot.composer"]
+        let state = app.descendants(matching: .any)["tot.composer.state"]
+        let keyboard = app.keyboards.firstMatch
+        let resting = "offset=0 overflows=false focused=true"
+        editor.tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 0.6)
+        let restingFrame = editor.frame
+        XCTAssertEqual(state.value as? String, resting)
+        // A short drag over an empty editor must neither move the composer, scroll it, nor drop focus.
+        let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -40)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertEqual(editor.frame, restingFrame)
+        XCTAssertEqual(state.value as? String, resting, "A drag over fitting text holds the resting offset")
+        // typeText hides the software keyboard on a device, so heights are compared while typing and
+        // positions only after the software keyboard is back.
+        editor.typeText("One\nTwo")
+        Thread.sleep(forTimeInterval: 0.3)
+        let twoLines = editor.frame
+        XCTAssertGreaterThan(twoLines.height, restingFrame.height)
+        XCTAssertEqual(state.value as? String, resting, "Text that fits holds the resting offset")
+        editor.typeText((3...14).map { "\nLine \($0)" }.joined())
+        Thread.sleep(forTimeInterval: 0.3)
+        let capped = editor.frame
+        XCTAssertGreaterThan(capped.height, twoLines.height)
+        let overflow = editorState(state)
+        XCTAssertTrue(overflow.overflows, "Text past the cap switches to scrolling")
+        XCTAssertGreaterThan(overflow.offset, 0, "Overflowing text follows the caret")
+        XCTAssertTrue(overflow.focused)
+        capture("editor-overflow")
+        let typed = (editor.value as? String)?.count ?? 0
+        editor.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed))
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertEqual(state.value as? String, resting, "Deleting to empty restores the resting offset and keeps focus")
+        restoreSoftwareKeyboard(app, field: editor, settling: editor)
+        XCTAssertEqual(editor.frame, restingFrame, "Deleting to empty returns to the resting editor")
+        XCTAssertEqual(state.value as? String, resting)
+        editor.typeText("Send\nthis")
+        let send = app.buttons["tot.send"]
+        restoreSoftwareKeyboard(app, field: editor, settling: send)
+        send.tap()
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertEqual(editor.value as? String ?? "", "", "Send clears the draft")
+        XCTAssertTrue(keyboard.exists && keyboard.frame.height > 150, "Send keeps the software keyboard")
+        XCTAssertEqual(editor.frame, restingFrame, "Send returns to the resting editor")
+        XCTAssertEqual(state.value as? String, resting, "Send keeps focus at the resting offset")
+        capture("editor-after-send")
+    }
+
+    /// Parses the composer fixture probe: `offset=<points> overflows=<Bool> focused=<Bool>`.
+    private func editorState(_ probe: XCUIElement) -> (offset: Int, overflows: Bool, focused: Bool) {
+        var fields: [String: String] = [:]
+        for pair in (probe.value as? String ?? "").split(separator: " ") {
+            let parts = pair.split(separator: "=", maxSplits: 1)
+            if parts.count == 2 { fields[String(parts[0])] = String(parts[1]) }
+        }
+        return (Int(fields["offset"] ?? "") ?? -1, fields["overflows"] == "true", fields["focused"] == "true")
+    }
+
+    func testAttachmentMenuKeepsComposerInPlace() {
+        continueAfterFailure = false
+        let app = launch()
+        let editor = app.textViews["tot.composer"]
+        let attach = app.buttons["tot.attach"]
+        let keyboard = app.keyboards.firstMatch
+        for open in [false, true] {
+            if open {
+                editor.tap()
+                XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+                editor.typeText("Kept draft")
+                // typeText hides the software keyboard on a device; the menu tap would bring it back.
+                restoreSoftwareKeyboard(app, field: editor, settling: editor)
+            }
+            let editorFrame = editor.frame, attachFrame = attach.frame
+            attach.tap()
+            let library = app.buttons["Photo library"]
+            XCTAssertTrue(library.waitForExistence(timeout: 3))
+            Thread.sleep(forTimeInterval: 0.5)
+            capture("attachment-menu-\(open ? "expanded" : "compact")")
+            XCTAssertTrue(app.buttons["Choose file"].exists)
+            XCTAssertLessThanOrEqual(library.frame.maxY, attachFrame.minY + 1, "The menu must not cover the plus row")
+            XCTAssertEqual(editor.frame, editorFrame, "The composer stays in place under the menu")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+            let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: library)
+            XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 3), .completed)
+            XCTAssertEqual(editor.frame, editorFrame)
+            XCTAssertEqual(keyboard.exists, open, "The menu keeps keyboard focus")
+            if open { XCTAssertEqual(editor.value as? String, "Kept draft") }
+        }
     }
 
     private func dismissKeyboard(_ app: XCUIApplication, _ composer: XCUIElement) {

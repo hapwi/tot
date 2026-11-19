@@ -10,7 +10,8 @@ struct WorkerThreadView: View {
     @Environment(\.colorScheme) private var colorScheme
     let worker: WorkerReference
     var requestKey: String? = nil
-    @State private var revealedKey: String?
+    @State private var dockFocus: String?
+    @State private var viewportHeight: CGFloat = 640
     @State private var items: [WorkerTranscript.Item] = []
     @State private var page: WorkerTranscript.Page?
     @State private var before: Int?
@@ -54,15 +55,11 @@ struct WorkerThreadView: View {
     var body: some View {
         ScrollViewReader { proxy in
             let rows = WorkerTranscript.rows(items, runs: page?.recentRuns ?? [], activeRunId: activeRunId)
-            let requests = store.workerRequests.filter { $0.belongs(to: worker) }
             ScrollView {
                 VStack(spacing: 0) {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         historyHeader
                         ForEach(rows) { row in rowView(row).id(row.id) }
-                        ForEach(requests) { request in
-                            RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).id("request:" + request.key)
-                        }
                         ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
                     }
                     .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
@@ -70,7 +67,7 @@ struct WorkerThreadView: View {
                 }
             }
             .scrollIndicators(.hidden)
-                .scrollPosition($position)
+            .scrollPosition($position)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(following ? .bottom : nil, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -94,7 +91,7 @@ struct WorkerThreadView: View {
                 }
             }
             .task(id: rows.isEmpty) {
-                guard !rows.isEmpty, !initialBottomApplied, revealedKey == nil else { return }
+                guard !rows.isEmpty, !initialBottomApplied else { return }
                 await Task.yield()
                 position.scrollTo(edge: .bottom)
                 try? await Task.sleep(for: .milliseconds(120))
@@ -102,13 +99,8 @@ struct WorkerThreadView: View {
                 position.scrollTo(edge: .bottom)
                 initialBottomApplied = true
             }
-            .onChange(of: requests.map(\.key), initial: true) { _, keys in
-                if let requestKey, revealedKey != requestKey, keys.contains(requestKey) {
-                    following = false; initialBottomApplied = true; showJump = true
-                    proxy.scrollTo("request:" + requestKey, anchor: .center)
-                    revealedKey = requestKey
-                } else if following && !userScrolling { position.scrollTo(edge: .bottom) }
-            }
+            // The opened question shows expanded in the dock; the transcript keeps its own place.
+            .onAppear { if let requestKey { dockFocus = requestKey } }
             .onChange(of: rows.last?.id) { _, _ in
                 if following && !userScrolling { position.scrollTo(edge: .bottom) }
             }
@@ -118,6 +110,10 @@ struct WorkerThreadView: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+            // A question arrives and leaves together with the transcript inset.
+            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: store.dockedRequests(for: worker).map(\.id))
+            // Measured outside the inset, so the dock's own height never feeds back into its limit.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         }
         .background(theme.background)
         .preference(key: FullHeightDetail.self, value: true)
@@ -180,7 +176,13 @@ struct WorkerThreadView: View {
 
     /// Web footer: provider, model and project, then status and the read-only marker.
     private var footer: some View {
-        VStack(spacing: 0) {
+        let docked = store.dockedRequests(for: worker)
+        return VStack(spacing: 0) {
+            if !docked.isEmpty {
+                RequestDock(requests: docked, maxHeight: min(520, max(200, viewportHeight * 0.6)), focus: $dockFocus)
+                    .frame(maxWidth: 720).frame(maxWidth: .infinity)
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+            }
             if let error {
                 HStack(alignment: .firstTextBaseline) {
                     Text(error).foregroundStyle(theme.destructive).lineLimit(4)

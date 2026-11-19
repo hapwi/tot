@@ -3,13 +3,9 @@ import SwiftUI
 /// Keeps the same editor instance when its controls move from the idle pill to the lower row.
 struct ComposerInputLayout: Layout {
     var expansion: CGFloat
-    var voiceReveal: CGFloat
-    var animatableData: AnimatablePair<CGFloat, CGFloat> {
-        get { AnimatablePair(expansion, voiceReveal) }
-        set {
-            expansion = newValue.first
-            voiceReveal = newValue.second
-        }
+    var animatableData: CGFloat {
+        get { expansion }
+        set { expansion = newValue }
     }
 
     private func interpolate(_ compact: CGFloat, _ open: CGFloat) -> CGFloat {
@@ -35,14 +31,10 @@ struct ComposerInputLayout: Layout {
         subviews[2].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: 44))
         subviews[3].place(at: CGPoint(x: bounds.maxX - 8, y: rowY), anchor: .trailing, proposal: .init(width: actionsWidth, height: 44))
-        let waveWidth = max(1, bounds.width - 72 - actionsWidth)
-        // The waveform originates at the voice button while both touch targets stay still.
-        let travel = expansion * (1 - voiceReveal)
-        let waveRight = bounds.minX + 56 + waveWidth
-        let x = waveRight + (bounds.maxX - 30 - waveRight) * travel
-        let y = rowY + (bounds.midY - rowY) * expansion * voiceReveal
-        subviews[4].place(at: CGPoint(x: x, y: y), anchor: .trailing,
-                          proposal: .init(width: waveWidth, height: interpolate(28, 48)))
+        // The waveform fills the slot between Cancel and Finish on their shared centerline. Voice
+        // never moves a slot, so starting and ending dictation cannot change the composer's frame.
+        subviews[4].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
+                          proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: interpolate(28, 36)))
     }
 }
 

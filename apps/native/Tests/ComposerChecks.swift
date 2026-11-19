@@ -210,3 +210,48 @@ extension ProtocolChecks {
         print("Desktop activity semantics: project grouping, live work, verified questions, explicit pause, stopped/stale exclusion: passed")
     }
 }
+
+extension ProtocolChecks {
+    /// Docked request answers: each owner gets its accepted wire shape, required questions gate
+    /// sending, and a changed schema never reuses an earlier draft.
+    static func requestAnswers() throws {
+        let json = #"""
+        {"key":"k","kind":"question","status":"pending","schemaHash":"s1","blocking":false,
+         "questions":[{"id":"scope","question":"Scope?","options":[{"label":"Narrow"},{"label":"Broad","value":"broad "}]},
+                      {"id":"checks","question":"Checks?","multiSelect":true,"options":[{"label":"Unit"},{"label":"UI"}]},
+                      {"id":"notes","question":"Notes?","required":false}]}
+        """#
+        let request = try JSONDecoder().decode(PendingRequest.self, from: Data(json.utf8))
+        let questions = request.questions ?? []
+        check(request.blocking == false)
+        var draft = RequestDraft(schemaHash: request.schemaHash)
+        check(request.answers(draft, worker: true) == nil, "Required questions gate sending")
+        draft.toggle(questions[0], questions[0].options![1])
+        draft.toggle(questions[1], questions[1].options![1])
+        draft.toggle(questions[1], questions[1].options![0])
+        // Worker hosts validate per-question strings, lists for multi-select, and skip optional blanks.
+        let worker = try complete(request.answers(draft, worker: true))
+        check(worker["scope"] as? String == "broad " && worker["checks"] as? [String] == ["UI", "Unit"] && worker["notes"] == nil)
+        // Coordinator requests keep the nested shape every host accepts; optional blanks are explicit.
+        let coordinator = try complete(request.answers(draft, worker: false))
+        check((coordinator["checks"] as? [String: [String]])?["answers"] == ["UI", "Unit"])
+        check((coordinator["notes"] as? [String: [String]])?["answers"] == [])
+        // Typing replaces a choice and is sent as text, even for a multi-select question.
+        draft.setText(questions[1], "  Only smoke  ")
+        let typed = try complete(request.answers(draft, worker: true))
+        check(typed["checks"] as? String == "Only smoke" && draft.selected["checks"] == [])
+        draft.toggle(questions[1], questions[1].options![0])
+        check(draft.custom["checks"] == "" && draft.isSelected(questions[1], questions[1].options![0]))
+        // A changed schema starts a fresh draft instead of sending answers to different questions.
+        check(draft.schemaHash == "s1")
+        let changed = RequestDraft(schemaHash: "s2")
+        check(changed.selected.isEmpty && changed.schemaHash != draft.schemaHash)
+        let docked = [DockedRequest(request: request, worker: false), DockedRequest(request: request, worker: true)]
+        check(Set(docked.map(\.id)).count == 2, "The same key from two owners stays two requests")
+    }
+
+    private static func complete(_ value: [String: Any]?) throws -> [String: Any] {
+        guard let value else { throw TotError.message("Expected complete answers") }
+        return value
+    }
+}

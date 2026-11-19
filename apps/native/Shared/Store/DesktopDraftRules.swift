@@ -11,7 +11,13 @@ enum DesktopDraftRules {
         return context.objectForKeyedSubscript("TotDraft")
     }()
 
+    /// Loading the bundled script creates a JavaScript context. Do it before the first send, not on its tap.
+    static func prewarm() { _ = rules }
+
     static func route(_ text: String, names: [String: String], selected: String?, reply: ComposerDraft.ReplyReference?) throws -> (id: String?, selected: String?, command: Bool) {
+        // Without personas, a selection or a persona reply, `personaInvocation` can only return an
+        // ordinary or Act As creation result. Neither names a recipient or retains a selection.
+        if names.isEmpty && selected == nil && reply?.personaID == nil { return (nil, nil, false) }
         guard let rules else { throw TotError.message("The bundled composer rules could not be loaded.") }
         var args: [Any] = [text, names.map { ["id": $0.key, "name": $0.value] }, selected as Any? ?? NSNull()]
         if let reply { args.append(reply.personaID as Any? ?? NSNull()) }
