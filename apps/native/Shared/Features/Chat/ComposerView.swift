@@ -12,6 +12,8 @@ struct ComposerView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var photo: PhotosPickerItem?
     @State private var files = false
+    private enum AttachmentAction { case file, workflows, focus }
+    @State private var attachmentAction: AttachmentAction?
     @State private var attachmentMenu = false
     @State private var dropTargeted = false
     @State private var settings = false
@@ -110,7 +112,7 @@ struct ComposerView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { openTask = nil } } }
             }.sheetSizing()
         }
-        .sheet(isPresented: $settings) { NavigationStack { ComposerSettingsView() }.sheetSizing() }
+        .sheet(isPresented: $settings) { NavigationStack { ComposerSettingsView() }.sheetSizing(expandable: true) }
         .onChange(of: photo) { _, item in
             Task {
                 defer { photo = nil; attachmentMenu = false }
@@ -256,16 +258,29 @@ struct ComposerView: View {
         .accessibilityLabel(store.uploading ? "Uploading attachments" : "Attach photos or files")
         .accessibilityIdentifier("tot.attach")
         .disabled(store.uploading || store.busy || store.draft.pending != nil || !editable)
-        .popover(isPresented: $attachmentMenu, arrowEdge: .bottom) {
+        .sheet(isPresented: $attachmentMenu, onDismiss: {
+            switch attachmentAction {
+            case .file: files = true
+            case .workflows: workflows = true
+            case .focus: focusEditor()
+            case nil: break
+            }
+            attachmentAction = nil
+        }) {
+            NavigationStack { attachmentOptions }.sheetSizing(expandable: true)
+        }
+    }
+
+    private var attachmentOptions: some View {
+        ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Add to message").font(.tot(.headline)).padding(.horizontal, 12).padding(.vertical, 8)
                 PhotosPicker(selection: $photo, matching: .images) {
                     Label("Photo library", systemImage: "photo.on.rectangle").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
-                Button { attachmentMenu = false; files = true } label: {
+                Button { attachmentAction = .file; attachmentMenu = false } label: {
                     Label("Choose file", systemImage: "folder").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
-                Button { attachmentMenu = false; workflows = true } label: {
+                Button { attachmentAction = .workflows; attachmentMenu = false } label: {
                     Label("Workflows & saved prompts", systemImage: "bookmark").frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
                 }
                 if !store.personaCommands.isEmpty {
@@ -274,7 +289,7 @@ struct ComposerView: View {
                             Button(store.personaName(id)) {
                                 attachmentMenu = false
                                 store.composerText = "/" + id + " " + store.composerText
-                                focusEditor()
+                                attachmentAction = .focus
                             }
                         }
                     } label: { Label("Message a persona", systemImage: "theatermasks").frame(minHeight: 44) }
@@ -295,9 +310,10 @@ struct ComposerView: View {
                 Text("You can also drop a screenshot or file onto the composer.")
                     .font(.tot(.caption)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             }
-            .buttonStyle(.plain).padding(16).frame(idealWidth: 300, maxWidth: 340)
-            .presentationCompactAdaptation(.popover)
+            .buttonStyle(.plain).padding(.horizontal, 20).padding(.vertical, 8)
         }
+        .navigationTitle("Add to message").inlineNavigationTitle()
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close", systemImage: "xmark") { attachmentMenu = false } } }
     }
 
     /// Web `ComposerSendButton`: an accent circle with an arrow, a muted circle while there is

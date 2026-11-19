@@ -9,6 +9,7 @@ enum PreferencePage: String {
 
 struct PreferencesView: View {
     let page: PreferencePage
+    @Environment(\.conversationTheme) private var palette
     @Environment(TotStore.self) private var store
     @State private var nickname = ""
     @State private var theme = "system"
@@ -37,30 +38,30 @@ struct PreferencesView: View {
                     Picker("Accent", selection: $color) {
                         ForEach(CompanionAccent.all) { Text($0.label).tag($0.id) }
                     }
-                }
+                }.listRowBackground(palette.card)
                 Section {
                     Toggle("Motion", isOn: $motion)
                 } footer: {
                     Text("Motion follows your system’s Reduce Motion setting.")
-                }
+                }.listRowBackground(palette.card)
             case .conversation:
-                Section { TextField("Assistant name", text: $nickname) }
+                Section { TextField("Assistant name", text: $nickname) }.listRowBackground(palette.card)
                 Section("Replies") {
                     Toggle("Detailed replies", isOn: $detailedReplies)
                     Toggle("Suggest my next message", isOn: $promptSuggestions)
                     Toggle("Progress updates", isOn: $progressUpdates)
-                }
+                }.listRowBackground(palette.card)
                 Section {
                     TextField("Standing guidance for Tot", text: $instructions, axis: .vertical).lineLimit(5...14)
                         .accessibilityLabel("Custom instructions")
                     Text("\(instructions.count) of 6,000 characters").font(.tot(.caption)).foregroundStyle(.secondary)
-                } header: { Text("Custom instructions") }
+                } header: { Text("Custom instructions") }.listRowBackground(palette.card)
             }
             Section {
                 Text("Changes apply to your Tot host when you save.").font(.tot(.footnote)).foregroundStyle(.secondary)
                 if let notice { Text(notice).font(.tot(.footnote)).accessibilityIdentifier("tot.settings-notice") }
-            }
-        }
+            }.listRowBackground(palette.card)
+        }.phoneListSurface()
         .navigationTitle(page.rawValue).inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

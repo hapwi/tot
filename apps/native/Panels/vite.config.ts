@@ -22,12 +22,17 @@ export default defineConfig({
     {
       name: "swiftui-theme-colors",
       async generateBundle() {
-        const source = await rolldown({ input: resolve(import.meta.dirname, "draft.ts") });
-        try {
-          const { output } = await source.generate({ format: "iife", name: "TotDraft" });
-          this.emitFile({ type: "asset", fileName: "draft.js", source: output[0].code });
-        } finally {
-          await source.close();
+        for (const [entry, name] of [
+          ["draft", "TotDraft"],
+          ["orb", "TotOrb"],
+        ] as const) {
+          const source = await rolldown({ input: resolve(import.meta.dirname, entry + ".ts") });
+          try {
+            const { output } = await source.generate({ format: "iife", name });
+            this.emitFile({ type: "asset", fileName: entry + ".js", source: output[0].code });
+          } finally {
+            await source.close();
+          }
         }
         this.emitFile({
           type: "asset",

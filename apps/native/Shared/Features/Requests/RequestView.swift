@@ -2,7 +2,7 @@ import SwiftUI
 
 struct RequestView: View {
     @Environment(TotStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.conversationTheme) private var theme
     let request: PendingRequest
     let worker: Bool
     @State private var text: [String: String] = [:]
@@ -17,7 +17,7 @@ struct RequestView: View {
     private var valid: Bool {
         guard let current, current.status == "pending", current.schemaHash == request.schemaHash,
               (worker ? current.schemaHash != nil : current.live == true) else { return false }
-        return store.connection?.canAnswer == true && !sending && !sent && !store.attempted(request)
+        return store.phase == "Connected" && !store.restoredSnapshot && store.connection?.canAnswer == true && !sending && !sent && !store.attempted(request)
     }
     private var complete: Bool {
         (request.questions ?? []).allSatisfy { question in
@@ -26,22 +26,24 @@ struct RequestView: View {
     }
 
     var body: some View {
-        Form {
-            Section {
-                Text(request.heading).textSelection(.enabled)
-                if let project = request.projectTitle { Text(project).font(.tot(.footnote)).foregroundStyle(.secondary) }
-                if let problem = request.error { Text(problem).font(.tot(.footnote)).foregroundStyle(.red) }
-                if !valid { Text(sent ? "Answer sent. Waiting for backend acknowledgement." : "This request is no longer live, or an answer needs reconciliation. Refresh on the host before retrying.").font(.tot(.footnote)).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: 12) {
+            Label(request.kind == "permission" ? "Permission requested" : "Question for you",
+                  systemImage: request.kind == "permission" ? "hand.raised" : "text.bubble")
+                .font(.tot(.footnote, weight: .medium)).foregroundStyle(theme.mutedForeground)
+            if let heading = request.title ?? request.summary, heading != request.questions?.first?.question {
+                Text(heading).font(.tot(.headline)).textSelection(.enabled)
             }
+            if let detail = request.summary, detail != request.title, request.title != nil { Text(detail).textSelection(.enabled) }
+            if let problem = request.error { Text(problem).foregroundStyle(theme.destructive) }
             if request.kind == "permission" {
-                Section("Permission") {
-                    Button("Approve once") { submit(decision: "accept") }.disabled(!valid)
-                    Button("Decline", role: .destructive) { submit(decision: "decline") }.disabled(!valid)
+                ViewThatFits(in: .horizontal) {
+                    HStack { permissionButtons }
+                    VStack(alignment: .leading) { permissionButtons }
                 }
             } else {
                 ForEach(request.questions ?? []) { question in
-                    Section(question.header ?? "Question") {
-                        Text(question.question).textSelection(.enabled)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(question.question).font(.tot(.body, weight: .medium)).textSelection(.enabled)
                         ForEach(question.options ?? [], id: \.self) { option in
                             Button {
                                 var values = selected[question.id] ?? []
@@ -50,29 +52,40 @@ struct RequestView: View {
                                 } else { values = [option.answer] }
                                 selected[question.id] = values; text[question.id] = ""
                             } label: {
-                                HStack(alignment: .top) {
+                                HStack(alignment: .firstTextBaseline) {
                                     Image(systemName: (selected[question.id] ?? []).contains(option.answer) ? "checkmark.circle.fill" : "circle")
                                     VStack(alignment: .leading) {
                                         Text(option.label)
-                                        if let detail = option.description { Text(detail).font(.tot(.caption)).foregroundStyle(.secondary) }
+                                        if let detail = option.description { Text(detail).font(.tot(.footnote)).foregroundStyle(theme.mutedForeground) }
                                     }
-                                }.frame(minHeight: 44)
-                            }.buttonStyle(.plain).disabled(!valid)
+                                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+                            }.buttonStyle(.plain).accessibilityAddTraits((selected[question.id] ?? []).contains(option.answer) ? .isSelected : [])
                         }
                         if question.allowCustomAnswer != false {
                             TextField("Your answer", text: Binding(get: { text[question.id] ?? question.initialAnswer ?? "" }, set: {
                                 text[question.id] = String($0.prefix(24000)); selected[question.id] = []
-                            }), axis: .vertical).lineLimit(3...8).disabled(!valid)
+                            }), axis: .vertical).lineLimit(1...8).textFieldStyle(.roundedBorder)
                         }
-                    }
+                    }.disabled(!valid)
                 }
-                Section { Button("Send answer") { submit() }.disabled(!valid || !complete) }
+                Button("Send answer") { submit() }.buttonStyle(.borderedProminent).disabled(!valid || !complete)
             }
-            if let error { Section { Text(error).foregroundStyle(.red) } }
+            if !valid {
+                Text(sent || store.attempted(request) ? "Answer submitted. Check the host for its receipt." :
+                     store.connection?.canAnswer != true ? "This device has read-only access to this request." : "Waiting for the host to verify this request.")
+                    .font(.footnote).foregroundStyle(theme.mutedForeground)
+            }
+            if let error { Text(error).foregroundStyle(theme.destructive) }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Decision").inlineNavigationTitle()
-        .toolbar { Button("Close") { dismiss() } }
+        .font(.tot(.subheadline)).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+        .background(theme.card, in: .rect(cornerRadius: 18))
+        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(theme.border) }
+        .accessibilityIdentifier("tot.request." + request.key)
+    }
+
+    @ViewBuilder private var permissionButtons: some View {
+        Button("Approve once") { submit(decision: "accept") }.buttonStyle(.borderedProminent).disabled(!valid)
+        Button("Decline", role: .destructive) { submit(decision: "decline") }.buttonStyle(.bordered).disabled(!valid)
     }
 
     private func submit(decision: String? = nil) {

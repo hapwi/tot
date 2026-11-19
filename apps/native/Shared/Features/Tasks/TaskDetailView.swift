@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TaskDetailView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.openURL) private var openURL
     let taskID: String
@@ -26,6 +27,7 @@ struct TaskDetailView: View {
                 if saved == nil { failure = "This task is no longer available." }
             } catch { failure = error.localizedDescription }
         }
+        .preference(key: FullHeightDetail.self, value: true)
         .navigationTitle("Task").inlineNavigationTitle()
     }
 
@@ -38,7 +40,7 @@ struct TaskDetailView: View {
                 if let when = task.updatedAt.flatMap(NativeTimestampParser.parse) {
                     LabeledContent("Updated") { Text(when, format: .relative(presentation: .named)) }
                 }
-            }
+            }.listRowBackground(theme.card)
             if let reason = task.reason { detail("Why", reason) }
             if let next = task.next { detail("Next", next) }
             if let progress = task.progress { detail("Progress", progress) }
@@ -48,7 +50,7 @@ struct TaskDetailView: View {
                 NavigationLink { HostPanelView(panel: .review, taskID: task.id) } label: {
                     Label("Review & follow-through", systemImage: "checklist")
                 }
-            }
+            }.listRowBackground(theme.card)
             if !task.remaining.isEmpty {
                 Section("Still to do") {
                     ForEach(task.remaining) { step in
@@ -57,7 +59,7 @@ struct TaskDetailView: View {
                             Text(step.gate).font(.tot(.caption)).foregroundStyle(.secondary)
                         }.accessibilityElement(children: .combine)
                     }
-                }
+                }.listRowBackground(theme.card)
             }
             if !task.workers.isEmpty {
                 Section("Worker threads") {
@@ -70,7 +72,7 @@ struct TaskDetailView: View {
                             }.accessibilityElement(children: .combine)
                         }
                     }
-                }
+                }.listRowBackground(theme.card)
             }
             if !task.pullRequests.isEmpty {
                 Section("Pull requests") {
@@ -82,7 +84,7 @@ struct TaskDetailView: View {
                             }.accessibilityElement(children: .combine)
                         }
                     }
-                }
+                }.listRowBackground(theme.card)
             }
             if !task.shipments.isEmpty {
                 Section("Shipped") {
@@ -91,14 +93,14 @@ struct TaskDetailView: View {
                             Label(shipment.version ?? "Delivered", systemImage: "shippingbox")
                         }.disabled(shipment.commitUrl == nil)
                     }
-                }
+                }.listRowBackground(theme.card)
             }
-        }
+        }.phoneListSurface()
         .refreshable { do { try await store.refresh() } catch { store.error = error.localizedDescription } }
     }
 
     private func detail(_ title: LocalizedStringKey, _ text: String) -> some View {
-        Section(title) { Text(text).textSelection(.enabled) }
+        Section(title) { Text(text).textSelection(.enabled) }.listRowBackground(theme.card)
     }
 
     private func pullDetail(_ pull: TaskSummary.PullRequest) -> String {

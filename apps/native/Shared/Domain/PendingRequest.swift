@@ -10,11 +10,20 @@ struct PendingRequest: Decodable, Identifiable, Sendable {
     let live: Bool?
     let schemaHash: String?
     let projectTitle: String?
+    let environmentId: String?
+    let threadId: String?
+    var workerReference: WorkerReference? {
+        guard let environmentId, !environmentId.isEmpty, let threadId, !threadId.isEmpty else { return nil }
+        return WorkerReference(threadId: threadId, environmentId: environmentId, title: projectTitle ?? "Project work", status: status)
+    }
+    func belongs(to worker: WorkerReference) -> Bool {
+        threadId == worker.threadId && environmentId != nil && environmentId == worker.environmentId
+    }
     let error: String?
     let questions: [Question]?
     var id: String { key }
 
-    var heading: String { title ?? summary ?? "Tot needs your decision" }
+    var heading: String { title ?? summary ?? (kind == "permission" ? "Permission requested" : "A question for you") }
 
     struct Question: Decodable, Identifiable, Sendable {
         let id: String

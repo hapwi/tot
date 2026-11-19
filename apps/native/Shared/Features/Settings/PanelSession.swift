@@ -19,7 +19,7 @@ final class PanelSession: NSObject, WKScriptMessageHandlerWithReply, WKURLScheme
     private let handlers = ["context", "request", "navigate", "compose", "proof", "copy"]
     private static let origin = URL(string: "tot-panel://app/index.html")!
 
-    init(api: BackendClient, resources: URL = Bundle.main.bundleURL.appendingPathComponent("HostPanels"),
+    init(api: BackendClient, resources: URL = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("HostPanels"),
          copyText: @escaping (String) -> Void, proof: @escaping (String) async throws -> Void, compose: @escaping (String) throws -> Void, navigate: @escaping (String) -> Void, openLink: @escaping (URL) -> Void, failed: @escaping (String) -> Void) {
         self.copyText = copyText
         self.proof = proof

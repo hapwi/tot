@@ -8,14 +8,11 @@ struct RootView: View {
     @State private var showPairing = false
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
-    private struct NotificationDecision: Identifiable {
-        let request: PendingRequest
-        let worker: Bool
-        var id: String { request.key }
-    }
-    @State private var notificationDecision: NotificationDecision?
+    @State private var showSettings = false
+    @State private var questionTarget: String?
     @State private var notificationTask: TaskSummary?
     @State private var notificationWorker: WorkerReference?
+    @State private var workerQuestion: String?
 
     var body: some View {
         NavigationStack {
@@ -32,7 +29,8 @@ struct RootView: View {
             } else if store.state == nil {
                 ConnectionStatusView(showPairing: $showPairing)
             } else {
-                ConversationView()
+                ConversationView(questionTarget: $questionTarget)
+                    .navigationDestination(isPresented: $showSettings) { SettingsView() }
                     .navigationTitle("")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -49,16 +47,10 @@ struct RootView: View {
                                 .accessibilityIdentifier("tot.tasks")
                         }
                         ToolbarItem(placement: .topBarTrailing) {
-                            Menu {
-                                Button("Usage & limits", systemImage: "gauge.with.dots.needle.50percent") { section = .usage }
-                                Button("Decisions (\(store.decisionCount))", systemImage: "questionmark.bubble") { section = .decisions }
-                                Button("Workers", systemImage: "person.2") { section = .workers }
-                                Button("Open web browser", systemImage: "globe") { showBrowser = true }
-                                    .accessibilityIdentifier("tot.browser")
-                            } label: { Label("More", systemImage: "ellipsis") }
+                            limitsButton
                         }
                         ToolbarItem(placement: .topBarTrailing) {
-                            Button("Settings", systemImage: "gearshape") { section = .settings }
+                            Button("Settings", systemImage: "gearshape") { showSettings = true }
                                 .accessibilityIdentifier("tot.settings")
                         }
                     }
@@ -74,7 +66,7 @@ struct RootView: View {
                         }
                     }
             }
-            .sheetSizing()
+            .sheetSizing(expandable: true)
         }
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
@@ -91,27 +83,21 @@ struct RootView: View {
             store.setForeground(phase == .active)
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
         }
-        .sheet(item: $notificationDecision) { decision in
-            NavigationStack {
-                RequestView(request: decision.request, worker: decision.worker)
-                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationDecision = nil } } }
-            }
-        }
         .sheet(item: $notificationTask) { task in
             NavigationStack {
                 TaskDetailView(taskID: task.id)
                     .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationTask = nil } } }
-            }
+            }.sheetSizing()
         }
         .sheet(item: $notificationWorker) { worker in
             NavigationStack {
-                WorkerThreadView(worker: worker)
+                WorkerThreadView(worker: worker, requestKey: workerQuestion)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationWorker = nil } } }
-            }
+            }.sheetSizing()
         }
         .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil; notificationTask = nil } }
-        .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
+        .onChange(of: store.composerFocusRequest) { _, _ in section = nil; showSettings = false }
         .onChange(of: NativeNotifications.shared.route) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
@@ -123,8 +109,16 @@ struct RootView: View {
             }
         }
         .onChange(of: store.connection?.deviceId) { _, _ in
-            showPairing = false; section = nil; notificationDecision = nil; notificationTask = nil; notificationWorker = nil
+            showPairing = false; showSettings = false; section = nil; questionTarget = nil; notificationTask = nil; notificationWorker = nil
         }
+    }
+
+    private var limitsButton: some View {
+        Button { section = .limits } label: {
+            Label("Provider limits", image: "LimitsChart")
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityIdentifier("tot.limits")
     }
 
     private func openNotification() {
@@ -134,8 +128,8 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
-        section = nil; showBrowser = false
-        notificationTask = nil; notificationWorker = nil; notificationDecision = nil
+        section = nil; showSettings = false; showBrowser = false
+        notificationTask = nil; notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         if route.kind == "reply" {
             if let workId = route.workId,
                let message = store.messages.last(where: { $0.role == "assistant" && $0.work_id == workId }) {
@@ -144,10 +138,14 @@ struct RootView: View {
             return
         }
         if route.kind == "question" {
-            if let key = route.requestKey,
-               let request = (store.coordinatorRequests + store.workerRequests).first(where: { $0.key == key }) {
-                notificationDecision = NotificationDecision(request: request, worker: store.workerRequests.contains { $0.key == key })
-            } else { section = .decisions }
+            if let key = route.requestKey, let pending = store.workerRequests.first(where: { $0.key == key }), let worker = pending.workerReference {
+                workerQuestion = key
+                notificationWorker = worker
+            } else if let key = route.requestKey, store.coordinatorRequests.contains(where: { $0.key == key }) {
+                questionTarget = key
+            } else if !route.threadId.isEmpty && route.threadId != store.state?.coordinator?.session?.threadId {
+                notificationWorker = WorkerReference(threadId: route.threadId, environmentId: route.environmentId, title: "Project work", status: "")
+            }
             return
         }
         if let task = store.tasks.first(where: { task in
@@ -161,12 +159,8 @@ struct RootView: View {
     @ContentBuilder
     private func destination(_ selected: TotSection) -> some View {
         switch selected {
-        case .chat: ConversationView()
         case .tasks: TasksView()
-        case .decisions: DecisionsView()
-        case .workers: ThreadsView()
-        case .settings: SettingsView()
-        case .usage: UsageLimitsView()
+        case .limits: UsageLimitsView()
         }
     }
 }

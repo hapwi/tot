@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ConnectionView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @State private var link = ""
     @State private var pairing = false
@@ -17,7 +18,7 @@ struct ConnectionView: View {
                         Text("Connect to your existing Tot.").font(.tot(.subheadline)).foregroundStyle(.secondary)
                     }
                 }
-            }
+            }.listRowBackground(theme.card)
             if let connection = store.connection {
                 Section("Connected backend") {
                     LabeledContent("Address") { Text(connection.endpoint).textSelection(.enabled).accessibilityIdentifier("tot.connection.endpoint") }
@@ -43,7 +44,7 @@ struct ConnectionView: View {
                         .confirmationDialog("Disconnect from this backend? The server conversation is retained.", isPresented: $disconnecting, titleVisibility: .visible) {
                             Button("Disconnect", role: .destructive) { store.disconnect() }
                         }
-                }
+                }.listRowBackground(theme.card)
             }
             Section(store.connection == nil ? "Connect to your Tot host" : "Pair with a different host") {
                 Text("Scan the QR code or paste the pairing link from your Tot host. Each link works once, within five minutes.")
@@ -63,13 +64,13 @@ struct ConnectionView: View {
                 }
                 Button(pairing ? "Connecting…" : "Connect") { connect() }
                     .disabled(pairing || store.busy || !isLinkValid)
-            }
+            }.listRowBackground(theme.card)
             if let error { Section { Text(error).foregroundStyle(.red) } }
             Section {
                 Text("Credentials stay in this device’s Keychain. To revoke access, remove this device on your host.")
                     .font(.tot(.footnote)).foregroundStyle(.secondary)
-            }
-        }
+            }.listRowBackground(theme.card)
+        }.phoneListSurface()
         .formStyle(.grouped)
         .navigationTitle("Connection")
     }

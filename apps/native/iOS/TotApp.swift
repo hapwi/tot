@@ -5,8 +5,6 @@ struct TotApp: App {
     @UIApplicationDelegateAdaptor(NotificationsDelegate.self) private var notificationsDelegate
     @State private var store = TotStore()
 
-    init() { TotTypography.configureNavigation() }
-
     var body: some Scene {
         WindowGroup {
             Group {
@@ -22,14 +20,12 @@ struct TotApp: App {
                 RootView()
                 #endif
             }
-
-                .font(.tot(.body))
-                .tracking(-0.15)
-                .modifier(ConversationThemeModifier(preferences: store.state?.preferences))
-                .environment(store)
-                .preferredColorScheme(preferredScheme)
-                .tint(store.tintColor)
-                .background { SnapshotPrivacyShield() }
+            .font(.tot(.body))
+            .modifier(ConversationThemeModifier(preferences: store.state?.preferences))
+            .environment(store)
+            .preferredColorScheme(preferredScheme)
+            .tint(store.tintColor)
+            .background { SnapshotPrivacyShield() }
         }
     }
     private var preferredScheme: ColorScheme? {

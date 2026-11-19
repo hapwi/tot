@@ -124,6 +124,7 @@ export function drawMarble(
   mood: CompanionMood,
   moving: boolean,
   motion: { current: MarbleMotion | null },
+  rasterLimit = Infinity,
 ) {
   const context = canvas.getContext("2d");
   if (!context) return;
@@ -275,7 +276,10 @@ export function drawMarble(
   function resize() {
     const size = Math.max(
       1,
-      Math.round(canvas.getBoundingClientRect().width * window.devicePixelRatio),
+      Math.min(
+        rasterLimit,
+        Math.round(canvas.getBoundingClientRect().width * window.devicePixelRatio),
+      ),
     );
     if (frame?.width === size) return;
     canvas.width = canvas.height = size;

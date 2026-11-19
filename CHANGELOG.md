@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Answer questions and review approvals in the conversation that requested them. The desktop chart icon in the chat toolbar opens provider limits, remaining allowance and reset times.
+- Tasks and composer tools open in resizable iPhone sheets. Projects and other settings use standard back navigation. Tot’s orb uses desktop’s animated renderer and respects Reduce Motion.
+
 - Tot for iPhone opens directly into the conversation, with a Liquid Glass composer, host themes, and one-tap access to Tasks. Follow worker threads, review results, open published presentations and see what needs a decision.
 - Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
 

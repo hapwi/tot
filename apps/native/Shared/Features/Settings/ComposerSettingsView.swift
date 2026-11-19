@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ComposerSettingsView: View {
     var showsDone = true
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var saving = false
@@ -22,7 +23,7 @@ struct ComposerSettingsView: View {
                     }.disabled(saving || store.modelSettingsBlocker != nil)
                 }
                 if store.composerProviders.isEmpty { Text("The host has not advertised a model catalog.").foregroundStyle(.secondary) }
-            }
+            }.listRowBackground(theme.card)
             if let selected = store.state?.selection, let model = store.composerModel {
                 Section("Model settings") {
                     ForEach(model.options ?? []) { option in
@@ -48,10 +49,10 @@ struct ComposerSettingsView: View {
                     if let access = selected.runtimeMode { LabeledContent("Execution access", value: access) }
                     Text("Changes use the host’s advertised settings and apply to new requests. Execution permissions stay under the host’s existing approval policy.")
                         .font(.tot(.footnote)).foregroundStyle(.secondary)
-                }
+                }.listRowBackground(theme.card)
             }
-        }
-        .navigationTitle("Conversation settings").inlineNavigationTitle()
+        }.phoneListSurface()
+        .navigationTitle("Model & options").inlineNavigationTitle()
         .toolbar { if showsDone { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } } }
     }
 

@@ -5,7 +5,6 @@ body {
   overflow: auto;
 }
 html {
-  font: -apple-system-body;
   color-scheme: light dark;
 }
 body {
@@ -24,6 +23,50 @@ body {
   font-size: max(1em, 16px);
 }
 #root button,
-#root [role="combobox"] {
+#root [role="combobox"],
+[role="dialog"] :is(button, [role="combobox"]) {
   min-height: 44px;
+}
+
+/* Match the phone's Dynamic Type body size, including portalled dialogs. */
+html {
+  font: -apple-system-body;
+  -webkit-text-size-adjust: 100%;
+}
+body {
+  font-size: 1rem;
+  line-height: 1.45;
+}
+#root {
+  width: 100%;
+  --text-ui: 0.9375rem;
+  --text-ui-xs: 0.8125rem;
+}
+#root :has(> h3.truncate) {
+  flex-basis: 8rem;
+}
+#root h3.truncate {
+  overflow: visible;
+  white-space: normal;
+}
+:where(button, [role="combobox"]) {
+  touch-action: manipulation;
+}
+[data-slot="dialog-content"],
+[role="dialog"] {
+  max-width: calc(100vw - 1.5rem);
+  overflow-wrap: anywhere;
+}
+button:not([aria-label]),
+[role="dialog"] button {
+  white-space: normal;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

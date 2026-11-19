@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProjectActivityView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let group: ProjectActivity
@@ -28,9 +29,9 @@ struct ProjectActivityView: View {
                                systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
                             .disabled(!store.canControl(agent))
                     }
-                }
+                }.listRowBackground(theme.card)
             }
-        }
+        }.phoneListSurface()
         .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct EverydayWorkflowsView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var catalog: Catalog?
@@ -53,7 +54,7 @@ struct EverydayWorkflowsView: View {
                             Button(store.composerText.isEmpty ? "Prepare request" : "Add to draft") { prepare(workflow.prompt) }.disabled(store.draft.pending != nil)
                         }.padding(.vertical, 4)
                     }
-                }
+                }.listRowBackground(theme.card)
                 Section("Apps & connections") {
                     Text(catalog.connectionNotice).font(.tot(.footnote)).foregroundStyle(.secondary)
                     ForEach(catalog.connections) { connection in
@@ -61,7 +62,7 @@ struct EverydayWorkflowsView: View {
                     }
                     if catalog.connections.isEmpty { Text("No installed apps reported by the selected provider.").foregroundStyle(.secondary) }
                     NavigationLink { HostPanelView(panel: .apps) } label: { Label("Manage apps & connections", systemImage: "square.grid.2x2") }
-                }
+                }.listRowBackground(theme.card)
             }
             Section("Saved prompts") {
                 if !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.task != nil || store.draft.contextRecords != nil || store.draft.reply != nil {
@@ -79,8 +80,8 @@ struct EverydayWorkflowsView: View {
                     }.disabled(store.draft.pending != nil || store.connection?.canChat != true || store.uploading || saving)
                     .swipeActions { Button("Delete", role: .destructive) { removal = entry } }
                 }
-            }
-        }.navigationTitle("Workflows & saved prompts")
+            }.listRowBackground(theme.card)
+        }.phoneListSurface().navigationTitle("Workflows")
             .confirmationDialog("Delete this saved prompt from all devices?", item: $removal) { entry in
                 Button("Delete prompt", role: .destructive) { Task { await remove(entry) } }
             }

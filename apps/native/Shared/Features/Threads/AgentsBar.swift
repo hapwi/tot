@@ -66,7 +66,7 @@ struct AgentsBar: View {
                 .accessibilityIdentifier("tot.task-cards")
             }
             .sheet(item: $selected) { group in
-                NavigationStack { ProjectActivityView(group: group) }.sheetSizing()
+                NavigationStack { ProjectActivityView(group: group) }.sheetSizing(expandable: true)
             }
             .confirmationDialog(action?.resumable == true ? "Resume this project worker?" : "Pause this project worker?",
                                 isPresented: Binding(get: { action != nil }, set: { if !$0 { action = nil } }), titleVisibility: .visible) {
