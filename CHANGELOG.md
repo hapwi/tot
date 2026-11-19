@@ -2,14 +2,10 @@
 
 ## Unreleased
 
-- Browser requests sent from iPhone use the paired host’s Tot browser and return their findings in the same chat. If the host’s registered browser is offline, Tot identifies which browser needs attention.
-- Routine runs now appear in chat as compact cards showing the routine's icon, name and current status: Starting, Running, Confirming result, Completed, No findings, Failed or Stopped. Each run's replies appear directly under its card, including for scheduled, one-time, event and persona routines, and when several runs overlap. Other messages stay in place. A persona that replies with nothing shows No findings, not Failed, and a run you stop shows Stopped. Desktop and iPhone show the same cards.
 - iPhone replies now show who is speaking, as in a group chat. A persona's reply group starts with its saved picture or icon and its name, for example Fantasy Manager, instead of a plain "Response from" line. Tot's replies start with its marble and display name. The name appears only when the speaker changes, and copy, reply and VoiceOver work as before.
 - iPhone shows a compact pill for delegated work, such as research Tot started, while it is still running after Tot's reply has finished. The pill comes from the conversation's own record of that work and goes away when the work ends. Work already shown as a project pill is not shown twice, and the chat doesn't move.
 - On iPhone, a reopened or reconnected chat shows the saved conversation right away while it reconnects. If the saved copy couldn't be read because the phone was still locked at launch, the app reads it again when you open it. If the copy is too large, older messages are dropped so the rest can still be saved. A loading line stays visible until the host sends history, and the empty welcome appears only for a chat that is actually empty. When history arrives, the chat opens at the latest message instead of a blank screen, and saved earlier messages stay in place.
 - In the compact iPhone composer, the working and activity pills now line up slightly inside the composer's left edge, as they do when the composer is expanded.
-
-- When Tot delegates research, an older stopped request no longer interrupts the wait with another progress check. If the research finishes after Tot’s reply, its saved activity updates to show the outcome. Accepting the result also clears the request’s “awaiting review” status.
 
 - On iPhone, messages sent from desktop show your words and attached tasks. Internal persona details stay out of the bubble, copied text and reply preview.
 
@@ -62,6 +58,14 @@
 - Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.32.0 - pending publication
+
+Follow routine runs in chat and use your paired host’s browser from iPhone.
+
+- On desktop and iPhone, a routine card shows when a run starts, how it ends, and its findings directly underneath. Each routine keeps its own findings when several run at once.
+- Ask Tot on iPhone to check a page in the paired host’s browser. Results come back in the same chat. If the host’s registered browser is offline, Tot identifies it so you know which computer needs attention.
+- Delegated research keeps its activity status up to date when it finishes after Tot’s reply. Older stopped requests no longer trigger extra checks, and accepting a result clears its pending review.
 
 ## 0.31.0 - 2026-11-19
 
