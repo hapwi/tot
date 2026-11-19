@@ -1,5 +1,3 @@
-import { resultHttpsUrl } from "../backend/packages/shared/src/totResultCard.ts";
-
 // League team names and artwork come from the same league's public membership.
 type Member = { metadata?: { team_name?: string; avatar?: string }; avatar?: string };
 const cache = new Map<string, { until: number; result: Promise<Record<string, string>> }>();
@@ -7,7 +5,9 @@ const cache = new Map<string, { until: number; result: Promise<Record<string, st
 function image(value?: string) {
   if (typeof value !== "string") return;
   if (/^[a-f0-9]{32}$/i.test(value)) return `https://sleepercdn.com/avatars/thumbs/${value}`;
-  if (resultHttpsUrl(value)) return value;
+  if (value.length > 2048) return;
+  const url = URL.parse(value);
+  if (url?.protocol === "https:" && !url.username && !url.password) return value;
 }
 
 export async function sleeperAvatars(league: string) {
