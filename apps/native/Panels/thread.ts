@@ -7,6 +7,11 @@ import { internalBackgroundItem } from "../../../web/src/lib/chat/background-vis
 import { stripReplyLink } from "../../../web/src/lib/chat/reply-context";
 import { isRecord } from "../../../src/shared/json";
 import type { ChatThreadEvent } from "../../../src/chat/contracts";
+import { visualContent, visualKind } from "./conversation-visuals";
+
+type VisibleItem = Projection["visibleTurnItems"][number]["item"];
+const visualDetails = new Map<string, ReturnType<typeof visualContent>>();
+const visualId = (thread: string, item: string) => `visual:${thread}:${item}`;
 
 const ACTIVE_CHILD = new Set(["pending", "queued", "preparing", "starting", "running", "waiting"]);
 let projection: Projection | null = null;
@@ -38,6 +43,7 @@ export function receive(raw: string, thread: string, environment: string): strin
     sequence = frame.sequence;
     if (frame.event.type === "thread.deleted") {
       projection = null;
+      visualDetails.clear();
       return JSON.stringify({ messages: [], observed: [], runs: [], children: [] });
     }
     const previous = projection;
@@ -67,11 +73,46 @@ export function receive(raw: string, thread: string, environment: string): strin
       return null;
   } else return null;
 
+  return window(environment);
+}
+
+// The compact thread feed omits large tool results. Apply the on-demand read only to a matching,
+// still-visible card; never replace a turn item in the live reducer with an older network response.
+export function receiveVisual(raw: string, thread: string, itemId: string, environment: string) {
+  const visible = projection?.visibleTurnItems.find((row) =>
+    row.sourceThreadId === thread && String(row.item.id) === itemId);
+  if (!visible) return null;
+  const kind = visualKind(visible.item);
+  if (!kind || kind === "image") return null;
+  const item = (JSON.parse(raw) as { item?: VisibleItem }).item;
+  const content = item && String(item.id) === itemId && item.threadId === thread && visualKind(item) === kind
+    ? visualContent(kind, item)
+    : null;
+  visualDetails.set(visualId(thread, itemId), content);
+  return window(environment);
+}
+
+function window(environment: string): string | null {
+  if (!projection) return null;
   const sources = new Map(projection.messages.map((m) => [m.id, m]));
   const runs = new Map(projection.runs.map((r) => [r.id, r]));
-  const messages = projection.visibleTurnItems.flatMap(({ item }) => {
-    if (item.type !== "assistant_message" && item.type !== "user_message") return [];
+  const inWindow = new Set<string>();
+  const messages = projection.visibleTurnItems.flatMap<Record<string, unknown>>(({ item, sourceThreadId }) => {
     if (internalBackgroundItem(item)) return [];
+    const kind = visualKind(item);
+    if (kind) {
+      const id = visualId(sourceThreadId, String(item.id));
+      inWindow.add(id);
+      const content = visualDetails.has(id) ? visualDetails.get(id) : visualContent(kind, item);
+      const lookup = !content && !visualDetails.has(id) && item.type === "dynamic_tool" && item.outputOmitted
+        ? { threadId: sourceThreadId, itemId: String(item.id) }
+        : undefined;
+      return [{
+        id, role: "visual", text: "", work_id: null, run_id: item.runId,
+        created_at: item.startedAt ?? item.updatedAt, visual: { kind, lookup, ...content },
+      }];
+    }
+    if (item.type !== "assistant_message" && item.type !== "user_message") return [];
     const user = item.type === "user_message";
     const source = sources.get(item.messageId);
     return [
@@ -86,6 +127,7 @@ export function receive(raw: string, thread: string, environment: string): strin
       },
     ];
   });
+  for (const id of visualDetails.keys()) if (!inWindow.has(id)) visualDetails.delete(id);
   const active = projection.runs.findLast((run) => run.status === "running");
   const providerThread = projection.providerThreads.find((t) => t.id === active?.providerThreadId);
   const session = projection.providerSessions.find(

@@ -42,7 +42,7 @@ struct ConversationSnapshot: Codable, Sendable {
         var safe = source.filter { allowed.contains($0.key) }
         safe["messages"] = Array((source["messages"] as? [[String: Any]] ?? []).suffix(150))
         if let messages {
-            let kept = Array(messages.suffix(150))
+            let kept = Array(messages.lazy.filter { $0.visual?.canRestore != false }.suffix(150))
             safe["messages"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(kept))
             let ids = Set(kept.map(\.id))
             safe["order"] = order.filter(ids.contains)

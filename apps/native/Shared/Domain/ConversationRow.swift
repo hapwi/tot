@@ -9,6 +9,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     case workLog(workId: String)
     case task(String)
     case workerResult(ChatMessage)
+    case visual(id: String, card: ConversationVisual)
     /// One routine execution's card, with exactly the replies it produced directly beneath it.
     case routine(ConversationRoutineRun, messages: [ChatMessage])
 
@@ -19,6 +20,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         case .response(let workId, let messages): workId.map { "response:\($0)" } ?? "message:\(messages[0].id)"
         case .workLog(let workId): "response:\(workId)"
         case .task(let id): "task:\(id)"
+        case .visual(let id, _): id
         case .routine(let run, _): "routine:\(run.id)"
         }
     }
@@ -28,7 +30,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     var speakers: SpeakerSpan {
         switch self {
         case .day, .user: .reset
-        case .task: .unchanged
+        case .task, .visual: .unchanged
         case .workLog, .workerResult: .span(.tot, .tot)
         case .routine(let run, _): .span(.routine(run.id), .routine(run.id))
         case .response(_, let messages): .span(messages.first?.speaker ?? .tot, messages.last?.speaker ?? .tot)
@@ -54,13 +56,14 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         switch self {
         case .user(let message), .workerResult(let message): message.id == id
         case .response(_, let messages), .routine(_, let messages): messages.contains { $0.id == id }
-        case .day, .workLog, .task: false
+        case .day, .workLog, .task, .visual: false
         }
     }
 
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
     static func build(messages: [ChatMessage], activityStarts: [String: Date], tasks: [TaskSummary] = [],
-                      routines: [ConversationRoutineRun] = []) -> [ConversationRow] {
+                      routines: [ConversationRoutineRun] = [],
+                      personaImages: [PersonaImageRow] = []) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
         var representedWork: Set<String> = Set(routines.compactMap(\.workId))
@@ -71,6 +74,10 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         for (order, message) in messages.enumerated() {
             let at = max(NativeTimestampParser.parse(message.created_at) ?? .distantPast, floor)
             floor = at
+            if let card = message.visual {
+                entries.append(Entry(at: at, order: order, row: .visual(id: message.id, card: card)))
+                continue
+            }
             if message.role == "assistant", let run = routines.first(where: { $0.claims(message) }) {
                 claimed[run.id, default: (at, order, [])].messages.append(message)
                 continue
@@ -109,6 +116,10 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
         entries.sort { ($0.at, $0.order) < ($1.at, $1.order) }
 
         var rows: [ConversationRow] = []
+        let existingVisuals = Set(messages.lazy.filter { $0.visual != nil }.map(\.id))
+        let images = personaImages.filter { !existingVisuals.contains($0.id) }
+        let imagesBySource = Dictionary(grouping: images, by: \.sourceMessageId)
+        var placedImages: Set<String> = []
         let hosts = tasks.compactMap { task in task.conversationHost(in: messages).map { (task.id, $0) } }
         var previousDay: Date?
         for entry in entries {
@@ -120,8 +131,24 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
             for (taskID, messageID) in hosts where entry.row.contains(message: messageID) {
                 rows.append(.task(taskID))
             }
+            if case .user(let message) = entry.row {
+                for image in imagesBySource[message.sourceID] ?? [] where placedImages.insert(image.id).inserted {
+                    rows.append(image.row)
+                }
+            }
         }
+        for image in images where placedImages.insert(image.id).inserted { rows.append(image.row) }
         return rows
+    }
+}
+
+struct PersonaImageRow: Equatable, Sendable {
+    let image: ConversationVisual.PersonaImage
+    let personaName: String
+    var id: String { image.cardId }
+    var sourceMessageId: String? { image.sourceMessageId }
+    var row: ConversationRow {
+        .visual(id: id, card: .init(kind: .image, image: .init(status: image.status, personaName: personaName)))
     }
 }
 
@@ -131,6 +158,7 @@ struct ConversationInput: Sendable {
     let activity: [String: Date]
     let tasks: [TaskSummary]
     var routines: [ConversationRoutineRun] = []
+    var personaImages: [PersonaImageRow] = []
     /// Turn order this host's live window showed earlier, oldest first. It outlives the window
     /// (reconnects, restores, messages that slid out) until newer window evidence replaces it.
     var known: [String] = []
@@ -162,7 +190,8 @@ struct ConversationInput: Sendable {
         Self.arrange(&next, by: thread.map(\.id))
         let evidence = Set(known).union(thread.map(\.id))
         let order = next.lazy.filter { $0.localEcho != true && evidence.contains($0.id) }.map(\.id).suffix(Self.knownLimit)
-        return (next, ConversationRow.build(messages: next, activityStarts: activity, tasks: tasks, routines: routines), Array(order))
+        return (next, ConversationRow.build(messages: next, activityStarts: activity, tasks: tasks,
+                                             routines: routines, personaImages: personaImages), Array(order))
     }
 
     private static func arrange(_ messages: inout [ChatMessage], by order: [String]) {

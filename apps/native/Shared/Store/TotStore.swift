@@ -81,6 +81,7 @@ final class TotStore {
     private var personaWaiting = false
     private var personaRevision: String?
     private var activePersonas: [PersonaActivity] = []
+    private var personaImages: [PersonaImageRow] = []
     var selectedPersona: String?
     private var loadedPersonas = false
     private var personaNames: [String: String] = [:]
@@ -200,7 +201,8 @@ final class TotStore {
     private var transcriptInput: ConversationInput {
         ConversationInput(optimistic: optimistic, older: older, recent: state?.messages ?? [],
                         replies: live.replies.map(\.message), thread: threadWindow?.messages ?? [],
-                        activity: activityStarts, tasks: state?.tasks ?? [], routines: state?.routineRuns ?? [], known: knownOrder)
+                        activity: activityStarts, tasks: state?.tasks ?? [], routines: state?.routineRuns ?? [],
+                        personaImages: phase == "Connected" ? personaImages : [], known: knownOrder)
     }
 
     private func applyTranscript(_ next: (messages: [ChatMessage], rows: [ConversationRow], order: [String])) {
@@ -754,6 +756,7 @@ final class TotStore {
                 let icon: String?; let color: String?; let updatedAt: String?
                 let description: String?; let threadId: String?
                 let startedAt: String?
+                let imageGenerations: [Lossy<ConversationVisual.PersonaImage>]?
                 var activeThreads: [PersonaActivity.Thread] {
                     let candidates: [PersonaActivity.Thread]
                     if let threads, !threads.isEmpty { candidates = threads }
@@ -783,6 +786,15 @@ final class TotStore {
                     ($0.id, PersonaProfile(id: $0.id, name: $0.name, icon: $0.icon,
                                            color: $0.color.flatMap(PersonaColor.init(rawValue:)) ?? .slate, updatedAt: $0.updatedAt ?? ""))
                 }, uniquingKeysWith: { _, new in new })
+                let images = catalog.personas.flatMap { persona in
+                    guard persona.working == true else { return [PersonaImageRow]() }
+                    return (persona.imageGenerations ?? []).compactMap(\.value)
+                        .filter { $0.status.active }.map { PersonaImageRow(image: $0, personaName: persona.name) }
+                }
+                if images != personaImages {
+                    personaImages = images
+                    scheduleConversation()
+                }
             }
             guard self.api === api else { return }
         }
@@ -792,12 +804,20 @@ final class TotStore {
         loadedPersonas = false
         personaRevision = nil
         activePersonas = []
+        personaImages = []
         personaNames = [:]
         personaSummaries = []
         personaProfiles = [:]
         selectedPersona = nil
         personaWorking = false
         personaWaiting = false
+    }
+
+    func loadVisual(_ lookup: ConversationVisual.Lookup) async throws {
+        guard let channel = conversationSocket else { throw TotError.message("Reconnect to load this card.") }
+        let item = try await channel.readTurnItem(lookup)
+        try Task.checkCancellation()
+        if conversationSocket === channel { threadProjection?.receiveVisual(item, lookup: lookup) }
     }
 
     private func retireEchoes(in messages: [ChatMessage]) {

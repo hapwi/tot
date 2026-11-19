@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Provider-limit reports, routine lists, and image-generation status now appear inline in iPhone chat. Reports show what Tot captured when you asked, with a button to open live limits or manage routines.
 - Active personas now appear above the iPhone composer with their avatar, work status, and time in progress. Tap a card to see their conversations and workers. Project worker cards now appear as workers start and show when approval is needed.
 - Typing `/` in the iPhone composer now shows matching commands and saved personas. Choosing a persona attaches a removable chip with their name and avatar, and sends the message to them.
 
