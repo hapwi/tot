@@ -915,6 +915,34 @@ test("signed persona consultation stays on its exact native source and cannot ch
   );
 });
 
+test("persona handoff can recover with a quote from the current user message", async (t) => {
+  const f = fixture(t);
+  const actAs = (f.chat.actAs = new ActAs(f.directory, f.store));
+  actAs.save({ id: "research", name: "Research", instructions: "Research the given topic." });
+  const delivered = t.mock.fn(async () => ({ delivered: true, threadId: "tot-persona:research" }));
+  actAs.delivery = { send: delivered, read: async () => ({ messages: [] }), working: () => false };
+  const handoff = { action: "send", id: "research", message: "Research this topic." };
+  const missing = await f.invoke("tot_act_as", handoff);
+  assert.equal(missing.result.isError, true);
+  assert.match(
+    missing.result.content[0].text,
+    /evidence is missing.*retry with a contiguous quote/,
+  );
+  const mismatched = await f.invoke("tot_act_as", { ...handoff, evidence: "Previous request" });
+  assert.equal(mismatched.result.isError, true);
+  assert.match(
+    mismatched.result.content[0].text,
+    /evidence does not match the current user message/,
+  );
+  assert.equal(delivered.mock.callCount(), 0);
+  const accepted = await f.invoke("tot_act_as", {
+    ...handoff,
+    evidence: "Ask Grok to research this",
+  });
+  assert.notEqual(accepted.result.isError, true, accepted.result.content[0].text);
+  assert.equal(delivered.mock.callCount(), 1);
+});
+
 test("registered personas have native browser tools with exact per-request device and session scope", async (t) => {
   const f = fixture(t);
   f.chat.routines = {} as never;
