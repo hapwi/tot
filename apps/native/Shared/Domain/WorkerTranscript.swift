@@ -28,16 +28,19 @@ enum WorkerTranscript {
         }
     }
 
+    struct Publication: Decodable, Identifiable, Sendable { let id, title: String; let itemId: String? }
     struct Page: Decodable, Sendable {
+        let artifacts: [Publication]
         let items: [Item]
         let historyBefore: Int?
         let thread: Thread?
         let recentRuns: [Run]?
 
-        private enum Key: String, CodingKey { case items, historyBefore, thread, recentRuns }
+        private enum Key: String, CodingKey { case items, historyBefore, thread, recentRuns, artifacts }
         // Thread chrome is optional presentation; an unexpected field never hides the transcript.
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Key.self)
+            artifacts = ((try? container.decodeIfPresent([Lossy<Publication>].self, forKey: .artifacts)) ?? []).compactMap(\.value)
             items = try container.decode([Lossy<Item>].self, forKey: .items).compactMap(\.value)
             historyBefore = try? container.decodeIfPresent(Int.self, forKey: .historyBefore)
             thread = try? container.decodeIfPresent(Thread.self, forKey: .thread)

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { usageTool, readUsage } from "./usage.ts";
 import { controlScope } from "./control-scope.ts";
@@ -516,7 +517,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     return this.instructionRefresh;
   }
-  async submit(text: string, id: string, photos: string[] = [], replyInput: unknown = null) {
+  async submit(
+    text: string,
+    id: string,
+    photos: string[] = [],
+    replyInput: unknown = null,
+    context?: ChatMessage["context"],
+  ) {
     if (
       typeof text !== "string" ||
       (!text.trim() && !photos.length) ||
@@ -533,6 +540,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       if (
         !this.owns(previous) ||
         previous.request !== text ||
+        !isDeepStrictEqual(this.store.get(`chat-draft-context:${id}`), context ?? null) ||
         hash(this.store.get(`message-photos:${id}`, [])) !== hash(photos) ||
         hash(this.store.get(`message-reply-target:${id}`)) !== hash(replyTarget)
       )
@@ -619,6 +627,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         work_id: id,
         created_at: work.created_at,
       });
+      if (context) this.store.set(`chat-draft-context:${id}`, context);
       this.store.set(`message-reply-target:${id}`, replyTarget);
       this.store.set(`message-photos:${id}`, photos);
       for (const photo of attachments)
@@ -686,6 +695,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId: work.id,
         text: work.request,
         attachments,
+        ...(this.store.get(`chat-draft-context:${work.id}`)
+          ? { context: this.store.get(`chat-draft-context:${work.id}`)! }
+          : {}),
         dispatchMode: { type: "steer_active", targetRunId },
         ...actor,
       });
@@ -1328,6 +1340,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
                   ? `${thenText(this.store, eventBatch).trim()}${thenText(this.store, eventBatch) ? "\n\n" : ""}${resultBatchNote(eventBatch)}Internal work update. Follow ordered-next guidance once, respecting its continuation gate. For worker events inspect the exact result or pending questions before reporting. Remain silent when nothing changed. Completion is not verified shipping.${trackedQuestionText(this.store, eventBatch)} Event evidence: ${JSON.stringify(eventBatch)}`
                   : work.request,
         attachments,
+        ...(this.store.get(`chat-draft-context:${work.id}`)
+          ? { context: this.store.get(`chat-draft-context:${work.id}`)! }
+          : {}),
         dispatchMode: { type: "start_immediately" },
         ...actor,
       };
@@ -3084,7 +3099,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     // Reapply the saved choice when connecting to a reset or replaced backend.
     void this.rpc
       .request("server.updateSettings", {
-        patch: { promptSuggestionsEnabled: this.store.get("preferences")?.promptSuggestions ?? true },
+        patch: {
+          promptSuggestionsEnabled: this.store.get("preferences")?.promptSuggestions ?? true,
+        },
       })
       .catch(() => {});
     void this.rpc

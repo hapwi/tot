@@ -7,6 +7,8 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     let work_id: String?
     let run_id: String?
     let created_at: String
+    struct Artifact: Codable, Equatable, Identifiable, Sendable { let id, title: String }
+    var artifacts: [Artifact]? = nil
     var streaming: Bool?
     let photos: [Photo]?
     /// The Tot response a user message replied to (`/api/state` from `message-reply`).
@@ -20,7 +22,8 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
         guard role == "assistant", let match = text.firstMatch(of: /^\s*\[\[act-as:([a-z0-9-]+)\]\]\s*/) else { return nil }
         return (String(match.1), String(text[match.range.upperBound...]))
     }
-    var taskReference: TaskReference? { TaskReference.split(text).reference }
+    var taskReferences: [TaskReference] { TaskReference.unpack(text).tasks }
+    var taskReference: TaskReference? { taskReferences.first }
 
     var sourceID: String {
         id.hasPrefix("tot-chat-message:") ? String(id.split(separator: ":", maxSplits: 2).last ?? Substring(id)) : id
@@ -28,6 +31,6 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
 
     /// A message that is only a task reference shows nothing, as on the web.
     var hasContent: Bool {
-        !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos?.isEmpty == false
+        !visibleText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photos?.isEmpty == false || artifacts?.isEmpty == false || !taskReferences.isEmpty
     }
 }

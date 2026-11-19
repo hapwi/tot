@@ -19,10 +19,28 @@ extension ProtocolChecks {
         let legacy = ComposerState(saved)
         check(legacy.text.isEmpty && legacy.pending?.text == "Keep this exact message", "Old pending recovery records remain retryable.")
 
+        let persona = ComposerState(ComposerDraft(text: "/designer Check this", reply: .init(messageId: "wrapped", excerpt: "Earlier", personaID: "designer", sourceID: "exact")))
+        persona.beginSubmission(id: "stable-persona-id", personaID: "designer", personaText: "Check this")
+        let recovered = try JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(persona.snapshot))
+        check(recovered.pending?.endpoint == "/api/act-as/message")
+        check(recovered.pending?.payload["id"] as? String == "designer" && recovered.pending?.payload["messageId"] as? String == "stable-persona-id")
+        check(recovered.pending?.payload["replyTo"] as? String == "exact")
+        check(legacy.pending?.endpoint == "/api/message")
+
         // Desktop main chat excludes ALL tool/execution rows, including these reported labels.
         for label in ["worker t3 thread send", "t3 worker send", "worker_t3_thread_send", "Working", "tot_requests"] {
             for status in ["running", "completed"] {
-                let json = try JSONSerialization.data(withJSONObject: ["type": "dynamic_tool", "title": label, "itemId": "internal", "status": status, "workId": "work"])
+                let rich = ComposerState()
+        let first = TaskReference(taskId: "a", title: "First", projectId: nil, project: "", workIds: [], threadIds: [])
+        let second = TaskReference(taskId: "b", title: "Second", projectId: nil, project: "", workIds: [], threadIds: [])
+        rich.task = first; rich.extraTasks = [second]; rich.text = "Review"
+        rich.contextRecords = Data(#"[{"kind":"note","label":"Saved"}]"#.utf8)
+        rich.beginSubmission(id: "restored-with-context")
+        let durable = try JSONDecoder().decode(ComposerDraft.self, from: JSONEncoder().encode(rich.snapshot))
+        check(durable.pending?.endpoint == "/api/message/context")
+        check(TaskReference.unpack(durable.pending?.text ?? "").tasks == [first, second])
+        check((durable.pending?.payload["context"] as? [String: Any])?["records"] != nil)
+        let json = try JSONSerialization.data(withJSONObject: ["type": "dynamic_tool", "title": label, "itemId": "internal", "status": status, "workId": "work"])
                 let item = try JSONDecoder().decode(LiveThread.Activity.self, from: json)
                 check(!item.isTranscriptActivity, "Internal tool activity must never become a main-chat row.")
                 let frame = try JSONDecoder().decode(LiveThread.Frame.self, from: JSONSerialization.data(withJSONObject: ["type": "activity", "activity": try JSONSerialization.jsonObject(with: json)]))

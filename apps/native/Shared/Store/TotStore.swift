@@ -36,7 +36,9 @@ final class TotStore {
     private var older: [ChatMessage] = []
     private var personaWorking = false
     private var personaWaiting = false
+    var selectedPersona: String?
     private var personaNames: [String: String] = [:]
+    var personaCommands: [String] { personaNames.keys.sorted() }
     func personaName(_ id: String) -> String { personaNames[id] ?? id }
     private var cursor: String?
     private var foreground = false
@@ -92,8 +94,48 @@ final class TotStore {
     var theme: String { state?.preferences.theme ?? UserDefaults.standard.string(forKey: "Tot.theme") ?? "system" }
     var appearance: CompanionAppearance { CompanionAppearance(saved: state?.preferences.appearance ?? UserDefaults.standard.string(forKey: "Tot.appearance")) }
     var accent: CompanionAccent { CompanionAccent.named(state?.preferences.color ?? UserDefaults.standard.string(forKey: "Tot.color")) }
+    func showProof(_ id: String) async throws {
+        let owner = api
+        while !messages.contains(where: { $0.id == id || $0.sourceID == id }) {
+            guard owner != nil, api === owner, let before = cursor, !busy else { throw TotError.message("This proof is unavailable in the conversation.") }
+            await loadOlder()
+            guard cursor != before else { throw TotError.message("Earlier messages could not be loaded.") }
+        }
+        guard api === owner, let message = messages.first(where: { $0.id == id || $0.sourceID == id }) else { throw TotError.message("The host changed.") }
+        jumpTarget = message.id
+    }
+
+    func restoreDraft(_ text: String, photos: [Photo], records: Data?, reply: ComposerDraft.ReplyReference?) throws {
+        guard connection?.canChat == true, draft.pending == nil, !uploading,
+              draft.text.isEmpty, draft.photos.isEmpty, draft.task == nil, draft.reply == nil, draft.contextRecords == nil else {
+            throw TotError.message("Save or clear the current draft before restoring this prompt.")
+        }
+        let unpacked = TaskReference.unpack(text)
+        draft.text = unpacked.text; draft.task = unpacked.tasks.first; draft.extraTasks = Array(unpacked.tasks.dropFirst())
+        draft.photos = photos; draft.contextRecords = records; draft.reply = reply
+        persist(); composerFocusRequest += 1
+    }
+
+    func savedReplyRecord(_ reply: ComposerDraft.ReplyReference) -> [String: Any]? {
+        guard let message = durableMessage(reply.messageId), let thread = state?.coordinator?.session?.threadId,
+              let environment = state?.coordinator?.session?.environmentId else { return nil }
+        return DesktopDraftRules.replyRecord(message: message, environment: environment, thread: thread)
+    }
+
+    func clearSavedContext() { draft.contextRecords = nil; persist() }
+
+    func insertPanelDraft(_ text: String) throws {
+        guard connection?.canChat == true, draft.pending == nil else {
+            throw TotError.message("Finish the pending message and check chat access before adding to the draft.")
+        }
+        let value = draft.text.isEmpty ? text : draft.text + "\n\n" + text
+        guard value.utf16.count <= 30000 else { throw TotError.message("This would exceed the message limit.") }
+        composerText = value
+        composerFocusRequest += 1
+    }
+
     func preferences(_ values: [String: Any]) async throws {
-        guard let api else { return }
+        guard let api, connection?.scopes.contains("settings:write") == true else { throw TotError.message("This device needs settings access.") }
         try await api.post("/api/preferences", values)
         try await refresh()
     }
@@ -191,7 +233,7 @@ final class TotStore {
     var sendAvailability: SendAvailability {
         SendAvailability.evaluate(connection: connection, verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
                                   pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
-                                  pending: draft.pending != nil, text: draft.text, photos: draft.photos.count)
+                                  pending: draft.pending != nil, text: draft.text.isEmpty && (draft.task != nil || draft.contextRecords != nil) ? "Context" : draft.text, photos: draft.photos.count)
     }
     var canSend: Bool { sendAvailability == .ready }
     var composerProviders: [ComposerConfiguration.Provider] {
@@ -239,6 +281,17 @@ final class TotStore {
     }
     var coordinatorRequests: [PendingRequest] { (state?.coordinator?.pending ?? []).filter { $0.status == "pending" } }
     var workerRequests: [PendingRequest] { (state?.pendingInputs ?? []).filter { $0.status == "pending" } }
+    var suggestedReply: BackendState.Coordinator.Suggestion? {
+        guard state?.preferences.promptSuggestions != false, !running, !busy, !sending,
+              phase == "Connected", connection?.canChat == true, draft.text.isEmpty,
+              draft.photos.isEmpty, draft.reply == nil, draft.task == nil, draft.contextRecords == nil, draft.pending == nil,
+              let hint = state?.coordinator?.promptSuggestion, !hint.text.isEmpty,
+              hint.threadId == state?.coordinator?.session?.threadId,
+              let last = live.runs.last(where: { $0.status != "cancelled" || $0.startedAt != nil }),
+              last.status == "completed", last.id == hint.runId else { return nil }
+        return hint
+    }
+
     var tasks: [TaskSummary] { state?.tasks ?? [] }
     func visibleTasks(at date: Date) -> [TaskSummary] { tasks.filter { $0.visible(at: date) } }
     var decisionCount: Int {
@@ -259,7 +312,7 @@ final class TotStore {
         connection = record; api = BackendClient(record: record); draft = ComposerState(savedDraft)
         state = nil; older = []; cursor = nil; live = LiveThread(); requestAttempts = []; optimistic = [:]
         publishPending()
-        workByID = [:]; personaNames = [:]; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+        workByID = [:]; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
         if record.expiresAt.map({ $0 > Date().timeIntervalSince1970 * 1000 }) ?? true,
            let saved = try? ConversationSnapshot.load(record.instanceId),
@@ -300,7 +353,7 @@ final class TotStore {
             try CredentialVault.remove()
             streamID = nil; connectionTask?.cancel(); connectionTask = nil; refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil; api?.close(); api = nil; connection = nil
             state = nil; older = []; draft = ComposerState(); live = LiveThread(); phase = "Disconnected"; optimistic = [:]; restoredSnapshot = false; connectionIssue = nil
-            workByID = [:]; personaNames = [:]; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
+            workByID = [:]; personaNames = [:]; selectedPersona = nil; personaWorking = false; personaWaiting = false; rebuildActivity(); rebuildConversation()
         } catch { self.error = error.localizedDescription }
     }
 
@@ -324,14 +377,17 @@ final class TotStore {
     func reply(to message: ChatMessage) {
         guard canReply(to: message) else { return }
         let excerpt = message.visibleText.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        draft.reply = .init(messageId: message.id, excerpt: String(excerpt.prefix(240)))
+        draft.reply = .init(messageId: message.id, excerpt: String(excerpt.prefix(240)), personaID: message.personaReply?.id, sourceID: message.sourceID)
         persist(); composerFocusRequest += 1
     }
 
-    /// Web `tot-task-reference` event: the draft refers to this task; another task replaces it.
+    /// The desktop composer permits five distinct task references.
     func reference(_ task: TaskSummary) {
         guard draft.pending == nil, connection?.canChat == true else { return }
-        draft.task = task.reference
+        let references = [draft.task].compactMap { $0 } + draft.extraTasks
+        if references.contains(where: { $0.taskId == task.id }) { composerFocusRequest += 1; return }
+        guard references.count < 5 else { error = "A message can reference up to five tasks."; return }
+        if draft.task == nil { draft.task = task.reference } else { draft.extraTasks.append(task.reference) }
         persist(); composerFocusRequest += 1
     }
 
@@ -340,9 +396,12 @@ final class TotStore {
         draft.reply = nil; persist(); composerFocusRequest += 1
     }
 
-    func clearTask() {
+    func clearTask(_ id: String? = nil) {
         guard draft.pending == nil else { return }
-        draft.task = nil; persist(); composerFocusRequest += 1
+        if id == nil || draft.task?.taskId == id {
+            draft.task = draft.extraTasks.isEmpty ? nil : draft.extraTasks.removeFirst()
+        } else { draft.extraTasks.removeAll { $0.taskId == id } }
+        persist(); composerFocusRequest += 1
     }
 
     private func persist(immediately: Bool = false) {
@@ -540,12 +599,34 @@ final class TotStore {
             if let reason = sendAvailability.reason { error = reason }
             return
         }
-        let text = TaskReference.attach(draft.text, draft.task)
+        let text = TaskReference.attach(draft.text, draft.task, draft.extraTasks)
         guard text.utf16.count <= 30000 else { error = "Messages can contain at most 30,000 characters."; return }
         let original = draft.snapshot
         let outgoingDraft = draft
         deliveryStarted = .now
-        outgoingDraft.beginSubmission(id: UUID().uuidString)
+        let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let command = trimmed.firstMatch(of: /^\/([a-zA-Z0-9-]+)\b/)
+        let recipient: String?, wireText: String
+        var body: String?
+        do {
+            let route = try DesktopDraftRules.route(trimmed, names: personaNames, selected: selectedPersona, reply: draft.reply)
+            recipient = route.id
+            let plain = route.command ? command.map { String(trimmed[$0.range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines) } ?? trimmed : trimmed
+            let decorated = try DesktopDraftRules.text(draft.text, context: draft.contextRecords)
+            wireText = TaskReference.attach(decorated.isEmpty && draft.contextRecords != nil ? "Review the attached context." : decorated, draft.task, draft.extraTasks)
+            guard wireText.utf16.count <= 30000 else { throw TotError.message("The message and its references exceed 30,000 characters.") }
+            if recipient != nil {
+                let addressed = try DesktopDraftRules.text(plain, context: draft.contextRecords)
+                body = TaskReference.attach(addressed.isEmpty && !draft.photos.isEmpty ? "Review these attachments." : addressed, draft.task, draft.extraTasks)
+            }
+            selectedPersona = route.selected
+        } catch { self.error = error.localizedDescription; return }
+        if recipient != nil {
+            guard let body, !body.isEmpty, body.utf16.count <= 20000 else {
+                error = "Write a message of up to 20,000 characters for this persona."; return
+            }
+        }
+        outgoingDraft.beginSubmission(id: UUID().uuidString, personaID: recipient, personaText: body, wireText: wireText)
         publishPending()
         deliveryMeasurement = "display=\(elapsedDelivery())ms"
         do {
@@ -556,6 +637,7 @@ final class TotStore {
             if outgoingDraft.text.isEmpty && outgoingDraft.photos.isEmpty {
                 outgoingDraft.text = original.text; outgoingDraft.photos = original.photos
                 outgoingDraft.reply = original.reply; outgoingDraft.task = original.task
+                outgoingDraft.extraTasks = original.extraTasks ?? []; outgoingDraft.contextRecords = original.contextRecords
                 if let id = outgoingDraft.pending?.id { optimistic.removeValue(forKey: id) }
                 outgoingDraft.acceptSubmission(); rebuildConversation()
             }
@@ -576,7 +658,7 @@ final class TotStore {
             // Retry uses the same saved ID; never dispatch an unpersisted mutation.
             try await saveRecovery()
             deliveryMeasurement += " dispatch=\(elapsedDelivery())ms"
-            try await api.post("/api/message", pending.payload)
+            try await api.post(pending.endpoint, pending.payload)
             guard self.api === api, self.draft === outgoingDraft else { return }
             deliveryMeasurement += " ack=\(elapsedDelivery())ms"
             accepted()

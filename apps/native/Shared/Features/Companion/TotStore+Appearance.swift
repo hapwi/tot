@@ -10,7 +10,7 @@ extension TotStore {
     }
 
     var tintColor: Color {
-        TotPalette.foreground
+        Color(hex: accent.hex)
     }
 }
 

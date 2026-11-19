@@ -28,6 +28,10 @@ const calls = [];
 for (const [path, text] of sources) {
   for (const m of text.matchAll(/\.(get|getData|post|postResult|events)\(\s*"(\/api\/[A-Za-z0-9/_-]+)/g)) calls.push([m[1].startsWith('post') ? 'POST' : 'GET', m[2], path]);
   if (/\.events\s*\{|api\.events/.test(text)) calls.push(['GET', '/api/events', path]);
+  if (path.endsWith('/ComposerDraft.swift')) {
+    for (const match of text.matchAll(/"(\/api\/(?:message(?:\/context)?|act-as\/(?:photo-)?message))"/g))
+      calls.push(['POST', match[1], path]);
+  }
   if (/request\("\/api\/events"\)/.test(text)) calls.push(['GET', '/api/events', path]);
   if (/request\("\/api\/photos"/.test(text)) calls.push(['POST', '/api/photos', path]);
   for (const m of text.matchAll(/"(\/api\/(?:photo|media))\?/g)) calls.push(['GET', m[1], path]);

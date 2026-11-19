@@ -97,7 +97,8 @@ final class ReviewBuildTests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed)
             app.buttons["tot.connect"].tap()
         }
-        XCTAssertTrue(app.buttons["tot.browser"].waitForExistence(timeout: 40))
+        XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 40))
+        if !app.buttons["tot.browser"].isHittable { app.buttons["More"].tap() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
         address.tap(); address.typeText("native SwiftUI\n")
@@ -239,7 +240,7 @@ final class ReviewBuildTests: XCTestCase {
             capture("keyboard-dismissed")
 
             app.buttons["tot.attach"].tap()
-            XCTAssertTrue(app.staticTexts["Add an attachment"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Add to message"].waitForExistence(timeout: 5))
             capture("attachment-popover")
             app.tapCoordinate(x: 0.5, y: 0.2)
 
@@ -304,6 +305,7 @@ final class ReviewBuildTests: XCTestCase {
         app.navigationBars["Connection"].buttons["BackButton"].tap()
         app.buttons["Done"].tap()
 
+        if !app.buttons["tot.browser"].isHittable { app.buttons["More"].tap() }
         app.buttons["tot.browser"].tap()
         let address = app.textFields["tot.browser-address"]
         XCTAssertTrue(address.waitForExistence(timeout: 5))

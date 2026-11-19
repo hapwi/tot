@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct ConversationView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .callout) private var editorLineHeight: CGFloat = 25
-    @ScaledMetric(relativeTo: .footnote) private var activityRowHeight: CGFloat = 44
     // Following pauses only when the reader scrolls away, not when a message grows.
     @State private var following = true
     @State private var userScrolling = false
@@ -33,13 +33,12 @@ struct ConversationView: View {
                                 ProgressView().controlSize(.small)
                                 Text("Connecting to \(store.nickname)…")
                             }
-                            .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
+                            .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                             .frame(maxWidth: .infinity).padding(.vertical, 48)
                         } else if rows.isEmpty && store.draft.pending == nil {
-                            VStack(spacing: 8) {
+                            VStack(spacing: 12) {
+                                CompanionView().frame(width: 72, height: 72)
                                 Text("What are we working on?").font(.tot(.title3, weight: .medium))
-                                Text("One continuing conversation with your head developer.")
-                                    .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
                             }
                             .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 48)
                         }
@@ -125,9 +124,8 @@ struct ConversationView: View {
                     VStack(spacing: 8) {
                         ErrorBanner()
                         decisionControl
-                        VStack(spacing: 0) {
+                        VStack(spacing: 4) {
                             AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
-                                .frame(minHeight: activityRowHeight + 8)
                             ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
                         }
                     }
@@ -165,7 +163,7 @@ struct ConversationView: View {
         // A shape-style background stops at the keyboard; this one also fills the keyboard region,
         // so the area around its rounded corners shows the palette rather than the black window.
         // Only the backdrop ignores the keyboard; the transcript and composer still resize above it.
-        .background { TotPalette.background.ignoresSafeArea() }
+        .background { theme.background.ignoresSafeArea() }
         .sheet(item: $request) { item in NavigationStack { RequestView(request: item.value, worker: item.worker) }.sheetSizing() }
         .sheet(isPresented: $showDecisions) { NavigationStack { DecisionsView() }.sheetSizing() }
     }
@@ -200,7 +198,7 @@ struct ConversationView: View {
                 }
                 .font(.tot(.footnote)).frame(maxWidth: .infinity, minHeight: 44)
             }
-            .buttonStyle(.plain).foregroundStyle(TotPalette.mutedForeground)
+            .buttonStyle(.plain).foregroundStyle(theme.mutedForeground)
             .disabled(store.busy).padding(.bottom, 8)
         }
     }
@@ -213,7 +211,7 @@ struct ConversationView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(notice)
                     if let synced = store.lastSynced {
-                        Text("Updated \(Text(synced, style: .relative)) ago").foregroundStyle(TotPalette.mutedForeground)
+                        Text("Updated \(Text(synced, style: .relative)) ago").foregroundStyle(theme.mutedForeground)
                     }
                 }
                 if store.phase != "Pairing required" {
@@ -237,16 +235,16 @@ struct ConversationView: View {
                 if open.count == 1 { request = PresentedRequest(value: pending, worker: first.1) } else { showDecisions = true }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "questionmark.bubble").foregroundStyle(TotPalette.waiting)
+                    Image(systemName: "questionmark.bubble").foregroundStyle(theme.waiting)
                     Text(open.count == 1 ? pending.heading : "\(open.count) open decisions").lineLimit(1)
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.tot(.caption, weight: .medium)).foregroundStyle(TotPalette.mutedForeground)
+                    Image(systemName: "chevron.right").font(.tot(.caption, weight: .medium)).foregroundStyle(theme.mutedForeground)
                 }
                 .font(.tot(.subheadline)).padding(.horizontal, 14).frame(minHeight: 44).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .background(TotPalette.card, in: .rect(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(TotPalette.border) }
+            .background(theme.card, in: .rect(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.border) }
             .accessibilityHint(open.count == 1 ? "Opens the request" : "Opens all waiting decisions")
         }
     }
@@ -256,13 +254,14 @@ struct ConversationView: View {
 
 /// Web `Marker` separator: a centered day label between hairlines.
 private struct DayMarker: View {
+    @Environment(\.conversationTheme) private var theme
     let date: Date
 
     var body: some View {
         HStack(spacing: 10) {
-            Rectangle().fill(TotPalette.border).frame(height: 1)
-            Text(label).font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground).fixedSize()
-            Rectangle().fill(TotPalette.border).frame(height: 1)
+            Rectangle().fill(theme.border).frame(height: 1)
+            Text(label).font(.tot(.caption)).foregroundStyle(theme.mutedForeground).fixedSize()
+            Rectangle().fill(theme.border).frame(height: 1)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore).accessibilityLabel(label)

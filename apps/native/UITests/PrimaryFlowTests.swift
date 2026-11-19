@@ -78,9 +78,8 @@ final class PrimaryFlowTests: XCTestCase {
         app.buttons["Done"].tap()
         let overflow = app.buttons["More"]
         XCTAssertTrue(overflow.waitForExistence(timeout: 3))
-        if overflow.exists {
-            overflow.tap()
-            app.buttons["Tasks"].tap()
+        if app.buttons["tot.tasks"].exists {
+            app.buttons["tot.tasks"].tap()
             XCTAssertTrue(app.navigationBars["Tasks"].waitForExistence(timeout: 5))
             capture("tasks")
             app.buttons["Done"].tap()

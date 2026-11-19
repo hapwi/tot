@@ -14,12 +14,18 @@ struct BackendState: Decodable, Sendable {
     let work: [Work]
     let coordinator: Coordinator?
     let pendingInputs: [PendingRequest]
+    let pullRequests: [TaskSummary.PullRequest]
+    let releases: [Release]
+    struct Release: Decodable, Identifiable, Sendable {
+        let id, version, projectTitle, summary, commitUrl: String
+        let changes, checks: [String]?
+    }
     let tasks: [TaskSummary]
     let service: Service?
     let agents: Agents?
 
     private enum Key: String, CodingKey {
-        case selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents
+        case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents
     }
 
     init(from decoder: Decoder) throws {
@@ -36,6 +42,8 @@ struct BackendState: Decodable, Sendable {
         coordinator = try? container.decodeIfPresent(Coordinator.self, forKey: .coordinator)
         pendingInputs = ((try? container.decodeIfPresent([Lossy<PendingRequest>].self, forKey: .pendingInputs)) ?? [])
             .compactMap(\.value)
+        pullRequests = ((try? container.decodeIfPresent([Lossy<TaskSummary.PullRequest>].self, forKey: .pullRequests)) ?? []).compactMap(\.value)
+        releases = ((try? container.decodeIfPresent([Lossy<Release>].self, forKey: .releases)) ?? []).compactMap(\.value)
         tasks = ((try? container.decodeIfPresent(WorkSummary.self, forKey: .workSummary))?.items ?? []).compactMap(\.value)
         agents = try? container.decodeIfPresent(Agents.self, forKey: .agents)
         service = try? container.decodeIfPresent(Service.self, forKey: .service)
@@ -54,12 +62,14 @@ struct BackendState: Decodable, Sendable {
     struct Preferences: Decodable, Sendable {
         let nickname: String?
         let theme: String?
+        let palette, lightPalette, darkPalette: String?
         let color: String?
         let appearance: String?
         let motion: Bool?
         let customInstructions: String?
         let detailedReplies: Bool?
         let progressUpdates: Bool?
+        let promptSuggestions: Bool?
     }
 
     struct Service: Decodable, Sendable { let version: String? }
@@ -86,12 +96,19 @@ struct BackendState: Decodable, Sendable {
     struct Coordinator: Decodable, Sendable {
         let backend: String?
         let composerCatalog: ComposerConfiguration.Catalog?
+        let resultPreviews: [Preview]?
+        struct Preview: Decodable, Identifiable, Sendable { let id, displayWorkId, title: String }
+        let resultCardDisplays: [Display]?
+        struct Display: Decodable, Sendable { let workId: String; let pullRequests, releases: [String] }
+        let promptSuggestion: Suggestion?
+        struct Suggestion: Decodable, Sendable { let threadId, runId, text: String }
         let session: Session?
         let pending: [PendingRequest]?
         let error: String?
         struct Session: Decodable, Sendable {
             let id: String
             let state: String
+            let environmentId: String?
             let threadId: String?
             let activeWorkId: String?
             let activeRunId: String?

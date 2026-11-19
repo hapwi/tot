@@ -17,7 +17,6 @@ extension View {
         #else
         return presentationDetents([.large])
             .presentationDragIndicator(.visible)
-            .presentationBackground(TotPalette.background)
         #endif
     }
 

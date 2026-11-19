@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tot for iPhone opens directly into the conversation, with a Liquid Glass composer, host themes, and one-tap access to Tasks. Follow worker threads, review results, open published presentations and see what needs a decision.
+- Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
+
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
 
 ## 0.30.0 - 2026-11-18

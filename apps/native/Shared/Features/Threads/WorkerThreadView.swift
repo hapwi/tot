@@ -3,6 +3,7 @@ import SwiftUI
 /// Web `AgentThreadView`: T3 turn folds over the supported recent-window reads, polled every five
 /// seconds while visible. Read-only; this view never sends to a worker.
 struct WorkerThreadView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -56,6 +57,7 @@ struct WorkerThreadView: View {
                     LazyVStack(alignment: .leading, spacing: 24) {
                         historyHeader
                         ForEach(rows) { row in rowView(row).id(row.id) }
+                        ForEach((page?.artifacts ?? []).filter { $0.itemId == nil }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
                     }
                     .frame(maxWidth: 720).frame(maxWidth: .infinity).padding(.horizontal, 20).padding(.top, 8)
                     Color.clear.frame(height: 16).id(latestAnchor)
@@ -116,7 +118,7 @@ struct WorkerThreadView: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: showJump && !atEnd)
             .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         }
-        .background(TotPalette.background)
+        .background(theme.background)
         .navigationTitle(title).inlineNavigationTitle()
         .toolbar {
             // Web header: the project, then the thread title.
@@ -124,7 +126,7 @@ struct WorkerThreadView: View {
                 VStack(spacing: 0) {
                     Text(title).font(.tot(.subheadline, weight: .medium)).lineLimit(1)
                     if let project = agent?.projectTitle {
-                        Text(project).font(.tot(.caption2)).foregroundStyle(TotPalette.mutedForeground).lineLimit(1)
+                        Text(project).font(.tot(.caption2)).foregroundStyle(theme.mutedForeground).lineLimit(1)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -149,7 +151,7 @@ struct WorkerThreadView: View {
     private var historyHeader: some View {
         VStack(spacing: 10) {
             if page?.thread?.relationshipToParent == "subagent" {
-                Text("Subagent · read-only").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+                Text("Subagent · read-only").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
             }
             if let before, before > 0 {
                 Button {
@@ -161,13 +163,13 @@ struct WorkerThreadView: View {
                         Text("Load earlier activity")
                     }.font(.tot(.footnote)).frame(minHeight: 44)
                 }
-                .buttonStyle(.plain).foregroundStyle(TotPalette.mutedForeground).disabled(readingOlder)
+                .buttonStyle(.plain).foregroundStyle(theme.mutedForeground).disabled(readingOlder)
             }
             if !loaded {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading recent activity…") }
-                    .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground).padding(.vertical, 24)
+                    .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground).padding(.vertical, 24)
             } else if items.isEmpty && error == nil {
-                Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
+                Text("No messages in this thread yet.").font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .padding(.vertical, 24)
             }
         }
@@ -179,13 +181,13 @@ struct WorkerThreadView: View {
         VStack(spacing: 0) {
             if let error {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(error).foregroundStyle(TotPalette.destructive).lineLimit(4)
+                    Text(error).foregroundStyle(theme.destructive).lineLimit(4)
                     Spacer(minLength: 4)
                     Button("Retry") { Task { await read() } }.fontWeight(.medium).frame(minHeight: 32)
                 }
                 .font(.tot(.footnote)).padding(.horizontal, 12).padding(.vertical, 6)
-                .background(TotPalette.card, in: .rect(cornerRadius: 12))
-                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(TotPalette.destructive.opacity(0.35)) }
+                .background(theme.card, in: .rect(cornerRadius: 12))
+                .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.destructive.opacity(0.35)) }
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
             footerBar
@@ -201,10 +203,10 @@ struct WorkerThreadView: View {
             Text(status.capitalized).lineLimit(1)
             Text("Read-only")
         }
-        .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+        .font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
         .padding(.horizontal, 20).frame(minHeight: 40)
-        .background(alignment: .top) { Rectangle().fill(TotPalette.border).frame(height: 1) }
-        .background(TotPalette.background)
+        .background(alignment: .top) { Rectangle().fill(theme.border).frame(height: 1) }
+        .background(theme.background)
     }
 
     @ViewBuilder
@@ -218,14 +220,14 @@ struct WorkerThreadView: View {
                         if active { ProgressView().controlSize(.mini) }
                         Text(label)
                         if failed {
-                            Image(systemName: "exclamationmark.circle").foregroundStyle(TotPalette.destructive)
+                            Image(systemName: "exclamationmark.circle").foregroundStyle(theme.destructive)
                                 .accessibilityLabel("Includes failed activity")
                         }
                         Image(systemName: "chevron.right").imageScale(.small)
                             .rotationEffect(.degrees(expanded.contains(key) ? 90 : 0))
                         Spacer(minLength: 0)
                     }
-                    .font(.tot(.subheadline)).foregroundStyle(TotPalette.mutedForeground)
+                    .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
                     .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -235,7 +237,7 @@ struct WorkerThreadView: View {
                         ForEach(turnItems) { item in itemView(item) }
                     }
                     .padding(.leading, 16)
-                    .overlay(alignment: .leading) { Rectangle().fill(TotPalette.border).frame(width: 1) }
+                    .overlay(alignment: .leading) { Rectangle().fill(theme.border).frame(width: 1) }
                 }
             }
         }
@@ -243,12 +245,13 @@ struct WorkerThreadView: View {
 
     @ViewBuilder
     private func itemView(_ item: WorkerTranscript.Item) -> some View {
+        ForEach((page?.artifacts ?? []).filter { $0.itemId != nil && $0.itemId == item.itemId }) { PublishedResultButton(id: $0.id, title: $0.title, artifact: true) }
         let text = (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if item.isUser {
             let clamped = item.isTaskUpdate && !expanded.contains(item.id)
             VStack(alignment: .trailing, spacing: 4) {
                 if item.isTaskUpdate {
-                    Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground)
+                    Text("Sent by another agent").font(.tot(.caption)).foregroundStyle(theme.mutedForeground)
                 }
                 HStack(spacing: 0) {
                     Spacer(minLength: 32)
@@ -257,19 +260,19 @@ struct WorkerThreadView: View {
                             .lineLimit(clamped ? 6 : nil).frame(maxWidth: .infinity, alignment: .leading)
                         if item.isTaskUpdate && (text.count > 300 || text.split(separator: "\n").count > 6) {
                             Button(expanded.contains(item.id) ? "Show less" : "Show full message") { toggle(item.id) }
-                                .font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground).buttonStyle(.plain)
+                                .font(.tot(.caption)).foregroundStyle(theme.mutedForeground).buttonStyle(.plain)
                         }
                         moreText(item)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16).padding(.vertical, 12)
-                    .background(item.isTaskUpdate ? TotPalette.muted : store.tintColor.opacity(colorScheme == .dark ? 0.26 : 0.12),
+                    .background(item.isTaskUpdate ? theme.muted : store.tintColor.opacity(colorScheme == .dark ? 0.26 : 0.12),
                                 in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6, topTrailingRadius: 18))
                 }
             }
         } else if item.isAssistant {
             VStack(alignment: .leading, spacing: 6) {
-                MarkdownView(text: text).foregroundStyle(TotPalette.foreground.opacity(0.9))
+                MarkdownView(text: text).foregroundStyle(theme.foreground.opacity(0.9))
                 moreText(item)
             }
         } else {
@@ -284,7 +287,7 @@ struct WorkerThreadView: View {
                 HStack(spacing: 8) {
                     Group {
                         if item.running { ProgressView().controlSize(.mini) }
-                        else if item.failed { Image(systemName: "exclamationmark.circle").foregroundStyle(TotPalette.destructive) }
+                        else if item.failed { Image(systemName: "exclamationmark.circle").foregroundStyle(theme.destructive) }
                         else {
                             Image(systemName: item.type == "command_execution" ? "terminal"
                                   : item.type == "file_change" ? "pencil.line"
@@ -292,16 +295,16 @@ struct WorkerThreadView: View {
                         }
                     }.frame(width: 16)
                     Text(WorkerTranscript.label(item)).lineLimit(1)
-                        .foregroundStyle(item.failed ? TotPalette.destructive : TotPalette.foreground.opacity(0.85))
+                        .foregroundStyle(item.failed ? theme.destructive : theme.foreground.opacity(0.85))
                     if !text.isEmpty {
-                        Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(TotPalette.mutedForeground.opacity(0.6))
+                        Image(systemName: "chevron.right").imageScale(.small).foregroundStyle(theme.mutedForeground.opacity(0.6))
                             .rotationEffect(.degrees(open ? 90 : 0))
                     }
                     Spacer(minLength: 0)
-                    if item.failed { Text("Failed").font(.tot(.caption)).foregroundStyle(TotPalette.destructive) }
-                    else if item.running { Text("Running").font(.tot(.caption)).foregroundStyle(TotPalette.mutedForeground) }
+                    if item.failed { Text("Failed").font(.tot(.caption)).foregroundStyle(theme.destructive) }
+                    else if item.running { Text("Running").font(.tot(.caption)).foregroundStyle(theme.mutedForeground) }
                 }
-                .font(.tot(.footnote)).foregroundStyle(TotPalette.mutedForeground)
+                .font(.tot(.footnote)).foregroundStyle(theme.mutedForeground)
                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -313,7 +316,7 @@ struct WorkerThreadView: View {
                     moreText(item)
                 }
                 .padding(10)
-                .background(TotPalette.muted, in: .rect(cornerRadius: 10))
+                .background(theme.muted, in: .rect(cornerRadius: 10))
             }
         }
     }

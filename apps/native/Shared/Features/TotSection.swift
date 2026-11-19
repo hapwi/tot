@@ -2,7 +2,7 @@ import Foundation
 
 /// The places a connected user can go. The iPhone opens sheets and the Mac uses a sidebar.
 enum TotSection: String, Identifiable, Hashable {
-    case chat, tasks, decisions, workers
+    case chat, tasks, decisions, workers, usage
     /// The iPhone opens this from its header. The Mac opens settings in its own window.
     case settings
 
@@ -17,6 +17,7 @@ enum TotSection: String, Identifiable, Hashable {
         case .tasks: "Tasks"
         case .decisions: "Decisions"
         case .workers: "Workers"
+        case .usage: "Usage & limits"
         case .settings: "Settings"
         }
     }
@@ -27,6 +28,7 @@ enum TotSection: String, Identifiable, Hashable {
         case .tasks: "checklist"
         case .decisions: "questionmark.bubble"
         case .workers: "person.2"
+        case .usage: "gauge.with.dots.needle.50percent"
         case .settings: "gearshape"
         }
     }

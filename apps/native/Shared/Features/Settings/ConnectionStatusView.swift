@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ConnectionStatusView: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     @Binding var showPairing: Bool
 
@@ -26,7 +27,7 @@ struct ConnectionStatusView: View {
         }
         .padding(24).frame(maxWidth: 420)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(TotPalette.background)
+        .background(theme.background)
         .accessibilityIdentifier("tot.connecting")
     }
 }

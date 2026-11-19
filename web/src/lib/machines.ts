@@ -144,7 +144,18 @@ export function machineRequest(
     signal: controller.signal,
   };
 }
-export async function apiFetch(path: string, options: RequestInit = {}) {
+// The bundled iPhone settings pages use the paired native client. The web process
+// receives device metadata only. Keychain credentials never enter JavaScript.
+let panelFetch: typeof apiFetch | undefined;
+export function connectNativePanels(
+  machine: Omit<Machine, "accessToken">,
+  transport: typeof apiFetch,
+) {
+  selectMachine({ ...machine, accessToken: "" });
+  panelFetch = transport;
+}
+export async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
+  if (panelFetch) return panelFetch(path, options);
   const target = machineRequest(path);
   const response = await fetch(target.url, {
     ...options,

@@ -22,29 +22,21 @@ struct OnboardingView: View {
 
     var body: some View {
         ScrollView {
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            VStack(spacing: 28) {
+            VStack(alignment: .leading, spacing: 28) {
                 identity
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Pairing link").font(.headline)
                     field
                     status
                 }
                 connectButton
             }
-            .frame(maxWidth: 380)
-            Spacer(minLength: 24)
-            Label("Stored securely in your Keychain", systemImage: "lock.fill")
-                .font(.tot(.caption))
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 20)
+            .frame(maxWidth: 440, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity)
         }
-        }
-        .padding(.horizontal, 24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            backdrop.contentShape(Rectangle()).onTapGesture { fieldFocused = false }
-        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .background { TotPalette.background.ignoresSafeArea() }
         #if os(macOS)
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
@@ -54,19 +46,13 @@ struct OnboardingView: View {
     }
 
     private var identity: some View {
-        VStack(spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             CompanionView(working: pairing)
-                .frame(width: 112, height: 112)
-                .accessibilityHidden(true)
-            VStack(spacing: 6) {
-                Text(store.connection == nil ? "Welcome to Tot" : "Reconnect to Tot")
-                    .font(.tot(.largeTitle, weight: .medium))
-                Text(store.connection == nil ? "Scan or paste a pairing link from your Tot host to connect." : "Scan or paste a new pairing link from your Tot host. Your conversation stays on that host.")
-                    .font(.tot(.title3))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+                .frame(width: 78, height: 78)
+            Text(store.connection == nil ? "Connect to Tot" : "Reconnect to Tot")
+                .font(.tot(.largeTitle, weight: .medium))
+            Text("On your host, open Settings → Host & devices. Scan the QR code or paste the pairing link here.")
+                .font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -162,15 +148,6 @@ struct OnboardingView: View {
         .keyboardShortcut(.defaultAction)
         .accessibilityIdentifier("tot.connect")
         .disabled(pairing || store.busy || invitation == nil)
-    }
-
-    private var backdrop: some View {
-        ZStack {
-            Rectangle().fill(.background)
-            RadialGradient(colors: [store.tintColor.opacity(0.16), .clear],
-                           center: .init(x: 0.5, y: 0.3), startRadius: 0, endRadius: 420)
-        }
-        .ignoresSafeArea()
     }
 
     private func connect() {

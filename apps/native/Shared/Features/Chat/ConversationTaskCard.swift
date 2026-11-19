@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ConversationTaskCard: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     let taskID: String
     @State private var details = false
@@ -45,7 +46,8 @@ struct ConversationTaskCard: View {
                 .controlSize(.small)
             }
             .padding(14)
-            .glassEffect(.regular, in: .rect(cornerRadius: 12))
+            .background(theme.card, in: .rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("tot.task-card.\(task.id)")
             .sheet(isPresented: $details) {

@@ -1,3 +1,4 @@
+import { currentMachine } from "@/lib/machines";
 import { useState } from "react";
 import { getJson, post, type RoutinesResponse } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -59,7 +60,7 @@ function WebhookSetup({ id }: { id: string }) {
         {key && (
           <>
             <p className="break-all">
-              {location.origin}
+              {currentMachine()?.endpoint ?? location.origin}
               {key.path}
             </p>
             <Input aria-label="Webhook key" type="password" readOnly value={key.secret} />

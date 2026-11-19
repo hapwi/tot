@@ -205,6 +205,9 @@ const navTriggerClass =
 const INSTRUCTIONS_MAX = 6000;
 
 type SettingsDialogProps = {
+  embedded?: boolean;
+  initialAppsProvider?: string;
+  onOpenProviderApps?: (id: string) => void;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tab: SettingsTab;
@@ -260,6 +263,9 @@ function SettingsPageBody({ active, children }: { active: boolean; children: Rea
 export function SettingsDialog({
   open,
   onOpenChange,
+  embedded = false,
+  initialAppsProvider,
+  onOpenProviderApps,
   tab: requestedTab,
   onTabChange,
   onError,
@@ -272,12 +278,13 @@ export function SettingsDialog({
   const client = useClientVersion();
   const wide = useMediaQuery("(min-width: 640px)");
   const save = usePreferenceSaver(onError, refresh);
-  const [appsProvider, setAppsProvider] = useState<string | null>(null);
+  const [appsProvider, setAppsProvider] = useState<string | null>(initialAppsProvider ?? null);
   const [query, setQuery] = useState("");
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const visiblePages = deriveSettingsDialogVisiblePages(mobile, terms);
   const visiblePageSet = new Set(visiblePages);
   const page = (value: SettingsTab, children: ReactNode) => {
+    if (embedded) return value === tab ? <PanelLoadBoundary>{children}</PanelLoadBoundary> : null;
     const info = settingsPages.find((entry) => entry.tab === value)!;
     return (
       <TabsContent
@@ -311,6 +318,50 @@ export function SettingsDialog({
       </TabsContent>
     );
   };
+  const pages = (
+    <>
+      {page("instructions", <GeneralPage open={open} save={save} />)}
+      {page("tot", <AppearancePage refresh={refresh} save={save} />)}
+      {page(
+        "providers",
+        <ProvidersPage
+          state={state}
+          onError={onError}
+          refresh={refresh}
+          onOpenApps={(instanceId) => {
+            if (onOpenProviderApps) return onOpenProviderApps(instanceId);
+            setAppsProvider(instanceId);
+            onTabChange("apps");
+          }}
+        />,
+      )}
+      {page(
+        "apps",
+        <AppsConnections
+          active={open && tab === "apps"}
+          instanceId={appsProvider}
+          onInstanceChange={setAppsProvider}
+          onOpenProviders={() => onTabChange("providers")}
+        />,
+      )}
+      {page("connection", <HostDevicesPage onError={onError} />)}
+      {page(
+        "routines",
+        open && tab === "routines" ? (
+          <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} />
+        ) : null,
+      )}
+      {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
+      {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
+      {page("workers", <ProjectsPage onError={onError} />)}
+      {page(
+        "hapstack",
+        <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
+      )}
+      {page("updates", <UpdatesPage active={open && tab === "updates"} onError={onError} />)}
+    </>
+  );
+  if (embedded) return pages;
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -431,44 +482,7 @@ export function SettingsDialog({
               />
             </div>
           </nav>
-          {page("instructions", <GeneralPage open={open} save={save} />)}
-          {page("tot", <AppearancePage refresh={refresh} save={save} />)}
-          {page(
-            "providers",
-            <ProvidersPage
-              state={state}
-              onError={onError}
-              refresh={refresh}
-              onOpenApps={(instanceId) => {
-                setAppsProvider(instanceId);
-                onTabChange("apps");
-              }}
-            />,
-          )}
-          {page(
-            "apps",
-            <AppsConnections
-              active={open && tab === "apps"}
-              instanceId={appsProvider}
-              onInstanceChange={setAppsProvider}
-              onOpenProviders={() => onTabChange("providers")}
-            />,
-          )}
-          {page("connection", <HostDevicesPage onError={onError} />)}
-          {page(
-            "routines",
-            open && tab === "routines" ? (
-              <Routines embedded projects={projects} onClose={() => onTabChange("instructions")} />
-            ) : null,
-          )}
-          {page("actas", open && tab === "actas" ? <ActAsSettings /> : null)}
-          {page("browser", <BrowserLoginSettings active={open && tab === "browser"} />)}
-          {page("workers", <ProjectsPage onError={onError} />)}
-          {page(
-            "hapstack",
-            <HapstackSettings hapstack={state.hapstack} save={save} onError={onError} />,
-          )}
-          {page("updates", <UpdatesPage active={open && tab === "updates"} onError={onError} />)}
+          {pages}
         </Tabs>
       </DialogContent>
     </Dialog>

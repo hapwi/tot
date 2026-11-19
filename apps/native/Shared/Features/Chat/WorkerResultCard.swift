@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkerResultCard: View {
+    @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
     let message: ChatMessage
     let result: WorkerResult
@@ -35,7 +36,7 @@ struct WorkerResultCard: View {
                     .accessibilityIdentifier("tot.result-preview")
             }
             HStack {
-                Text(result.status).foregroundStyle(result.failed ? TotPalette.destructive : TotPalette.foreground)
+                Text(result.status).foregroundStyle(result.failed ? theme.destructive : theme.foreground)
                 Spacer()
                 if let task, let first = task.workers.first {
                     Button(task.workers.count == 1 ? "Thread" : "Threads", systemImage: "bubble.left.and.bubble.right") {

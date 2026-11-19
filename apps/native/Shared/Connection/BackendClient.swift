@@ -6,9 +6,9 @@ final class BackendClient {
     private var projectIcons: [String: Data] = [:]
     private let session: URLSession
 
-    init(record: ConnectionRecord) {
+    init(record: ConnectionRecord, configuration: URLSessionConfiguration = .ephemeral) {
         self.record = record
-        let config = URLSessionConfiguration.ephemeral
+        let config = configuration
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.timeoutIntervalForRequest = 45
@@ -74,7 +74,7 @@ final class BackendClient {
         try await Self.decode(T.self, from: postData(path, body))
     }
 
-    private func postData(_ path: String, _ body: [String: Any]) async throws -> Data {
+    func postData(_ path: String, _ body: [String: Any]) async throws -> Data {
         let bytes = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request(path, method: "POST", data: bytes))
         try validate(response, data: data)

@@ -1,4 +1,6 @@
 import SwiftUI
+import AVKit
+import QuickLook
 
 struct AttachmentViewer: View {
     @Environment(TotStore.self) private var store
@@ -8,6 +10,8 @@ struct AttachmentViewer: View {
     @GestureState private var magnification: CGFloat = 1
     @State private var file: URL?
     @State private var error: String?
+    @State private var player: AVPlayer?
+    @State private var preview: URL?
 
     var body: some View {
         Group {
@@ -22,12 +26,18 @@ struct AttachmentViewer: View {
                 .accessibilityAction(named: "Reset zoom") { scale = 1 }
             } else if let file {
                 VStack(spacing: 20) {
-                    Label(photo.name, systemImage: "doc").font(.tot(.headline))
+                    if let player {
+                        VideoPlayer(player: player).aspectRatio(16/9, contentMode: .fit)
+                    } else {
+                        Button("Preview file", systemImage: "doc.text.magnifyingglass") { preview = file }
+                            .buttonStyle(.glass)
+                    }
                     ShareLink("Save or share file", item: file)
                 }.padding()
             } else if let error { ContentUnavailableView(error, systemImage: "doc.badge.ellipsis") }
             else { ProgressView("Loading file…") }
         }
+        .quickLookPreview($preview)
         .navigationTitle(photo.name).inlineNavigationTitle()
         .toolbar { Button("Done") { dismiss() } }
         .task {
@@ -35,19 +45,22 @@ struct AttachmentViewer: View {
             do {
                 guard let api = store.api else { return }
                 let data = try await api.media(photo.url)
+                try Task.checkCancellation()
                 let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let name = URL(fileURLWithPath: photo.name).lastPathComponent
-                let url = directory.appending(path: name.isEmpty ? "Attachment" : name)
+                let url = directory.appending(path: ["", ".", "..", "/"].contains(name) ? "Attachment" : name)
                 #if os(iOS)
                 try data.write(to: url, options: .completeFileProtection)
                 #else
                 try data.write(to: url)
                 #endif
                 file = url
+                if photo.mimeType.hasPrefix("video/") { player = AVPlayer(url: url) }
             } catch { self.error = error.localizedDescription }
         }
         .onDisappear {
+            player?.pause()
             if let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         }
     }
