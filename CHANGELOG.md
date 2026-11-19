@@ -2,12 +2,8 @@
 
 ## Unreleased
 
-- Desktop shows a small Tab hint when the composer offers a suggested reply.
-- Tot can recover from a persona handoff rejected for missing or mismatched user evidence. The tool explains how to correct the call using the current message.
-
 - On iPhone, the reconnecting notice sits above the composer and the saved chat stays in place. Tot keeps retrying the saved host while the app is open and retries right away when the network changes or you return to the app.
 
-- Chat result cards on desktop and iPhone now show full values. On narrow screens, each value wraps below its label. Wider cards line up labels and values in columns.
 - On iPhone, finishing dictation places the cursor after the new text. Use the waveform next to Send to add more speech to the same draft.
 
 - Earlier iPhone chat pages now load report and image-status cards alongside messages. Tap a routine in a chat report to open its schedule, run history, and controls. Persona setup replies show their status and let you answer a pending question or use the saved persona.
@@ -74,6 +70,12 @@
 - Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.33.1 - pending publication
+
+- Desktop shows a small Tab hint when the composer offers a suggested reply.
+- Tot can recover from a persona handoff rejected for missing or mismatched user evidence. The tool explains how to correct the call using the current message.
+- Chat result cards on desktop and iPhone now show full values. On narrow screens, each value wraps below its label. Wider cards line up labels and values in columns.
 
 ## 0.33.0 - 2026-11-19
 
