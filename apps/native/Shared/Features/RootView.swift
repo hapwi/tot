@@ -36,7 +36,10 @@ struct RootView: View {
                     .toolbar {
                         // Principal centers on the screen, not between the leading and trailing items.
                         ToolbarItem(placement: .principal) {
+                            // Draw a slightly larger orb a little lower, inside the original 52pt toolbar footprint.
                             CompanionView()
+                                .frame(width: 56, height: 56)
+                                .offset(y: 6)
                                 .frame(width: 52, height: 52)
                                 .contentShape(.rect)
                                 // Absorb taps over the decoration before they reach the transcript behind the bar.
