@@ -498,7 +498,7 @@ struct TotAvatar: View {
 struct RoutineRunView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
-    let run: RoutineRun
+    let run: ConversationRoutineRun
     let messages: [ChatMessage]
 
     var body: some View {

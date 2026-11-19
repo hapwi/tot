@@ -25,7 +25,7 @@ struct BackendState: Decodable, Sendable {
     let service: Service?
     let agents: Agents?
     /// Recent routine executions; older hosts omit them.
-    let routineRuns: [RoutineRun]
+    let routineRuns: [ConversationRoutineRun]
 
     private enum Key: String, CodingKey {
         case pullRequests, releases, selection, discovery, rev, instanceId, personasRevision, messages, history, preferences, work, coordinator, pendingInputs, workSummary, service, agents, hapstack, routineRuns
@@ -51,7 +51,7 @@ struct BackendState: Decodable, Sendable {
         agents = try? container.decodeIfPresent(Agents.self, forKey: .agents)
         hapstack = try? container.decodeIfPresent(Hapstack.self, forKey: .hapstack)
         service = try? container.decodeIfPresent(Service.self, forKey: .service)
-        routineRuns = ((try? container.decodeIfPresent([Lossy<RoutineRun>].self, forKey: .routineRuns)) ?? []).compactMap(\.value)
+        routineRuns = ((try? container.decodeIfPresent([Lossy<ConversationRoutineRun>].self, forKey: .routineRuns)) ?? []).compactMap(\.value)
     }
 
     struct Agents: Decodable, Sendable {

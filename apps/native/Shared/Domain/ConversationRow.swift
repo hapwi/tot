@@ -10,7 +10,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
     case task(String)
     case workerResult(ChatMessage)
     /// One routine execution's card, with exactly the replies it produced directly beneath it.
-    case routine(RoutineRun, messages: [ChatMessage])
+    case routine(ConversationRoutineRun, messages: [ChatMessage])
 
     var id: String {
         switch self {
@@ -60,7 +60,7 @@ enum ConversationRow: Identifiable, Equatable, Sendable {
 
     /// - Parameter activityStarts: first activity time of each request that has activity or an error.
     static func build(messages: [ChatMessage], activityStarts: [String: Date], tasks: [TaskSummary] = [],
-                      routines: [RoutineRun] = []) -> [ConversationRow] {
+                      routines: [ConversationRoutineRun] = []) -> [ConversationRow] {
         struct Entry { var at: Date; let order: Int; var row: ConversationRow }
         var entries: [Entry] = []
         var representedWork: Set<String> = Set(routines.compactMap(\.workId))
@@ -130,7 +130,7 @@ struct ConversationInput: Sendable {
     let older, recent, replies, thread: [ChatMessage]
     let activity: [String: Date]
     let tasks: [TaskSummary]
-    var routines: [RoutineRun] = []
+    var routines: [ConversationRoutineRun] = []
     /// Turn order this host's live window showed earlier, oldest first. It outlives the window
     /// (reconnects, restores, messages that slid out) until newer window evidence replaces it.
     var known: [String] = []
@@ -190,7 +190,7 @@ extension ChatMessage {
 }
 
 /// A recent routine execution from the host (`routineRuns`), with exact links to its replies.
-struct RoutineRun: Decodable, Equatable, Sendable, Identifiable {
+struct ConversationRoutineRun: Decodable, Equatable, Sendable, Identifiable {
     struct Owner: Decodable, Equatable, Sendable { let kind: String; let id: String? }
     let id: String
     let routineId: String
