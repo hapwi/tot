@@ -153,18 +153,11 @@ struct ComposerView: View {
                 .opacity(voiceActive ? 0 : 1)
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
-            ZStack {
-                modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
-                    .opacity(voiceActive ? 0 : 1)
-                    .animation(nil, value: voiceActive)
-                    .allowsHitTesting(expanded && !voiceActive)
-                    .accessibilityHidden(!expanded || voiceActive)
-                DictationWaveform(dictation: dictation)
-                    .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
-                    .opacity(voiceActive ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(!voiceActive)
-            }
+            modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
+                .opacity(voiceActive ? 0 : 1)
+                .animation(nil, value: voiceActive)
+                .allowsHitTesting(expanded && !voiceActive)
+                .accessibilityHidden(!expanded || voiceActive)
             HStack(spacing: 0) {
                 if showStop {
                     Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
@@ -176,6 +169,11 @@ struct ComposerView: View {
                     submissionControl.transition(.identity)
                 }
             }
+            DictationWaveform(dictation: dictation)
+                .scaleEffect(x: 1, y: voiceActive || reduceMotion ? 1 : 0.08)
+                .opacity(voiceActive ? 1 : 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(!voiceActive)
         }
     }
 
