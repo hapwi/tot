@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
 import { usageTool, readUsage } from "./usage.ts";
 import { controlScope } from "./control-scope.ts";
@@ -106,6 +107,25 @@ import type { Store } from "../store.ts";
 
 const now = () => new Date().toISOString();
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+/** Clients answer exactly the questions they were shown; a changed schema must be reviewed again. */
+const chatRequestSchema = (request: SavedChatRequest) =>
+  request.kind === "user_input" ? hash(request.questions ?? null) : undefined;
+/** Orchestrator takes one string per question, or a list for a provider's multi-select question.
+ * Message-capability requests reply as text, so their choices are joined in order. */
+export function chatAnswers(request: SavedChatRequest, sent: Record<string, ClientAnswer>) {
+  const answers: Record<string, string | string[]> = {};
+  for (const [id, answer] of Object.entries(sent)) {
+    const question = request.questions?.find((entry) => entry.id === id);
+    if (!question)
+      throw new Error("The questions changed. Review the current version before sending.");
+    const values = answerValues(answer);
+    answers[id] =
+      question.multiSelect && request.responseCapability?.type !== "message"
+        ? values
+        : values.join("\n");
+  }
+  return answers;
+}
 
 const notificationModeError = "Notifications must be server- or provider-created queued messages.";
 const failureMessage = (value: unknown) =>
@@ -2352,6 +2372,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       .map((request) => ({
         key: request.id,
         kind: request.kind === "user_input" ? "question" : "permission",
+        schemaHash: chatRequestSchema(request),
         blocking: blocksChatRun(request),
         status: this.store.get(`chat-decision:${request.id}`) ? "responding" : "pending",
         live: Boolean(this.synchronized && request.responseCapability?.type !== "not_resumable"),
@@ -2397,9 +2418,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   async answer({
     key,
     decision,
-    answers,
-  }: Pick<Extract<ChatCommand, { type: "runtime-request.respond" }>, "decision" | "answers"> & {
+    schemaHash,
+    answers: sent,
+  }: Pick<Extract<ChatCommand, { type: "runtime-request.respond" }>, "decision"> & {
     key: string;
+    schemaHash?: string;
+    answers?: Record<string, ClientAnswer>;
   }) {
     const session = this.session(),
       request = this.store.get(`chat-request:${key}`);
@@ -2412,6 +2436,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       request.responseCapability?.type === "not_resumable"
     )
       throw new Error("Choose the exact live Tot Chat decision.");
+    if (schemaHash !== undefined && schemaHash !== chatRequestSchema(request))
+      throw new Error("The questions changed. Review the current version before sending.");
+    const answers = sent && chatAnswers(request, sent);
     const keyId = `chat-decision:${key}` as const;
     if (this.store.get(keyId))
       throw new Error(

@@ -74,6 +74,12 @@ struct ComposerView: View {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
         .onDisappear { dictation.cancel() }
+        .task {
+            // After the first frame, never on the send tap.
+            await Task.yield()
+            DesktopDraftRules.prewarm()
+            UserMessageTextCache.prewarm()
+        }
         .onChange(of: scene) { _, phase in
             if phase == .background { dictation.cancel() }
         }

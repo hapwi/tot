@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import QuartzCore
 import UniformTypeIdentifiers
 
 @MainActor @Observable
@@ -14,7 +15,7 @@ final class TotStore {
             replyLayout.clear()
             retireConversationSocket()
             snapshotPayload = nil
-            directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = []
+            directInFlight = []; startingTurns = []; followUps = [:]; sendEntrances = []; requestDrafts = [:]
             limits?.close(); limits = api.map { ProviderLimits(api: $0) }
         }
     }
@@ -94,7 +95,7 @@ final class TotStore {
     init() {
         #if DEBUG
         if ProcessInfo.processInfo.environment["TOT_UI_VIEWPORT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" || ProcessInfo.processInfo.environment["TOT_UI_BROWSER_FIXTURE"] == "1" {
-            connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write"])
+            connection = ConnectionRecord(endpoint: "https://fixture.invalid", instanceId: "00000000-0000-4000-8000-000000000043", origin: "https://fixture.invalid", deviceId: "fixture", accessToken: "", expiresAt: 4102444800000, scopes: ["chat:write", "approvals:answer"])
             draft = ComposerState((try? ComposerDraft.load(for: "00000000-0000-4000-8000-000000000043")) ?? ComposerDraft())
             phase = ProcessInfo.processInfo.environment["TOT_UI_RECONNECT_FIXTURE"] == "1" ? "Reconnecting" : "Connected"
             return
@@ -105,9 +106,19 @@ final class TotStore {
     }
 
     #if DEBUG
-    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false) {
+    func installViewportFixture(_ messages: [ChatMessage], activity: Bool, cards: Bool = false, question: Bool = false) {
+        // A local Tot Chat question; this fixture has no host, so it can be drafted but not sent.
+        let pending: [[String: Any]] = question ? [[
+            "key": "fixture-question", "kind": "question", "status": "pending", "live": true, "blocking": true, "schemaHash": "fixture-schema",
+            "summary": "Tot needs a decision before continuing.",
+            "questions": [
+                ["id": "scope", "header": "Scope", "question": "Which scope should the change cover?",
+                 "options": [["label": "Narrow", "description": "Only the affected screen"], ["label": "Broad", "description": "Every related screen"]]],
+                ["id": "notes", "header": "Notes", "question": "Anything else to keep in mind?", "required": false]
+            ]
+        ]] : []
         let payload: [String: Any] = [
-            "instanceId": "00000000-0000-4000-8000-000000000043", "preferences": [:],
+            "instanceId": "00000000-0000-4000-8000-000000000043", "preferences": [:], "coordinator": ["pending": pending],
             "messages": try! JSONSerialization.jsonObject(with: JSONEncoder().encode(messages)),
             "agents": ["agents": activity ? [["threadId": "fixture", "title": "Viewport check", "status": "running", "runId": "fixture", "ownedByTot": true, "projectTitle": "Viewport", "projectId": "fixture", "environmentId": "fixture"]] : []],
             "workSummary": ["items": cards ? [["id": "fixture-task", "title": "Native thread cards", "state": "ready-to-test", "label": "Ready for review", "project": "Viewport", "chatMessages": ["fixture-outcome"], "threads": [["threadId": "fixture", "environmentId": "fixture", "title": "Viewport check", "status": "completed"]], "result": "Native thread cards keep the exact accepted thread."]] : []]
@@ -241,7 +252,8 @@ final class TotStore {
         if conversationTarget != nil {
             guard foreground, threadCurrent, threadWindow?.active != nil else { return nil }
         } else {
-            guard phase == "Connected", coordinatorRequests.isEmpty, live.coordinatorWorking else { return nil }
+            // A non-blocking question leaves the current run working.
+            guard phase == "Connected", coordinatorRequests.allSatisfy({ $0.blocking == false }), live.coordinatorWorking else { return nil }
         }
         return "\(nickname) is working"
     }
@@ -351,6 +363,27 @@ final class TotStore {
     }
     var coordinatorRequests: [PendingRequest] { (state?.coordinator?.pending ?? []).filter { $0.status == "pending" } }
     var workerRequests: [PendingRequest] { (state?.pendingInputs ?? []).filter { $0.status == "pending" } }
+    /// The composer dock's queue. A worker page shows only its own thread's questions; the main
+    /// conversation shows Tot's own requests first, then every project worker's.
+    func dockedRequests(for worker: WorkerReference?) -> [DockedRequest] {
+        if let worker { return workerRequests.filter { $0.belongs(to: worker) }.map { DockedRequest(request: $0, worker: true) } }
+        return coordinatorRequests.map { DockedRequest(request: $0, worker: false) } + workerRequests.map { DockedRequest(request: $0, worker: true) }
+    }
+    /// Answers in progress, kept while the dock collapses or another page shows the same request.
+    private(set) var requestDrafts: [String: RequestDraft] = [:]
+    func requestDraft(for request: PendingRequest) -> RequestDraft {
+        guard let saved = requestDrafts[request.key], saved.schemaHash == request.schemaHash else { return RequestDraft(schemaHash: request.schemaHash) }
+        return saved
+    }
+    func updateRequestDraft(_ request: PendingRequest, _ change: (inout RequestDraft) -> Void) {
+        var next = requestDraft(for: request)
+        change(&next)
+        requestDrafts[request.key] = next
+    }
+    /// Whether answers were started for an earlier version of this request's questions.
+    func requestDraftOutdated(_ request: PendingRequest) -> Bool {
+        requestDrafts[request.key].map { $0.schemaHash != request.schemaHash } ?? false
+    }
     var suggestedReply: BackendState.Coordinator.Suggestion? {
         guard state?.preferences.promptSuggestions != false, !running, !busy, !sending,
               phase == "Connected", connection?.canChat == true, draft.text.isEmpty,
@@ -763,6 +796,15 @@ final class TotStore {
     }
 
     func awaitsSendEntrance(_ id: String) -> Bool { sendEntrances.contains(id) }
+    /// Tap-to-visible: the bubble's first appearance, then the first display refresh after that frame is committed.
+    func markSendVisible(_ id: String) {
+        guard lastOutgoingMessageId == id, deliveryStarted != nil else { return }
+        let appeared = elapsedDelivery()
+        NextDisplayRefresh.run { [weak self] in
+            guard let self, self.lastOutgoingMessageId == id else { return }
+            self.deliveryMeasurement += " appear=\(appeared)ms visible=\(self.elapsedDelivery())ms"
+        }
+    }
     /// One entrance per send: acknowledgement, refetch and lazy-row reappearance find it claimed.
     func claimSendEntrance(_ id: String) -> Bool { sendEntrances.remove(id) != nil }
 
@@ -1139,8 +1181,29 @@ final class TotStore {
         var payload: [String: Any] = ["key": request.key]
         if let decision { payload["decision"] = decision }
         else { payload["answers"] = answers }
-        if worker { payload["schemaHash"] = request.schemaHash }
+        // Hosts that publish a coordinator schema reject an answer to a changed one.
+        if let schemaHash = request.schemaHash { payload["schemaHash"] = schemaHash }
         try await api.post(worker ? "/api/pending-input/answer" : "/api/coordinator/answer", payload)
         try await refresh()
+    }
+}
+
+/// Runs once on the first display refresh after the current update is committed to the screen.
+@MainActor private final class NextDisplayRefresh: NSObject {
+    private let action: @MainActor () -> Void
+    private var link: CADisplayLink?
+    private init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+
+    static func run(_ action: @escaping @MainActor () -> Void) {
+        let refresh = NextDisplayRefresh(action)
+        // The link retains its target until it is invalidated.
+        let link = CADisplayLink(target: refresh, selector: #selector(tick))
+        refresh.link = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func tick() {
+        link?.invalidate(); link = nil
+        action()
     }
 }

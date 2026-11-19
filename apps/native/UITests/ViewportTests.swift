@@ -292,6 +292,150 @@ final class ViewportTests: XCTestCase {
         capture("draft-restored-after-process-termination")
     }
 
+    /// Tap-to-visible for a send and a follow-up with the keyboard open: the probe reports the
+    /// bubble's first appearance and the first display refresh after that frame was committed.
+    func testTapToVisibleSendAndFollowUp() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["TOT_UI_VIEWPORT_FIXTURE"] = "1"
+        app.launchEnvironment["TOT_TEST_SEND_PROBE"] = "1"
+        app.launch()
+        XCTAssertTrue(app.buttons["Short"].waitForExistence(timeout: 10))
+        let editor = app.textViews["tot.composer"]
+        editor.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let control = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["tot.send", "tot.dictate"])).firstMatch
+        var report: [String] = []
+        for message in ["Tap to visible", "Tap to visible follow-up"] {
+            editor.typeText(message)
+            app.buttons["tot.send"].tap()
+            let measured = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS 'visible='"), object: control)
+            XCTAssertEqual(XCTWaiter.wait(for: [measured], timeout: 5), .completed, "The bubble must reach the screen")
+            let value = control.value as? String ?? ""
+            report.append(value)
+            guard let start = value.range(of: "visible=")?.upperBound, let visible = Int(value[start...].prefix(while: \.isNumber)) else {
+                return XCTFail("No visible measurement in \(value)")
+            }
+            print("TOT_TAP_TO_VISIBLE \(message): \(value)")
+            // Six 60 Hz frames: the send must not wait on the network, disk, a script load or an entrance fade.
+            XCTAssertLessThanOrEqual(visible, 100, value)
+            XCTAssertTrue(app.keyboards.firstMatch.exists, "Send must keep the keyboard open")
+        }
+        let attachment = XCTAttachment(string: report.joined(separator: "\n"))
+        attachment.name = "tap-to-visible"; attachment.lifetime = .keepAlways; add(attachment)
+    }
+
+    /// Activity pills arrive and leave with the transcript inset: sampled during the transition, the
+    /// latest message never slips under them, and a history reader never moves.
+    func testActivityInsetDuringTransitions() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let cards = app.scrollViews["tot.task-cards"]
+        assertLatest(latest, above: composer)
+        app.buttons["Activity"].tap()
+        sampleLatest(latest, above: { cards.exists ? cards : composer })
+        assertLatest(latest, above: cards)
+        app.buttons["Activity"].tap()
+        sampleLatest(latest, above: { cards.exists ? cards : composer })
+        assertLatest(latest, above: composer)
+
+        let reading = readingRow(app, composer)
+        let position = reading.frame.minY
+        for _ in 0..<2 {
+            app.buttons["Activity"].tap()
+            sampleSteady(reading, at: position)
+        }
+        capture("activity-inset-transitions")
+    }
+
+    /// T3 mobile-style docked question: bounded above the keyboard, collapsible without losing the
+    /// answers or the chat draft, and arriving or leaving without moving either kind of reader.
+    func testDockedQuestionKeepsPlaceAndDrafts() {
+        continueAfterFailure = false
+        let app = launch()
+        app.buttons["Short"].tap()
+        let latest = app.descendants(matching: .any)["tot.message.fixture-sent"].firstMatch
+        let composer = app.textViews["tot.composer"]
+        let draft = composer.value as? String
+        let card = app.descendants(matching: .any)["tot.request.fixture-question"].firstMatch
+        let bar = app.buttons["tot.request-dock.bar"]
+        app.buttons["Question"].tap()
+        sampleLatest(latest, above: { card.exists ? card : composer })
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        assertLatest(latest, above: card)
+        XCTAssertLessThanOrEqual(card.frame.height, app.frame.height * 0.62, "The card stays bounded")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "identifier == 'tot.request.fixture-question'")).count > 1)
+
+        let narrow = card.buttons.matching(NSPredicate(format: "label CONTAINS 'Narrow'")).firstMatch
+        narrow.tap()
+        XCTAssertTrue(narrow.isSelected)
+        let notes = card.descendants(matching: .any)["tot.request-answer.notes"].firstMatch
+        for _ in 0..<3 where !notes.isHittable { card.swipeUp(velocity: .slow) }
+        notes.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        notes.typeText("Keep it small")
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertLessThanOrEqual(card.frame.maxY, keyboard.frame.minY + 1, "The card stays above the keyboard")
+        XCTAssertGreaterThanOrEqual(card.frame.minY, 0)
+        XCTAssertTrue(app.buttons["tot.request-dock.send"].isHittable)
+        capture("docked-question-keyboard")
+
+        app.buttons["tot.request-dock.collapse"].firstMatch.tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 3))
+        XCTAssertFalse(card.exists)
+        XCTAssertEqual(composer.value as? String, draft, "Collapsing keeps the chat draft")
+        assertLatest(latest, above: bar)
+        capture("docked-question-collapsed")
+        bar.tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 3))
+        XCTAssertTrue(narrow.isSelected, "Expanding restores the chosen option")
+        XCTAssertEqual(notes.value as? String, "Keep it small", "Expanding restores the typed answer")
+        if keyboard.exists { dismissKeyboard(app, composer) }
+
+        let reading = readingRow(app, composer)
+        let position = reading.frame.minY
+        app.buttons["tot.request-dock.collapse"].firstMatch.tap()
+        sampleSteady(reading, at: position)
+        bar.tap()
+        sampleSteady(reading, at: position)
+        app.buttons["Question"].tap()
+        sampleSteady(reading, at: position)
+        XCTAssertFalse(card.exists)
+        app.buttons["Question"].tap()
+        sampleSteady(reading, at: position)
+        XCTAssertTrue(card.exists && narrow.isSelected, "A returning request keeps its draft")
+        XCTAssertEqual(composer.value as? String, draft)
+        capture("docked-question-reader-unmoved")
+    }
+
+    private func readingRow(_ app: XCUIApplication, _ composer: XCUIElement) -> XCUIElement {
+        let list = app.scrollViews["tot.transcript"]
+        list.swipeDown(velocity: .slow)
+        list.swipeDown(velocity: .slow)
+        Thread.sleep(forTimeInterval: 0.5)
+        let rows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tot.message.fixture-'"))
+        return rows.allElementsBoundByIndex.first { $0.frame.minY > 150 && $0.frame.maxY < composer.frame.minY - 160 }!
+    }
+
+    /// Samples while the dock animates; each sample allows only the drift between two queries.
+    private func sampleLatest(_ latest: XCUIElement, above dock: () -> XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<6 {
+            XCTAssertLessThanOrEqual(latest.frame.maxY, dock().frame.minY + 6, "Latest message slipped under the dock", file: file, line: line)
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+    }
+
+    private func sampleSteady(_ element: XCUIElement, at y: CGFloat, file: StaticString = #filePath, line: UInt = #line) {
+        for _ in 0..<6 {
+            XCTAssertEqual(element.frame.minY, y, accuracy: 2, "The history reader moved", file: file, line: line)
+            Thread.sleep(forTimeInterval: 0.04)
+        }
+    }
+
     private func assertLatest(_ latest: XCUIElement, above dock: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
         Thread.sleep(forTimeInterval: 0.7)
         XCTAssertTrue(latest.exists, file: file, line: line)

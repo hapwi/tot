@@ -8,6 +8,7 @@ struct ViewportFixtureView: View {
     @State private var sent: ChatMessage?
     @State private var cards = false
     @State private var working = false
+    @State private var question = false
     @State private var result = ProcessInfo.processInfo.environment["TOT_UI_RESULT_FIXTURE"] == "1"
 
     private let completionScenario = ProcessInfo.processInfo.environment["TOT_UI_COMPLETION_FIXTURE"] == "1"
@@ -45,6 +46,7 @@ struct ViewportFixtureView: View {
                         if completionScenario { Button("Result") { result.toggle(); update() } }
                         Button("Cards") { cards.toggle(); update() }
                         Button("Working") { working.toggle(); store.setViewportFixtureWorking(working) }
+                        Button("Question") { question.toggle(); update() }
                     }
                 }
         }
@@ -62,7 +64,7 @@ struct ViewportFixtureView: View {
         update()
     }
 
-    private func update() { store.installViewportFixture(messages, activity: activity, cards: cards) }
+    private func update() { store.installViewportFixture(messages, activity: activity, cards: cards, question: question) }
 }
 
 struct ReconnectionFixtureView: View {

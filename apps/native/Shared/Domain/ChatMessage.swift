@@ -53,6 +53,11 @@ struct ChatMessage: Codable, Identifiable, Equatable, Sendable {
     private let cache = NSCache<NSString, Entry>()
     init() { cache.countLimit = 256; cache.totalCostLimit = 2 * 1024 * 1024 }
 
+    /// Foundation loads its Markdown parser on first use; pay that before the first send renders.
+    static func prewarm() {
+        _ = try? AttributedString(markdown: "*a*", options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+    }
+
     func content(for raw: String) -> Entry {
         let key = raw as NSString
         if let cached = cache.object(forKey: key) { return cached }

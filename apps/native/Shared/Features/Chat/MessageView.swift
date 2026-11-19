@@ -12,13 +12,12 @@ struct UserMessageView: View {
     @Environment(TotStore.self) private var store
     let message: ChatMessage
     @State private var expanded = false
-    @State private var checking = false
-    @State private var offline = false
     @State private var entered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // Only a bubble this device just sent rises from the composer; the row's layout never moves.
+        // It is fully visible in its first frame, so the rise never delays seeing the message.
         let entering = !entered && store.awaitsSendEntrance(message.id)
         let content = store.userText.content(for: message.text)
         let text = content.source
@@ -53,39 +52,53 @@ struct UserMessageView: View {
                 .background(theme.muted, in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
-                .opacity(entering ? 0 : 1)
-                .scaleEffect(entering && !reduceMotion ? 0.94 : 1, anchor: .bottomTrailing)
-                .offset(y: entering && !reduceMotion ? 14 : 0)
+                .scaleEffect(entering && !reduceMotion ? 0.97 : 1, anchor: .bottomTrailing)
+                .offset(y: entering && !reduceMotion ? 8 : 0)
                 .onAppear {
                     guard store.claimSendEntrance(message.id) else { return }
-                    withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.3, bounce: 0.12)) { entered = true }
+                    store.markSendVisible(message.id)
+                    guard !reduceMotion else { entered = true; return }
+                    withAnimation(.smooth(duration: 0.2)) { entered = true }
                 }
             }
-            if !store.directInFlight.contains(message.id), let saved = store.draft.outbox.first(where: { $0.id == message.id }) {
-                HStack(spacing: 8) {
-                    if saved.needsAttachment == true {
-                        Text("Attachment unavailable")
-                        Button("Edit message") { store.editFailedAttachment(message.id) }
-                    } else {
-                        Text(offline ? "Couldn’t reach host" : "Delivery unconfirmed")
-                        Button(checking ? "Checking…" : "Try again") {
-                            checking = true
-                            Task {
-                                defer { checking = false }
-                                do { try await store.retrySubmission(message.id); offline = false }
-                                catch { offline = true }
-                            }
-                        }
-                        .disabled(checking || store.sending || store.uploading)
-                    }
-                }
-                .font(.footnote).foregroundStyle(theme.mutedForeground)
-            }
+            DeliveryNotice(messageId: message.id)
             MessageMeta(text: text, createdAt: message.created_at)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
+    }
+}
+
+/// Delivery state is read here alone, so a send or receipt does not re-render every visible bubble.
+private struct DeliveryNotice: View {
+    @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
+    let messageId: String
+    @State private var checking = false
+    @State private var offline = false
+
+    var body: some View {
+        if !store.directInFlight.contains(messageId), let saved = store.draft.outbox.first(where: { $0.id == messageId }) {
+            HStack(spacing: 8) {
+                if saved.needsAttachment == true {
+                    Text("Attachment unavailable")
+                    Button("Edit message") { store.editFailedAttachment(messageId) }
+                } else {
+                    Text(offline ? "Couldn’t reach host" : "Delivery unconfirmed")
+                    Button(checking ? "Checking…" : "Try again") {
+                        checking = true
+                        Task {
+                            defer { checking = false }
+                            do { try await store.retrySubmission(messageId); offline = false }
+                            catch { offline = true }
+                        }
+                    }
+                    .disabled(checking || store.sending || store.uploading)
+                }
+            }
+            .font(.footnote).foregroundStyle(theme.mutedForeground)
+        }
     }
 }
 

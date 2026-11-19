@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- iPhone questions and approvals now dock above the composer, like T3 mobile, instead of scrolling away in the chat. The card fits above the keyboard and scrolls inside itself. Tap its header to collapse it into an "Input needed" bar. Your chosen options, typed answers and chat draft are kept. When several requests wait, page through them. Questions from project workers are answered through their own host request and can open their thread. Read-only pairings, unverified sessions and changed questions still block sending.
+- Main-chat answers sent from iPhone now reach Tot Chat questions. The host converts each answer for the request's owner and rejects answers to questions that have changed.
+- iPhone activity pills are more compact. Pills, requests and the transcript inset now animate in together, so the latest message stays above the composer and a reader in history stays in place.
+- A sent iPhone message now appears in the first frame after you tap Send, with a short rise and no fade-in. Persona routing and message formatting are prepared before the first send, and delivery status no longer redraws every visible bubble.
+
 - iPhone chat follows the bottom of the thread when you tap Send so the new message stays above the composer as the draft clears, with the keyboard still open. A newly sent bubble rises briefly from the composer side, or fades in with Reduce Motion. It keeps its text while the host confirms it and shows the working card when the host reports an active turn. A follow-up queued while the first turn is starting can steer that turn once it is running.
 - Dictation turns the composer’s existing plus and waveform buttons into Cancel and Finish. The compact and expanded composer each keep their resting height while recording. With the keyboard open, the waveform opens from the voice button and the live sound samples travel across the glass. Cancel and Finish stay in the toolbar positions. Finish shows transcription progress inside the same button and reveals the words as the editor resizes. Cancel keeps the current draft. Typing the first character after Return keeps the new line at its measured height. Message timestamps and the copy and reply icons use smaller, secondary styling.
 

@@ -20,8 +20,8 @@ struct AgentsBar: View {
                                 Text(label).font(.tot(.footnote)).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                                     .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 220 : nil)
                             }
-                            .padding(.horizontal, 12).frame(minHeight: 44)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 12))
+                            .padding(.horizontal, 12).frame(minHeight: 36)
+                            .glassEffect(.regular, in: .capsule)
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("tot.coordinator-working")
                         }
@@ -40,28 +40,30 @@ struct AgentsBar: View {
                                             Image(systemName: "questionmark.circle.fill").foregroundStyle(theme.waiting)
                                         }
                                     }
-                                    .padding(.horizontal, 12).frame(minHeight: 44)
+                                    .padding(.horizontal, 12).frame(minHeight: 36).contentShape(.capsule)
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("tot.project-activity.\(group.id)")
                                 .accessibilityLabel(group.label(connected: store.phase == "Connected") + (group.agents.count > 1 ? ", \(group.agents.count) threads" : ""))
                                 .accessibilityHint("Shows project threads and work controls")
                                 if group.agents.count == 1, let agent = group.agents.first {
-                                    Divider().frame(height: 18).padding(.vertical, 8)
+                                    Divider().frame(height: 16)
                                     Button(agent.resumable == true ? "Resume project work" : "Pause project work",
                                            systemImage: agent.resumable == true ? "play" : "pause") { action = agent }
-                                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                                        .labelStyle(.iconOnly).font(.tot(.footnote)).frame(width: 36, height: 36).contentShape(.rect)
                                         .disabled(!store.canControl(agent))
                                 }
                             }
                             .foregroundStyle(theme.foreground)
-                            .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 12))
+                            .glassEffect(.regular.interactive(), in: .capsule)
                         }
-                    }.padding(.horizontal, 4).padding(.vertical, 4)
+                    }.padding(.horizontal, 4).padding(.vertical, 2)
                 }
                 .scrollIndicators(.hidden).scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .accessibilityIdentifier("tot.task-cards")
             }
+            // The parent animates arrival and removal together with the transcript inset.
+            .transition(.move(edge: .bottom).combined(with: .opacity))
             .sheet(item: $selected) { group in
                 NavigationStack { ProjectActivityView(group: group) }.sheetSizing(expandable: true)
             }

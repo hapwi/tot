@@ -85,7 +85,12 @@ test("HTTP decoding retains exact routing, task references and model options whi
 test("HTTP answer and handoff decoding cannot coerce an invalid decision into approval or resume", () => {
   assert.deepEqual(
     answerInput({ key: "question", answers: { exact: { answers: ["  unchanged  "] } } }),
-    { key: "question", decision: undefined, answers: { exact: { answers: ["  unchanged  "] } } },
+    {
+      key: "question",
+      decision: undefined,
+      schemaHash: undefined,
+      answers: { exact: { answers: ["  unchanged  "] } },
+    },
   );
   assert.throws(
     () => answerInput({ key: "question", decision: "yes" }),

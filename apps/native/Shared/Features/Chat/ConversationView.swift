@@ -72,6 +72,7 @@ private struct ConversationTranscript: View {
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
     @State private var openWorker: WorkerReference?
     @State private var workerQuestion: String?
+    @State private var dockFocus: String?
     @State private var position = ScrollPosition(edge: .bottom)
 
     var body: some View {
@@ -98,27 +99,6 @@ private struct ConversationTranscript: View {
                         ForEach(rows) { row in
                             rowView(row).frame(maxWidth: 736).frame(maxWidth: .infinity)
                                 .padding(.horizontal, 16).padding(.bottom, 16).id(row.id)
-                        }
-                        ForEach(store.coordinatorRequests) { request in
-                            RequestView(request: request, worker: false)
-                                .id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16).padding(.bottom, 12)
-                                .id("request:" + request.key)
-                        }
-                        ForEach(store.workerRequests) { request in
-                            if let worker = request.workerReference {
-                                Button { workerQuestion = request.key; openWorker = worker } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Label(worker.title, systemImage: "bubble.left.and.bubble.right").font(.footnote)
-                                        Text(request.questions?.first?.question ?? request.heading).font(.tot(.body, weight: .medium))
-                                        Text("Open thread").font(.footnote).foregroundStyle(.tint)
-                                    }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                                }.buttonStyle(.plain).background(theme.card, in: .rect(cornerRadius: 16))
-                                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border) }
-                                    .accessibilityElement(children: .combine).accessibilityHint("Opens the worker thread to answer")
-                                    .padding(.horizontal, 16).padding(.bottom, 12)
-                            } else {
-                                RequestView(request: request, worker: true).id(request.key + (request.schemaHash ?? "")).padding(.horizontal, 16)
-                            }
                         }
                         Color.clear.frame(height: 4)
                             .id("tot.transcript.end")
@@ -161,14 +141,9 @@ private struct ConversationTranscript: View {
                     initialBottomApplied = true
                     if following && questionTarget == nil { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
                 }
+                // A notification opens its request in the composer dock; the reader's place is unchanged.
                 .onChange(of: questionTarget, initial: true) { _, key in
-                    if let key {
-                        following = false; initialBottomApplied = true
-                        proxy.scrollTo("request:" + key, anchor: .center); questionTarget = nil
-                    }
-                }
-                .onChange(of: store.coordinatorRequests.map(\.key) + store.workerRequests.map(\.key)) { _, _ in
-                    if following && !userScrolling { position.scrollTo(id: "tot.transcript.end", anchor: .bottom) }
+                    if let key { dockFocus = key; questionTarget = nil }
                 }
                 .onChange(of: rows.last?.id) { _, last in
                     if let outgoing = store.lastOutgoingMessageId, last == "message:\(outgoing)" { return }
@@ -192,16 +167,26 @@ private struct ConversationTranscript: View {
                 .overlay(alignment: .top) { connectionNotice.padding(.top, 4) }
                 .scrollEdgeEffectStyle(.soft, for: .top)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
+                    let docked = store.dockedRequests(for: nil)
                     VStack(spacing: 8) {
                         ErrorBanner()
-                        VStack(spacing: 4) {
+                        VStack(spacing: 6) {
                             AgentsBar(maxListHeight: min(256, max(72, geometry.size.height * 0.3)))
+                            if !docked.isEmpty {
+                                // Bounded by the room above the keyboard; the transcript keeps a readable strip.
+                                RequestDock(requests: docked, maxHeight: min(520, max(200, geometry.size.height * 0.6)),
+                                            openThread: { worker, key in workerQuestion = key; openWorker = worker },
+                                            focus: $dockFocus)
+                            }
                             ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
                         }
                     }
                     .frame(maxWidth: 736).frame(maxWidth: .infinity)
                     .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
                     .fixedSize(horizontal: false, vertical: true)
+                    // Activity and requests arrive and leave in one transaction with the transcript inset:
+                    // a following reader stays on the latest message, a history reader keeps their place.
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: DockLayout(store: store, requests: docked))
                     .anchorPreference(key: ComposerBounds.self, value: .bounds) { $0 }
                 }
                 .overlayPreferenceValue(ComposerBounds.self) { anchor in
@@ -276,6 +261,16 @@ private struct ConversationTranscript: View {
 }
 
 
+
+/// What changes the height of the dock above the composer, apart from typing.
+private struct DockLayout: Equatable {
+    let activity: Bool
+    let requests: [String]
+    @MainActor init(store: TotStore, requests: [DockedRequest]) {
+        activity = !store.projectActivity.isEmpty || store.coordinatorActivityLabel != nil
+        self.requests = requests.map(\.id)
+    }
+}
 
 private struct ComposerBounds: PreferenceKey {
     static let defaultValue: Anchor<CGRect>? = nil
