@@ -30,11 +30,13 @@ struct ComposerInputLayout: Layout {
                           anchor: .topLeading, proposal: .init(width: editorWidth, height: editor.height))
         subviews[2].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: 44))
-        subviews[3].place(at: CGPoint(x: bounds.maxX - 8, y: rowY), anchor: .trailing, proposal: .init(width: actionsWidth, height: 44))
+        subviews[3].place(at: CGPoint(x: bounds.maxX - 8, y: rowY), anchor: .trailing, proposal: .init(width: 44, height: 44))
         // The waveform fills the slot between Cancel and Finish on their shared centerline. Voice
         // never moves a slot, so starting and ending dictation cannot change the composer's frame.
         subviews[4].place(at: CGPoint(x: bounds.minX + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: max(1, bounds.width - 72 - actionsWidth), height: interpolate(28, 36)))
+        subviews[5].place(at: CGPoint(x: bounds.maxX - 52, y: rowY), anchor: .trailing,
+                          proposal: .init(width: 44, height: 44))
     }
 }
 

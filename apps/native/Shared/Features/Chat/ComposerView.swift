@@ -203,21 +203,21 @@ struct ComposerView: View {
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(expanded && !voiceActive)
                 .accessibilityHidden(!expanded || voiceActive)
-            HStack(spacing: 0) {
-                if showStop {
-                    Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
-                        .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
-                        .accessibilityIdentifier("tot.stop")
-                        .transition(.identity)
-                }
-                submissionControl
-            }
+            submissionControl
             DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
                 previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()
             })
                 .animation(voiceAnimation, value: voiceActive)
                 .allowsHitTesting(false)
                 .zIndex(-1)
+            ZStack {
+                if showStop {
+                    Button("Stop response", systemImage: "stop.fill") { Task { await store.stop() } }
+                        .labelStyle(.iconOnly).font(.caption).frame(width: 44, height: 44)
+                        .accessibilityIdentifier("tot.stop")
+                        .transition(.identity)
+                }
+            }
         }
     }
 
@@ -540,14 +540,15 @@ struct ComposerView: View {
     private var showStop: Bool { stopSlot && !voiceActive }
 
     private var submissionControl: some View {
-        let voice = voiceActive || (emptyInput && !store.uploading && !store.sending)
+        let submitting = store.sending || store.draft.pending != nil
+        let voice = voiceActive || (emptyInput && !store.uploading && !submitting)
         let enabled = voiceActive ? voicePhase == .recording : voice ? canDictate : store.canSend && store.composerNotice == nil
         let symbol = switch voicePhase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
         }
         let label = switch voicePhase {
-        case .idle: voice ? "Dictate message" : store.sending ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
+        case .idle: voice ? "Dictate message" : submitting ? "Sending message" : store.activeChatRunId != nil ? "Steer response" : "Send message"
         case .preparing, .recording: "Finish dictation"
         case .transcribing: "Transcribing dictation"
         }
@@ -561,22 +562,21 @@ struct ComposerView: View {
             }
         } label: {
             ZStack {
-                Circle().fill(voiceActive || enabled || store.sending ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
+                Circle().fill(voiceActive || enabled || submitting ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 // Transcription keeps Finish in place and spins inside the same circle.
-                if store.sending || voicePhase == .transcribing {
+                if voicePhase == .transcribing {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                         .transition(.identity)
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(voiceActive || enabled ? Color(uiColor: .systemBackground) : theme.mutedForeground)
+                        .foregroundStyle(voiceActive || enabled || submitting ? Color(uiColor: .systemBackground) : theme.mutedForeground)
                         .contentTransition(.identity)
                         .transaction { $0.animation = nil }
                         .opacity(voicePhase == .preparing ? 0.5 : 1)
                         .transition(.identity)
                 }
             }
-            .frame(width: voiceActive ? 34 : 32, height: voiceActive ? 34 : 32)
-            .animation(voiceAnimation, value: voiceActive)
+            .frame(width: 32, height: 32)
             .frame(width: 44, height: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)

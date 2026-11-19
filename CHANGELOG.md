@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, the send circle stays in its trailing slot as the stop control appears. The transcript follows keyboard movement without repeatedly starting a scroll to the latest message.
+
 - Your iPhone message bubbles use the same body text size and line spacing as Tot’s replies.
 
 - The iPhone down arrow stops a history scroll and returns to the latest message as earlier rows finish loading.
