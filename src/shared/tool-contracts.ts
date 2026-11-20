@@ -407,6 +407,12 @@ export type TotToolArguments = {
   };
   tot_run: { projectId: string; command: string; waitFor?: string; waitSeconds?: number };
   tot_project_status: { projectId: string; localOnly?: boolean; production?: boolean };
+  tot_project_unregister: {
+    projectId: string;
+    environmentId: string;
+    confirmTitle: string;
+    evidence: string;
+  };
   tot_process: { action: "list" | "read" | "stop"; id?: string };
   tot_agent_control: ChatRecord4;
   tot_tasks: { query?: string; projectId?: string; offset?: number; includeHistory?: boolean };
