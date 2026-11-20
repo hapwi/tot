@@ -638,7 +638,7 @@ test("project gateway hides and refuses raw mutations before reaching T3", async
   assert.equal(rpc.mock.callCount(), before);
 });
 
-test("child gateways expose native tools only and enforce exact descendant/session scope", async (t) => {
+test("child gateways expose native tools and scoped browser and terminal access", async (t) => {
   const f = fixture(t);
   const child = nativeProjection({
     thread: nativeThread("child", {
@@ -668,7 +668,9 @@ test("child gateways expose native tools only and enforce exact descendant/sessi
   assert.ok(
     list.result.tools.every(
       (tool: { name: string }) =>
-        (!tool.name.startsWith("tot_") || tool.name.startsWith("tot_browser_")) &&
+        (!tool.name.startsWith("tot_") ||
+          tool.name.startsWith("tot_browser_") ||
+          tool.name === "tot_terminal") &&
         !tool.name.startsWith("worker_"),
     ),
   );
