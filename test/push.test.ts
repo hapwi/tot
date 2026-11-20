@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { reportWorker } from "../src/worker-reporting.ts";
 import { spawn } from "node:child_process";
 import { runInNewContext } from "node:vm";
-import webpush from "web-push";
+import * as webpush from "web-push";
 import type { PendingInputConnections } from "../src/pending-input.ts";
 import type { PairedDevice } from "../src/shared/pairing.ts";
 import type { Pairing } from "../src/pairing.ts";

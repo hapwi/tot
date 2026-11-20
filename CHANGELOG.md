@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated the desktop to Electron 45 and refreshed the web UI, push notification and build dependencies.
+
 - Tot, personas and project workers can run dev servers in managed terminals. View and stop sessions in the desktop Terminals popover or the iPhone chat menu.
 
 - Provider limits opens at full sheet height from the iPhone chat menu.
