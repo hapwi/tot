@@ -128,6 +128,7 @@ type ConversationProps = {
   onReply: (message: ChatMessage, kind?: "message" | "group") => void;
   onRetryMessage?: (id: string) => void;
   composerInset?: number;
+  openAtLatest?: boolean;
   /** Opens a response's assignment in the work area. */
   onOpenWork?: (workId: string) => void;
 };
@@ -187,6 +188,7 @@ function renderRow({ item, extraData }: { item: Row; extraData: ListExtra }) {
 export function Conversation({
   name,
   working = false,
+  openAtLatest = false,
   scrollToEndRef,
   onReply,
   onRetryMessage,
@@ -194,7 +196,7 @@ export function Conversation({
   onOpenWork,
 }: ConversationProps) {
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
-    useTimelineFollow("tot-conversation");
+    useTimelineFollow("tot-conversation", true, false, openAtLatest);
   const built = useTimelineRows();
   const phase = useStoreSelector((state) => chatActivityPhase(working, state.echoes, state.work));
   // Submission is already visible in the composer; only execution or a real queue gets a timeline row.

@@ -1059,6 +1059,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
             <ShellStage
               directChat={directChat}
               covered={overlay && !miniChat}
+              miniChatExpanded={miniChat && !composerHost.minimized}
               name={name}
               working={working}
               scrollToEndRef={scrollToEndRef}
@@ -1275,6 +1276,7 @@ function HeaderCompanion({ working }: { working: boolean }) {
 function ShellStage({
   directChat,
   covered,
+  miniChatExpanded,
   name,
   working,
   scrollToEndRef,
@@ -1287,6 +1289,7 @@ function ShellStage({
 }: {
   directChat: boolean;
   covered: boolean;
+  miniChatExpanded: boolean;
   name: string;
   working: boolean;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
@@ -1311,6 +1314,7 @@ function ShellStage({
         <DirectTimeline
           emptyState={<ConversationStart name={name} onSuggest={suggest} />}
           composerInset={composerInset}
+          openAtLatest={miniChatExpanded}
           scrollToEndRef={scrollToEndRef}
           onError={showNotice}
         />
@@ -1333,6 +1337,7 @@ function ShellStage({
             name={name}
             working={working}
             scrollToEndRef={scrollToEndRef}
+            openAtLatest={miniChatExpanded}
             onReply={reply}
             onOpenWork={onOpenWork}
             onRetryMessage={retryMessage}
@@ -1524,6 +1529,7 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
         <ShellStage
           directChat={directChat}
           covered={false}
+          miniChatExpanded={overlay.active && !minimized}
           name={name}
           working={working}
           scrollToEndRef={scrollToEndRef}
