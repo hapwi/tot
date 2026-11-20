@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Background task reviews see their assigned requests and can finish reconciling a delivered task using its original user request. An update during completion verification resumes that check after restart.
+## 0.42.2 - pending publication
 
+- Background task reviews see their assigned requests and can finish reconciling a delivered task using its original user request. An update during completion verification resumes that check after restart.
 - Tot can start a managed dev server directly in the preview checkout while other workers use separate worktrees. Unrelated worker activity no longer invalidates a checkout check.
 - An explicit provider switch can continue a usage-limited task in a fresh thread once its previous writer is idle. Tot keeps the original step order when the user changes models.
 
