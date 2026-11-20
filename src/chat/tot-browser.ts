@@ -94,7 +94,7 @@ const descriptions: Record<string, string> = {
   preview_status:
     "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first when the user refers to the current tab or another existing tab. attached=false means the debugger is still disconnected.",
   preview_open:
-    "Open a new background Tot browser tab. When the user asks about a page already open in Tot Desktop, begin with tot_browser_list and tot_browser_claim. Pass tabId or explicitly request reuse to continue an owned tab. Pass url to load it. Set open=true only when the user asks to see the page. Separate independent jobs by tab.",
+    "Open a new background Tot browser tab. When the user asks about a page already open in Tot Desktop, begin with tot_browser_list and tot_browser_claim. Pass tabId or explicitly request reuse to continue an owned tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. Separate independent jobs by tab.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:

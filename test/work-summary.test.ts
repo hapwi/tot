@@ -1,4 +1,5 @@
 import { taskMatches } from "../src/shared/task-presentation.ts";
+import { taskAcceptanceScope } from "../src/task-acceptance.ts";
 import { retainTaskIdentity } from "../src/task-identity.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -107,6 +108,40 @@ const task = (store: Store, id: string) => {
   assert.ok(item, `Expected task ${id}`);
   return item;
 };
+
+test("working tasks lead blocked direct work, which shows its reason until verified closed", (t) => {
+  const { store } = fixture(t);
+  store.set("chat-session:s", { epoch: "e", threadId: "main" } as never);
+  store.set("chat-retained-request:chat", {
+    workId: "chat",
+    sessionId: "s",
+    epoch: "e",
+    threadId: "main",
+    runId: "run-chat",
+    retained: true,
+    retention: "explicit",
+    status: "blocked",
+    reason: "Waiting for a signed-in preview.",
+    revision: 1,
+  });
+  const items = workSummary(store, [], now).items;
+  assert.equal(items[0]?.id, "fix");
+  const blocked = task(store, "chat");
+  assert.equal(blocked.state, "blocked");
+  assert.equal(blocked.reason, "Waiting for a signed-in preview.");
+  store.set("task-user-acceptance:chat", {
+    taskId: "chat",
+    scopeBasis: taskAcceptanceScope(store, "chat"),
+    source: "host-user",
+    sourceWorkId: null,
+    runId: null,
+    evidence: "I checked it",
+    reason: "Verified in the preview",
+    recordedAt: new Date(now).toISOString(),
+  });
+  assert.equal(task(store, "chat").state, "done");
+  assert.equal(task(store, "chat").blocked, false);
+});
 
 test("only a delivered Tot summary accompanies its exact visible result card", (t) => {
   const { store } = fixture(t);
@@ -226,7 +261,7 @@ test("a worker question, an assessed outcome, a completed report and a shipment 
         },
       ],
       now,
-    ).items[0].label,
+    ).items.find((item) => item.id === "fix")?.label,
     "Needs your input",
   );
   store.set("provider-outcome:login", { status: "completed" });

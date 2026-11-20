@@ -79,9 +79,9 @@ type SummaryItem = WorkSummaryItem & {
 
 const ACTIVE_WORKER = new Set(["preparing", "queued", "starting", "running", "waiting"]);
 const ORDER = [
-  "needs-input",
   "working",
   "checking",
+  "needs-input",
   "budget-wait",
   "queued",
   "blocked",
@@ -615,7 +615,16 @@ function buildWorkSummary(
     const blockedPart = (goal?.parts ?? []).find(
       (part: { state: string }) => part.state === "blocked",
     );
-    if (!workers.length && !research.length && !["held", "needs-input"].includes(state)) {
+    // Without workers, taskState defaults to done. Only a verified terminal outcome
+    // takes precedence over the retained request's own status.
+    const confirmedFinished =
+      state === "shipped" || (state === "done" && lifecycle?.status === "done");
+    if (
+      !workers.length &&
+      !research.length &&
+      !confirmedFinished &&
+      !["held", "needs-input"].includes(state)
+    ) {
       state =
         retained.length && retained.every((row) => row.status === "addressed")
           ? "done"
@@ -717,12 +726,14 @@ function buildWorkSummary(
               ? review.needs
               : ["blocked", "failed"].includes(state)
                 ? (cleanup?.reason ??
+                  retained.find((request) => request.status === "blocked" && request.reason)
+                    ?.reason ??
                   research.find((child) => child.request?.status === "blocked")?.request?.reason ??
                   latestReport?.summary ??
                   (blocker ? brief(humanText(blocker), 240) : null) ??
                   (state === "failed"
                     ? "The run failed before reporting a reason."
-                    : "The worker stopped at a blocker without a readable summary."))
+                    : "No blocker details were recorded."))
                 : null);
     const next = pausedChange
       ? "Apply this change only; broader task stays paused"

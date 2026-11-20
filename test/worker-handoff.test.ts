@@ -581,11 +581,10 @@ test("reporting instructions keep internal thread discovery away from the user",
     url: "http://127.0.0.1:1/report",
   });
   assert.match(text, /Omit threadId unless it was supplied/);
-  assert.match(text, /Do not .*ask the user for internal IDs/);
+  assert.ok(text.includes("test-capability"));
   assert.doesNotMatch(text, /t3_thread_list/);
-  assert.match(text, /Copy the capability character for character/);
   assert.match(text, /HTTP 422 with JSON \{"error"\}.*curl -f or --fail hides it/);
-  assert.match(text, /fix only what the error names and send it once more/);
+  assert.match(text, /correct the named error once/);
 });
 
 test("reporting follows verified update and explicit Play receipts while unrelated later runs remain refused", async (t) => {

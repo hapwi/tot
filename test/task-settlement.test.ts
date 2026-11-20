@@ -248,8 +248,9 @@ test("a request kept open for its task closes once the task is finished, and onl
     "worker delivery schedules one assessment of the original request",
   );
 
-  // A task the user dismissed closes its request even before its results were told.
-  f.store.set("chat-retained-request:task", request);
+  // A previously blocked request also settles when the user closes its exact scope.
+  f.store.set("chat-retained-request:task", { ...request, status: "blocked", pendingWorkerDelivery: { threadId: "old-worker" } });
+  assert.equal(settleFinishedTaskRequests(f.store), 0);
   f.report("run", "completed", false);
   f.store.set("task-dismissal:task", {
     scopeBasis: taskAcceptanceScope(f.store, "task"),
@@ -261,6 +262,7 @@ test("a request kept open for its task closes once the task is finished, and onl
     recordedAt: "2026-11-12T10:00:00Z",
   });
   assert.equal(settleFinishedTaskRequests(f.store), 1);
+  assert.equal(f.store.get("chat-retained-request:task")?.pendingWorkerDelivery, undefined);
   assert.match(
     f.store.get("chat-retained-request:task")!.reason ?? "",
     /closed by the user: Done here/,

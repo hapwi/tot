@@ -19,6 +19,7 @@ export interface DeveloperBrief {
   coordination: FocusedScope | null;
   targetVersion?: string;
   content: string;
+  reporting?: string;
   runId: string;
   feedbackIds: string[];
   message: string;

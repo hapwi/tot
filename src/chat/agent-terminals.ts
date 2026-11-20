@@ -13,13 +13,14 @@ const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned terminals. Prefer start for a foreground dev server in your checkout, with a short stable name. Do not daemonize it. List, read recent output, or stop the exact session by terminalId and threadId. Tot can also stop another agent’s session on request. Closing a client leaves servers running.",
+    "Manage host-owned terminals. Prefer start for a foreground dev server in your checkout, with a short stable name. Do not daemonize it. List sessions and their working directories, read output, stop, or restart an exact session with its foreground command. Tot can restart a managed dev server directly in its existing checkout, including another agent’s server when requested. Use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
   inputSchema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["start", "list", "read", "stop"] },
+      action: { type: "string", enum: ["start", "list", "read", "stop", "restart"] },
       name: { type: "string" },
       command: { type: "string" },
+      interactiveShell: { type: "boolean" },
       threadId: { type: "string" },
       terminalId: { type: "string" },
     },
@@ -85,6 +86,7 @@ export class AgentTerminals {
         terminalId: row.terminalId,
         threadId: row.threadId,
         name: managed.exec(row.terminalId)![1]!,
+        cwd: row.cwd,
         status: row.status,
         exitCode: row.exitCode,
         owner: thread?.title ?? row.threadId,
@@ -148,20 +150,50 @@ export class AgentTerminals {
         output: stripVTControlCharacters(state.history).slice(-12000),
       };
     }
-    if (args.action !== "start" || target !== thread.id || !writable)
-      throw new Error(
-        "Starting a terminal requires a full-access execution thread in its own checkout.",
-      );
-    const { name, command } = args;
+    const restart = args.action === "restart";
+    if ((!restart && (args.action !== "start" || target !== thread.id)) || !writable)
+      throw new Error("Starting or restarting a terminal requires a full-access execution thread.");
+    const { command } = args;
     if (
-      typeof name !== "string" ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,47}$/.test(name) ||
       typeof command !== "string" ||
       !command.trim() ||
       command.length > 4096 ||
       /[\x00-\x1f\x7f]/u.test(command)
     )
-      throw new Error("Provide a short terminal name and one foreground shell command.");
+      throw new Error("Provide one foreground shell command.");
+    const shell = args.interactiveShell === true ? '"$SHELL" -ic' : "/bin/sh -c";
+    const data = `exec ${shell} '${command.replaceAll("'", "'\"'\"'")}'\r`;
+    if (restart) {
+      const { terminalId } = args;
+      if (typeof terminalId !== "string" || !managed.test(terminalId))
+        throw new Error("Select a managed terminal.");
+      const key = JSON.stringify([target, terminalId]);
+      if (this.starting.has(key))
+        throw new Error("This terminal is restarting. Read its output before retrying.");
+      this.starting.add(key);
+      try {
+        const row = (await this.metadata()).find(
+          (item) => item.threadId === target && item.terminalId === terminalId,
+        );
+        if (!row)
+          throw new Error("The selected terminal no longer exists. List the active terminals.");
+        const id = { threadId: target, terminalId };
+        guard();
+        await this.rpc.request(
+          "terminal.restart",
+          { ...id, cwd: row.cwd, worktreePath: row.worktreePath, cols: 100, rows: 30 },
+          { mutation: true },
+        );
+        guard();
+        await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
+        return { ...id, status: "restarted" };
+      } finally {
+        this.starting.delete(key);
+      }
+    }
+    const { name } = args;
+    if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,47}$/.test(name))
+      throw new Error("Provide a short terminal name.");
     const prefix = "tot-agent:" + name + ":";
     const key = JSON.stringify([thread.id, name]);
     if (this.starting.has(key))
@@ -193,11 +225,7 @@ export class AgentTerminals {
       );
       try {
         guard();
-        await this.rpc.request(
-          "terminal.write",
-          { ...id, data: "exec /bin/sh -c '" + command.replaceAll("'", "'\"'\"'") + "'\r" },
-          { mutation: true },
-        );
+        await this.rpc.request("terminal.write", { ...id, data }, { mutation: true });
       } catch (error) {
         await this.stop(id.threadId, id.terminalId).catch(() => {});
         throw error;

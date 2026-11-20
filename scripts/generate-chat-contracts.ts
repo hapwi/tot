@@ -51,6 +51,7 @@ const methods = [
   "terminal.close",
   "terminal.observe",
   "subscribeTerminalMetadata",
+  "terminal.restart",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

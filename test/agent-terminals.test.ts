@@ -67,6 +67,19 @@ test("a named dev server starts once in the worker checkout and can be stopped b
     exitCode: null,
   });
   await assert.rejects(invoke({ ...target, action: "stop" }, "persona"), /owned by this thread/);
+  const restart = { ...target, action: "restart", command: "dev-preview", interactiveShell: true };
+  await assert.rejects(invoke(restart, "persona"), /owned by this thread/);
+  await assert.rejects(
+    service.call(session("Tot", "approval-required"), restart, true, () => {}),
+    /full-access/,
+  );
+  await assert.rejects(invoke({ ...restart, threadId: "other" }, "Tot", true), /no longer exists/);
+  const restarting = invoke(restart, "Tot", true);
+  await assert.rejects(invoke(restart, "Tot", true), /restarting/);
+  assert.deepEqual(await restarting, { ...target, status: "restarted" });
+  assert.equal(calls.filter((call) => call.name === "terminal.restart").length, 1);
+  assert.equal(calls.find((call) => call.name === "terminal.restart")?.arg.cwd, "/checkout");
+  assert.deepEqual(calls.at(-1)?.arg, { ...target, data: `exec "$SHELL" -ic 'dev-preview'\r` });
   await invoke({ ...target, action: "stop" }, "Tot", true);
   assert.equal(rows.length, 0);
   await assert.rejects(service.stop("worker", undefined), /managed terminal/);

@@ -234,8 +234,11 @@ export const workerReportingRoute = (where: { mcp: boolean; url: string | null }
 export const workerReportingInstructions = (
   token: string,
   where: { mcp: boolean; url: string | null },
-) =>
-  `Report to Tot. Send short typed reports while you work with capability ${token}. Omit threadId unless it was supplied: Tot resolves your exact accepted thread and run from this capability. Do not call another app's thread-list tools or ask the user for internal IDs. Use kind "progress" for useful milestones, "needs-input" for a question only the user can answer, and "handoff-ready" before your final message with summary, changed files, checks, unfinished work and proof ids. Each returns a durable receipt and repeats safely. ${HANDOFF_FIELDS}${workerReportingRoute(where)} A report answers no pending request, grants no approval, lifts no hold or stop, and cannot complete the task. Copy the capability character for character; never retype it. If a report is refused, fix only what the error names and send it once more. If it still fails, do not loop on it: put the result and reporting error in your final message, quoting the error exactly. Tot also reads the native completion and final reply.\nHandoff JSON shape: ${JSON.stringify({ capability: token, kind: "handoff-ready", summary: "Replace with the actual result.", changedFiles: [], checks: [], unfinished: [], proof: [] })}`;
+) => {
+  const report = `Report to Tot with capability ${token}. Omit threadId unless it was supplied. Use kind "progress" for a useful milestone, "needs-input" for a user decision, and "handoff-ready" before finishing.${workerReportingRoute(where)} If refused, correct the named error once; if it persists, put the result and reporting error in your final message.`;
+  if (!where.url) return report;
+  return `${report} ${HANDOFF_FIELDS}\nHandoff JSON shape: ${JSON.stringify({ capability: token, kind: "handoff-ready", summary: "Replace with the actual result.", changedFiles: [], checks: [], unfinished: [], proof: [] })}`;
+};
 
 /** Where workers reach Tot's private transport right now, read from its own lifecycle record. */
 export const workerReportUrl = (store: Store) => {
