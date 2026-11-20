@@ -973,7 +973,9 @@ export class ProjectRouter {
         ? await existingWorktreeBinding(workspaceRoot, requestedWorkspace)
         : null;
       const localRootRequired =
-        localProject && !reusedCheckout && !(await canIsolateProject(workspaceRoot));
+        localProject &&
+        !reusedCheckout &&
+        !(await canIsolateProject(workspaceRoot, requestedWorkspace));
       if (reusedCheckout) input.workspaceStrategy = reusedCheckout;
       input.workspaceStrategy ??= { type: "root" };
       if (

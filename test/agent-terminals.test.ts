@@ -55,6 +55,9 @@ test("a named dev server starts once in the worker checkout and can be stopped b
   await invoke(start);
   assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
   assert.equal(rows[0]?.cwd, "/checkout");
+  rows.push({ terminalId: "user-shell", status: "running" }, { ...rows[0], status: "exited" });
+  assert.equal(await service.runningCount(), 1);
+  rows.splice(1);
   const target = { threadId: "worker", terminalId: rows[0]?.terminalId };
   assert.deepEqual(await invoke({ action: "list" }, "persona"), []);
   assert.equal((await service.list()).length, 1);

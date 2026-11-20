@@ -1303,6 +1303,10 @@ html[data-tot-overlay-pending]
   backdrop-filter: blur(18px);
   box-shadow: 0 8px 32px rgb(0 0 0 / 18%);
 }
+.tot-mini-chat [data-slot="popover-content"] {
+  max-width: var(--radix-popover-content-available-width);
+  max-height: var(--radix-popover-content-available-height);
+}
 .tot-mini-chat .tot-composer-dock {
   position: relative;
   flex: 0 0 auto;
@@ -1347,6 +1351,12 @@ html[data-tot-overlay-pending]
 }
 .tot-mini-chat[data-minimized] .tot-composer-dock {
   max-height: none;
+  margin-top: auto;
+}
+/* A compact panel borrows its expanded height only while it contains an interactive popup.
+   The dock stays at the bottom and the native view follows the panel's measured bounds. */
+.tot-mini-chat[data-minimized]:has([data-slot="popover-content"], [role="menu"], [role="listbox"], [role="dialog"]) {
+  height: var(--mini-chat-expanded-height);
 }
 .tot-mini-chat[data-minimized] .tot-composer-main textarea {
   scrollbar-width: none;

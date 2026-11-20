@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Project-worker completions wake ready requests. Queued launches keep their original request, provider and checkout through restarts and resume when the writer finishes. Removing the task clears its queued launch, and independent tracks can use separate providers and worktrees from a shared local preview commit.
+
+- Project workers keep their existing browser tabs across follow-up messages and host restarts, including when the new message arrives without a desktop browser connection.
+- Mini chat keeps its pickers inside the panel. Hovering over the work area’s expand and sidebar controls keeps the chat and browser preview in place.
+- The desktop terminal button and iPhone More menu show how many host terminals are running. iPhone identifies older hosts that need an update to share terminals.
+- Fixed a desktop shutdown error during updates when Electron had already closed a browser view.
+
 ## 0.40.0 - 2026-11-20
 
 Published as [`v0.40.0`](https://github.com/hapwi/tot/releases/tag/v0.40.0) from `3f0f12c79050b3407792d33fa9927067dd3136b0`. GitHub release `452516474` was marked Latest stable with twelve verified assets.

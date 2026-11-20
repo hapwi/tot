@@ -89,8 +89,20 @@ function fixture(t: test.TestContext) {
 
 test("explicit close-out deletes only selected task records and native threads, never records delivery, and retries safely", async (t) => {
   const f = fixture(t);
+  f.store.set("queued-launch:own", {
+    requestWorkId: "selected",
+    blockingWorkId: "unrelated",
+    recordedAt: "now",
+  });
+  f.store.set("queued-launch:other", {
+    requestWorkId: "unrelated",
+    blockingWorkId: "selected",
+    recordedAt: "now",
+  });
   const result = await f.service.command(f.input);
   assert.equal(result.status, "closed-out");
+  assert.equal(f.store.get("queued-launch:own"), null);
+  assert.ok(f.store.get("queued-launch:other"));
   assert.deepEqual([...f.deleted].sort(), ["follow-up", "selected"]);
   assert.deepEqual(
     f.store.all("work").map((row) => row.id),

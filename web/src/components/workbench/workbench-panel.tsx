@@ -35,7 +35,6 @@ import {
 } from "@/lib/workbench";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useSurfaceLabel } from "./surface-label";
 import { AddSurfaceMenu } from "./add-surface-menu";
 import type { AddContext } from "@/lib/workbench";
@@ -568,45 +567,32 @@ function WorkbenchPanelDetails({
         </Button>
       )}
       {!narrow && (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              variant="floating"
-              size="floating"
-              aria-label={
-                state.maximized ? "Restore beside the conversation" : "Expand over the conversation"
-              }
-              aria-pressed={state.maximized}
-              onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
-            >
-              {state.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{state.maximized ? "Restore" : "Expand"}</TooltipContent>
-        </Tooltip>
+        <Button
+          variant="floating"
+          size="floating"
+          aria-label={
+            state.maximized ? "Restore beside the conversation" : "Expand over the conversation"
+          }
+          title={state.maximized ? "Restore" : "Expand"}
+          aria-pressed={state.maximized}
+          onClick={() => dispatch({ type: "maximize", value: !state.maximized })}
+        >
+          {state.maximized ? <Minimize2Icon /> : <Maximize2Icon />}
+        </Button>
       )}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="floating"
-            size="floating"
-            aria-label="Hide work area"
-            aria-keyshortcuts="Control+B Meta+B"
-            onClick={() => {
-              dispatch({ type: "hide" });
-              onReturnToComposer();
-            }}
-          >
-            <PanelRightCloseIcon />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>
-          Hide work area{" "}
-          <kbd className="ml-1 font-sans opacity-70">
-            {/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"}
-          </kbd>
-        </TooltipContent>
-      </Tooltip>
+      <Button
+        variant="floating"
+        size="floating"
+        title={`Hide work area (${/mac/i.test(navigator.platform) ? "⌘B" : "Ctrl+B"})`}
+        aria-label="Hide work area"
+        aria-keyshortcuts="Control+B Meta+B"
+        onClick={() => {
+          dispatch({ type: "hide" });
+          onReturnToComposer();
+        }}
+      >
+        <PanelRightCloseIcon />
+      </Button>
     </div>
   );
 }

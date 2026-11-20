@@ -534,11 +534,9 @@ export function useComposerOverlayHost(
  *  expands it, so a popup that laid out first would be squeezed, then jump. */
 const popups = {
   active: false,
-  holds: 0,
   seq: 0,
   acked: 0,
   height: 0,
-  changed: new Set<() => void>(),
   confirmed: new Set<() => void>(),
 };
 const notify = (listeners: Set<() => void>) => listeners.forEach((listener) => listener());
@@ -572,28 +570,6 @@ async function settled(height: number) {
       window.addEventListener("resize", done);
     });
   await new Promise((resolve) => requestAnimationFrame(resolve));
-}
-
-/**
- * Before opening a popup in the floating composer: keeps the native view expanded until `release`
- * and resolves `ready` once the expanded bounds are applied. Null where the popup can open at once.
- * The view stays expanded after release while the popup's closing animation still runs.
- */
-export function holdComposerPopup(): { ready: Promise<void>; release: () => void } | null {
-  if (!popups.active) return null;
-  const seq = ++popups.seq;
-  popups.holds++;
-  let held = true;
-  notify(popups.changed);
-  return {
-    ready: confirmed(seq).then(settled),
-    release: () => {
-      if (!held) return;
-      held = false;
-      popups.holds--;
-      notify(popups.changed);
-    },
-  };
 }
 
 /** Overlay side: follows the main window's hand-offs and reports what it has rendered. */
@@ -644,7 +620,7 @@ export function useComposerOverlayGuest({
         lease: state.lease,
         active: state.active,
         height: state.active && element ? Math.ceil(element.getBoundingClientRect().height) : 0,
-        expanded: menuOpen || popups.holds > 0,
+        expanded: menuOpen,
         seq: popups.seq,
       } satisfies GuestMessage);
     };
@@ -745,11 +721,6 @@ export function useComposerOverlayGuest({
   useEffect(() => {
     popups.active = state.active;
     notify(popups.confirmed);
-    const changed = () => report.current();
-    popups.changed.add(changed);
-    return () => {
-      popups.changed.delete(changed);
-    };
   }, [state.active]);
 
   useEffect(() => {

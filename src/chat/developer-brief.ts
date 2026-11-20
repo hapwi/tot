@@ -1,3 +1,4 @@
+import { isRecord } from "../shared/json.ts";
 import { taskChangeCurrent } from "../task-change.ts";
 import type { WorkRow } from "../shared/records.ts";
 import { absorbedRequests, assignmentRequest } from "./absorbed-requests.ts";
@@ -509,19 +510,23 @@ export function preparedBriefForMessage(store: Store, message: string): Develope
   return matches.values().next().value ?? null;
 }
 
-/** The user's open questions for the tasks these worker events belong to, for Tot's event text. */
+export function isWorkerResult(event: unknown): event is { workId: string } {
+  return (
+    isRecord(event) &&
+    typeof event.workId === "string" &&
+    ((isRecord(event.update) &&
+      (event.update.kind === "completed" || event.update.kind === "failed")) ||
+      event.status === "completed" ||
+      event.status === "failed")
+  );
+}
+
 /** The steps Tot promised to do itself once these workers finish, by task. Progress events don't count. */
 export function pendingThen(store: Pick<Store, "get">, eventBatch: unknown[]) {
   const tasks = new Set<string>();
   for (const event of eventBatch)
-    if (
-      event &&
-      typeof event === "object" &&
-      typeof (event as { workId?: unknown }).workId === "string" &&
-      ((event as { update?: { kind?: unknown } }).update?.kind === "completed" ||
-        ["completed", "failed"].includes(String((event as { status?: unknown }).status)))
-    ) {
-      const workId = (event as { workId: string }).workId;
+    if (isWorkerResult(event)) {
+      const workId = event.workId;
       tasks.add(store.get(`work-goal:${workId}`) ?? workId);
     }
   return [...tasks].flatMap((id) => {

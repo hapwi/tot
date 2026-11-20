@@ -1,3 +1,5 @@
+import { Store } from "../src/store.ts";
+import { T3 } from "../src/t3.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -1649,14 +1651,87 @@ test("a review thread reuses the finished writer's verified worktree without mov
     launch({ type: "existing_worktree", worktreePath: checkout, branch: "other" }),
     /on branch fix\/hapstack, not other/,
   );
-  await assert.rejects(
-    launch({ kind: "existing", path: checkout }),
-    /Another writer is still working in that worktree/,
-  );
-  assert.equal(f.calls.length, 1, "nothing launches while the checkout's writer is active");
-
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const queued = await launch({ kind: "existing", path: checkout });
+    const response = queued?.content?.[0]?.text;
+    assert.ok(response);
+    assert.equal(JSON.parse(response).queued, true);
+  }
+  const row = f.store.get("chat-retained-request:B")!;
+  assert.deepEqual(row.waitingForCheckout, {
+    briefId: preparedBriefId(review),
+    blockingWorkId: "A",
+  });
+  assert.equal(f.store.get("task-then:A"), null);
+  assert.equal(f.calls.length, 1);
+  const queued = f.store.get(`queued-launch:${preparedBriefId(review)}`)!;
+  const replay = queued.launch!;
+  assert.deepEqual(replay.workspaceStrategy, { kind: "existing", path: checkout });
+  const pending = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'chat-request-review:*'")
+    .all();
+  assert.equal(pending.length, 1);
+  assert.equal(f.chat.recoverRequests(), false, "the writer is still running");
   finishWriter();
-  await launch({ kind: "existing", path: checkout });
+  f.store.set(
+    "workers:A",
+    f.store.get("workers:A", []).map((w) => ({ ...w, status: "completed" })),
+  );
+  const recoveredStore = new Store(f.store.directory);
+  const recovered = new T3ChatCoordinator(
+    recoveredStore,
+    new T3(recoveredStore),
+    recoveredStore.directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
+  let prompt = "",
+    controlId = "";
+  t.mock.method(recovered, "dispatch", async (work: { id: string }, events: { text: string }[]) => {
+    prompt = events[0]!.text;
+    controlId = work.id;
+  });
+  try {
+    assert.equal(
+      recovered.recoverRequests(),
+      true,
+      "a cold host schedules the launch without another user message",
+    );
+    await Promise.resolve();
+    assert.equal(recovered.recoverRequests(), false);
+  } finally {
+    recovered.close();
+    recoveredStore.close();
+  }
+  assert.ok(prompt.includes(preparedBriefId(review)));
+  const run = nativeRun("queued-review-run", "thread", "running", {
+    userMessageId: "queue-message",
+  });
+  f.store.set("provider-input:queue-input", {
+    id: "queue-input",
+    workId: controlId,
+    sessionId: "session",
+    messageId: "queue-message",
+    phase: "accepted",
+    kind: "tool-result",
+    createdAt: new Date().toISOString(),
+  });
+  f.store.set("chat-message-work:session:queue-message", controlId);
+  f.store.set("chat-message-input:session:queue-message", "queue-input");
+  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ runs: [run] }));
+  f.chat.receiveRun(run);
+  await f.chat.requestToolCall("session", { action: "focus", workId: "B", revision: row.revision });
+  const binding = { workId: "B", sourceWorkId: controlId, coordinatorRunId: run.id };
+  f.store.set("chat-retained-request:B", { ...row, status: "cancelled" });
+  await assert.rejects(f.bridge.call(binding, "t3_thread_launch", replay));
+  f.store.set("chat-retained-request:B", row);
+  await f.bridge.call(
+    binding,
+    "t3_thread_launch",
+    Object.fromEntries(Object.entries(replay).reverse()),
+  );
+  assert.equal(f.store.get("chat-retained-request:B")?.waitingForCheckout, undefined);
+  await f.bridge.call(binding, "t3_thread_launch", replay);
   assert.equal(f.calls.length, 2);
   const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
   assert.deepEqual(sent.workspaceStrategy, {
@@ -1669,6 +1744,39 @@ test("a review thread reuses the finished writer's verified worktree without mov
     execFileSync("git", ["-C", checkout, "branch", "--show-current"]).toString().trim(),
     "fix/hapstack",
   );
+});
+
+test("a second provider can start from the pinned local preview commit beside an active writer", async (t) => {
+  const { f, root, checkout, review } = await existingWorktreeFixture(t, true);
+  writeFileSync(join(root, "unrelated.txt"), "local only");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", checkout, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+  git("add", "redesign.tsx");
+  git("commit", "-qm", "Checkpoint preview UI");
+  const workspaceStrategy = {
+    type: "worktree",
+    branch: "button-size",
+    baseRef: git("rev-parse", "HEAD").toString().trim(),
+    startFromOrigin: false,
+  };
+  const modelSelection = {
+    provider: "claudeAgent",
+    model: "claude-opus-5-5",
+    options: { effort: "medium" },
+  };
+  await f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
+    projectId: "project",
+    briefId: preparedBriefId(review),
+    title: "Align header buttons",
+    modelSelection,
+    workspaceStrategy,
+  });
+  assert.equal(f.calls.length, 2);
+  const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+  assert.deepEqual(sent.workspaceStrategy, workspaceStrategy);
+  assert.deepEqual(sent.modelSelection, modelSelection);
+  assert.equal(f.store.get("task-then:A"), null);
+  assert.equal(readFileSync(join(root, "unrelated.txt"), "utf8"), "local only");
 });
 
 // Recorded 0.37.0 retry payload: the coordinator named the strategy as a string and put the

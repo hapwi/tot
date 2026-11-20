@@ -1,3 +1,4 @@
+import { useMiniChatPortals } from "@/lib/mini-chat-portals";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
@@ -10,7 +11,10 @@ function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrim
 function DropdownMenuPortal({
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Portal>) {
-  return <DropdownMenuPrimitive.Portal data-slot="dropdown-menu-portal" {...props} />;
+  const panel = useMiniChatPortals();
+  return (
+    <DropdownMenuPrimitive.Portal container={panel} data-slot="dropdown-menu-portal" {...props} />
+  );
 }
 
 function DropdownMenuTrigger({
@@ -25,9 +29,11 @@ function DropdownMenuContent({
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+  const panel = useMiniChatPortals();
   return (
-    <DropdownMenuPrimitive.Portal>
+    <DropdownMenuPrimitive.Portal container={panel}>
       <DropdownMenuPrimitive.Content
+        collisionBoundary={panel ?? undefined}
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         align={align}

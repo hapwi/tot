@@ -195,6 +195,7 @@ export async function closeTask(
       "task-current",
       "task-questions",
       "task-then",
+      "chat-retained-request",
       "task-activity",
       "task-resumption",
       "task-change",
@@ -227,15 +228,14 @@ export async function closeTask(
     }
     for (const row of store
       .statement(
-        "SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' OR key GLOB 'worker-handoff:*' OR key GLOB 'worker-capability:*' OR key GLOB 'task-lifecycle-command:*' OR key GLOB 'project-route:*' OR key GLOB 'native-mcp:*'",
+        "SELECT key,value FROM settings WHERE key GLOB 'worker-report:*' OR key GLOB 'worker-handoff:*' OR key GLOB 'worker-capability:*' OR key GLOB 'task-lifecycle-command:*' OR key GLOB 'project-route:*' OR key GLOB 'native-mcp:*' OR key GLOB 'queued-launch:*'",
       )
       .all()) {
       const value = JSON.parse(String(row.value));
-      if (
-        ids.has(
-          value.workId ?? value.event?.workId ?? value.receipt?.workId ?? value.contract?.workId,
-        )
-      ) {
+      const ownerId = String(row.key).startsWith("queued-launch:")
+        ? value.requestWorkId
+        : (value.workId ?? value.event?.workId ?? value.receipt?.workId ?? value.contract?.workId);
+      if (ids.has(ownerId)) {
         store.statement("DELETE FROM settings WHERE key=?").run(String(row.key));
         store.changed("settings", String(row.key));
       }

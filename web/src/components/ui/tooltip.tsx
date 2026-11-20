@@ -1,3 +1,4 @@
+import { useMiniChatPortals } from "@/lib/mini-chat-portals";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
@@ -93,9 +94,11 @@ function TooltipContent({
   children,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
+  const panel = useMiniChatPortals();
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={panel}>
       <TooltipPrimitive.Content
+        collisionBoundary={panel ?? undefined}
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         className={cn(

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DesktopBrowsers } from "../src/desktop-browser.ts";
 import { NativeMcp } from "../src/chat/native-mcp.ts";
 import type { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { nativeProjection } from "./fixtures/native-projection.ts";
@@ -285,4 +286,85 @@ test("a project worker for an iPhone request uses only the host browser, and ret
   await call();
   assert.deepEqual(requested, [true, true], "selected once after the retry succeeds");
   assert.deepEqual(calls, ["linux-host", "linux-host"]);
+});
+
+test("a new message preserves the worker's claimed Mac tab after a restart", async (t) => {
+  const projection = nativeProjection();
+  const threadId = projection.thread.id;
+  const tab = { threadId, tabId: "preview", clientId: "mac", claimed: true };
+  const values = new Map<string, unknown>([
+    [
+      "desktop-browser-tabs",
+      [tab, { ...tab, clientId: "linux", tabId: "other", threadId: "another-worker" }],
+    ],
+    [
+      "workers:work",
+      [
+        {
+          threadId,
+          projectId: projection.thread.projectId,
+          environmentId: "local",
+          routingReceipt: "native-mcp:send",
+        },
+      ],
+    ],
+    [
+      "native-mcp:send",
+      {
+        phase: "accepted",
+        native: {},
+        environmentId: "local",
+        source: { workId: "followup" },
+        accepted: { threadId },
+      },
+    ],
+    ["work-client:followup", { nativePreview: true, browserClientId: "disconnected:window" }],
+  ]);
+  const chat = {
+    store: {
+      all: () => [{ id: "work" }],
+      get: (key: string, fallback?: unknown) => values.get(key) ?? fallback,
+    },
+    rpc: { runtime: () => ({ environmentId: "local" }) },
+  } as unknown as T3ChatCoordinator;
+  const native = new NativeMcp(chat);
+  const browsers = new DesktopBrowsers(chat.store, chat);
+  native.browsers = browsers;
+  t.mock.method(
+    native,
+    "tools",
+    async () => [{ name: "preview_status" }, { name: "preview_open" }] as never,
+  );
+  const calls: string[] = [];
+  t.mock.method(browsers, "call", async (client: string, thread: string) => {
+    assert.equal(thread, threadId);
+    calls.push(client);
+    return { content: [] };
+  });
+  const call = (close = false) =>
+    native.projectBrowserCall(
+      {},
+      projection,
+      close ? "tot_browser_close" : "tot_browser_status",
+      close ? { tabId: "preview" } : {},
+      () => {},
+      async () => {},
+    );
+  t.mock.method(
+    browsers,
+    "manage",
+    async (client: string, thread: string, action: string, args: Record<string, unknown>) => {
+      assert.equal(thread, threadId);
+      assert.equal(action, "preview_close");
+      assert.equal(args.tabId, "preview");
+      calls.push(client);
+      return { content: [] };
+    },
+  );
+  await call();
+  values.set("work-client:followup", { nativePreview: true, browserClientId: "linux" });
+  await call(true);
+  values.set("stop:work", true);
+  await assert.rejects(call(), /no unambiguous accepted browser computer/);
+  assert.deepEqual(calls, ["mac", "mac"]);
 });

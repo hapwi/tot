@@ -87,7 +87,7 @@ import { hostUpdateAvailable } from "./host-startup.ts";
 import { watchLocalHostUpdate } from "./host-updates.ts";
 import { browserPermission, mainWindowPermission } from "./browser-permissions.ts";
 import { downloadAllowed } from "./download-security.ts";
-import { desktopLifecycle } from "./lifecycle.ts";
+import { closeViewContents, desktopLifecycle } from "./lifecycle.ts";
 import { macWindowChromeCss, windowChrome } from "./window-chrome.ts";
 import { readWindowState, initialWindowState, rememberWindowState } from "./window-state.ts";
 import {
@@ -233,7 +233,7 @@ function interceptWorkbenchTabShortcut(event: Electron.Event, input: Electron.In
   return true;
 }
 function syncComposerOverlay() {
-  if (!window || window.isDestroyed() || !composerView || composerView.webContents.isDestroyed())
+  if (!window || window.isDestroyed() || !composerView?.webContents || composerView.webContents.isDestroyed())
     return;
   const visible = composerRequested && !connectionScreen?.visible;
   if (visible) {
@@ -320,17 +320,17 @@ async function setComposerOverlay(input: {
     try {
       await overlay.webContents.loadURL(`${origin}/?tot-composer-overlay=1`);
     } catch (error) {
-      if (composerView === overlay && !overlay.webContents.isDestroyed()) {
+      if (composerView === overlay && overlay.webContents && !overlay.webContents.isDestroyed()) {
         if (window && !window.isDestroyed()) window.contentView.removeChildView(overlay);
         overlay.webContents.close();
       }
       throw error;
     }
   }
-  if (composerView && !composerView.webContents.isDestroyed())
+  if (composerView?.webContents && !composerView.webContents.isDestroyed())
     composerView.webContents.setZoomFactor(window.webContents.getZoomFactor());
   syncComposerOverlay();
-  if (input.focus && composerRequested && composerView && !composerView.webContents.isDestroyed())
+  if (input.focus && composerRequested && composerView?.webContents && !composerView.webContents.isDestroyed())
     composerView.webContents.focus();
 }
 
@@ -379,7 +379,7 @@ const emit = () => {
   connectionScreen?.front();
   revision++;
   if (window && !window.isDestroyed()) window.webContents.send("tot:desktop-state", snapshot());
-  if (composerView && !composerView.webContents.isDestroyed())
+  if (composerView?.webContents && !composerView.webContents.isDestroyed())
     composerView.webContents.send("tot:desktop-state", snapshot());
   syncBrowserShield();
 };
@@ -397,7 +397,7 @@ function closeWorkArea() {
   for (const tab of tabs.values()) {
     hide(tab);
     window?.contentView.removeChildView(tab.view);
-    if (tab.view.webContents && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+    closeViewContents(tab.view);
   }
   tabs.clear();
   activeTabId = null;
@@ -888,10 +888,9 @@ function syncBrowserShield() {
   if (
     !browserShield ||
     browserShield.window !== window ||
-    browserShield.view.webContents.isDestroyed()
+    !browserShield.view.webContents || browserShield.view.webContents.isDestroyed()
   ) {
-    if (browserShield && !browserShield.view.webContents.isDestroyed())
-      browserShield.view.webContents.close();
+    closeViewContents(browserShield?.view ?? null);
     const view = new WebContentsView({
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
@@ -1488,7 +1487,7 @@ async function start() {
         );
         if (annotation && window && !window.isDestroyed()) {
           const target =
-            composerRequested && composerView && !composerView.webContents.isDestroyed()
+            composerRequested && composerView?.webContents && !composerView.webContents.isDestroyed()
               ? composerView.webContents
               : window.webContents;
           const rows = annotationQueue.get(target.id) ?? [];
@@ -1574,10 +1573,12 @@ async function start() {
   });
   window.on("closed", () => {
     enableMiniChatShortcut(false);
-    for (const tab of tabs.values()) tab.view.webContents.close();
+    const closingTabs = [...tabs.values()];
     tabs.clear();
+    activeTabId = null;
+    for (const tab of closingTabs) closeViewContents(tab.view);
     composerRequested = false;
-    composerView?.webContents.close();
+    closeViewContents(composerView);
     composerView = null;
     annotationQueue.clear();
     window = null;
@@ -1753,7 +1754,7 @@ async function start() {
   desktopWindow.once("closed", () => {
     browserAutomation?.stop();
     if (browserShield?.window === desktopWindow) {
-      if (!browserShield.view.webContents.isDestroyed()) browserShield.view.webContents.close();
+      closeViewContents(browserShield.view);
       browserShield = null;
     }
   });

@@ -205,6 +205,7 @@ export interface InputReceipt {
   rejection?: string;
   rejectedAttempt?: InputReceipt;
   command?: ChatCommand;
+  projectWorkerResult?: boolean;
   promisedSteps?: {
     taskId: string;
     receipt: { then: string; sourceWorkId: string; recordedAt: string };
@@ -530,6 +531,8 @@ export interface Settings {
   [key: `task-current:${string}`]: { label: string; threadId: string; recordedAt: string };
   [key: `queued-launch:${string}`]: {
     blockingWorkId: string;
+    requestWorkId?: string;
+    launch?: Record<string, unknown>;
     inputHash?: string;
     recordedAt: string;
   } | null;

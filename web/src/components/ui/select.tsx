@@ -1,3 +1,4 @@
+import { useMiniChatPortals } from "@/lib/mini-chat-portals";
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { Select as SelectPrimitive } from "radix-ui";
@@ -54,9 +55,11 @@ function SelectContent({
   align = "center",
   ...props
 }: React.ComponentProps<typeof SelectPrimitive.Content>) {
+  const panel = useMiniChatPortals();
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal container={panel}>
       <SelectPrimitive.Content
+        collisionBoundary={panel ?? undefined}
         data-slot="select-content"
         data-align-trigger={position === "item-aligned"}
         className={cn(

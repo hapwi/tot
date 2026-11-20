@@ -9,7 +9,6 @@ import {
   TriangleAlertIcon,
 } from "@/components/icons";
 import { relativeTime } from "@/lib/api";
-import { holdComposerPopup } from "@/lib/composer-overlay";
 import { apiFetch, machineStorageKey } from "@/lib/machines";
 import { createPromptStashSync } from "@/lib/chat/stash-sync";
 import { taskMessage } from "@/lib/task-context";
@@ -139,49 +138,10 @@ function usePromptStashController({
   useEffect(() => sync.start(), [sync]);
   const list = useRef<HTMLUListElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  // In the floating composer the popover opens only once its native view has room for it, and
-  // keeps that room while open. Each open request has its own number, so an expansion that
-  // finishes after a close, a second click or an unmount releases its hold instead of opening.
-  const popup = useRef<{ release: () => void } | null>(null);
-  const request = useRef(0);
-  const releasePopup = () => {
-    popup.current?.release();
-    popup.current = null;
-  };
   const changeOpen = (next: boolean) => {
-    const id = ++request.current;
-    if (!next || popup.current) {
-      // Closing, or clicking the trigger again while the view is still expanding, cancels it.
-      releasePopup();
-      setOpen(false);
-      setNotice(null);
-      return;
-    }
-    const hold = holdComposerPopup();
-    if (!hold) {
-      setOpen(true);
-      return;
-    }
-    popup.current = hold;
-    const show = () => {
-      if (request.current === id) setOpen(true);
-      else hold.release();
-    };
-    hold.ready.then(show, () => {
-      // Without confirmed room the popover still opens where it is, as it would outside the overlay.
-      if (popup.current === hold) popup.current = null;
-      hold.release();
-      if (request.current === id) setOpen(true);
-    });
+    setOpen(next);
+    if (!next) setNotice(null);
   };
-  useEffect(
-    () => () => {
-      request.current++;
-      popup.current?.release();
-      popup.current = null;
-    },
-    [],
-  );
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘S" : "Ctrl+S";
   const rows = () => [
     ...(list.current?.querySelectorAll<HTMLButtonElement>("[data-stash-restore]") ?? []),

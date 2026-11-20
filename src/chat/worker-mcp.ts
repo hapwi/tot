@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { retainWorkerDelivery, acceptWorkerDelivery } from "./requests.ts";
 import { controlAgent } from "../job-control.ts";
 import {
@@ -473,11 +474,24 @@ export class WorkerMcp {
     const queuedLaunch = queuedLaunchKey ? store.get(queuedLaunchKey) : null;
     // Only the blocking task's live control turn may replay this exact previously authorized call.
     // Its original brief remains pinned, even though the user's initial turn has ended.
+    const review = store.get(`chat-request-control:${sourceWorkId}`);
+    const queuedOwner = selectedBrief?.assignmentWorkId;
+    const fromRequestReview = Boolean(
+      queuedOwner &&
+      review &&
+      store.get(`chat-request-focus:${sourceWorkId}`)?.workId === queuedOwner &&
+      queuedLaunch?.requestWorkId === queuedOwner &&
+      binding.workId === queuedOwner,
+    );
     const queuedContinuation = Boolean(
-      queuedLaunch?.inputHash === hash(input) &&
-      canonicalTaskId(store, queuedLaunch.blockingWorkId) ===
-        canonicalTaskId(store, binding.workId) &&
-      store.get(`work-kind:${sourceWorkId}`) === "provider-control",
+      queuedLaunch &&
+      (queuedLaunch.launch
+        ? isDeepStrictEqual(queuedLaunch.launch, input)
+        : queuedLaunch.inputHash === hash(input)) &&
+      (fromRequestReview ||
+        (canonicalTaskId(store, queuedLaunch.blockingWorkId) ===
+          canonicalTaskId(store, binding.workId) &&
+          store.get(`work-kind:${sourceWorkId}`) === "provider-control")),
     );
     delete args.briefId;
     if (selectedBrief) args.message = selectedBrief.message;
@@ -533,6 +547,10 @@ export class WorkerMcp {
           "The prepared brief source changed or stopped. Prepare it again from valid accepted feedback.",
         );
       if (queuedContinuation) {
+        const ownerId = selectedBrief.assignmentWorkId;
+        const row = store.get(`chat-retained-request:${ownerId}`);
+        if (store.get(`task-closed:${ownerId}`) || (row && row.status !== "pending"))
+          throw new Error("The queued request was closed or is no longer pending.");
         if (hash(store.get(queuedLaunchKey!)) !== hash(queuedLaunch))
           throw new Error("The queued launch changed before dispatch.");
         const gate = continuationGate(store, selectedBrief.assignmentWorkId);
@@ -543,13 +561,14 @@ export class WorkerMcp {
     };
     assertPrepared();
     const requestWorkId = selectedBrief?.assignmentWorkId ?? binding.workId;
+    const receiptInput = queuedContinuation && queuedLaunch?.launch ? queuedLaunch.launch : input;
     const legacyKey =
-      `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
+      `native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, receiptInput, ...(selectedBrief ? [requestWorkId] : [])])}` as const;
     const legacy = store.get(legacyKey);
     const requestKey =
       legacy?.assignmentWorkId === requestWorkId
         ? legacyKey
-        : (`native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, input, requestWorkId])}` as const);
+        : (`native-mcp:${selectedBrief?.sourceWorkId ?? sourceWorkId}:${hash([name, receiptInput, requestWorkId])}` as const);
     const accepted = store.get(requestKey);
     if (projectRoutine && (launch || send)) {
       assertProjectRoutineTarget(store, sourceWorkId, {
@@ -1124,7 +1143,8 @@ export class WorkerMcp {
           });
         // Local source absent from HEAD must stay in the project folder: an automatic
         // worktree would silently omit uncommitted/untracked files or an empty initial tree.
-        const localRootRequired = !existing && localRoot && !(await canIsolateProject(localRoot));
+        const localRootRequired =
+          !existing && localRoot && !(await canIsolateProject(localRoot, args.workspaceStrategy));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
         const requested: WorkspaceBinding =
@@ -1138,17 +1158,12 @@ export class WorkerMcp {
           await reserve(requested);
           args.workspaceStrategy = requested;
         } catch (error) {
-          if (localRootRequired && error instanceof WriterBusyError)
-            throw new Error(
-              "This project needs its local files, and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
-            );
-          // Another worktree would omit the changes this work exists to build on.
-          if (existing && error instanceof WriterBusyError)
-            throw new Error(
-              "Another writer is still working in that worktree. Steer it with worker_t3_thread_send, or start this once it finishes.",
-            );
-          // New work never waits for another writer: it starts now in its own worktree.
-          if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested))
+          // Preserve the verified blocking owner so the outer handler can queue an exact replay.
+          if (
+            !(error instanceof WriterBusyError) ||
+            localRootRequired ||
+            !isolatesOnBusyCheckout(requested)
+          )
             throw error;
           const isolated = isolatedWorkspace(requestWorkId);
           await reserve(isolated);
@@ -1278,6 +1293,16 @@ export class WorkerMcp {
         const workId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
         store.transaction(() => {
           store.set(key, { ...store.get(key), phase: "accepted", accepted, result });
+          if (launch && selectedBrief) {
+            const request = store.get(`chat-retained-request:${requestWorkId}`);
+            if (request?.waitingForCheckout?.briefId === preparedBriefId(selectedBrief)) {
+              const { waitingForCheckout: _wait, ...rest } = request;
+              store.set(`chat-retained-request:${requestWorkId}`, {
+                ...rest,
+                reason: "Worker accepted the queued launch.",
+              });
+            }
+          }
           // Keep the queued capability: the accepted receipt makes its exact replay idempotent.
           const taskId = store.get(`work-goal:${workId}`) ?? workId;
           if (label || launch)
@@ -1397,29 +1422,65 @@ function queueBehindWriter(
     });
   const taskId = store.get(`work-goal:${blockingWorkId}`) ?? blockingWorkId;
   const args = { ...input };
-  if (name === "t3_thread_launch" && typeof args.briefId === "string")
-    store.set(`queued-launch:${args.briefId}`, {
-      blockingWorkId,
-      inputHash: hash(args),
-      recordedAt: new Date().toISOString(),
+  let recordedOnRequest = false;
+  if (name === "t3_thread_launch" && typeof args.briefId === "string") {
+    const briefId = args.briefId;
+    const ownerId = preparedBriefForId(store, briefId)?.assignmentWorkId ?? requestWorkId;
+    const row = store.get(`chat-retained-request:${ownerId}`);
+    store.transaction(() => {
+      store.set(`queued-launch:${briefId}`, {
+        blockingWorkId,
+        requestWorkId: ownerId,
+        launch: args,
+        inputHash: hash(args),
+        recordedAt: new Date().toISOString(),
+      });
+      // The original request owns its restart-safe wake. Preserve additional scopes via the
+      // existing writer-result continuation when one request has multiple queued briefs.
+      if (
+        row?.status !== "pending" ||
+        (row.waitingForCheckout && row.waitingForCheckout.briefId !== briefId)
+      )
+        return;
+      recordedOnRequest = true;
+      store.set(`chat-retained-request:${ownerId}`, {
+        ...row,
+        retained: true,
+        retention: "task",
+        waitingForCheckout: { blockingWorkId, briefId },
+        reason: "Queued for the checkout currently in use.",
+      });
+      const runId = `checkout-${hash([row.epoch, ownerId, briefId, blockingWorkId])}`;
+      const reviewKey = `chat-request-review:${row.sessionId}:${runId}` as const;
+      if (!store.get(reviewKey))
+        store.set(reviewKey, {
+          sessionId: row.sessionId,
+          epoch: row.epoch,
+          runId,
+          workIds: [ownerId],
+          phase: "pending",
+        });
     });
+  }
   const step =
     name === "t3_thread_launch"
       ? `Start the change that was waiting for this checkout, even if this worker failed: worker_t3_thread_launch ${JSON.stringify(args)}.`
       : `Send the follow-up that was waiting for this checkout, even if this worker failed: worker_t3_thread_send ${JSON.stringify(args)}.`;
   const existing = store.get(`task-then:${taskId}`);
-  store.set(`task-then:${taskId}`, {
-    // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
-    then: existing?.then ? `${existing.then} Then: ${step}` : step,
-    sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,
-    recordedAt: new Date().toISOString(),
-  });
+  if (!recordedOnRequest && !existing?.then.includes(step))
+    store.set(`task-then:${taskId}`, {
+      // eslint-disable-next-line unicorn/no-thenable -- `then` is the persisted follow-up step string in task-then records and the launch tool argument, never a promise method
+      then: existing?.then ? `${existing.then} Then: ${step}` : step,
+      sourceWorkId: existing?.sourceWorkId ?? blockingWorkId,
+      recordedAt: new Date().toISOString(),
+    });
   return {
     content: [
       {
         type: "text",
         text: JSON.stringify({
           queued: true,
+          blockingWorkId,
           note: "Another change is writing in this project's checkout. This one is queued and you will start it when that change finishes. Tell the user it is queued, not blocked.",
         }),
       },

@@ -2,7 +2,6 @@ import { useModelEffort } from "@/components/model-effort";
 import { ComposerSettings } from "@/components/composer-settings";
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -17,7 +16,6 @@ import { post, providerName, type Provider, type TotState } from "@/lib/api";
 import { useMeta, useChatModelMeta } from "@/state/selectors";
 import type { Meta } from "@/state/tot-store";
 import { cn } from "@/lib/utils";
-import { holdComposerPopup } from "@/lib/composer-overlay";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -487,66 +485,15 @@ function useLegacyModelPickerController({
 
   // In the floating composer the list opens only once its native view has room for it, and keeps
   // that room while open; elsewhere it opens at once.
-  const popup = useRef<{ release: () => void } | null>(null);
-  const opening = useRef(0);
-  const lockedNow = useRef(locked);
-  useLayoutEffect(() => {
-    lockedNow.current = locked;
-  }, [locked]);
   const listOpen = open && !locked;
   useEffect(() => {
     if (!listOpen) return;
     const frame = requestAnimationFrame(() => inputRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [listOpen]);
-  useEffect(() => {
-    if (!listOpen) return;
-    return () => {
-      popup.current?.release();
-      popup.current = null;
-    };
-  }, [listOpen]);
-  useEffect(
-    () => () => {
-      opening.current += 1;
-      popup.current?.release();
-    },
-    [],
-  );
-
   function onOpenChange(next: boolean) {
-    if (!next) {
-      opening.current += 1;
-      popup.current?.release();
-      popup.current = null;
-      setOpen(false);
-      return;
-    }
-    const request = ++opening.current;
-    popup.current?.release();
-    const hold = holdComposerPopup();
-    popup.current = hold;
-    if (!hold) {
-      openList();
-      return;
-    }
-    void hold.ready
-      .then(() => {
-        if (opening.current !== request) {
-          hold.release();
-          return;
-        }
-        if (lockedNow.current) {
-          hold.release();
-          popup.current = null;
-        } else openList();
-      })
-      .catch(() => {
-        hold.release();
-        if (opening.current !== request) return;
-        popup.current = null;
-        if (!lockedNow.current) openList();
-      });
+    if (next && !locked) openList();
+    else setOpen(false);
   }
 
   const disabled = modelPickerDisabled(saving, locked, ready.length);

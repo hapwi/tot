@@ -19,8 +19,8 @@ const headless =
 // startup resumes with the selected connection before Electron reports that no windows
 // remain. Startup then awaits the host check before it creates the main window.
 const fixture = (lifecycle: string) => `
-import { app, BrowserWindow } from "electron";
-import { desktopLifecycle } from ${JSON.stringify(lifecycle)};
+import { app, BrowserWindow, WebContentsView } from "electron";
+import { closeViewContents, desktopLifecycle } from ${JSON.stringify(lifecycle)};
 const events = [];
 app.on("window-all-closed", () => events.push("window-all-closed"));
 const lifecycle = desktopLifecycle(app);
@@ -38,6 +38,16 @@ app.whenReady().then(async () => {
   events.push("selected " + selected.mode);
   await new Promise((resolve) => setTimeout(resolve, 100));
   const main = new BrowserWindow({ show: false });
+  const released = new WebContentsView();
+  const remaining = new WebContentsView();
+  main.contentView.addChildView(released);
+  main.contentView.addChildView(remaining);
+  released.webContents.close();
+  main.once("closed", () => {
+    closeViewContents(released);
+    closeViewContents(remaining);
+    closeViewContents(remaining);
+  });
   lifecycle.mainWindowOpened();
   events.push("main window");
   main.webContents.once("did-finish-load", () => main.close());

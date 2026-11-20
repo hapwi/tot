@@ -1,3 +1,4 @@
+import { isRecord } from "../shared/json.ts";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
@@ -21,8 +22,23 @@ export async function hasCommittedHistory(root: string): Promise<boolean> {
 }
 
 /** An automatic worktree must contain the project's source, including local edits. */
-export async function canIsolateProject(root: string): Promise<boolean> {
+export async function canIsolateProject(root: string, strategy?: unknown): Promise<boolean> {
   if (!existsSync(root)) return true; // External folders are inspected by their own host.
+  // An explicitly pinned local snapshot is independent of changes in other checkouts.
+  if (
+    isRecord(strategy) &&
+    strategy.type === "worktree" &&
+    strategy.startFromOrigin === false &&
+    typeof strategy.baseRef === "string" &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(strategy.baseRef)
+  ) {
+    const tree = await run("git", ["-C", root, "ls-tree", strategy.baseRef + "^{commit}"], {
+      timeout: 15_000,
+    });
+    if (!tree.stdout.trim())
+      throw new Error("The selected local preview commit contains no source files.");
+    return true;
+  }
   if (!(await hasCommittedHistory(root))) return false;
   try {
     const tree = await run("git", ["-C", root, "ls-tree", "HEAD"], { timeout: 15_000 });

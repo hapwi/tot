@@ -1,7 +1,6 @@
 import { compactModelLabel } from "@/lib/model-label";
 import { selectionValues } from "@/lib/model-options";
-import { useEffect, useRef, useState } from "react";
-import { holdComposerPopup } from "@/lib/composer-overlay";
+import { useState } from "react";
 import { RefreshCwIcon, SlidersHorizontalIcon } from "@/components/icons";
 import { ProviderIcon } from "@/components/provider-icon";
 
@@ -73,39 +72,7 @@ function useComposerSettingsController({
   const coordinator = state.coordinator?.backend === "tot-provider" ? state.coordinator : null;
   const [busy, setBusy] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const opening = useRef(0);
-  const popup = useRef<ReturnType<typeof holdComposerPopup>>(null);
-  useEffect(
-    () => () => {
-      opening.current++;
-      popup.current?.release();
-    },
-    [],
-  );
-  const changeOpen = (next: boolean) => {
-    const request = ++opening.current;
-    if (!next || popup.current) {
-      popup.current?.release();
-      popup.current = null;
-      setOpen(false);
-      return;
-    }
-    const hold = holdComposerPopup();
-    if (!hold) {
-      setOpen(true);
-      return;
-    }
-    popup.current = hold;
-    const show = () => {
-      if (opening.current === request) setOpen(true);
-      else hold.release();
-    };
-    void hold.ready.then(show, () => {
-      hold.release();
-      if (popup.current === hold) popup.current = null;
-      if (opening.current === request) setOpen(true);
-    });
-  };
+  const changeOpen = setOpen;
   const selection = state.selection;
   const provider = state.discovery?.providers.find(
     (p) => p.providerInstanceId === selection?.providerId,

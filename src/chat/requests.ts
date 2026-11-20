@@ -20,6 +20,7 @@ export interface RetainedRequest {
   runId: string;
   retained: boolean;
   retention?: "explicit" | "delegated" | "task";
+  waitingForCheckout?: { blockingWorkId: string; briefId: string };
   pendingWorkerDelivery?: { threadId: string };
   status: "pending" | "addressed" | "blocked" | "cancelled";
   reason: string | null;
@@ -27,6 +28,7 @@ export interface RetainedRequest {
 }
 export interface RequestReview {
   revision?: number;
+  retryAt?: number;
   sessionId: string;
   epoch: string;
   runId: string;
@@ -175,6 +177,7 @@ export function retainDelegatedRequest(store: Store, session: ChatProviderSessio
 }
 
 export function requestGate(store: ReadStore, session: ChatProviderSession, row: RetainedRequest) {
+  if (store.get(`task-closed:${row.workId}`)) return "The task was removed.";
   const source = store.get(`work-source:${row.workId}`);
   if (
     row.sessionId !== session.id ||
@@ -218,6 +221,12 @@ export function pendingReconciliation(store: Store, workId: string) {
     .get(workId);
 }
 export function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
+  const wait = store.get(`chat-retained-request:${workId}`)?.waitingForCheckout;
+  if (
+    wait &&
+    taskHasLiveWorker(store, store.get(`work-goal:${wait.blockingWorkId}`) ?? wait.blockingWorkId)
+  )
+    return true;
   if (pendingReconciliation(store, workId)) return true;
   const taskId = store.get(`work-goal:${workId}`) ?? workId;
   if (
@@ -306,7 +315,7 @@ export function settleRequests(
   runId: string,
   status: string,
   newUserTurn = false,
-  childResultDelivered = false,
+  workerResultDelivered = false,
 ) {
   const group = requests(store, session).filter((row) => row.runId === runId);
   for (let row of group) {
@@ -360,9 +369,9 @@ export function settleRequests(
   if (status !== "completed") return;
   // A fresh genuine user turn gives unfinished requests one new continuation opportunity.
   // Replayed terminal events and internal-only turns cannot generate a self-sustaining loop.
-  // A verified child-result turn can unblock a separately retained next step. Queue one
-  // request check in that step's own scope; the child notification never gains its authority.
-  const carryPending = (newUserTurn && group.length > 0) || childResultDelivered;
+  // A verified worker-result turn can unblock a separately retained next step. Queue one
+  // request check in that step's own scope; the result notification never gains its authority.
+  const carryPending = (newUserTurn && group.length > 0) || workerResultDelivered;
   const pending = requests(store, session)
     .filter((row) => row.runId === runId || carryPending)
     .filter((row) => {

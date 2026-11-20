@@ -567,6 +567,8 @@ test("paired Settings and task reads use existing approval for bearer and cookie
       for (const path of [
         "/api/projects",
         "/api/provider-plugins/detail",
+        "/api/terminals",
+        "/api/terminals?count=1",
         "/api/workbench/result-preview",
         "/api/work/task-id",
       ])
@@ -580,6 +582,10 @@ test("paired Settings and task reads use existing approval for bearer and cookie
           (error: unknown) => isRecord(error) && error.status === 403,
         );
       req.method = "POST";
+      await assert.rejects(
+        pairing.guard(req, res, new URL("/api/terminals/stop", endpoint)),
+        (error: unknown) => isRecord(error) && error.status === 403,
+      );
       await assert.rejects(
         pairing.guard(req, res, new URL("/api/work/task-id", endpoint)),
         (error: unknown) => isRecord(error) && error.status === 403,

@@ -66,6 +66,13 @@ export class AgentTerminals {
       ),
     );
   }
+  async runningCount() {
+    const rows = await this.metadata();
+    return rows.filter(
+      (row) =>
+        managed.test(row.terminalId) && (row.status === "running" || row.status === "starting"),
+    ).length;
+  }
   async list(threadId?: string) {
     const rows = (await this.metadata()).filter(
       (row) => managed.test(row.terminalId) && (!threadId || row.threadId === threadId),

@@ -71,7 +71,7 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
-import { ActivityPopoverDock } from "@/components/ui/popover";
+import { MiniChatPortals } from "@/lib/mini-chat-portals";
 import { MiniChatHeader } from "@/components/mini-chat-header";
 import { HeaderMotion } from "@/components/header-motion";
 import { SettingsButton } from "@/components/settings-menu";
@@ -1031,83 +1031,86 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     <LocalNavigationContext.Provider value={navigation}>
       <div className="tot-viewport flex min-h-0 min-w-0 overflow-hidden bg-background sm:bg-sidebar">
         <main className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div
-            ref={composerHost.panel}
-            className={
-              miniChat
-                ? "tot-mini-chat"
-                : "tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
-            }
-            data-minimized={(miniChat && composerHost.minimized) || undefined}
-            role={miniChat ? "region" : undefined}
-            aria-label={miniChat ? "Mini chat" : undefined}
-            style={
-              miniChat
-                ? {
-                    left: `calc(${frame.x}px + var(--tot-pane-inset))`,
-                    top: `calc(${frame.y}px + var(--tot-pane-inset))`,
-                    width: frame.width,
-                    height: composerHost.minimized ? "auto" : frame.height,
-                    maxHeight: composerHost.maxHeight,
+          <MiniChatPortals target={miniChat ? composerHost.panel : null}>
+            <div
+              ref={composerHost.panel}
+              className={
+                miniChat
+                  ? "tot-mini-chat"
+                  : "tot-conversation-pane relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+              }
+              data-minimized={(miniChat && composerHost.minimized) || undefined}
+              role={miniChat ? "region" : undefined}
+              aria-label={miniChat ? "Mini chat" : undefined}
+              style={
+                miniChat
+                  ? {
+                      left: `calc(${frame.x}px + var(--tot-pane-inset))`,
+                      top: `calc(${frame.y}px + var(--tot-pane-inset))`,
+                      width: frame.width,
+                      height: composerHost.minimized ? undefined : frame.height,
+                      maxHeight: composerHost.maxHeight,
+                      ["--mini-chat-expanded-height" as string]: `${composerHost.maxHeight}px`,
+                    }
+                  : undefined
+              }
+            >
+              {miniChat && (
+                <MiniChatHeader
+                  name={name}
+                  position={frame}
+                  minimized={composerHost.minimized}
+                  toggleSize={composerHost.toggleSize}
+                  move={composerHost.move}
+                  close={toggleComposer}
+                />
+              )}
+              {!miniChat && !onboarding && (
+                <ShellHeader
+                  onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
+                  name={name}
+                  working={working}
+                  bench={bench}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                  onOpenUsage={() => setUsageOpen(true)}
+                  onOpenProviderSettings={openProviderSettings}
+                  onShowWorkArea={() =>
+                    bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
                   }
-                : undefined
-            }
-          >
-            {miniChat && (
-              <MiniChatHeader
-                name={name}
-                position={frame}
-                minimized={composerHost.minimized}
-                toggleSize={composerHost.toggleSize}
-                move={composerHost.move}
-                close={toggleComposer}
-              />
-            )}
-            {!miniChat && !onboarding && (
-              <ShellHeader
-                onOpenChanges={(projectId) => open(surfaces.project(projectId, "changes"))}
+                />
+              )}
+              <ShellStage
+                directChat={directChat}
+                covered={overlay && !miniChat}
+                miniChatExpanded={miniChat && !composerHost.minimized}
                 name={name}
                 working={working}
-                bench={bench}
-                onOpenSettings={() => setSettingsOpen(true)}
-                onOpenUsage={() => setUsageOpen(true)}
-                onOpenProviderSettings={openProviderSettings}
-                onShowWorkArea={() =>
-                  bench.activeId ? dispatch({ type: "show" }) : open(surfaces.launcher())
-                }
+                scrollToEndRef={scrollToEndRef}
+                reply={reply}
+                retryMessage={retryMessage}
+                showNotice={showNotice}
+                composerInset={miniChat ? 0 : measuredInset}
+                suggest={suggest}
+                onOpenWork={openWork}
               />
-            )}
-            <ShellStage
-              directChat={directChat}
-              covered={overlay && !miniChat}
-              miniChatExpanded={miniChat && !composerHost.minimized}
-              name={name}
-              working={working}
-              scrollToEndRef={scrollToEndRef}
-              reply={reply}
-              retryMessage={retryMessage}
-              showNotice={showNotice}
-              composerInset={miniChat ? 0 : measuredInset}
-              suggest={suggest}
-              onOpenWork={openWork}
-            />
-            <ShellComposerDock
-              directChat={directChat}
-              composerOverlay={composerOverlay}
-              collapsed={composerCollapsed}
-              compact={miniChat && composerHost.minimized}
-              standby={!composerHost.domComposer}
-              notice={notice}
-              onDismissNotice={() => setNotice(null)}
-              name={name}
-              showNotice={showNotice}
-              composerRef={composerRef}
-              attachRef={attachRef}
-              onSubmitted={onSubmitted}
-              replyTo={replyTo}
-              onClearReply={clearReply}
-            />
-          </div>
+              <ShellComposerDock
+                directChat={directChat}
+                composerOverlay={composerOverlay}
+                collapsed={composerCollapsed}
+                compact={miniChat && composerHost.minimized}
+                standby={!composerHost.domComposer}
+                notice={notice}
+                onDismissNotice={() => setNotice(null)}
+                name={name}
+                showNotice={showNotice}
+                composerRef={composerRef}
+                attachRef={attachRef}
+                onSubmitted={onSubmitted}
+                replyTo={replyTo}
+                onClearReply={clearReply}
+              />
+            </div>
+          </MiniChatPortals>
           {current && !onboarding && (
             <WorkbenchPanel
               state={bench}
@@ -1432,11 +1435,9 @@ function ShellComposerDock({
         className="tot-composer-shell tot-composer-stack mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         {stage === "ready" && <CatchUp />}
-        <ActivityPopoverDock.Provider value={composerOverlay}>
-          <WorkSummary>
-            <BackgroundActivity />
-          </WorkSummary>
-        </ActivityPopoverDock.Provider>
+        <WorkSummary>
+          <BackgroundActivity />
+        </WorkSummary>
         <div
           className={cn(
             "tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card",
@@ -1528,64 +1529,67 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   const minimized = overlay.active && overlay.minimized;
   return (
     <LocalNavigationContext.Provider value={overlay.navigation}>
-      <div
-        ref={panel}
-        data-minimized={minimized || undefined}
-        className="tot-mini-chat"
-        aria-label="Mini chat"
-        role="region"
-        inert={!overlay.active}
-        style={{
-          left: `clamp(0px, ${overlay.x}px, calc(100% - ${overlay.width}px))`,
-          top: `clamp(0px, ${overlay.y}px, calc(100% - ${overlay.height}px))`,
-          width: overlay.width,
-          height: minimized ? "auto" : overlay.maxHeight,
-          maxHeight: overlay.maxHeight,
-          visibility: overlay.active ? undefined : "hidden",
-        }}
-      >
-        <MiniChatHeader
-          name={name}
-          position={overlay}
-          minimized={overlay.minimized}
-          toggleSize={overlay.toggleSize}
-          move={overlay.move}
-          close={overlay.close}
-        />
-        <ShellStage
-          directChat={directChat}
-          covered={false}
-          miniChatExpanded={overlay.active && !minimized}
-          name={name}
-          working={working}
-          scrollToEndRef={scrollToEndRef}
-          reply={reply}
-          retryMessage={(id) =>
-            void store.retryMessage(id).catch((error) => showNotice(error.message))
-          }
-          showNotice={showNotice}
-          composerInset={0}
-          suggest={(text) => insertIntoComposer(composerRef.current, text)}
-          onOpenWork={overlay.navigation.work}
-        />
-        {overlay.active && (
-          <ShellComposerDock
-            directChat={directChat}
-            composerOverlay={dock}
-            collapsed={false}
-            compact={minimized}
-            notice={notice}
-            onDismissNotice={() => setNotice(null)}
+      <MiniChatPortals target={panel}>
+        <div
+          ref={panel}
+          data-minimized={minimized || undefined}
+          className="tot-mini-chat"
+          aria-label="Mini chat"
+          role="region"
+          inert={!overlay.active}
+          style={{
+            left: `clamp(0px, ${overlay.x}px, calc(100% - ${overlay.width}px))`,
+            top: `clamp(0px, ${overlay.y}px, calc(100% - ${overlay.height}px))`,
+            width: overlay.width,
+            height: minimized ? undefined : overlay.maxHeight,
+            maxHeight: overlay.maxHeight,
+            ["--mini-chat-expanded-height" as string]: `${overlay.maxHeight}px`,
+            visibility: overlay.active ? undefined : "hidden",
+          }}
+        >
+          <MiniChatHeader
             name={name}
-            showNotice={showNotice}
-            composerRef={composerRef}
-            attachRef={attachRef}
-            onSubmitted={() => scrollToEndRef.current?.()}
-            replyTo={replyTo}
-            onClearReply={clearReply}
+            position={overlay}
+            minimized={overlay.minimized}
+            toggleSize={overlay.toggleSize}
+            move={overlay.move}
+            close={overlay.close}
           />
-        )}
-      </div>
+          <ShellStage
+            directChat={directChat}
+            covered={false}
+            miniChatExpanded={overlay.active && !minimized}
+            name={name}
+            working={working}
+            scrollToEndRef={scrollToEndRef}
+            reply={reply}
+            retryMessage={(id) =>
+              void store.retryMessage(id).catch((error) => showNotice(error.message))
+            }
+            showNotice={showNotice}
+            composerInset={0}
+            suggest={(text) => insertIntoComposer(composerRef.current, text)}
+            onOpenWork={overlay.navigation.work}
+          />
+          {overlay.active && (
+            <ShellComposerDock
+              directChat={directChat}
+              composerOverlay={dock}
+              collapsed={false}
+              compact={minimized}
+              notice={notice}
+              onDismissNotice={() => setNotice(null)}
+              name={name}
+              showNotice={showNotice}
+              composerRef={composerRef}
+              attachRef={attachRef}
+              onSubmitted={() => scrollToEndRef.current?.()}
+              replyTo={replyTo}
+              onClearReply={clearReply}
+            />
+          )}
+        </div>
+      </MiniChatPortals>
     </LocalNavigationContext.Provider>
   );
 }
