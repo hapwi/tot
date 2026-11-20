@@ -193,6 +193,7 @@ test("native startup reads only saved preferences and session identity before wo
     agents: () => ({
       agents: [],
       paused: [],
+      unverified: [],
       errors: [],
       checkedAt: "",
       projectActivity: { environmentId: null, latestByProject: {} },

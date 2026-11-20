@@ -1,9 +1,11 @@
+import ActivityKit
 import SwiftUI
 import UIKit
 
 struct NotificationSettingsView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @AppStorage("Tot.liveProjectWork") private var liveWork = true
     private var notifications: NativeNotifications { .shared }
 
     var body: some View {
@@ -33,6 +35,18 @@ struct NotificationSettingsView: View {
             }
             .listRowBackground(theme.card)
             .disabled(!notifications.enabled || notifications.categories == nil || notifications.updating || store.phase != "Connected" || store.restoredSnapshot)
+
+            Section {
+                PhoneToggle(isOn: $liveWork) {
+                    Label("Project Live Activities", systemImage: "livephoto")
+                }
+            } footer: {
+                if ActivityAuthorizationInfo().areActivitiesEnabled {
+                    Text("Show running project work on the Lock Screen and in the Dynamic Island.")
+                } else if liveWork {
+                    Text("Allow Live Activities in iPhone Settings → Apps → Tot.")
+                }
+            }.listRowBackground(theme.card)
 
             Section {
                 if let url = URL(string: UIApplication.openNotificationSettingsURLString) {

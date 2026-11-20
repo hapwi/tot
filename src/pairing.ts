@@ -43,6 +43,7 @@ const writes: Record<string, string> = {
   "/api/host-app-update-policy": "settings:write",
   "/api/push/native": "read",
   "/api/push/native/focus": "read",
+  "/api/push/native/live-activity": "read",
   "/api/push/focus": "read",
   "/api/push/subscribe": "settings:write",
   "/api/push/unsubscribe": "settings:write",

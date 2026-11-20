@@ -9,6 +9,8 @@ struct RootView: View {
     @State private var browser = BrowserModel()
     @State private var showBrowser = false
     @State private var questionTarget: String?
+    @State private var activityLink: URL?
+    @State private var activityProject: ProjectActivity?
     @State private var notificationRoutine: NativeNotifications.Route?
     @State private var notificationTask: TaskSummary?
     @State private var notificationWorker: WorkerReference?
@@ -81,7 +83,7 @@ struct RootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase != .inactive { store.setForeground(phase == .active) }
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
-            if phase == .active { openNotification() }
+            if phase == .active { openNotification(); openLiveActivity() }
         }
         .sheet(item: $notificationRoutine) { route in
             NavigationStack { NativeRoutines(routineID: route.routineId).toolbar { Button("Done") { notificationRoutine = nil } } }
@@ -99,16 +101,24 @@ struct RootView: View {
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { notificationWorker = nil } } }
             }.sheetSizing()
         }
+        .sheet(item: $activityProject) { project in
+            NavigationStack { ProjectActivityView(group: project) }.sheetSizing()
+        }
+        .onOpenURL { url in
+            guard url.scheme == "tot", url.host == "project" else { return }
+            activityLink = url
+            openLiveActivity()
+        }
         .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil; notificationTask = nil } }
         .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
-        .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification() } }
+        .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification(); openLiveActivity() } }
         .onChange(of: NativeNotifications.shared.route, initial: true) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
         }
         .onChange(of: store.phase) { _, phase in
             if phase == "Connected" {
-                openNotification()
+                openNotification(); openLiveActivity()
                 Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
             }
         }
@@ -140,6 +150,25 @@ struct RootView: View {
         #endif
     }
 
+    private func openLiveActivity() {
+        guard let url = activityLink, scenePhase == .active, store.phase == "Connected", !store.restoredSnapshot else { return }
+        activityLink = nil
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        guard let instance = items?.first(where: { $0.name == "instance" })?.value,
+              instance == store.connection?.instanceId,
+              let key = items?.first(where: { $0.name == "project" })?.value else { return }
+        showBrowser = false; section = nil; notificationTask = nil; notificationWorker = nil; notificationRoutine = nil
+        if let group = store.projectActivity.first(where: { $0.id == key }) { activityProject = group }
+        else if let task = store.tasks.first(where: { task in
+            task.workers.contains { worker in
+                let environment = worker.environmentId ?? ""
+                if let id = task.projectId { return key == "project:\(environment):\(id)" }
+                return key == "thread:\(environment)\u{0}\(worker.threadId)"
+            }
+        }) { activityProject = nil; notificationTask = task }
+        else { activityProject = nil; section = .tasks }
+    }
+
     private func openNotification() {
         guard scenePhase == .active, let route = NativeNotifications.shared.route, let connection = store.connection,
               store.phase == "Connected", !store.restoredSnapshot else { return }
@@ -147,7 +176,7 @@ struct RootView: View {
         guard route.instanceId == connection.instanceId else {
             store.error = "This notification belongs to a different Tot host."; return
         }
-        section = nil; showBrowser = false
+        activityProject = nil; section = nil; showBrowser = false
         notificationTask = nil; notificationWorker = nil; workerQuestion = nil; questionTarget = nil
         notificationRoutine = nil
         if let run = route.routineRunId {

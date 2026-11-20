@@ -65,6 +65,7 @@ import { Coordinators } from "./chat/coordinators.ts";
 import { TotChatRuntime } from "./chat/runtime.ts";
 import { TotChatHandoff } from "./chat/handoff.ts";
 import { validBotName, botName } from "./bot-name.ts";
+import { projectWorkers } from "./live-activities.ts";
 import { PushNotifications } from "./push.ts";
 import { Connections } from "./connections.ts";
 import { TotProjects, settingsProjects } from "./projects.ts";
@@ -616,6 +617,7 @@ const projector = new StateProjector({
     agentsCache ?? {
       agents: [],
       paused: [],
+      unverified: [],
       errors: [],
       checkedAt: "",
       projectActivity: { environmentId: null, latestByProject: {} },
@@ -636,12 +638,37 @@ async function refreshAgents() {
     .then((data) => {
       agentsCache = data;
       notify(["agents"]);
+      void followLiveActivities(data);
       return data;
     })
     .finally(() => {
       agentsRequest = null;
     });
   return agentsRequest;
+}
+let livePersonaIndex: { revision: string | undefined; threads: string[] } | undefined;
+/** Each successful inventory reading moves iPhone Live Activities, including while it is locked. */
+function followLiveActivities(data: Awaited<ReturnType<typeof allAgents>>) {
+  if (!push.native.liveActivities.tracking()) return Promise.resolve();
+  const revision = store.get<string>("act-as-revision") ?? undefined;
+  if (!livePersonaIndex || livePersonaIndex.revision !== revision) {
+    livePersonaIndex = {
+      revision,
+      threads: actAs.list().flatMap((persona) => actAs.threadIdsOf(persona.id)),
+    };
+  }
+  return push.native.liveActivities
+    .reconcile({
+      agents: projectWorkers(
+        [...currentAgents(store, data.agents), ...data.paused],
+        chatProvider.session()?.environmentId,
+        livePersonaIndex.threads,
+      ),
+      environments: "environments" in data ? data.environments : [data.projectActivity],
+      errors: data.errors,
+      unverified: data.unverified,
+    })
+    .catch(() => {});
 }
 function json(
   res: ServerResponse<IncomingMessage> & { req: IncomingMessage },
@@ -1380,6 +1407,13 @@ const server = createServer(async (req, res) => {
         return json(res, environmentResult.status, environmentResult.body);
       if (url.pathname === "/api/push/native")
         return json(res, 200, push.native.register(access.device?.deviceId, input));
+      if (url.pathname === "/api/push/native/live-activity") {
+        const result = push.native.liveActivities.register(access.device?.deviceId, input);
+        // A fresh reading applies at once; otherwise the next refresh covers the new activity.
+        if (agentsCache && Date.now() - Date.parse(agentsCache.checkedAt) < 4000)
+          void followLiveActivities(agentsCache);
+        return json(res, 200, result);
+      }
       if (url.pathname === "/api/push/native/focus") {
         push.native.focus(access.device?.deviceId, input.focused === true);
         return json(res, 200, { ok: true });
@@ -3005,7 +3039,10 @@ const recovery = setInterval(() => {
   void chatProvider.threadWatchHost.tick().catch(() => {});
   void pendingInputs.refresh();
   void push.poll().catch(() => {});
-  if (clients.size && connections.clients().some((client) => client.connection()))
+  if (
+    (clients.size || push.native.liveActivities.tracking()) &&
+    connections.clients().some((client) => client.connection())
+  )
     void refreshAgents().catch(() => {});
 }, 5000);
 const hapstackRefresh = setInterval(() => {

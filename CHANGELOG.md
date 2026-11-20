@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project work can appear on the iPhone Lock Screen and Dynamic Island with its project icon, elapsed time and requests for input. Tap to open the project.
+
 - Tapping an iPhone notification opens Tot safely and routes to the alert after the app becomes active.
 
 - iPhone result cards show the same brand logos as desktop, including Vercel, in light and dark mode.

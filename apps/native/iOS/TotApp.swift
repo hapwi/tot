@@ -23,6 +23,7 @@ struct TotApp: App {
             }
             .font(.tot(.body))
             .modifier(ConversationThemeModifier())
+            .modifier(ProjectLiveActivitySync())
             .environment(store)
             .background { WindowAppearanceBridge(scheme: preferredScheme).allowsHitTesting(false) }
             .tint(Color(uiColor: .label))

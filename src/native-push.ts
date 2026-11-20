@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { connect } from "node:http2";
 import type { Store } from "./store.ts";
 import type { Pairing } from "./pairing.ts";
+import { LiveActivities } from "./live-activities.ts";
 
 export type NativePushEvent = {
   id: string;
@@ -23,7 +24,7 @@ function category(kind: string) {
 }
 
 type Subscription = { device_id: string; token: string; created_at: number; focused_at: number };
-type PushConfiguration = {
+export type PushConfiguration = {
   keyId: string;
   teamId: string;
   key: KeyObject;
@@ -31,15 +32,19 @@ type PushConfiguration = {
   environment: string;
 };
 const providerTokens = new WeakMap<PushConfiguration, { value: string; issuedAt: number }>();
+/** APNs request headers that differ between alert and Live Activity pushes. */
+export type APNsRequest = { pushType: "alert" | "liveactivity"; priority: 5 | 10; topic?: string };
 export type NativePushSend = (
   token: string,
   payload: string,
   configuration: PushConfiguration,
+  request?: APNsRequest,
 ) => Promise<number>;
 
 /** APNs has its own transport; task identity, revocation and terminal evidence stay host-owned. */
 export class NativePush {
   readonly configuration: PushConfiguration | null;
+  readonly liveActivities: LiveActivities;
   private store: Store;
   private pairing: Pick<Pairing, "devices" | "active" | "instanceId">;
   private send: NativePushSend;
@@ -84,6 +89,7 @@ export class NativePush {
       configuration = null;
     }
     this.configuration = configuration;
+    this.liveActivities = new LiveActivities(store, pairing, () => this.configuration, send, now);
     store.db.exec(`CREATE TABLE IF NOT EXISTS native_push_subscriptions (
       device_id TEXT PRIMARY KEY, token TEXT NOT NULL, created_at INTEGER NOT NULL, focused_at INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS native_push_preferences (device_id TEXT PRIMARY KEY, categories TEXT NOT NULL);
@@ -291,10 +297,11 @@ export class NativePush {
   }
 }
 
-async function sendAPNs(
+export async function sendAPNs(
   token: string,
   payload: string,
   configuration: PushConfiguration,
+  { pushType, priority, topic }: APNsRequest = { pushType: "alert", priority: 10 },
 ): Promise<number> {
   const encoded = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const content = `${encoded({ alg: "ES256", kid: configuration.keyId })}.${encoded({ iss: configuration.teamId, iat: Math.floor(Date.now() / 1000) })}`;
@@ -322,9 +329,9 @@ async function sendAPNs(
       ":method": "POST",
       ":path": `/3/device/${token}`,
       authorization: `bearer ${jwt}`,
-      "apns-topic": configuration.topic,
-      "apns-push-type": "alert",
-      "apns-priority": "10",
+      "apns-topic": topic ?? configuration.topic,
+      "apns-push-type": pushType,
+      "apns-priority": String(priority),
       "apns-expiration": String(Math.floor(Date.now() / 1000) + 3600),
     });
     let status = 0;
