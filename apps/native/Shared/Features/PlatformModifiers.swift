@@ -144,7 +144,7 @@ struct PhoneToggle<Label: View>: View {
     var body: some View {
         Toggle(isOn: isOn, label: label)
             .toggleStyle(.switch)
-            .tint(Color(red: 0.34, green: 0.39, blue: 0.49))
+            .tint(Color(uiColor: .systemGreen))
     }
 }
 

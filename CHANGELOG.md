@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On iPhone, finished-work cards separate project, status, task title and result. Thread, reply and disclosure actions use labeled controls, and a long press offers the system share sheet.
+- Settings switches use the native iOS track and thumb. Notification category changes respond immediately while their host save is pending.
+
 ## 0.34.0 - pending publication
 
 - The desktop model picker remembers Favorites or the last provider for each host. The right pane identifies the selected model and groups its settings in compact rows.

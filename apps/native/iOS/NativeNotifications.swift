@@ -12,6 +12,8 @@ final class NativeNotifications {
     private(set) var authorized = false
     private(set) var hostReady = false
     private(set) var updating = false
+    private(set) var savingCategories = false
+    private(set) var pendingEnabled: Bool?
     private var revision = 0
     private(set) var route: Route?
     private var heartbeat: Task<Void, Never>?
@@ -51,19 +53,35 @@ final class NativeNotifications {
 
     func setCategory(_ category: String, on: Bool, store: TotStore) async {
         guard !updating, let api = store.api, var choices = categories else { return }
-        updating = true; revision += 1
-        defer { updating = false }
+        let previous = choices
         if on { choices.insert(category) } else { choices.remove(category) }
-        do {
-            try await api.post("/api/push/native", ["categories": Array(choices).sorted()])
-            categories = choices
-        } catch { message = "Couldn’t save alert preferences. Try again when connected." }
+        guard choices != previous else { return }
+        categories = choices
+        revision += 1
+        guard !savingCategories else { return }
+        savingCategories = true
+        defer { savingCategories = false }
+        var saved = previous
+        while let desired = categories, desired != saved, store.api === api {
+            do {
+                try await api.post("/api/push/native", ["categories": Array(desired).sorted()])
+                saved = desired
+            } catch {
+                guard store.api === api else { return }
+                if categories == desired {
+                    categories = saved
+                    message = "Couldn’t save alert preferences. Try again when connected."
+                    return
+                }
+            }
+        }
     }
 
     func setEnabled(_ on: Bool, store: TotStore) async {
-        guard !updating, let instance = store.connection?.instanceId else { return }
+        guard !updating, !savingCategories, let instance = store.connection?.instanceId else { return }
         updating = true; revision += 1
-        defer { updating = false }
+        pendingEnabled = on
+        defer { updating = false; pendingEnabled = nil }
         let key = "Tot.notifications.\(instance)"
         if on {
             UserDefaults.standard.set(true, forKey: key)
@@ -109,7 +127,7 @@ final class NativeNotifications {
     }
 
     func synchronize(store: TotStore, active: Bool, fromSettings: Bool = false) async {
-        guard fromSettings || !updating else { return }
+        guard fromSettings || (!updating && !savingCategories) else { return }
         let generation = revision
         guard !store.restoredSnapshot, store.phase == "Connected", let api = store.api else { return }
         do {
