@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.42.2 - pending publication
+## 0.42.2 - 2026-11-20
+
+Published as [`v0.42.2`](https://github.com/hapwi/tot/releases/tag/v0.42.2) from `a68c167c9acf18218ce64e166a4b52ad82b1bb08`. GitHub release `452743804` was marked Latest stable with twelve verified assets.
 
 - Background task reviews see their assigned requests and can finish reconciling a delivered task using its original user request. An update during completion verification resumes that check after restart.
 - Tot can start a managed dev server directly in the preview checkout while other workers use separate worktrees. Unrelated worker activity no longer invalidates a checkout check.
