@@ -4,7 +4,9 @@
 
 - Manually scrolling back to the newest iPhone message keeps its native momentum as the jump button disappears.
 
-## 0.36.0 - pending publication
+## 0.36.0 - 2026-11-20
+
+Published as [`v0.36.0`](https://github.com/hapwi/tot/releases/tag/v0.36.0) from `b8be5a9fdd0484ee6d91827d0ea71bee471079f9`. GitHub release `452282646` was marked Latest stable with twelve verified assets.
 
 - On iPhone, the “Reconnecting to host” pill gently expands and fades when the connection returns. Reduce Motion makes the change immediate.
 
