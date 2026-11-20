@@ -30,7 +30,7 @@ export function HostUpdateSettings({
 }) {
   const [view, setView] = useState<HostUpdateView | null>(null);
   const [offered, setOffered] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"check" | "start" | false>(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const revision = useRef(0);
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -148,10 +148,15 @@ export function HostUpdateSettings({
       ? view.request.progress
       : undefined;
   const measured = typeof progress === "number" && Number.isFinite(progress);
+  // Answer the press at once: the host can take a while to accept the request.
+  const starting = busy === "start" && !updating;
+  const message = starting
+    ? `Asking the hosting computer to start the update to ${offered}…`
+    : hostUpdateMessage(view, connectionError, offered);
   const action = async () => {
     if (busy) return;
     const epoch = machineEpoch();
-    setBusy(true);
+    setBusy(offered ? "start" : "check");
     try {
       if (offered) {
         const next = await post<HostUpdateView>(
@@ -196,11 +201,17 @@ export function HostUpdateSettings({
         description={
           <>
             <span className="flex items-center gap-2" role="status">
-              {updating && !measured && (
+              {((updating && !measured) || starting) && (
                 <Spinner aria-hidden="true" className="size-3 motion-reduce:animate-none" />
               )}
-              {hostUpdateMessage(view, connectionError, offered)}
+              {message}
             </span>
+            {(offered || updating) && !connectionError && (
+              <span className="block text-muted-foreground">
+                Tot restarts on the hosting computer to finish. This window reconnects and reloads
+                on its own.
+              </span>
+            )}
             {!updating && checkError && <span role="alert">{checkError}</span>}
           </>
         }
@@ -211,11 +222,19 @@ export function HostUpdateSettings({
             <Button
               size="sm"
               variant="outline"
-              disabled={busy || !view.available}
+              disabled={!view.available}
+              aria-disabled={busy ? true : undefined}
+              className={busy ? "cursor-progress opacity-80" : undefined}
               onClick={() => void action()}
             >
               {busy && <Spinner aria-hidden="true" />}
-              {offered ? "Update to latest" : busy ? "Checking…" : "Check for updates"}
+              {busy === "start"
+                ? "Starting update…"
+                : busy === "check"
+                  ? "Checking…"
+                  : offered
+                    ? `Update to ${offered}`
+                    : "Check for updates"}
             </Button>
           ) : null
         }

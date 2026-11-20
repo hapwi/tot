@@ -20,7 +20,12 @@ import { getJson, post, relativeTime, type Preferences } from "@/lib/api";
 import { settingsSources, useSetting } from "@/lib/settings-data";
 import { cn } from "@/lib/utils";
 import { useClientVersion } from "@/hooks/use-client-version";
-import { updateControl, updateStep, useDesktopUpdates } from "@/hooks/use-desktop-updates";
+import {
+  pendingLabels,
+  updateControl,
+  updateStep,
+  useDesktopUpdates,
+} from "@/hooks/use-desktop-updates";
 import {
   planStatus,
   startUpdateEverything,
@@ -697,7 +702,7 @@ function UpdateEverythingSection({
 /** Installed-app version and update status; the header button owns the quick download/install path. */
 export function AppUpdateSection({ active }: { active: boolean }) {
   const client = useClientVersion();
-  const { supported, state, error, run } = useDesktopUpdates();
+  const { supported, state, error, run, press, pendingAction } = useDesktopUpdates();
   const checkedOnOpen = useRef(false);
   useEffect(() => {
     if (!active) {
@@ -766,10 +771,12 @@ export function AppUpdateSection({ active }: { active: boolean }) {
           <Button
             size="sm"
             variant="outline"
-            disabled={!control.action}
-            onClick={() => control.action && void run(control.action)}
+            aria-disabled={Boolean(pendingAction) || !control.action}
+            aria-busy={Boolean(pendingAction) || !control.action}
+            onClick={() => !pendingAction && control.action && press(control.action)}
           >
-            {control.label}
+            {(pendingAction || !control.action) && <Spinner />}
+            {pendingAction ? pendingLabels[pendingAction] : control.label}
           </Button>
         }
       />
@@ -1008,7 +1015,9 @@ function deriveAppUpdateSectionStatus(
     (state.phase === "checking"
       ? "Checking for updates…"
       : step === "downloading"
-        ? `Downloading v${state.version}${typeof state.progress === "number" ? ` · ${state.progress}%` : "…"}`
+        ? state.downloadStage === "authorizing"
+          ? `Preparing the download for v${state.version}…`
+          : `Downloading v${state.version}${typeof state.progress === "number" ? ` · ${state.progress}%` : "…"}`
         : step === "installing"
           ? `Installing v${state.version} · ${updateControl(state).label}`
           : step === "install"

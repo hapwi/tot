@@ -12,6 +12,15 @@ export type UpdateStep =
   | "installing";
 export type UpdateAction = Exclude<UpdateStep, "downloading" | "installing"> | "host";
 
+/** Shown the moment an action is pressed, until the updater reports its next phase. */
+export const pendingLabels: Record<UpdateAction, string> = {
+  check: "Checking…",
+  download: "Starting download…",
+  release: "Opening download page…",
+  install: "Preparing to restart…",
+  host: "Starting Tot update…",
+};
+
 export const updateLabels: Record<UpdateStep, string> = {
   check: "Check for updates",
   download: "Download update",
@@ -67,23 +76,36 @@ export function updateControl(state: UpdateState): {
 
 // One action error for every surface, so a failure started from the header also shows in Settings.
 let actionError: string | null = null;
-const errorListeners = new Set<() => void>();
+const actionListeners = new Set<() => void>();
 function setActionError(next: string | null) {
   if (actionError === next) return;
   actionError = next;
-  for (const listener of errorListeners) listener();
+  for (const listener of actionListeners) listener();
 }
-function subscribeActionError(listener: () => void) {
-  errorListeners.add(listener);
-  return () => errorListeners.delete(listener);
+function subscribeAction(listener: () => void) {
+  actionListeners.add(listener);
+  return () => actionListeners.delete(listener);
 }
 const readActionError = () => actionError;
+
+// Keep a click visible across the header and Settings while Electron checks the release.
+let pressed: {
+  action: UpdateAction;
+  phase?: UpdateState["phase"];
+  host?: string;
+  stage?: UpdateState["installStage"];
+} | null = null;
+const readPressed = () => pressed;
+function setPressed(value: typeof pressed) {
+  pressed = value;
+  for (const listener of actionListeners) listener();
+}
 
 /** Desktop update state from the running app; the host's version never decides what this app offers. */
 export function useDesktopUpdates() {
   const bridge = desktopBridge();
   const [state, setState] = useState<UpdateState | null>(null);
-  const error = useSyncExternalStore(subscribeActionError, readActionError, readActionError);
+  const error = useSyncExternalStore(subscribeAction, readActionError, readActionError);
   useEffect(() => {
     if (!bridge?.updates) return;
     let alive = true;
@@ -116,5 +138,24 @@ export function useDesktopUpdates() {
     },
     [bridge],
   );
-  return { supported: Boolean(bridge?.updates), state, error, run };
+  const request = useSyncExternalStore(subscribeAction, readPressed, readPressed);
+  const pendingAction =
+    request &&
+    request.phase === state?.phase &&
+    request.host === state?.hostUpdate?.phase &&
+    request.stage === state?.installStage
+      ? request.action
+      : null;
+  const press = (action: UpdateAction) => {
+    if (pressed) return;
+    const mark = {
+      action,
+      phase: state?.phase,
+      host: state?.hostUpdate?.phase,
+      stage: state?.installStage,
+    };
+    setPressed(mark);
+    void run(action).finally(() => setPressed(null));
+  };
+  return { supported: Boolean(bridge?.updates), state, error, pendingAction, press, run };
 }

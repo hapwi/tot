@@ -52,6 +52,46 @@ test("update details render descending missed versions, stable channel and missi
     );
     assert.match(fallback, /What’s new in v0.8.2/);
     assert.match(fallback, /Legacy host notes/);
+    assert.doesNotMatch(html, /Update steps/, "a manual download has no install phases");
+
+    const automatic: UpdateState = { ...state, mode: "automatic", phase: "ready" };
+    const ready = renderToStaticMarkup(
+      createElement(UpdateDetails, { state: automatic, step: "install" }),
+    );
+    assert.match(ready, /Ready to install/);
+    assert.match(ready, /Download<span class="sr-only">, done</);
+    assert.match(
+      ready,
+      /aria-current="step"[^>]*>(?:(?!<\/li>).)*Install<span class="sr-only">, next</,
+    );
+    assert.match(ready, /Restart<span class="sr-only">, not started</);
+    assert.doesNotMatch(ready, /aria-busy/);
+    const pressed = renderToStaticMarkup(
+      createElement(UpdateDetails, { state: automatic, step: "install", pending: "install" }),
+    );
+    assert.match(
+      pressed,
+      /aria-busy="true"/,
+      "pressing Install is acknowledged before the updater answers",
+    );
+    assert.match(pressed, /Install<span class="sr-only">, in progress</);
+    const downloading = renderToStaticMarkup(
+      createElement(UpdateDetails, {
+        state: { ...automatic, phase: "downloading", progress: 42, downloadStage: "downloading" },
+        step: "downloading",
+      }),
+    );
+    assert.match(downloading, /role="progressbar"[^>]*aria-valuenow="42"/);
+    assert.match(downloading, /Download<span class="sr-only">, in progress</);
+    const failed = renderToStaticMarkup(
+      createElement(UpdateDetails, {
+        state: { ...automatic, phase: "error", errorContext: "download", error: "Network lost" },
+        step: "download",
+      }),
+    );
+    assert.match(failed, /Download failed/);
+    assert.match(failed, /role="alert"[^>]*>Network lost</);
+    assert.match(failed, /Download<span class="sr-only">, failed</);
   } finally {
     await server.close();
     await rm(cacheDir, { recursive: true, force: true });

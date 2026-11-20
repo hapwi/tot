@@ -67,7 +67,8 @@ export function planStep(
   if (app.currentVersion === plan.version) return { kind: "done" };
   if (step === "download" || step === "install" || step === "release")
     return { kind: "app", action: step };
-  if (step === "downloading") return { kind: "wait-app" };
+  if (step === "downloading" || step === "installing" || app.phase === "checking")
+    return { kind: "wait-app" };
   // After the host's reload this app may not have looked for its own update yet.
   return plan.checked ? { kind: "wait-app" } : { kind: "app", action: "check" };
 }
