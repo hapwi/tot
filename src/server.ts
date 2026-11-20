@@ -1142,6 +1142,11 @@ const server = createServer(async (req, res) => {
       const input = await body(req);
       if (url.pathname === "/api/prompt-stash/file")
         return json(res, 200, await stashFile(chatProvider, store, promptStash, input));
+      if (url.pathname === "/api/terminals/stop") {
+        if (!deviceControls)
+          return json(res, 403, { error: "Stopping a terminal requires full control access." });
+        return json(res, 200, await chatProvider.terminals.stop(input.threadId, input.terminalId));
+      }
       if (url.pathname === "/api/usage/refresh" || url.pathname === "/api/usage/redeem") {
         if (!deviceControls)
           return json(res, 403, { error: "Managing account limits requires full control access." });
@@ -2330,6 +2335,12 @@ const server = createServer(async (req, res) => {
           url.searchParams.get("refresh") === "1",
         ),
       );
+    if (url.pathname === "/api/terminals" && req.method === "GET") {
+      return json(res, 200, {
+        terminals: await chatProvider.terminals.list(),
+        canStop: deviceControls,
+      });
+    }
     if (url.pathname === "/api/usage/limits") {
       if (!deviceControls)
         return json(res, 403, { error: "Provider account limits require full control access." });

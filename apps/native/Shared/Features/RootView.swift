@@ -67,7 +67,7 @@ struct RootView: View {
                     }
             }
             .accessibilityAction(.escape) { section = nil }
-            .sheetSizing(expandable: selected == .tasks, openingHeight: .fraction(0.68))
+            .sheetSizing(expandable: selected == .tasks || selected == .terminals, openingHeight: selected == .terminals ? .medium : .fraction(0.68))
         }
         .background { theme.background.ignoresSafeArea() }
         .environment(\.openURL, OpenURLAction { url in
@@ -136,6 +136,7 @@ struct RootView: View {
         Menu {
             Button("Tasks", systemImage: "checklist") { section = .tasks }
                 .accessibilityIdentifier("tot.tasks")
+            Button("Terminals", systemImage: "terminal") { section = .terminals }
             Button { section = .limits } label: { Label("Provider limits", image: "LimitsChart") }
                 .accessibilityIdentifier("tot.limits")
             Button("Settings", systemImage: "gearshape") { section = .settings }
@@ -216,6 +217,7 @@ struct RootView: View {
         switch selected {
         case .settings: SettingsView()
         case .tasks: TasksView()
+        case .terminals: AgentTerminalsView()
         case .limits: UsageLimitsView()
         }
     }
@@ -250,6 +252,7 @@ private struct MoreMenuButton: UIViewRepresentable {
         }
         button.menu = UIMenu(children: [
             item("Tasks", UIImage(systemName: "checklist"), "tot.tasks", .tasks),
+            item("Terminals", UIImage(systemName: "terminal"), "tot.terminals", .terminals),
             item("Provider limits", UIImage(named: "LimitsChart"), "tot.limits", .limits),
             item("Settings", UIImage(systemName: "gearshape"), "tot.settings", .settings)
         ])

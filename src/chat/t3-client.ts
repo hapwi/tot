@@ -72,6 +72,8 @@ const scopes = [
   "filesystem:read",
   "filesystem:write",
   "preview:operate",
+  "terminal:read",
+  "terminal:operate",
 ];
 const digest = (bytes: string | NodeJS.ArrayBufferView<ArrayBufferLike> | NonSharedBuffer) =>
   createHash("sha256").update(bytes).digest("hex");

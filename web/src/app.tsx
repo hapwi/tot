@@ -1,3 +1,4 @@
+import { AgentTerminalsMenu } from "@/components/agent-terminals";
 import { PanelLoadBoundary } from "@/components/panel-load-boundary";
 import { UsageDialog } from "@/components/usage";
 import { ChartLineIcon, CircleAlertIcon, RefreshCwIcon } from "@/components/icons";
@@ -1242,6 +1243,7 @@ function ShellHeader({
       <div className="ml-auto flex items-center gap-1.5 max-sm:gap-1">
         <DesktopUpdateButton onOpenProviderSettings={onOpenProviderSettings} />
         {!disconnected && <TasksMenu />}
+        {!disconnected && <AgentTerminalsMenu />}
         {!disconnected && <ProjectChangesMenu onOpen={onOpenChanges} />}
         {!disconnected && (
           <Tooltip>

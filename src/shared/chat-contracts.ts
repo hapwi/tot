@@ -5825,6 +5825,108 @@ type ChatRecord345 = {
   outcome: "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed";
   warning?: string | null;
 };
+type ChatRecord346 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  cwd: string;
+  worktreePath?: (string | null) | null;
+  cols?: number | null;
+  rows?: number | null;
+  env?: { [key: string]: unknown } | null;
+  providerInstanceId?: string | null;
+};
+type ChatRecord347 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  cwd: string;
+  worktreePath: string | null;
+  status: "starting" | "running" | "exited" | "error";
+  pid: number | null;
+  history: string;
+  exitCode: number | null;
+  exitSignal: number | null;
+  label: string;
+  updatedAt: string;
+  sequence?: number | null;
+};
+type ChatRecord348 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId?: string | null;
+  deleteHistory?: boolean | null;
+};
+type ChatRecord349 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "output";
+  data: string;
+};
+type ChatRecord350 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "exited";
+  exitCode: number | null;
+  exitSignal: number | null;
+};
+type ChatRecord351 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "closed";
+};
+type ChatRecord352 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "error";
+  message: string;
+};
+type ChatRecord353 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "cleared";
+};
+type ChatRecord354 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "restarted";
+  snapshot: ChatRecord347;
+};
+type ChatRecord355 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  sequence?: number | null;
+  type: "activity";
+  hasRunningSubprocess: boolean;
+  label: string;
+};
+type ChatRecord356 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  cwd: string;
+  worktreePath: string | null;
+  status: "starting" | "running" | "exited" | "error";
+  pid: number | null;
+  exitCode: number | null;
+  exitSignal: number | null;
+  hasRunningSubprocess: boolean;
+  label: string;
+  updatedAt: string;
+};
 export type ChatInput0 = Exclude<JsonValue, null>;
 type ChatOutput0_Union_ =
   | { [key: string]: unknown; type: "identifier"; name: string }
@@ -6005,6 +6107,32 @@ export type ChatInput28 =
   | { [key: string]: unknown; instanceId: string }
   | { [key: string]: unknown; sourceId: string; accountId: string; creditId: string };
 export type ChatOutput28 = ChatRecord345;
+export type ChatInput29 = ChatRecord346;
+export type ChatOutput29 = ChatRecord347;
+export type ChatInput30 = {
+  [key: string]: unknown;
+  threadId: string;
+  terminalId: string;
+  data: string;
+};
+export type ChatOutput30 = null;
+export type ChatInput31 = ChatRecord348;
+export type ChatOutput31 = null;
+export type ChatInput32 = { [key: string]: unknown; threadId: string; terminalId: string };
+export type ChatEvent32 =
+  | { [key: string]: unknown; type: "snapshot"; snapshot: ChatRecord347 }
+  | ChatRecord349
+  | ChatRecord350
+  | ChatRecord351
+  | ChatRecord352
+  | ChatRecord353
+  | ChatRecord354
+  | ChatRecord355;
+export type ChatInput33 = Exclude<JsonValue, null>;
+export type ChatEvent33 =
+  | { [key: string]: unknown; type: "snapshot"; terminals: Array<ChatRecord356> }
+  | { [key: string]: unknown; type: "upsert"; terminal: ChatRecord356 }
+  | { [key: string]: unknown; type: "remove"; threadId: string; terminalId: string };
 export type ChatMethods = {
   "server.getConfig": { input: ChatInput0; output: ChatOutput0; event: never };
   "server.generateTitle": { input: ChatInput1; output: ChatOutput1; event: never };
@@ -6035,4 +6163,9 @@ export type ChatMethods = {
   "server.getUsageSummary": { input: ChatInput26; output: ChatOutput26; event: never };
   "server.refreshUsageRates": { input: ChatInput27; output: ChatOutput27; event: never };
   "provider.consumeResetCredit": { input: ChatInput28; output: ChatOutput28; event: never };
+  "terminal.open": { input: ChatInput29; output: ChatOutput29; event: never };
+  "terminal.write": { input: ChatInput30; output: ChatOutput30; event: never };
+  "terminal.close": { input: ChatInput31; output: ChatOutput31; event: never };
+  "terminal.observe": { input: ChatInput32; output: void; event: ChatEvent32 };
+  subscribeTerminalMetadata: { input: ChatInput33; output: void; event: ChatEvent33 };
 };

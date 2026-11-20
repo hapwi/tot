@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { AgentTerminals } from "../src/chat/agent-terminals.ts";
+import type { T3ChatClient } from "../src/chat/t3-client.ts";
+import type { ChatMethods } from "../src/shared/chat-contracts.ts";
+
+test("a named dev server starts once in the worker checkout and can be stopped by its owner or Tot", async () => {
+  const rows: Record<string, unknown>[] = [];
+  const calls: { name: string; arg: Record<string, unknown> }[] = [];
+  const rpc = {
+    shellSnapshot: async () => ({ threads: [], projects: [] }),
+    projectSnapshot: async () => [{ id: "project", workspaceRoot: "/project" }],
+    request: async (
+      name: string,
+      arg: Record<string, unknown>,
+      opts: { onItem?: (v: unknown) => void },
+    ) => {
+      calls.push({ name, arg });
+      if (name === "subscribeTerminalMetadata")
+        opts.onItem?.({ type: "snapshot", terminals: rows });
+      if (name === "terminal.open") rows.push({ ...arg, status: "running" });
+      if (name === "terminal.close")
+        rows.splice(
+          rows.findIndex((r) => r.terminalId === arg.terminalId),
+          1,
+        );
+      if (name === "terminal.observe")
+        opts.onItem?.({
+          type: "snapshot",
+          snapshot: { history: "ready", status: "running", exitCode: null },
+        });
+    },
+  };
+  const service = new AgentTerminals(rpc as unknown as T3ChatClient);
+  const session = (id: string, mode = "full-access") =>
+    ({
+      thread: {
+        id,
+        projectId: "project",
+        worktreePath: "/checkout",
+        runtimeMode: mode,
+        interactionMode: "default",
+      },
+    }) as ChatMethods["orchestration.getThreadProjection"]["output"];
+  const start = { action: "start", name: "Web preview", command: "npm run dev" };
+  const invoke = (args: Record<string, unknown>, id = "worker", parent = false) =>
+    service.call(session(id), args, parent, () => {});
+  await assert.rejects(
+    service.call(session("reader", "approval-required"), start, false, () => {}),
+    /full-access/,
+  );
+  const first = invoke(start);
+  await assert.rejects(invoke(start), /starting/);
+  await first;
+  await invoke(start);
+  assert.equal(calls.filter((c) => c.name === "terminal.write").length, 1);
+  assert.equal(rows[0]?.cwd, "/checkout");
+  const target = { threadId: "worker", terminalId: rows[0]?.terminalId };
+  assert.deepEqual(await invoke({ action: "list" }, "persona"), []);
+  assert.equal((await service.list()).length, 1);
+  assert.deepEqual(await invoke({ ...target, action: "read" }), {
+    status: "running",
+    output: "ready",
+    exitCode: null,
+  });
+  await assert.rejects(invoke({ ...target, action: "stop" }, "persona"), /owned by this thread/);
+  await invoke({ ...target, action: "stop" }, "Tot", true);
+  assert.equal(rows.length, 0);
+  await assert.rejects(service.stop("worker", undefined), /managed terminal/);
+});

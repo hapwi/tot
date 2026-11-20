@@ -46,6 +46,11 @@ const methods = [
   "server.getUsageSummary",
   "server.refreshUsageRates",
   "provider.consumeResetCredit",
+  "terminal.open",
+  "terminal.write",
+  "terminal.close",
+  "terminal.observe",
+  "subscribeTerminalMetadata",
 ];
 const { render, identifier, declarations: shapes } = createSchemaTypes();
 const declarations: string[] = [];

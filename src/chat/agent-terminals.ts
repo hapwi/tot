@@ -1,0 +1,203 @@
+import { randomUUID } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
+import type { T3ChatClient } from "./t3-client.ts";
+import type { ChatMethods } from "../shared/chat-contracts.ts";
+
+type Projection = ChatMethods["orchestration.getThreadProjection"]["output"];
+type Metadata = Extract<
+  ChatMethods["subscribeTerminalMetadata"]["event"],
+  { type: "snapshot" }
+>["terminals"];
+const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
+
+export const terminalTool = {
+  name: "tot_terminal",
+  description:
+    "Manage host-owned terminals. Prefer start for a foreground dev server in your checkout, with a short stable name. Do not daemonize it. List, read recent output, or stop the exact session by terminalId and threadId. Tot can also stop another agent’s session on request. Closing a client leaves servers running.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["start", "list", "read", "stop"] },
+      name: { type: "string" },
+      command: { type: "string" },
+      threadId: { type: "string" },
+      terminalId: { type: "string" },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+
+async function snapshot<T>(
+  subscribe: (accept: (value: T) => void, signal: AbortSignal) => Promise<void>,
+): Promise<T> {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      void subscribe(resolve, signal).then(
+        () => reject(new Error("The terminal stream ended.")),
+        reject,
+      );
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  } finally {
+    controller.abort();
+  }
+}
+
+export class AgentTerminals {
+  readonly rpc: T3ChatClient;
+  constructor(rpc: T3ChatClient) {
+    this.rpc = rpc;
+  }
+  private starting = new Set<string>();
+  private metadata() {
+    return snapshot<Metadata>((accept, signal) =>
+      this.rpc.request(
+        "subscribeTerminalMetadata",
+        {},
+        {
+          signal,
+          onItem(event) {
+            if (event.type === "snapshot") accept(event.terminals);
+          },
+        },
+      ),
+    );
+  }
+  async list(threadId?: string) {
+    const rows = (await this.metadata()).filter(
+      (row) => managed.test(row.terminalId) && (!threadId || row.threadId === threadId),
+    );
+    if (!rows.length) return [];
+    const shell = await this.rpc.shellSnapshot();
+    return rows.map((row) => {
+      const thread = shell.threads.find((t) => t.id === row.threadId);
+      return {
+        terminalId: row.terminalId,
+        threadId: row.threadId,
+        name: managed.exec(row.terminalId)![1]!,
+        status: row.status,
+        exitCode: row.exitCode,
+        owner: thread?.title ?? row.threadId,
+        project: shell.projects.find((p) => p.id === thread?.projectId)?.title ?? null,
+      };
+    });
+  }
+  async stop(threadId: unknown, terminalId: unknown) {
+    if (
+      typeof threadId !== "string" ||
+      !threadId ||
+      typeof terminalId !== "string" ||
+      !managed.test(terminalId)
+    )
+      throw new Error("Select a managed terminal.");
+    await this.rpc.request(
+      "terminal.close",
+      { threadId, terminalId, deleteHistory: true },
+      { mutation: true },
+    );
+    return { closed: true };
+  }
+  async call(
+    projection: Projection,
+    args: Record<string, unknown>,
+    coordinator: boolean,
+    guard: () => void,
+  ) {
+    const thread = projection.thread;
+    guard();
+    const writable = thread.runtimeMode === "full-access" && thread.interactionMode !== "plan";
+    const target = args.threadId ?? thread.id;
+    if (typeof target !== "string" || (target !== thread.id && !coordinator))
+      throw new Error("Select a terminal owned by this thread.");
+    if (args.action === "list") return this.list(coordinator ? undefined : thread.id);
+    if (args.action === "read" || args.action === "stop") {
+      const terminalId = args.terminalId;
+      if (typeof terminalId !== "string" || !managed.test(terminalId))
+        throw new Error("Select a managed terminal.");
+      if (args.action === "stop") {
+        if (!writable)
+          throw new Error("Stopping a terminal requires a full-access execution thread.");
+        return this.stop(target, terminalId);
+      }
+      const state = await snapshot<ChatMethods["terminal.open"]["output"]>((accept, signal) =>
+        this.rpc.request(
+          "terminal.observe",
+          { threadId: target, terminalId },
+          {
+            signal,
+            onItem(event) {
+              if (event.type === "snapshot") accept(event.snapshot);
+            },
+          },
+        ),
+      );
+      guard();
+      return {
+        status: state.status,
+        exitCode: state.exitCode,
+        output: stripVTControlCharacters(state.history).slice(-12000),
+      };
+    }
+    if (args.action !== "start" || target !== thread.id || !writable)
+      throw new Error(
+        "Starting a terminal requires a full-access execution thread in its own checkout.",
+      );
+    const { name, command } = args;
+    if (
+      typeof name !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,47}$/.test(name) ||
+      typeof command !== "string" ||
+      !command.trim() ||
+      command.length > 4096 ||
+      /[\x00-\x1f\x7f]/u.test(command)
+    )
+      throw new Error("Provide a short terminal name and one foreground shell command.");
+    const prefix = "tot-agent:" + name + ":";
+    const key = JSON.stringify([thread.id, name]);
+    if (this.starting.has(key))
+      throw new Error("This terminal is starting. List it before retrying.");
+    this.starting.add(key);
+    try {
+      const existing = (await this.metadata()).find(
+        (t) => t.threadId === thread.id && t.terminalId.startsWith(prefix),
+      );
+      if (existing)
+        return {
+          threadId: thread.id,
+          terminalId: existing.terminalId,
+          status: existing.status,
+          reused: true,
+        };
+      const project = (await this.rpc.projectSnapshot()).find((p) => p.id === thread.projectId);
+      if (!project) throw new Error("The thread’s project is unavailable.");
+      const id = { threadId: thread.id, terminalId: prefix + randomUUID() };
+      guard();
+      await this.rpc.request(
+        "terminal.open",
+        {
+          ...id,
+          cwd: thread.worktreePath ?? project.workspaceRoot,
+          worktreePath: thread.worktreePath,
+        },
+        { mutation: true },
+      );
+      try {
+        guard();
+        await this.rpc.request(
+          "terminal.write",
+          { ...id, data: "exec /bin/sh -c '" + command.replaceAll("'", "'\"'\"'") + "'\r" },
+          { mutation: true },
+        );
+      } catch (error) {
+        await this.stop(id.threadId, id.terminalId).catch(() => {});
+        throw error;
+      }
+      return { ...id, status: "started" };
+    } finally {
+      this.starting.delete(key);
+    }
+  }
+}
