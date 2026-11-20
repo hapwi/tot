@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Manually scrolling back to the newest iPhone message keeps its native momentum as the jump button disappears.
+
 ## 0.36.0 - pending publication
 
 - On iPhone, the “Reconnecting to host” pill gently expands and fades when the connection returns. Reduce Motion makes the change immediate.

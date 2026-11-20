@@ -207,6 +207,27 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertFalse(jump.exists)
     }
 
+    func testPairedManualScrollToLatestPerformance() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let transcript = app.scrollViews["tot.transcript"]
+        let jump = app.buttons["tot.jump-to-latest"]
+        XCTAssertTrue(app.textViews["tot.composer"].waitForExistence(timeout: 40))
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        options.invocationOptions = [.manuallyStart, .manuallyStop]
+        measure(metrics: [XCTHitchMetric(application: app)], options: options) {
+            if jump.exists { jump.tap() }
+            transcript.swipeDown(velocity: .slow)
+            XCTAssertTrue(jump.waitForExistence(timeout: 5))
+            startMeasuring()
+            transcript.swipeUp(velocity: .fast)
+            XCTAssertTrue(jump.waitForNonExistence(timeout: 5))
+            stopMeasuring()
+        }
+    }
+
     func testPairedKeyboardDragPerformance() {
         continueAfterFailure = false
         let app = XCUIApplication()
