@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.38.0 - pending publication
+## 0.38.0 - 2026-11-20
+
+Published as [`v0.38.0`](https://github.com/hapwi/tot/releases/tag/v0.38.0) from `50bc812fb723e102818223dc9637c04b01015c10`. GitHub release `452419158` was marked Latest stable with twelve verified assets.
 
 - Tot snoozes usage-limited project threads until the provider’s reset and resumes the same work automatically. A manual hold keeps the work paused.
 
