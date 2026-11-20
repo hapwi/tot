@@ -531,6 +531,8 @@ export interface Settings {
   [key: `task-current:${string}`]: { label: string; threadId: string; recordedAt: string };
   [key: `queued-launch:${string}`]: {
     blockingWorkId: string;
+    requestWorkId?: string;
+    launch?: Record<string, unknown>;
     inputHash?: string;
     recordedAt: string;
   } | null;

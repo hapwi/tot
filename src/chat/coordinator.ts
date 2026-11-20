@@ -179,6 +179,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   discovery: Promise<ChatCatalog> | null = null;
   instructionRefresh: Promise<void> | null = null;
   budgeting: Promise<void> | null = null;
+  private recoveredRequestSession: string | null = null;
   private reportRetryChecks: {
     key: string;
     expiresAt: number;
@@ -903,6 +904,45 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   recoverRequests() {
     const session = this.requireSession();
     if (automationPaused(this.store, session)) return false;
+    // Older hosts could consume the last queue check without launching the explicitly
+    // retained task. Recover those idle requests once per revision after a cold start.
+    const identity = JSON.stringify([session.id, session.epoch]);
+    if (
+      this.recoveredRequestSession !== identity &&
+      session.state === "idle" &&
+      !session.activeInputId
+    ) {
+      const tracked = new Set<string>();
+      for (const record of this.store.db
+        .prepare(
+          "SELECT value FROM settings WHERE key GLOB 'chat-request-review:*' AND json_extract(value,'$.sessionId')=? AND json_extract(value,'$.epoch')=? AND json_extract(value,'$.phase')<>'sent'",
+        )
+        .all(session.id, session.epoch)) {
+        const review = JSON.parse(String(record.value)) as RequestReview;
+        for (const id of review.workIds) tracked.add(id);
+      }
+      for (const row of requests(this.store, session)) {
+        if (
+          row.status !== "pending" ||
+          row.retention !== "explicit" ||
+          tracked.has(row.workId) ||
+          this.work(row.workId)?.status !== "awaiting_request_review" ||
+          requestGate(this.store, session, row)
+        )
+          continue;
+        const runId = `restored-request-${hash([session.epoch, row.workId, row.revision])}`;
+        const key = `chat-request-review:${session.id}:${runId}` as const;
+        if (!this.store.get(key))
+          this.store.set(key, {
+            sessionId: session.id,
+            epoch: session.epoch,
+            runId,
+            workIds: [row.workId],
+            phase: "pending",
+          });
+      }
+      this.recoveredRequestSession = identity;
+    }
     const saved = this.store.db
       .prepare(
         "SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*' AND json_extract(value,'$.phase')='pending' ORDER BY rowid",
@@ -921,6 +961,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     key: `chat-request-review:${string}`,
     review: RequestReview,
   ) {
+    if (review.retryAt && review.retryAt > Date.now()) return false;
     const originalRuns = new Set(
       review.workIds
         .map((id) => this.store.get(`chat-retained-request:${id}`)?.runId)
@@ -960,10 +1001,16 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       created_at: now(),
       updated_at: now(),
     };
+    const launches = ready.flatMap((row) => {
+      const wait = row?.waitingForCheckout;
+      const launch = wait && this.store.get(`queued-launch:${wait.briefId}`)?.launch;
+      return launch ? [{ workId: row!.workId, launch }] : [];
+    });
     const event = {
       kind: "tot-request-review",
       runId: review.runId,
-      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(contextRows.map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.`,
+      ...(review.revision ? { revision: review.revision } : {}),
+      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(contextRows.map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.${launches.length ? ` The checkout waits have cleared. Focus each original request and replay its exact worker_t3_thread_launch arguments: ${JSON.stringify(launches)}` : ""}`,
     };
     this.store.transaction(() => {
       this.store.put("work", work);
@@ -1012,7 +1059,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     });
     void this.dispatch(work, [event])
       .then(() => {
-        this.store.set(key, { ...review, phase: "sent" });
+        if (this.store.get(key)?.phase === "dispatching")
+          this.store.set(key, { ...review, phase: "sent" });
       })
       .catch((error) => {
         // Acceptance can be uncertain. Keep the exact command receipt; never send a second copy.
@@ -1813,6 +1861,34 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             (this.store.get(`work-kind:${workId}`) === "native-child-result" &&
               Boolean(this.store.get(`chat-native-completion:${workId}`)))),
       );
+      if (input.phase !== "terminal" && endStatus === "completed") {
+        const control = this.store.get(`chat-request-control:${workId}`);
+        const key = `chat-request-review:${session.id}:${control}` as const;
+        const review = control && this.store.get(key);
+        // A status-only reply is not delivery. Keep explicit work on the host queue while
+        // it is actionable. Worker results and user decisions have their own wake paths.
+        if (review && review.epoch === session.epoch && review.phase !== "pending") {
+          const waiting = review.workIds.filter((id) => {
+            const row = this.store.get(`chat-retained-request:${id}`);
+            return (
+              row?.status === "pending" &&
+              !requestGate(this.store, session, row) &&
+              (row.waitingForCheckout ||
+                (row.retention === "explicit" && !pendingChildren(this.store, session, id)))
+            );
+          });
+          if (waiting.length) {
+            const revision = (review.revision ?? 0) + 1;
+            this.store.set(key, {
+              ...review,
+              phase: "pending",
+              workIds: waiting,
+              revision,
+              retryAt: Date.now() + 30_000 * 2 ** Math.min(revision - 1, 5),
+            });
+          }
+        }
+      }
       // A transport terminal is not evidence that every overlapping request was addressed.
       if (!this.store.get(`workers:${workId}`, []).length)
         this.update(workId, { status: retainedStatus(this.store, workId, endStatus) });

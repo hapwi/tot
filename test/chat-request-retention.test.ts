@@ -762,6 +762,72 @@ test("completion-triggered checks never resume a stopped retained next step", (t
   assert.equal(store.get("chat-retained-request:second")?.status, "pending");
 });
 
+test("a cold host recovers a stranded explicit request and skips a cancelled one", async (t) => {
+  const { store, directory, chat, overlap, finish } = fixture(t);
+  overlap();
+  finish();
+  store.set("chat-request-review:session:run", {
+    ...store.get("chat-request-review:session:run")!,
+    phase: "sent",
+  });
+  store.set("chat-retained-request:first", {
+    ...store.get("chat-retained-request:first")!,
+    status: "cancelled",
+  });
+  chat.close();
+  const reopened = new Store(directory);
+  const restarted = new T3ChatCoordinator(
+    reopened,
+    new T3(reopened),
+    directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
+  try {
+    const session = restarted.requireSession();
+    restarted.saveSession({ ...session, state: "idle", activeInputId: null, activeRunId: null });
+    let message = "";
+    t.mock.method(restarted, "dispatch", async (_work: unknown, events: { text: string }[]) => {
+      message = events[0]!.text;
+    });
+    assert.equal(restarted.recoverRequests(), true);
+    assert.ok(message.includes('"workId":"second"'));
+    assert.ok(!message.includes('"workId":"first"'));
+    await Promise.resolve();
+    assert.equal(restarted.recoverRequests(), false);
+  } finally {
+    restarted.close();
+    reopened.close();
+  }
+});
+
+test("a status-only review of a queued launch retries after a delay and respects cancellation", async (t) => {
+  const { store, chat, overlap, finish, control } = fixture(t);
+  overlap();
+  finish();
+  const row = store.get("chat-retained-request:second")!;
+  store.set("chat-retained-request:second", {
+    ...row,
+    waitingForCheckout: { blockingWorkId: "finished-writer", briefId: "saved-brief" },
+  });
+  await control();
+  finish();
+  const key = "chat-request-review:session:run";
+  const review = store.get(key)!;
+  assert.equal(review.phase, "pending");
+  assert.ok(review.retryAt! > Date.now());
+  assert.deepEqual(review.workIds, ["first", "second"]);
+  assert.equal(chat.recoverRequests(), false);
+  store.set("chat-retained-request:first", {
+    ...store.get("chat-retained-request:first")!,
+    status: "addressed",
+  });
+  store.set(key, { ...review, retryAt: 0 });
+  store.set("chat-retained-request:second", { ...row, status: "cancelled" });
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(store.get(key)?.phase, "sent");
+});
+
 test("a pure internal follow-through turn cannot rearm itself indefinitely", async (t) => {
   const { store, chat, overlap, finish, control } = fixture(t);
   overlap();

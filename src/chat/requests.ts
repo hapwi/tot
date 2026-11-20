@@ -20,6 +20,7 @@ export interface RetainedRequest {
   runId: string;
   retained: boolean;
   retention?: "explicit" | "delegated" | "task";
+  waitingForCheckout?: { blockingWorkId: string; briefId: string };
   pendingWorkerDelivery?: { threadId: string };
   status: "pending" | "addressed" | "blocked" | "cancelled";
   reason: string | null;
@@ -27,6 +28,7 @@ export interface RetainedRequest {
 }
 export interface RequestReview {
   revision?: number;
+  retryAt?: number;
   sessionId: string;
   epoch: string;
   runId: string;
@@ -175,6 +177,7 @@ export function retainDelegatedRequest(store: Store, session: ChatProviderSessio
 }
 
 export function requestGate(store: ReadStore, session: ChatProviderSession, row: RetainedRequest) {
+  if (store.get(`task-closed:${row.workId}`)) return "The task was removed.";
   const source = store.get(`work-source:${row.workId}`);
   if (
     row.sessionId !== session.id ||
@@ -218,6 +221,12 @@ export function pendingReconciliation(store: Store, workId: string) {
     .get(workId);
 }
 export function pendingChildren(store: Store, session: ChatProviderSession, workId: string) {
+  const wait = store.get(`chat-retained-request:${workId}`)?.waitingForCheckout;
+  if (
+    wait &&
+    taskHasLiveWorker(store, store.get(`work-goal:${wait.blockingWorkId}`) ?? wait.blockingWorkId)
+  )
+    return true;
   if (pendingReconciliation(store, workId)) return true;
   const taskId = store.get(`work-goal:${workId}`) ?? workId;
   if (

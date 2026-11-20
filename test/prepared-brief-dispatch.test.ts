@@ -1,3 +1,5 @@
+import { Store } from "../src/store.ts";
+import { T3 } from "../src/t3.ts";
 import { T3ChatClient } from "../src/chat/t3-client.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -1655,18 +1657,81 @@ test("a review thread reuses the finished writer's verified worktree without mov
     assert.ok(response);
     assert.equal(JSON.parse(response).queued, true);
   }
-  const next = f.store.get("task-then:A")!.then;
-  assert.equal(next.split(preparedBriefId(review)).length, 2, "the exact brief is queued once");
-  assert.ok(next.includes(checkout));
-  assert.equal(f.calls.length, 1, "nothing launches while the checkout's writer is active");
-
+  const row = f.store.get("chat-retained-request:B")!;
+  assert.deepEqual(row.waitingForCheckout, {
+    briefId: preparedBriefId(review),
+    blockingWorkId: "A",
+  });
+  assert.equal(f.store.get("task-then:A"), null);
+  assert.equal(f.calls.length, 1);
+  const queued = f.store.get(`queued-launch:${preparedBriefId(review)}`)!;
+  const replay = queued.launch!;
+  assert.deepEqual(replay.workspaceStrategy, { kind: "existing", path: checkout });
+  const pending = f.store.db
+    .prepare("SELECT value FROM settings WHERE key GLOB 'chat-request-review:*'")
+    .all();
+  assert.equal(pending.length, 1);
+  assert.equal(f.chat.recoverRequests(), false, "the writer is still running");
   finishWriter();
-  f.store.set("work-kind:A", "provider-control");
-  const replay = JSON.parse(
-    next.slice(next.indexOf("worker_t3_thread_launch ") + "worker_t3_thread_launch ".length, -1),
+  f.store.set(
+    "workers:A",
+    f.store.get("workers:A", []).map((w) => ({ ...w, status: "completed" })),
   );
-  await f.bridge.call({ workId: "A", coordinatorRunId: "run" }, "t3_thread_launch", replay);
-  await f.bridge.call({ workId: "A", coordinatorRunId: "run" }, "t3_thread_launch", replay);
+  const recoveredStore = new Store(f.store.directory);
+  const recovered = new T3ChatCoordinator(
+    recoveredStore,
+    new T3(recoveredStore),
+    recoveredStore.directory,
+    "http://127.0.0.1:4317",
+    () => {},
+  );
+  let prompt = "",
+    controlId = "";
+  t.mock.method(recovered, "dispatch", async (work: { id: string }, events: { text: string }[]) => {
+    prompt = events[0]!.text;
+    controlId = work.id;
+  });
+  try {
+    assert.equal(
+      recovered.recoverRequests(),
+      true,
+      "a cold host schedules the launch without another user message",
+    );
+    await Promise.resolve();
+    assert.equal(recovered.recoverRequests(), false);
+  } finally {
+    recovered.close();
+    recoveredStore.close();
+  }
+  assert.ok(prompt.includes(preparedBriefId(review)));
+  const run = nativeRun("queued-review-run", "thread", "running", {
+    userMessageId: "queue-message",
+  });
+  f.store.set("provider-input:queue-input", {
+    id: "queue-input",
+    workId: controlId,
+    sessionId: "session",
+    messageId: "queue-message",
+    phase: "accepted",
+    kind: "tool-result",
+    createdAt: new Date().toISOString(),
+  });
+  f.store.set("chat-message-work:session:queue-message", controlId);
+  f.store.set("chat-message-input:session:queue-message", "queue-input");
+  t.mock.method(f.chat.rpc, "request", async () => nativeProjection({ runs: [run] }));
+  f.chat.receiveRun(run);
+  await f.chat.requestToolCall("session", { action: "focus", workId: "B", revision: row.revision });
+  const binding = { workId: "B", sourceWorkId: controlId, coordinatorRunId: run.id };
+  f.store.set("chat-retained-request:B", { ...row, status: "cancelled" });
+  await assert.rejects(f.bridge.call(binding, "t3_thread_launch", replay));
+  f.store.set("chat-retained-request:B", row);
+  await f.bridge.call(
+    binding,
+    "t3_thread_launch",
+    Object.fromEntries(Object.entries(replay).reverse()),
+  );
+  assert.equal(f.store.get("chat-retained-request:B")?.waitingForCheckout, undefined);
+  await f.bridge.call(binding, "t3_thread_launch", replay);
   assert.equal(f.calls.length, 2);
   const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
   assert.deepEqual(sent.workspaceStrategy, {

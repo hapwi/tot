@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Project-worker completions wake ready requests. Workers waiting for a busy preview checkout keep their place, and independent tracks can use separate providers and worktrees from a shared local preview commit.
+- Project-worker completions wake ready requests. Queued launches keep their original request, provider and checkout through restarts and resume when the writer finishes. Removing the task clears its queued launch, and independent tracks can use separate providers and worktrees from a shared local preview commit.
 
 - Project workers keep their existing browser tabs across follow-up messages and host restarts, including when the new message arrives without a desktop browser connection.
 - Mini chat keeps its pickers inside the panel. Hovering over the work area’s expand and sidebar controls keeps the chat and browser preview in place.
