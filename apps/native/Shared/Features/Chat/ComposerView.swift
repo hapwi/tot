@@ -108,7 +108,7 @@ struct ComposerView: View {
                 }
             }
         }
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: expanded)
+        .animation(nil, value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
@@ -175,7 +175,7 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expansion: expanded ? 1 : 0, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
+        return ComposerInputLayout(expanded: expanded, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -202,7 +202,7 @@ struct ComposerView: View {
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
-            modelControls.modifier(ComposerModelReveal(progress: expanded ? 1 : 0))
+            modelControls.opacity(expanded ? 1 : 0)
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(expanded && !voiceActive)
                 .accessibilityHidden(!expanded || voiceActive)

@@ -211,7 +211,6 @@ struct ConversationView: View {
                 // Pills keep the same small inset from the composer glass whether it is compact or expanded.
                 AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
                     .padding(.horizontal, composerInset)
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: composerInset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {
                     RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),

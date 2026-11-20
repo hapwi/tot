@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The iPhone composer switches between compact and expanded layouts without repeatedly rewrapping the draft during the keyboard transition.
+
 - On iPhone, the dictation waveform beside Send lines up with the stop square. Starting voice turns the plus into Cancel along with the waveform, with the keyboard open or closed.
 - Scrolling the iPhone conversation back to the newest message by hand hides the down arrow. Small movements near the bottom keep it hidden.
 - The iPhone transcript lays out recent history on opening and scrolls behind the composer without cutting rows off early.
@@ -89,6 +91,10 @@
 - Manage projects, personas, routines, providers and connected apps from iPhone using the same controls as desktop. The redesigned app also brings over usage limits, persona addressing and shared saved drafts with files and task references.
 
 - Native iPhone styling uses Inter, neutral surfaces and consistent container corners. iPhone remains on its separate development-build schedule.
+
+## 0.33.4 - pending publication
+
+- When search cannot retrieve the requested information, Tot’s main chat now directs the assistant to check the source in its browser during the same turn.
 
 ## 0.33.3 - 2026-11-19
 
