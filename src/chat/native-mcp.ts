@@ -624,7 +624,10 @@ export class NativeMcp {
         sources.push({ workId: work.id, sourceId: receipt.source.workId, route });
       }
     }
-    if (routes.size !== 1)
+    const { browserComputer = "request", ...input } = args;
+    if (browserComputer !== "request" && browserComputer !== "workerHost")
+      throw new Error("Choose the requesting computer or the project worker host.");
+    if (!sources.length || (browserComputer === "request" && routes.size !== 1))
       throw new Error(
         "This worker has no unambiguous accepted browser computer. Send its task from the Tot window on the computer to use; no other browser was used.",
       );
@@ -648,10 +651,10 @@ export class NativeMcp {
     await verify();
     current();
     return this.callBrowser(
-      [...routes.values()][0]!,
+      browserComputer === "workerHost" ? { binding: "host", clientId: null } : [...routes.values()][0]!,
       projection,
       operation,
-      args,
+      input,
       async (tool, input) => {
         await verify();
         current();

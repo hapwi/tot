@@ -771,7 +771,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     if (url.pathname === "/chat/apps-mcp")
-      return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req));
+      return await appConnectionGateway(chatProvider, appConnections, req, res, await body(req), workerGateway);
     if (isNativeRequest(url.pathname)) {
       nativeWeb.http(req, res);
       return;

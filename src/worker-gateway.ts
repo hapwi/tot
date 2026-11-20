@@ -15,7 +15,7 @@ const capability = {
   type: "string",
   description: "The capability from your Tot brief. It is bound to this one assignment.",
 };
-const TOOLS = [
+export const workerTools = [
   {
     name: "tot_report",
     description:
@@ -341,7 +341,7 @@ export class WorkerGateway {
           serverInfo: { name: "tot-worker", version: "2" },
         });
       if (body.method === "ping") return respond({});
-      if (body.method === "tools/list") return respond({ tools: TOOLS });
+      if (body.method === "tools/list") return respond({ tools: workerTools });
       if (body.method === "tools/call") {
         try {
           const result = await this.call(String(body.params?.name), body.params?.arguments);
