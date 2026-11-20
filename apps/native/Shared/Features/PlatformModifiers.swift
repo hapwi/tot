@@ -161,6 +161,7 @@ struct DockSlot<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let present: Bool
     var insertion: AnyTransition = .move(edge: .bottom).combined(with: .opacity)
+    var removal: AnyTransition = .dockContraction
     @ViewBuilder let content: Content
     @State private var height: CGFloat = 0
 
@@ -168,7 +169,7 @@ struct DockSlot<Content: View>: View {
         if present {
             content
                 .onGeometryChange(for: CGFloat.self, of: \.size.height) { height = $0 }
-                .transition(.asymmetric(insertion: insertion, removal: .dockContraction))
+                .transition(.asymmetric(insertion: insertion, removal: removal))
         } else if !reduceMotion, height > 0 {
             Color.clear.frame(height: height)
                 .accessibilityHidden(true).allowsHitTesting(false)

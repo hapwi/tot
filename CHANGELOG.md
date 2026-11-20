@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- On iPhone, Tot’s chat avatar follows the toolbar marble’s activity colors and motion setting. Projects without artwork show a full folder outline in the activity bar, task cards and Settings.
+- Working cards above the iPhone composer ease in and pop out as their neighbors slide into place. Reduce Motion keeps the changes immediate.
+
 - A sent iPhone message appears at its final size and slides into place. The Send button keeps its solid circle as it switches back to dictation.
 
 - The iPhone composer’s attachment button has a smaller, higher-contrast plus in both layouts.

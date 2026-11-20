@@ -504,13 +504,17 @@ struct SpeakerHeader: View {
     }
 }
 
-/// A still rendering of Tot's marble for transcript headers; the live orb stays in the toolbar.
-struct TotAvatar: View {
+/// Only visible transcript headers need a live marble. Keep their layout fixed during scrolling.
+private struct TotAvatar: View {
+    @Environment(\.companionMood) private var mood
+    @State private var visible = false
+
     var body: some View {
-        Circle()
-            .fill(RadialGradient(colors: [Color(red: 0.86, green: 0.8, blue: 1), Color(red: 0.55, green: 0.42, blue: 0.9), Color(red: 0.3, green: 0.2, blue: 0.55)],
-                                 center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: 16))
-            .overlay { Circle().strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
+        Image(mood == "waiting" ? "MarbleWaiting" : mood == "idle" ? "Marble" : "MarbleWorking")
+            .resizable().scaledToFit()
+            .hueRotation(.degrees(mood == "settled" ? -60 : 0))
+            .overlay { if visible { CompanionView() } }
+            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
             .accessibilityHidden(true)
     }
 }
