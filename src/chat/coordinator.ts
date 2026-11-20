@@ -1,3 +1,4 @@
+import { AgentTerminals, terminalTool } from "./agent-terminals.ts";
 import { isDeepStrictEqual } from "node:util";
 import { answerValues, type ClientAnswer } from "../shared/client-answers.ts";
 import { terminalRunStatuses } from "../shared/live-thread.ts";
@@ -191,6 +192,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   catalogSubscription = false;
   rpc;
   live;
+  terminals;
   workerMcp;
   threadWatchHost;
   instructionUnsubscribe;
@@ -217,6 +219,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
   ) {
     super(store, worker, directory, origin, notify, true);
     this.rpc = new T3ChatClient(store);
+    this.terminals = new AgentTerminals(this.rpc);
     this.live = new LiveThread();
     this.workerMcp = new WorkerMcp(this);
     this.threadWatchHost = new ThreadWatchHost(this);
@@ -3608,6 +3611,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         result = {
           tools: [
             ...(!child || registeredPersona() ? [usageTool] : []),
+            ...(!consultation ? [terminalTool] : []),
             ...appTools,
             ...(child
               ? (await this.nativeMcp.catalog(claims)).filter(
@@ -3647,6 +3651,21 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             assertInvocation,
           );
           return reply(200, { jsonrpc: "2.0", id: body.id, result });
+        }
+        if (child && params.name === terminalTool.name) {
+          if (consultation || !childProjection)
+            throw new Error("Terminal access is unavailable in this consultation.");
+          const value = await this.terminals.call(
+            childProjection,
+            (params.arguments ?? {}) as Record<string, unknown>,
+            false,
+            assertInvocation,
+          );
+          return reply(200, {
+            jsonrpc: "2.0",
+            id: body.id,
+            result: { content: [{ type: "text", text: JSON.stringify(value) }] },
+          });
         }
         if (child && params.name === personaRoutineTool.name) {
           if (!registeredPersona() || !childProjection)
@@ -3839,6 +3858,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             this.store.get(`work-kind:${work.id}`) === "request-control"
           )
             this.source(binding).assertCurrent();
+          if (params.name === terminalTool.name) {
+            if (this.store.get(`report-only:${work.id}`)) throw new Error("This update can only report a result.");
+            this.source(binding).assertCurrent();
+            const value = await this.terminals.call(
+              projection,
+              (params.arguments ?? {}) as Record<string, unknown>,
+              true,
+              () => {
+                assertInvocation();
+                this.source(binding).assertCurrent();
+              },
+            );
+            return reply(200, {
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { content: [{ type: "text", text: JSON.stringify(value) }] },
+            });
+          }
           const assertAppInvocation = async () => {
             assertInvocation();
             const instance = (await this.rpc.config()).providers.find(

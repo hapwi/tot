@@ -25,7 +25,7 @@ export const processTools = [
   {
     name: "tot_run",
     description:
-      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: starting a dev server, running a script, checking status. It waits at most waitSeconds (default 15, max 30), returning as soon as the output contains waitFor text, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
+      "Run a shell command yourself in a registered project's folder, without handing it to a project thread. Use it for quick actions the user asks for: running a script or checking status. Use tot_terminal for dev servers in the active checkout so they appear in Terminals. It waits at most waitSeconds (default 15, max 30), returning as soon as the output contains waitFor text, the command exits, or the wait ends. A command still running keeps running in the background; check it later with tot_process. Code changes and long investigations still go to project threads. After starting a server the user wants to see, open the returned url yourself with tot_browser_open.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -1,3 +1,4 @@
+import { terminalTool } from "./agent-terminals.ts";
 import {
   groupedProjectTools,
   isGroupedProjectTool,
@@ -130,6 +131,7 @@ export async function appConnectionGateway(
       typeof name === "string" &&
       !name.startsWith("app_") &&
       !isIssueTool(name) &&
+      name !== terminalTool.name &&
       name !== BROWSER_ACT &&
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
@@ -172,6 +174,7 @@ export async function appConnectionGateway(
       result = {
         tools: [
           ...catalog.tools.filter((tool) => !isIssueTool(tool.name)),
+          terminalTool,
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
           ...(compatible ? apps.tools(identity) : []),
         ],
@@ -184,7 +187,25 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (isIssueTool(name)) {
+      if (name === terminalTool.name) {
+        browserRequest = true;
+        const { projection, source } = await currentSession();
+        const run = projection.runs.find(
+          (r) =>
+            r.providerThreadId === source.id &&
+            ["preparing", "starting", "running", "waiting"].includes(r.status),
+        );
+        const guard = () => {
+          if (
+            !run ||
+            chat.rpc.runtime().environmentId !== identity.environmentId ||
+            chat.store.get(`stopped-run:${run.id}`)
+          )
+            throw new Error("This worker run ended or stopped.");
+        };
+        const value = await chat.terminals.call(projection, args, false, guard);
+        result = { content: [{ type: "text", text: JSON.stringify(value) }] };
+      } else if (isIssueTool(name)) {
         if (!isIssueRead(name))
           throw new Error("Project workers can read the local issues assigned to their project.");
         const { projection, source } = await currentSession();

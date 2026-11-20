@@ -71,6 +71,7 @@ const writes: Record<string, string> = {
   "/api/chat/cancel": "work:manage",
   "/api/chat/pause": "work:manage",
   "/api/chat/resume": "work:manage",
+  "/api/terminals/stop": "work:manage",
   "/api/usage/refresh": "settings:write",
   "/api/usage/redeem": "settings:write",
   "/api/providers/check": "settings:write",
@@ -141,6 +142,7 @@ const writes: Record<string, string> = {
   "/api/releases/receipt": "work:manage",
 };
 const reads = new Set([
+  "/api/terminals",
   "/api/usage/limits",
   "/api/host-links",
   "/api/fleet",
