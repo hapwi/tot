@@ -140,7 +140,7 @@ export async function appConnectionGateway(
       !browserOperation(name);
     if (body.id == null || (body.method !== "tools/list" && !nativeCall))
       await native.rpc("ping", {});
-    const currentSession = async () => {
+    const readSession = async () => {
       const [projection, config] = await Promise.all([
         chat.rpc.request("orchestration.getThreadProjection", { threadId: identity.threadId }),
         chat.rpc.config(),
@@ -153,15 +153,17 @@ export async function appConnectionGateway(
       const instance = config.providers.find(
         (provider) => provider.instanceId === identity.providerInstanceId,
       );
-      if (
-        projection.thread.id !== identity.threadId ||
-        !source ||
-        projection.thread.activeProviderThreadId !== source.id
-      )
-        throw new Error("This provider session was replaced.");
-      const compatible = appProviderAvailable(instance) && instance?.driver === source.driver;
+      if (projection.thread.id !== identity.threadId) throw new Error("Invalid project thread.");
+      const compatible = !!source && appProviderAvailable(instance) && instance?.driver === source.driver;
       return { projection, source, compatible };
     };
+    const activeSession = (session: Awaited<ReturnType<typeof readSession>>) => {
+      const { projection, source } = session;
+      if (!source || projection.thread.activeProviderThreadId !== source.id)
+        throw new Error("This provider session was replaced.");
+      return { ...session, source };
+    };
+    const currentSession = async () => activeSession(await readSession());
     if (body.id == null) return reply(202);
     let result;
     if (body.method === "initialize")
@@ -172,7 +174,12 @@ export async function appConnectionGateway(
       };
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
-      const [tools, { compatible }] = await Promise.all([listMcpTools(native), currentSession()]);
+      const [tools, session] = await Promise.all([listMcpTools(native), readSession()]);
+      // The provider can discover tools before its thread becomes active in the projection.
+      // Listing the built-ins only needs its authenticated native catalog. Calls still check the run.
+      const compatible = session.projection.thread.activeProviderThreadId
+        ? activeSession(session).compatible
+        : false;
       const catalog = groupedProjectTools(projectBrowserTools(tools));
       projectAliases.set(native, catalog.aliases);
       result = {

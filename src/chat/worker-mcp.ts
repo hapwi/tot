@@ -28,6 +28,7 @@ import { workspaceBinding } from "../project-routing.ts";
 import { checkedTaskContract, assertContractScope } from "../task-contract.ts";
 import {
   mintWorkerCapability,
+  hasSignedWorkerTools,
   workerReportingChannels,
   workerReportingRoute,
   workerReportingInstructions,
@@ -970,14 +971,24 @@ export class WorkerMcp {
         content = `${content}\n\nAnother thread is also working in this checkout right now. Leave files it is changing alone and check git status before committing.`;
       // Preparing a first correction can precede its canonical goal association. Bind the report
       // capability to the accepted owner, not that temporary source identity.
-      const reportToken = content.match(
-        /Report to Tot\. Send short typed reports while you work(?:, with your own threadId and| with) capability (totcap_[\w-]+)/,
-      )?.[1];
-      if (selectedBrief && reportToken) {
-        const channels = workerReportingChannels(store, worker.connection());
+      const reporting = selectedBrief?.content.split("\n\n").findLast(
+        (section) =>
+          section === nativeWorkerReporting ||
+          (section.startsWith("Report to Tot. Send short typed reports while you work") &&
+            section.includes("\nHandoff JSON shape: ")),
+      );
+      const reportToken = reporting?.match(/capability (totcap_[\w-]+)/)?.[1];
+      const connection = worker.connection();
+      const bundled = hasSignedWorkerTools(connection);
+      if (selectedBrief && reporting && contract && (reportToken || bundled)) {
+        const channels = workerReportingChannels(store, connection);
+        // The bundled gateway travels with the backend. Refresh only the generated reporting
+        // paragraph of older briefs, retaining the original task and continuation constraints.
         if (
-          !(channels.mcp || channels.url) ||
-          !content.includes(workerReportingInstructions(reportToken, channels))
+          !bundled &&
+          (!reportToken ||
+            !(channels.mcp || channels.url) ||
+            reporting !== workerReportingInstructions(reportToken, channels))
         )
           throw new Error(
             "The prepared brief's reporting channel changed. Prepare a fresh brief before dispatching it.",
@@ -988,11 +999,17 @@ export class WorkerMcp {
           environmentId,
           scope: hash([requestKey, contract]),
         });
-        content = content.replaceAll(reportToken, token);
+        const updated = workerReportingInstructions(token, channels);
+        const update = (text: string) => {
+          const start = text.lastIndexOf(reporting);
+          if (start < 0) throw new Error("The prepared brief's reporting instructions are missing.");
+          return text.slice(0, start) + updated + text.slice(start + reporting.length);
+        };
+        content = update(content);
         dispatchBrief = {
           ...selectedBrief,
           content,
-          message: selectedBrief.message.replaceAll(reportToken, token),
+          message: update(selectedBrief.message),
         };
       }
       const workflowWorkId = scopedSend ? requestWorkId : (owner?.id ?? requestWorkId);
