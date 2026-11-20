@@ -1544,6 +1544,14 @@ async function start() {
       try {
         if ((await service.probe(8000)) === "ready") {
           missed = 0;
+          if (desktopWindow.isDestroyed() || preparingAppUpdate) return;
+          if (desktopWindow.webContents.isCrashed()) {
+            // The host can be healthy after Chromium loses the chat process.
+            // Recover just the page, at the existing monitor cadence.
+            page.failed();
+            void loadService();
+            return;
+          }
           watchService();
           return;
         }

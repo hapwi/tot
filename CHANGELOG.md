@@ -4,6 +4,8 @@
 
 ## 0.35.0 - pending publication
 
+- Desktop Tot reloads the chat in the same window if its renderer exits while the host is healthy.
+
 - Grok shows the weekly or monthly allowance after a reset when billing supplies the complete period and omits the zero usage percentage.
 
 - Workers can correct a truncated handoff credential and retry the report with the host’s specific error.
