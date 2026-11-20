@@ -21,8 +21,12 @@ struct ComposerInputLayout: Layout {
     private var progress: CGFloat { Self.controlProgress(at: expansion) }
     private var insetAdjustment: CGFloat { compactInset * (expansion - progress) }
 
+    // In the idle pill, the editor starts immediately after the 44-point attachment target.
+    private let compactAttachmentX: CGFloat = 2
+    private var compactEditorX: CGFloat { compactAttachmentX + 44 }
+
     private func editorWidth(in width: CGFloat) -> CGFloat {
-        let compact = 68 + actionsWidth
+        let compact = compactEditorX + 12 + actionsWidth
         return max(1, width - 2 * insetAdjustment - (compact + (32 - compact) * progress))
     }
 
@@ -45,8 +49,10 @@ struct ComposerInputLayout: Layout {
         let expandedTopFromBottom = editor.height + 48
         let editorY = bounds.maxY - (compactTopFromBottom + (expandedTopFromBottom - compactTopFromBottom) * progress)
 
-        subviews[0].place(at: CGPoint(x: left + 8, y: rowY), anchor: .leading, proposal: .init(width: 44, height: 44))
-        subviews[1].place(at: CGPoint(x: left + 56 - 44 * progress, y: editorY),
+        let attachmentX = compactAttachmentX + (8 - compactAttachmentX) * progress
+        let editorX = compactEditorX + (12 - compactEditorX) * progress
+        subviews[0].place(at: CGPoint(x: left + attachmentX, y: rowY), anchor: .leading, proposal: .init(width: 44, height: 44))
+        subviews[1].place(at: CGPoint(x: left + editorX, y: editorY),
                           anchor: .topLeading, proposal: .init(width: editorWidth, height: editor.height))
         subviews[2].place(at: CGPoint(x: left + 56, y: rowY), anchor: .leading,
                           proposal: .init(width: toolbarWidth, height: 44))
