@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project workers use the saved workspace project-work model when a launch omits an override. Tot checks that model against the worker’s catalog before launch.
+
 - On iPhone, Tot’s chat avatar follows the toolbar marble’s activity colors and motion setting. Projects without artwork show a full folder outline in the activity bar, task cards and Settings.
 - Working cards above the iPhone composer ease in and pop out as their neighbors slide into place. Reduce Motion keeps the changes immediate.
 

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { requestedModelSelection } from "../src/chat/requested-provider.ts";
+import { requestedModelSelection, savedProjectModel } from "../src/chat/requested-provider.ts";
 
 const catalog = {
   providers: [
@@ -56,4 +56,41 @@ test("no pick without a clear single provider request", () => {
   assert.equal(requestedModelSelection(store, "compare how claude and codex would do it"), null);
   assert.equal(requestedModelSelection(store, "the claude api returns 500 on /chat"), null);
   assert.equal(requestedModelSelection(store, "ask cursor to do it"), null);
+});
+
+test("project launches resolve the saved default against the worker catalog", () => {
+  const previous = {
+    providerId: "codex",
+    modelId: "gpt-6.1-sol",
+    options: { reasoningEffort: "high" },
+  };
+  let fact: { value: string } | undefined = {
+    value:
+      "Use GPT-6.2 Sol as the default model for project work instead of GPT-6.1, unless the user specifies otherwise.",
+  };
+  const saved = {
+    statement: () => ({ get: () => fact }),
+    get: () => previous,
+  } as unknown as Parameters<typeof savedProjectModel>[0];
+  const providers = [
+    {
+      providerInstanceId: "codex",
+      models: [
+        { id: "gpt-6.1-sol", label: "GPT-6.1 Sol" },
+        {
+          id: "gpt-6.2-sol",
+          label: "GPT-6.2 Sol",
+          options: [{ id: "reasoningEffort", type: "select", options: [{ id: "high" }] }],
+        },
+      ],
+    },
+  ] as Parameters<typeof savedProjectModel>[1];
+  assert.deepEqual(savedProjectModel(saved, providers), {
+    instanceId: "codex",
+    model: "gpt-6.2-sol",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  });
+  assert.throws(() => savedProjectModel(saved, []), /saved project-work model/);
+  fact = undefined;
+  assert.equal(savedProjectModel(saved, providers), null);
 });
