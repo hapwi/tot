@@ -32,7 +32,23 @@ export function requestedModelSelection(store: Pick<Store, "get">, text: string)
   const providers = (catalog?.providers ?? []).filter(
     (provider) => provider.enabled && provider.models?.length,
   );
-  const lower = ` ${text.toLowerCase()} `;
+  // A correction often names both the rejected model and its replacement.
+  const lower = ` ${text.toLowerCase()} `.replace(
+    /\b(?:don['’]?t|do not|never)\s+(?:use|ask|keep)\s+[\w.-]+/g,
+    " ",
+  );
+  const namedModels = providers.flatMap((provider) =>
+    (provider.models ?? [])
+      .filter((model) => {
+        const label = escape(model.slug.replace(/^gpt-/i, "")).replaceAll("-", "[ -]");
+        return new RegExp(`\\b(?:use|using|switch to|with)\\s+(?:gpt[ -])?${label}\\b`, "i").test(
+          lower,
+        );
+      })
+      .map((model) => ({ instanceId: provider.instanceId, model: model.slug })),
+  );
+  if (namedModels.length === 1) return namedModels[0]!;
+  if (namedModels.length > 1) return null;
   const familyRequest = lower.match(
     /\b(?:ask|have|use|keep|let|with|why did you stop)\s+(opus|sonnet|haiku)\b/,
   )?.[1];

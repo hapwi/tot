@@ -16,6 +16,16 @@ test("a named dev server starts once in the worker checkout and can be stopped b
       opts: { onItem?: (v: unknown) => void },
     ) => {
       calls.push({ name, arg });
+      if (name === "orchestration.getThreadProjection")
+        return {
+          thread: {
+            id: arg.threadId,
+            projectId: "project",
+            worktreePath: "/integration",
+            runtimeMode: arg.threadId === "reader" ? "approval-required" : "full-access",
+            interactionMode: "default",
+          },
+        };
       if (name === "subscribeTerminalMetadata")
         opts.onItem?.({ type: "snapshot", terminals: rows });
       if (name === "terminal.open") rows.push({ ...arg, status: "running" });
@@ -82,5 +92,16 @@ test("a named dev server starts once in the worker checkout and can be stopped b
   assert.deepEqual(calls.at(-1)?.arg, { ...target, data: `exec "$SHELL" -ic 'dev-preview'\r` });
   await invoke({ ...target, action: "stop" }, "Tot", true);
   assert.equal(rows.length, 0);
+  await assert.rejects(
+    invoke({ ...start, threadId: "preview" }, "persona"),
+    /owned by this thread/,
+  );
+  await assert.rejects(invoke({ ...start, threadId: "reader" }, "Tot", true), /full-access/);
+  await invoke({ ...start, threadId: "preview" }, "Tot", true);
+  await invoke({ ...start, threadId: "preview" }, "Tot", true);
+  assert.deepEqual(
+    rows.map((row) => [row.threadId, row.cwd]),
+    [["preview", "/integration"]],
+  );
   await assert.rejects(service.stop("worker", undefined), /managed terminal/);
 });

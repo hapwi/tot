@@ -73,7 +73,8 @@ function acceptance(value: unknown): NativeMcpAcceptance {
   };
 }
 import { preparedBriefForId, preparedBriefForMessage, preparedBriefId } from "./developer-brief.ts";
-import { defaultWorkerSelection } from "./requested-provider.ts";
+import { mergeRetained } from "../accepted-runs.ts";
+import { defaultWorkerSelection, requestedModelSelection } from "./requested-provider.ts";
 import { withResolvedEffort } from "../shared/reasoning-effort.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
@@ -88,6 +89,7 @@ import {
   isolatedWorkspace,
   isolatesOnBusyCheckout,
   reserveAvailableScope,
+  snoozedWriter,
   WriterBusyError,
   type WorkspaceBinding,
 } from "../autonomous-coordination.ts";
@@ -944,7 +946,8 @@ export class WorkerMcp {
       // to the provider's own unrecorded default. An explicit effort is kept as chosen.
       if (isRecord(args.modelSelection)) {
         const selection = args.modelSelection;
-        const instanceId = selection.instanceId ?? selection.providerInstanceId;
+        const instanceId =
+          selection.instanceId ?? selection.providerInstanceId ?? selection.provider;
         const modelId = selection.model ?? selection.modelId;
         const model = catalog.providers
           ?.find((provider) => provider.providerInstanceId === instanceId)
@@ -952,7 +955,8 @@ export class WorkerMcp {
         const saved = store.get("selection");
         if (model)
           args.modelSelection = {
-            ...selection,
+            instanceId,
+            model: model.id,
             options: withResolvedEffort(
               selection.options ?? [],
               model,
@@ -1097,6 +1101,32 @@ export class WorkerMcp {
     }
     applySpecialist(store, name, args);
     const key = requestKey;
+    // A genuine model correction can keep a usage-limited task and its checkout while
+    // assigning a new thread. A model choice made by the coordinator alone cannot do this.
+    const replacementSource =
+      selectedBrief && store.get(`provider-input:${selectedBrief.sourceWorkId}`);
+    const waitKey = `task-budget-wait:${canonicalTaskId(store, requestWorkId)}` as const;
+    const requestedProvider =
+      launch &&
+      selectedBrief &&
+      projectId &&
+      store.get(waitKey) &&
+      worker.connection()?.owner === "tot" &&
+      replacementSource?.kind === "user" &&
+      (replacementSource.assignmentWorkId === requestWorkId ||
+        selectedBrief.sourceWorkId === requestWorkId) &&
+      replacementSource.runId === selectedBrief.runId
+        ? requestedModelSelection(store, chat.work(selectedBrief.sourceWorkId)?.request ?? "")
+        : null;
+    const replacement =
+      requestedProvider &&
+      projectId &&
+      !contract?.readOnly &&
+      isRecord(args.modelSelection) &&
+      args.modelSelection.instanceId === requestedProvider.instanceId &&
+      args.modelSelection.model === requestedProvider.model
+        ? snoozedWriter(store, requestWorkId, projectId, environmentId, requestedProvider.instanceId)
+        : null;
     const slot =
       `native-mcp-pending:${requestWorkId}:${args.projectId ?? threadId ?? name}` as const;
     if (launch || send) {
@@ -1139,19 +1169,30 @@ export class WorkerMcp {
       // Read-only reviews can share the selected checkout without a writer reservation.
       if (launch && !contract?.readOnly) {
         const reserve = (workspace: WorkspaceBinding) =>
-          reserveAvailableScope(store, worker, {
-            workId: requestWorkId,
-            projectId: projectId!,
-            environmentId,
-            receiptKey: key,
-            workspace,
-            scope: selectedBrief?.coordination ?? {
-              key: requestWorkId,
-              files: ["*"],
-              dependsOn: [],
-              integrationOwnerWorkId: requestWorkId,
+          reserveAvailableScope(
+            store,
+            worker,
+            {
+              workId: requestWorkId,
+              projectId: projectId!,
+              environmentId,
+              receiptKey: key,
+              workspace,
+              scope: selectedBrief?.coordination ?? {
+                key: requestWorkId,
+                files: ["*"],
+                dependsOn: [],
+                integrationOwnerWorkId: requestWorkId,
+              },
             },
-          });
+            replacement?.routingReceipt && replacement.runId
+              ? {
+                  receiptKey: replacement.routingReceipt,
+                  runId: replacement.runId,
+                  provider: requestedProvider!.instanceId,
+                }
+              : undefined,
+          );
         // Local source absent from HEAD must stay in the project folder: an automatic
         // worktree would silently omit uncommitted/untracked files or an empty initial tree.
         const localRootRequired =
@@ -1185,6 +1226,7 @@ export class WorkerMcp {
       store.set(key, {
         contract,
         phase: "uncertain",
+        ...(replacement ? { replacesRunId: replacement.runId } : {}),
         environmentId,
         source: verified.provenance,
         tool: name,
@@ -1330,9 +1372,30 @@ export class WorkerMcp {
               recordedAt: new Date().toISOString(),
             });
           const workers = store.get(`workers:${workId}`, []);
+          if (replacement) {
+            store.set(
+              `accepted-runs:${workId}`,
+              mergeRetained(store.get(`accepted-runs:${workId}`, []), [replacement]),
+            );
+            // Keep the immutable acceptance history; retire only its superseded writer lease and timer.
+            store.delete(`focused-scope:${hash(replacement.routingReceipt)}`);
+            if (store.get(waitKey)?.runId === replacement.runId) store.delete(waitKey);
+            const inspectionKey =
+              `budget-inspection:${canonicalTaskId(store, workId)}:${replacement.runId}` as const;
+            const inspection = store.get(inspectionKey);
+            if (inspection) store.set(inspectionKey, { ...inspection, phase: "none" });
+          }
           const previous = workers.find((item) => item.threadId === accepted.threadId);
           store.set(`workers:${workId}`, [
-            ...workers.filter((item) => item.threadId !== accepted.threadId),
+            ...workers.filter(
+              (item) =>
+                item.threadId !== accepted.threadId &&
+                !(
+                  replacement &&
+                  item.threadId === replacement.threadId &&
+                  item.runId === replacement.runId
+                ),
+            ),
             {
               ...previous,
               threadId: accepted.threadId,

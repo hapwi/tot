@@ -2,6 +2,7 @@ import { bindOrderedContinuation } from "../src/ordered-work.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Store } from "../src/store.ts";
+import { TaskLifecycle } from "../src/task-lifecycle.ts";
 import { T3 } from "../src/t3.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import {
@@ -426,6 +427,52 @@ test("request check focuses the original owner; addressing intake cannot complet
   assert.equal(store.get("provider-outcome:first"), null);
   assert.equal(store.get("chat-retained-request:second")?.status, "pending");
   assert.throws(() => chat.source(binding).assertCurrent());
+});
+
+test("a background review lists only its scope and can submit its user's own task for completion", async (t) => {
+  const { store, chat, overlap, finish, control } = fixture(t);
+  overlap();
+  finish();
+  await control();
+  const review = store.get("chat-request-review:session:run")!;
+  store.set("chat-request-review:session:run", { ...review, workIds: ["first"] });
+  const list = (await chat.requestToolCall("session", { action: "read" })) as {
+    items: { workId: string }[];
+  };
+  assert.deepEqual(
+    list.items.map((row) => row.workId),
+    ["first"],
+  );
+  await chat.requestToolCall("session", { action: "focus", workId: "first", revision: 1 });
+  store.set("workers:first", [
+    {
+      threadId: "worker",
+      runId: "worker-run",
+      status: "completed",
+      projectId: "project",
+      environmentId: "tot",
+    },
+  ]);
+  chat.taskLifecycle = new TaskLifecycle(store, chat.worker);
+  const request = {
+    action: "complete",
+    workId: "first",
+    requestId: "local",
+    reason: "Checked the result",
+    evidence: "Investigate the slow Mac update",
+  };
+  const receipt = (await chat.tool("session", "tot_lifecycle", request)) as { status: string };
+  assert.equal(receipt.status, "queued");
+  const saved = store.get("task-lifecycle-command:local")!.receipt;
+  assert.ok("authority" in saved && saved.authority?.workId === "first");
+  await assert.rejects(
+    chat.tool("session", "tot_lifecycle", { ...request, workId: "second" }),
+    /exact current user authority/,
+  );
+  await assert.rejects(
+    chat.tool("session", "tot_lifecycle", { ...request, action: "close-out" }),
+    /exact current user authority/,
+  );
 });
 
 for (const guard of ["stop", "hold", "epoch", "stopped-run", "blocked"]) {

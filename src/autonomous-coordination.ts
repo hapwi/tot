@@ -374,6 +374,7 @@ export function reserveFocusedScope(
 // Recheck it for every dispatch; never turn a saved task status into a permanent lease release.
 const terminalRun = ["completed", "failed", "interrupted", "cancelled", "rolled_back"];
 interface NativeWriter {
+  failedRunId?: string;
   idle: boolean;
   retired?: boolean;
   worktreePath?: string | null;
@@ -431,33 +432,122 @@ async function nativeWriter(
     queue.nextCursor == null;
   return {
     idle,
+    failedRunId: idle && latest.status === "failed" ? latest.runId : undefined,
     retired: idle && Boolean(page.thread.settled || page.thread.archived),
     worktreePath: page.thread.worktreePath,
   };
+}
+
+/** The previous writer may be replaced only while its exact provider-limit snooze is still armed. */
+export function snoozedWriter(
+  store: Store,
+  workId: string,
+  projectId: string,
+  environmentId: string,
+  nextProvider: string,
+) {
+  const id = canonicalTaskId(store, workId);
+  const wait = store.get(`task-budget-wait:${id}`);
+  if (
+    !wait ||
+    wait.workId !== workId ||
+    wait.projectId !== projectId ||
+    wait.environmentId !== environmentId ||
+    wait.phase !== "waiting" ||
+    wait.providerInstanceId === nextProvider ||
+    !wait.runId ||
+    continuationGate(store, workId)
+  )
+    return null;
+  const inspection = store.get(`budget-inspection:${id}:${wait.runId}`);
+  if (
+    inspection?.phase !== "armed" ||
+    inspection.nativeRecovery !== "snoozed" ||
+    inspection.threadId !== wait.threadId ||
+    inspection.runId !== wait.runId ||
+    !(Date.parse(inspection.resetAt ?? "") > Date.now())
+  )
+    return null;
+  return (
+    store
+      .get(`workers:${workId}`, [])
+      .find(
+        (owner) =>
+          owner.environmentId === environmentId &&
+          owner.projectId === projectId &&
+          owner.threadId === wait.threadId &&
+          owner.runId === wait.runId &&
+          owner.status === "failed" &&
+          owner.routingReceipt?.startsWith("native-mcp:"),
+      ) ?? null
+  );
 }
 
 export async function reserveAvailableScope(
   store: Store,
   t3: T3,
   input: Omit<Reservation, "recordedAt">,
+  replacement?: { receiptKey: string; runId: string; provider: string },
 ): Promise<void> {
-  const before = digest(
-    store.db
-      .prepare(
-        "SELECT key,value FROM settings WHERE key GLOB 'focused-scope:*' OR key GLOB 'workers:*'",
+  const snapshot = () => {
+    const reservations = store.db
+      .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
+      .all()
+      .map((row) => objectJson(String(row.value)) as unknown as Reservation)
+      .filter(
+        (reservation) =>
+          reservation.projectId === input.projectId &&
+          reservation.environmentId === input.environmentId,
+      );
+    const owners = store
+      .statement(
+        "SELECT s.value FROM settings s JOIN work w ON w.id = substr(s.key, 9) WHERE s.key GLOB 'workers:*' ORDER BY s.key",
       )
-      .all(),
-  );
+      .all()
+      .flatMap((row) => (JSON.parse(String(row.value)) ?? []) as AcceptedOwner[])
+      .filter((owner) => owner.environmentId === input.environmentId);
+    const bound = new Set<string>(),
+      relevant = new Set<string>();
+    const checks = reservations.flatMap((reservation) => {
+      const receipt = store.get<Receipt>(reservation.receiptKey);
+      if (receipt?.accepted?.threadId) bound.add(receipt.accepted.threadId);
+      if (
+        !reservation.workspace ||
+        (!sameCheckout(reservation.workspace, input.workspace) &&
+          canonicalTaskId(store, reservation.workId) !== canonicalTaskId(store, input.workId))
+      )
+        return [];
+      if (receipt?.accepted?.threadId) relevant.add(receipt.accepted.threadId);
+      return [[reservation, receipt?.phase, receipt?.accepted]];
+    });
+    const checkedOwners = owners.filter(
+      (owner) =>
+        relevant.has(owner.threadId) ||
+        (input.workspace.type === "root" &&
+          owner.projectId === input.projectId &&
+          !bound.has(owner.threadId) &&
+          trackedWriter.includes(owner.status)),
+    );
+    return {
+      owners,
+      reservations,
+      basis: digest([
+        checks,
+        checkedOwners.map((owner) => [
+          ownerKey(owner),
+          owner.status,
+          owner.projectId,
+          owner.delegatedFrom,
+          owner.routingReceipt,
+        ]),
+      ]),
+    };
+  };
+  const { owners, reservations, basis } = snapshot();
   const idle = new Set<string>();
   const retired = new Set<string>();
+  let replaced = false;
   const availableOwners = new Set<string>();
-  const owners = store
-    .all("work")
-    .flatMap((work) => store.get<AcceptedOwner[]>(`workers:${work.id}`, []) ?? []);
-  const reservations = store.db
-    .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
-    .all()
-    .map((row) => objectJson(String(row.value)) as unknown as Reservation);
   for (const reservation of reservations) {
     if (
       reservation.environmentId !== input.environmentId ||
@@ -485,7 +575,15 @@ export async function reserveAvailableScope(
       ),
     );
     if (statuses.every((status) => status.idle)) idle.add(reservation.receiptKey);
-    if (statuses.every((status) => status.retired)) retired.add(reservation.receiptKey);
+    if (
+      replacement?.receiptKey === reservation.receiptKey &&
+      reservation.workId === input.workId &&
+      reservation.scope.key === input.scope.key &&
+      statuses.every((status) => status.idle && status.failedRunId === replacement.runId)
+    ) {
+      replaced = true;
+      retired.add(reservation.receiptKey);
+    } else if (statuses.every((status) => status.retired)) retired.add(reservation.receiptKey);
   }
   if (input.workspace.type === "root")
     for (const owner of owners) {
@@ -506,18 +604,15 @@ export async function reserveAvailableScope(
       const status = await nativeWriter(t3, owner);
       if (status.idle || status.worktreePath) availableOwners.add(ownerKey(owner));
     }
-  if (
-    t3.connection()?.environmentId !== input.environmentId ||
-    before !==
-      digest(
-        store.db
-          .prepare(
-            "SELECT key,value FROM settings WHERE key GLOB 'focused-scope:*' OR key GLOB 'workers:*'",
-          )
-          .all(),
-      )
-  )
+  if (t3.connection()?.environmentId !== input.environmentId || basis !== snapshot().basis)
     throw new Error("Checkout ownership changed during native completion verification.");
+  if (
+    replacement &&
+    (!replaced ||
+      snoozedWriter(store, input.workId, input.projectId, input.environmentId, replacement.provider)
+        ?.runId !== replacement.runId)
+  )
+    throw new Error("The prior worker is no longer idle at its recorded provider limit.");
   reserveFocusedScope(store, input, idle, retired, availableOwners);
 }
 

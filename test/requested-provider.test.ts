@@ -10,6 +10,7 @@ const catalog = {
       displayName: "Codex",
       enabled: true,
       models: [
+        { slug: "gpt-6.2-sol" },
         { slug: "gpt-6.1-terra", name: "GPT-6.1 Terra" },
         { slug: "gpt-6-astra", isDefault: true },
       ],
@@ -63,6 +64,11 @@ test("a request naming one provider picks it, and a named model", () => {
 });
 
 test("no pick without a clear single provider request", () => {
+  assert.equal(requestedModelSelection(store, "dont use opus"), null);
+  assert.deepEqual(requestedModelSelection(store, "nvm dont use opus use 6.2 sol on high"), {
+    instanceId: "codex",
+    model: "gpt-6.2-sol",
+  });
   assert.equal(requestedModelSelection(store, "fix the login page"), null);
   assert.equal(requestedModelSelection(store, "compare how claude and codex would do it"), null);
   assert.equal(requestedModelSelection(store, "the claude api returns 500 on /chat"), null);

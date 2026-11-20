@@ -1431,7 +1431,15 @@ export class WorkerStream {
     const runtime = this.store.get("chat-t3-runtime");
     const allowed = () => {
       const current = this.worker.connection();
+      const wait = this.store.get(`task-budget-wait:${canonicalTaskId(this.store, workId)}`);
+      const slot = wait && this.store.get(`native-mcp-pending:${workId}:${wait.projectId}`);
+      const replacement = slot && this.store.get(slot);
       return (
+        !(
+          replacement &&
+          replacement.phase === "uncertain" &&
+          replacement.replacesRunId === runId
+        ) &&
         connection?.owner === "tot" &&
         connection.environmentId === environmentId &&
         current?.owner === "tot" &&
@@ -1553,6 +1561,7 @@ export class WorkerStream {
         });
         if (latest.thread?.latestRunId === saved.runId) {
           const nativeRecovery = await this.recoverOwnedLimit(saved);
+          if (this.store.get(key)?.phase !== saved.phase) continue;
           if (nativeRecovery === "manual" && saved.nativeRecovery !== "manual") {
             const waitKey =
               `task-budget-wait:${canonicalTaskId(this.store, saved.workId)}` as const;
@@ -1579,6 +1588,7 @@ export class WorkerStream {
         });
         void this.recover();
       } catch (error) {
+        if (this.store.get(key)?.phase !== saved.phase) continue;
         if (error instanceof WriterBusyError) {
           this.store.set(key, { ...saved, ...later });
           continue;
