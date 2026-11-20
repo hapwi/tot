@@ -29,10 +29,12 @@ FILE_TYPES = {
 }
 
 shared_sources = sorted(p.relative_to(root).as_posix() for p in (root / 'Shared').rglob('*.swift'))
+activity_attributes = 'LiveActivity/ProjectWorkAttributes.swift'
+activity_files = [activity_attributes, 'LiveActivity/ProjectWorkWidget.swift', 'LiveActivity/Info.plist']
 platforms = {
     'iOS': {
         'target': 'Tot iOS',
-        'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')),
+        'sources': sorted(p.relative_to(root).as_posix() for p in (root / 'iOS').rglob('*.swift')) + [activity_attributes],
         'resources': ['Shared/Resources/Assets.xcassets', 'Shared/Resources/PrivacyInfo.xcprivacy',
                       'Shared/Resources/Fonts/Inter-Regular.ttf', 'Shared/Resources/Fonts/Inter-Medium.ttf', 'Shared/Resources/Fonts/LICENSE.txt',
                       'Shared/Upstream/T3-LICENSE.txt', 'Shared/Upstream/EnrichedMarkdown-LICENSE.txt', 'Shared/Upstream/md4c-LICENSE.txt', 'iOS/Resources/Assets.xcassets'],
@@ -42,7 +44,7 @@ platforms = {
 }
 plain_files = ['Config/Base.xcconfig'] + [f for p in platforms.values() for f in p['plain']]
 test_sources = sorted(p.relative_to(root).as_posix() for p in (root / 'UITests').rglob('*.swift'))
-all_files = sorted(set(shared_sources + test_sources + plain_files + [f for p in platforms.values() for f in p['sources'] + p['resources']]))
+all_files = sorted(set(activity_files + shared_sources + test_sources + plain_files + [f for p in platforms.values() for f in p['sources'] + p['resources']]))
 
 objects = []
 package_ref = ident('package', 'EnrichedMarkdown')
@@ -69,8 +71,10 @@ for path in all_files:
 products = {name: ident('product', name) for name in platforms}
 for name, product in products.items():
     objects.append((product, '{ isa = PBXFileReference; explicitFileType = wrapper.application; path = Tot.app; sourceTree = BUILT_PRODUCTS_DIR; }'))
+widget_product = ident('product', 'ProjectWorkWidget')
+objects.append((widget_product, '{ isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = ProjectWorkWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; }'))
 products_group = ident('group', 'Products')
-objects.append((products_group, f'{{ isa = PBXGroup; children = ({",".join(products.values())},); name = Products; sourceTree = "<group>"; }}'))
+objects.append((products_group, f'{{ isa = PBXGroup; children = ({",".join(products.values())},{widget_product},); name = Products; sourceTree = "<group>"; }}'))
 
 
 def group_id(path):
@@ -88,6 +92,38 @@ for parent, children in sorted(group_children.items()):
         objects.append((group_id(parent), f'{{ isa = PBXGroup; children = ({ids}); path = {q(Path(parent).name)}; sourceTree = "<group>"; }}'))
     else:
         objects.append((group_id(''), f'{{ isa = PBXGroup; children = ({ids}{products_group},); sourceTree = "<group>"; }}'))
+
+# The app and its embedded WidgetKit extension share the ActivityKit wire type.
+widget = 'ProjectWorkWidget'
+widget_target = ident('target', widget)
+widget_sources = []
+for path in activity_files[:2]:
+    build_id = ident('build', widget, path)
+    widget_sources.append(build_id)
+    objects.append((build_id, f'{{ isa = PBXBuildFile; fileRef = {file_ref[path]}; }}'))
+widget_phase = ident('phase', widget, 'sources')
+objects.append((widget_phase, f'{{ isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = ({",".join(widget_sources)},); runOnlyForDeploymentPostprocessing = 0; }}'))
+widget_configs = []
+for configuration in ('Debug', 'Release'):
+    config = ident('config', widget, configuration)
+    widget_configs.append(config)
+    values = {'APPLICATION_EXTENSION_API_ONLY': 'YES', 'CODE_SIGN_STYLE': 'Automatic', 'SDKROOT': 'iphoneos',
+              'SUPPORTED_PLATFORMS': 'iphoneos iphonesimulator', 'IPHONEOS_DEPLOYMENT_TARGET': '27.0',
+              'TARGETED_DEVICE_FAMILY': '1', 'PRODUCT_NAME': widget, 'SKIP_INSTALL': 'YES',
+              'PRODUCT_BUNDLE_IDENTIFIER': '$(TOT_IOS_BUNDLE_ID).projectwork', 'INFOPLIST_FILE': 'LiveActivity/Info.plist',
+              'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'}
+    objects.append((config, f'{{ isa = XCBuildConfiguration; buildSettings = {settings(values)}; name = {configuration}; }}'))
+widget_config_list = ident('configlist', widget)
+objects.append((widget_config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(widget_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
+objects.append((widget_target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {widget_config_list}; buildPhases = ({widget_phase},); buildRules = (); dependencies = (); name = {widget}; productName = {widget}; productReference = {widget_product}; productType = "com.apple.product-type.app-extension"; }}'))
+widget_proxy = ident('proxy', widget)
+widget_dependency = ident('dependency', widget)
+objects.append((widget_proxy, f'{{ isa = PBXContainerItemProxy; containerPortal = {ident("project")}; proxyType = 1; remoteGlobalIDString = {widget_target}; remoteInfo = {widget}; }}'))
+objects.append((widget_dependency, f'{{ isa = PBXTargetDependency; target = {widget_target}; targetProxy = {widget_proxy}; }}'))
+embed_file = ident('build', 'iOS', widget)
+embed_phase = ident('phase', 'iOS', 'extensions')
+objects.append((embed_file, f'{{ isa = PBXBuildFile; fileRef = {widget_product}; settings = {{ ATTRIBUTES = (RemoveHeadersOnCopy,); }}; }}'))
+objects.append((embed_phase, f'{{ isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = ({embed_file},); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; }}'))
 
 targets = {}
 for name, platform in platforms.items():
@@ -136,7 +172,7 @@ for name, platform in platforms.items():
     panels_phase = ident('phase', name, 'panels')
     panels_script = 'exec /bin/sh "$SRCROOT/Tools/build-panels.sh" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/HostPanels"'
     objects.append((panels_phase, f'{{ isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); name = "Bundle native resources"; runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = {q(panels_script)}; }}'))
-    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},{panels_phase},); buildRules = (); dependencies = (); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
+    objects.append((target, f'{{ isa = PBXNativeTarget; buildConfigurationList = {config_list}; buildPhases = ({sources_phase},{frameworks_phase},{resources_phase},{panels_phase},{embed_phase},); buildRules = (); dependencies = ({widget_dependency},); packageProductDependencies = ({package_product},); name = {q(platform["target"])}; productName = Tot; productReference = {products[name]}; productType = "com.apple.product-type.application"; }}'))
 
 test_target = ident('target', 'UITests')
 test_product = ident('product', 'UITests')
@@ -174,7 +210,7 @@ project_config_list = ident('configlist', 'project')
 objects.append((project_config_list, f'{{ isa = XCConfigurationList; buildConfigurations = ({",".join(project_configs)},); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; }}'))
 project = ident('project')
 attributes = ' '.join(f'{target} = {{ CreatedOnToolsVersion = 27.1; }};' for target in targets.values())
-objects.append((project, f'{{ isa = PBXProject; attributes = {{ BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2710; LastUpgradeCheck = 2710; TargetAttributes = {{ {attributes} }}; }}; buildConfigurationList = {project_config_list}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base,); mainGroup = {group_id("")}; packageReferences = ({package_ref},); productRefGroup = {products_group}; projectDirPath = ""; projectRoot = ""; targets = ({",".join(targets.values())},{test_target},); }}'))
+objects.append((project, f'{{ isa = PBXProject; attributes = {{ BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2710; LastUpgradeCheck = 2710; TargetAttributes = {{ {attributes} }}; }}; buildConfigurationList = {project_config_list}; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en,Base,); mainGroup = {group_id("")}; packageReferences = ({package_ref},); productRefGroup = {products_group}; projectDirPath = ""; projectRoot = ""; targets = ({",".join(targets.values())},{widget_target},{test_target},); }}'))
 
 body = '\n'.join(f'\t\t{key} = {value};' for key, value in sorted(objects))
 pbxproj = f'// !$*UTF8*$!\n{{\n\tarchiveVersion = 1;\n\tclasses = {{}};\n\tobjectVersion = 56;\n\tobjects = {{\n{body}\n\t}};\n\trootObject = {project};\n}}\n'

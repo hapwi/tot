@@ -188,12 +188,13 @@ final class BackendClient {
         return try JSONDecoder().decode(Photo.self, from: bytes)
     }
 
-    func projectIcon(_ projectId: String, version: String?) async throws -> Data {
-        let key = projectId + "\u{0}" + (version ?? "")
+    func projectIcon(_ projectId: String, version: String?, environmentId: String? = nil) async throws -> Data {
+        let key = (environmentId ?? "") + "\u{0}" + projectId + "\u{0}" + (version ?? "")
         if let cached = projectIcons[key] { return cached }
         var components = URLComponents()
         components.path = "/api/project-icon"
         components.queryItems = [URLQueryItem(name: "projectId", value: projectId)]
+        if let environmentId { components.queryItems?.append(URLQueryItem(name: "environmentId", value: environmentId)) }
         guard let path = components.string else { throw TotError.message("Invalid project icon address.") }
         let (data, response) = try await session.data(for: request(path))
         try validate(response, data: data)

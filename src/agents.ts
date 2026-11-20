@@ -249,6 +249,9 @@ export async function agents(
     );
   }
   const paused = [];
+  // Saved paused runs whose check failed are unknown, not gone; host trackers must not end them.
+  const unverified: { environmentId: string | null; threadId: string; projectId: string | null }[] =
+    [];
   const connection = store.get(connectionKey);
   const scope = connection?.environmentId ?? connection?.endpoint ?? "";
   const starts = store.get("agent-run-starts", []);
@@ -300,6 +303,11 @@ export async function agents(
           }
         } catch {
           /* Do not offer an unverified old run as resumable. */
+          unverified.push({
+            environmentId,
+            threadId: saved.threadId,
+            projectId: saved.projectId ?? null,
+          });
         }
         return null;
       }),
@@ -310,6 +318,7 @@ export async function agents(
     checkedAt: new Date().toISOString(),
     errors,
     paused,
+    unverified,
     projectActivity,
     agents: orderAgents(
       activeRows
@@ -384,6 +393,7 @@ export async function allAgents(
       ),
     ],
     paused: results.flatMap(({ value }) => value.paused),
+    unverified: results.flatMap(({ value }) => value.unverified),
     agents: orderAgents(results.flatMap(({ value }) => value.agents)),
     environments: results.map(({ value }) => value.projectActivity),
   };

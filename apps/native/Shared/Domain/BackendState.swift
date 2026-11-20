@@ -56,7 +56,10 @@ struct BackendState: Decodable, Sendable {
 
     struct Agents: Decodable, Sendable {
         let agents: [Lossy<Agent>]
+        let checkedAt: String?
         let paused: [Lossy<Agent>]?
+        struct Unverified: Decodable, Sendable { let threadId: String }
+        let unverified: [Unverified]?
         let errors: [Failure]?
         struct Failure: Decodable, Sendable { let environmentId: String?; let message: String }
         var all: [Agent] { (agents + (paused ?? [])).compactMap(\.value) }
