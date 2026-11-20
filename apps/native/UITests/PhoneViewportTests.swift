@@ -207,6 +207,28 @@ final class PhoneViewportTests: XCTestCase {
         XCTAssertFalse(jump.exists)
     }
 
+    func testPairedKeyboardDragPerformance() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let editor = app.textViews["tot.composer"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 40))
+        let keyboard = app.keyboards.firstMatch
+        let options = XCTMeasureOptions()
+        options.iterationCount = 3
+        measure(metrics: [XCTHitchMetric(application: app)], options: options) {
+            let jump = app.buttons["tot.jump-to-latest"]
+            if jump.exists { jump.tap() }
+            editor.tap()
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            let origin = app.coordinate(withNormalizedOffset: .zero)
+            let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: editor.frame.minY - 35))
+            let end = origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 45))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        }
+    }
+
     private func scrollToLatest(_ app: XCUIApplication) {
         let jump = app.buttons["tot.jump-to-latest"]
         if jump.exists { jump.tap() }
