@@ -5,7 +5,9 @@
 - On iPhone, finished-work cards separate project, status, task title and result. Thread, reply and disclosure actions use labeled controls, and a long press offers the system share sheet.
 - Settings switches use the native iOS track and thumb. Notification category changes respond immediately while their host save is pending.
 
-## 0.34.0 - pending publication
+## 0.34.0 - 2026-11-20
+
+Published as [`v0.34.0`](https://github.com/hapwi/tot/releases/tag/v0.34.0) from `52244f1a46ba55aeaf938a6cbc4840fe8754ccb9`. GitHub release `452223373` was marked Latest stable with twelve verified assets.
 
 - The desktop model picker remembers Favorites or the last provider for each host. The right pane identifies the selected model and groups its settings in compact rows.
 - iPhone chat renders a short acknowledgment in smaller, secondary text when the answer follows, matching desktop.
