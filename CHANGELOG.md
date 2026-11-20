@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.41.0 - pending publication
+## 0.41.0 - 2026-11-20
+
+Published as [`v0.41.0`](https://github.com/hapwi/tot/releases/tag/v0.41.0) from `5bfaa78ccd1b38ea5b2c24f0246a4eccaa2e3fee`. GitHub release `452576959` was marked Latest stable with twelve verified assets.
 
 - Tot starts ready tasks when a worker finishes, even after a host restart. Queued work remembers the provider and checkout you chose. Removing a task clears its queued launch.
 - Independent workers can use different providers and work from the same local preview commit in separate worktrees. Tasks that need a busy checkout wait for its writer to finish.
