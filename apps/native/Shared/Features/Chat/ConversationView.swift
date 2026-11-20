@@ -238,7 +238,9 @@ struct ConversationView: View {
                                 openThread: { worker, key in workerQuestion = key; openWorker = worker },
                                 focus: $dockFocus)
                 }
-                DockSlot(present: store.reconnectingConversation) { connectionNotice }
+                DockSlot(present: store.reconnectingConversation,
+                         insertion: reduceMotion ? .identity : .activityPillEntrance(),
+                         removal: reduceMotion ? .identity : .activityPillExit()) { connectionNotice }
             }
         }
         .fixedSize(horizontal: false, vertical: true)

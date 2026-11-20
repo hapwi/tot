@@ -17,9 +17,9 @@ struct AgentsBar: View {
         let children = store.delegatedChildren
         let cards = (store.coordinatorActivityLabel == nil ? [] : ["tot"])
             + personas.map { "persona:\($0.id)" } + children.map { "child:\($0.id)" } + groups.map { "project:\($0.id)" }
-        let entrance: AnyTransition = reduceMotion ? .identity : .scale(scale: 0.97, anchor: .leading).combined(with: .opacity)
-        let exit: AnyTransition = reduceMotion ? .identity : .scale(scale: 1.06).combined(with: .opacity)
-        let barExit: AnyTransition = reduceMotion ? .identity : .scale(scale: 1.06, anchor: .leading).combined(with: .opacity)
+        let entrance: AnyTransition = reduceMotion ? .identity : .activityPillEntrance(anchor: .leading)
+        let exit: AnyTransition = reduceMotion ? .identity : .activityPillExit()
+        let barExit: AnyTransition = reduceMotion ? .identity : .activityPillExit(anchor: .leading)
         let transition = AnyTransition.asymmetric(insertion: entrance, removal: exit)
         DockSlot(present: !cards.isEmpty, insertion: entrance, removal: barExit) {
             GlassEffectContainer(spacing: 8) {

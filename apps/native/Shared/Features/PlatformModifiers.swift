@@ -184,6 +184,14 @@ struct DockSlot<Content: View>: View {
 }
 
 extension AnyTransition {
+    static func activityPillEntrance(anchor: UnitPoint = .center) -> AnyTransition {
+        .scale(scale: 0.97, anchor: anchor).combined(with: .opacity)
+    }
+
+    static func activityPillExit(anchor: UnitPoint = .center) -> AnyTransition {
+        .scale(scale: 1.06, anchor: anchor).combined(with: .opacity)
+    }
+
     /// Removal for docked cards: closes in place toward the card's center.
     static var dockContraction: AnyTransition { AnyTransition(DockContraction()) }
 }
