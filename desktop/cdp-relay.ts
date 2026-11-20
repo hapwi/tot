@@ -144,6 +144,8 @@ export function createCdpRelayConnection(
   };
 
   const pageCommand = (command: CdpCommand): Promise<unknown> => {
+    // The automation session already targets this page. Only the workbench selects a visible tab.
+    if (command.method === "Page.bringToFront") return Promise.resolve({});
     const child = sessions.get(command.sessionId!) === "page" ? undefined : command.sessionId;
     // The page itself is already running, but its child frames are not:
     // Playwright auto-attaches with waitForDebuggerOnStart, so Chromium pauses
