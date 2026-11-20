@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.36.2 - pending publication
+## 0.36.2 - 2026-11-20
+
+Published as [`v0.36.2`](https://github.com/hapwi/tot/releases/tag/v0.36.2) from `1d8663dd25d11ac28746411e35d25c0f3e08837b`. GitHub release `452309307` was marked Latest stable with twelve verified assets.
 
 - Opening or expanding desktop mini chat brings the newest message into view, including over a browser tab.
 
