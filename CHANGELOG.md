@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Background task reviews see their assigned requests and can finish reconciling a delivered task using its original user request. An update during completion verification resumes that check after restart.
+
+- Tot can start a managed dev server directly in the preview checkout while other workers use separate worktrees. Unrelated worker activity no longer invalidates a checkout check.
+- An explicit provider switch can continue a usage-limited task in a fresh thread once its previous writer is idle. Tot keeps the original step order when the user changes models.
+
 ## 0.42.1 - 2026-11-20
 
 Published as [`v0.42.1`](https://github.com/hapwi/tot/releases/tag/v0.42.1) from `30c48472c3288dccbf6bcfd8486f381350d82cb9`. GitHub release `452696863` was marked Latest stable with twelve verified assets.

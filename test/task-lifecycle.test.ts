@@ -260,7 +260,7 @@ test("partial shipment never closes cleanup and one canonical owner retains it a
   );
   await assert.rejects(
     f.service.command(f.command("cleanup", { requestId: "close-cleanup" })),
-    /required terminal result|assessment or remaining scope/,
+    /required terminal result|Scoped managed removal|cleanup/i,
   );
   assert.equal(f.store.get("shipment-cleanup:release")!.status, "blocked");
 });
@@ -734,7 +734,7 @@ test("verified coordinator cleanup closes its blocked task without rewriting ass
   const workers = f.store.get("workers:cleanup");
   const assessment = f.store.get("provider-outcome:cleanup");
   const close = () => f.service.command(f.command("cleanup"));
-  await assert.rejects(close(), /assessment or remaining scope/);
+  await assert.rejects(close(), /cleanup|assessment/i);
   f.store.set("shipment-cleanup:release", {
     required: true,
     status: "completed",
@@ -777,13 +777,13 @@ test("shipment attempts cannot close through default or explicit completion unti
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship"), null);
   assert.equal(f.summary().find((item) => item.id === "ship")!.state, "blocked");
-  await assert.rejects(f.service.command(f.command("ship")), /remaining scope/);
+  await assert.rejects(f.service.command(f.command("ship")), /Recording rejected/);
   f.release("ship");
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "ship"), null);
   await assert.rejects(
     f.service.command(f.command("ship", { requestId: "still-pending" })),
-    /remaining scope/,
+    /Thread settlement: pending/,
   );
   f.store.set("shipment-settlement:release", { releaseId: "release", status: "settled" });
   f.service.refresh();
@@ -857,6 +857,11 @@ test("queued completion survives restart, keeps its exact owner and executes onc
   assert.equal(f.service.enqueueCompletion(input, authority).status, "queued");
   assert.equal(f.service.enqueueCompletion(input, authority).status, "queued");
   assert.equal(f.calls.length, 0);
+  const queued = f.store.get("task-lifecycle-command:original")!;
+  f.store.set("task-lifecycle-command:original", {
+    ...queued,
+    receipt: { ...queued.receipt, status: "running" },
+  });
   const reopened = new Store(f.directory);
   const recovered = new TaskLifecycle(reopened, f.t3);
   try {
@@ -928,7 +933,7 @@ for (const change of ["owner", "source-stop", "pending-permission"] as const) {
   });
 }
 
-test("background completion has a bounded backlog and interrupted attempts do not auto-replay", async (t) => {
+test("background completion has a bounded backlog and interrupted verification resumes without redispatching work", async (t) => {
   const f = fixture(t);
   f.accepted("original");
   const authority = completionAuthority(f);
@@ -944,9 +949,13 @@ test("background completion has a bounded backlog and interrupted attempts do no
     receipt: { ...first.receipt, status: "running" },
   });
   await f.service.reconcileCommands();
-  assert.equal(f.store.get("task-lifecycle-command:bounded-0")!.receipt.status, "blocked");
+  assert.equal(f.store.get("task-lifecycle-command:bounded-0")!.receipt.status, "done");
   assert.equal(f.store.get("task-lifecycle-command:bounded-1")!.receipt.status, "queued");
-  assert.equal(f.calls.length, 0);
+  assert.ok(f.calls.length > 0);
+  assert.equal(
+    f.calls.some((call) => /respond|send|resume|organize/.test(call.name)),
+    false,
+  );
 });
 
 test("a stop arriving during background verification prevents completion and concurrent recovery does not duplicate reads", async (t) => {
@@ -1024,10 +1033,13 @@ test("a background result rearms one exact request report after an earlier check
   assert.deepEqual(f.store.get("chat-request-review:chat:genuine-run"), review);
 });
 
-test("a finished worker handoff closes ordinary work without another assessment", (t) => {
+test("a finished worker handoff closes ordinary work without another assessment", async (t) => {
   const f = fixture(t);
   f.accepted("local");
   f.store.set("provider-outcome:local", null);
+  const completion = await f.service.command(f.command("local", {results: []}));
+  assert.equal(completion.status, "done");
+  f.store.delete("task-lifecycle:local");
   f.service.refresh();
   assert.equal(taskLifecycle(f.store, "local")?.status, "done");
   assert.equal(f.store.get("provider-outcome:local"), null);

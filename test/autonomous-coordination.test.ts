@@ -862,6 +862,7 @@ for (const state of [
   "queued",
   "isolated",
   "wrong-project",
+  "independent-worktree",
   "changed",
 ] as const) {
   test(`unreserved checkout owner uses native activity (${state})`, async (t) => {
@@ -877,6 +878,16 @@ for (const state of [
       if (name === "t3_pending_request_list")
         return { requestIds: state === "pending" ? ["question"] : [] };
       if (name === "t3_queue_list") {
+        if (state === "independent-worktree") {
+          f.add("parallel");
+          reserveFocusedScope(f.store, {
+            ...input,
+            workId: "parallel",
+            receiptKey: "route:parallel",
+            workspace: { type: "worktree", branch: "parallel", baseRef: "HEAD" },
+            scope: { ...input.scope, key: "parallel", integrationOwnerWorkId: "parallel" },
+          });
+        }
         if (state === "changed") f.store.set("workers:task", [{ ...owner, runId: "new" }]);
         return { items: state === "queued" ? [{}] : [], nextCursor: null };
       }
@@ -901,14 +912,14 @@ for (const state of [
       scope: { key: "new", files: ["*"], dependsOn: [], integrationOwnerWorkId: "other" },
     };
     const launch = () => reserveAvailableScope(f.store, t3, input);
-    if (["idle", "isolated"].includes(state)) {
+    if (["idle", "isolated", "independent-worktree"].includes(state)) {
       await launch();
       const rows = f.store.db
         .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
         .all();
       assert.deepEqual(
         rows.map((row) => JSON.parse(String(row.value)).receiptKey),
-        ["route:new"],
+        state === "independent-worktree" ? ["route:parallel", "route:new"] : ["route:new"],
       );
       assert.deepEqual(f.store.get("workers:task"), [owner]);
     } else if (state === "changed") await assert.rejects(launch(), /ownership changed/);

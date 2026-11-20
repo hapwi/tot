@@ -1168,12 +1168,24 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     authority.assertCurrent();
     const requestSession = session;
     const rows = requests(this.store, requestSession);
+    // Background reviews can act only on the requests that woke them. Apply that scope
+    // before paginating so unrelated history cannot bury the actionable requests.
+    const reviewWorkIds = controlRun
+      ? (this.store.get(`chat-request-review:${requestSession.id}:${controlRun}`)?.workIds ?? [])
+      : [];
+    const inScope = (workId: string) =>
+      (input.nativeClient && input.kind === "user") ||
+      reviewWorkIds.includes(workId) ||
+      completionWorkIds.includes(workId) ||
+      workId === workerWorkId;
     if (args.action === "read") {
       const offset = args.offset ?? 0;
       if (!Number.isSafeInteger(offset) || Number(offset) < 0)
         throw new Error("Use a nonnegative request offset.");
-      const pending = rows.filter((row) =>
-        args.workId ? row.workId === args.workId : row.status !== "addressed",
+      const pending = rows.filter(
+        (row) =>
+          inScope(row.workId) &&
+          (args.workId ? row.workId === args.workId : row.status !== "addressed"),
       );
       return {
         items: pending.slice(Number(offset), Number(offset) + 4).map((row) => ({
@@ -1202,15 +1214,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         this.store.get(`chat-request-focus:${source.id}`)?.workId === id);
     if (!row || (!implicitRevision && args.revision !== row.revision))
       throw new Error("Read this request's current revision first.");
-    if (
-      (!input.nativeClient || input.kind !== "user") &&
-      (!controlRun ||
-        !this.store
-          .get(`chat-request-review:${requestSession.id}:${controlRun}`)
-          ?.workIds.includes(row.workId)) &&
-      !completionWorkIds.includes(row.workId) &&
-      row.workId !== workerWorkId
-    )
+    if (!inScope(row.workId))
       throw new Error("This notification can only reconcile its own original requests.");
     if (row.status === "addressed")
       throw new Error("This request was already addressed; a new request does not reopen it.");

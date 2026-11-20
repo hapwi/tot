@@ -37,6 +37,7 @@ export interface NativeMcpReceipt {
   /** Native execution retains these IDs even when its response is lost. */
   native?: { commandId: string; messageId: string; fingerprint: string };
   resumeRunId?: string;
+  replacesRunId?: string | null;
   contract?: TaskContract;
   peerHandoff?: PeerHandoffProof;
   phase: string;

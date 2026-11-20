@@ -1938,6 +1938,14 @@ test("an owned limited worker snoozes and resumes once after restart and a later
   await reopened.observeNativeResumes();
   assert.equal(commands.length, 1);
   f.store.set("ordered-work", { version: 1, items: [] });
+  const wait = f.store.get("task-budget-wait:owner")!;
+  const slot = `native-mcp-pending:owner:${wait.projectId}`;
+  f.store.set(slot, "native-mcp:replacement");
+  f.store.set("native-mcp:replacement", {phase:"uncertain", replacesRunId:"run1"});
+  t.mock.timers.tick(35_000);
+  await reopened.observeNativeResumes();
+  assert.equal(commands.length, 1);
+  f.store.set("native-mcp:replacement", {phase:"rejected"});
   t.mock.timers.tick(35_000);
   await reopened.observeNativeResumes();
   t.mock.timers.tick(35_000);

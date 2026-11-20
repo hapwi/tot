@@ -13,7 +13,7 @@ const managed = /^tot-agent:([a-zA-Z0-9 _.-]{1,48}):[a-f0-9-]{36}$/;
 export const terminalTool = {
   name: "tot_terminal",
   description:
-    "Manage host-owned terminals. Prefer start for a foreground dev server in your checkout, with a short stable name. Do not daemonize it. List sessions and their working directories, read output, stop, or restart an exact session with its foreground command. Tot can restart a managed dev server directly in its existing checkout, including another agent’s server when requested. Use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
+    "Manage host-owned terminals. Prefer start for a foreground dev server in your checkout, with a short stable name. Do not daemonize it. List sessions and their working directories, read output, stop, or restart an exact session with its foreground command. Tot can start a server in a project worker’s checkout by passing its threadId, or restart an existing managed terminal there. Use interactiveShell for commands that need a user-defined shell alias. Closing a client leaves servers running.",
   inputSchema: {
     type: "object",
     properties: {
@@ -151,7 +151,8 @@ export class AgentTerminals {
       };
     }
     const restart = args.action === "restart";
-    if ((!restart && (args.action !== "start" || target !== thread.id)) || !writable)
+    if (!restart && args.action !== "start") throw new Error("Select a supported terminal action.");
+    if (!writable)
       throw new Error("Starting or restarting a terminal requires a full-access execution thread.");
     const { command } = args;
     if (
@@ -195,31 +196,42 @@ export class AgentTerminals {
     if (typeof name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,47}$/.test(name))
       throw new Error("Provide a short terminal name.");
     const prefix = "tot-agent:" + name + ":";
-    const key = JSON.stringify([thread.id, name]);
+    const key = JSON.stringify([target, name]);
     if (this.starting.has(key))
       throw new Error("This terminal is starting. List it before retrying.");
     this.starting.add(key);
     try {
       const existing = (await this.metadata()).find(
-        (t) => t.threadId === thread.id && t.terminalId.startsWith(prefix),
+        (t) => t.threadId === target && t.terminalId.startsWith(prefix),
       );
       if (existing)
         return {
-          threadId: thread.id,
+          threadId: target,
           terminalId: existing.terminalId,
           status: existing.status,
           reused: true,
         };
-      const project = (await this.rpc.projectSnapshot()).find((p) => p.id === thread.projectId);
+      const owner =
+        target === thread.id
+          ? thread
+          : (await this.rpc.request("orchestration.getThreadProjection", { threadId: target }))
+              .thread;
+      if (
+        owner.id !== target ||
+        owner.runtimeMode !== "full-access" ||
+        owner.interactionMode === "plan"
+      )
+        throw new Error("Choose a full-access project thread to host this terminal.");
+      const project = (await this.rpc.projectSnapshot()).find((p) => p.id === owner.projectId);
       if (!project) throw new Error("The thread’s project is unavailable.");
-      const id = { threadId: thread.id, terminalId: prefix + randomUUID() };
+      const id = { threadId: target, terminalId: prefix + randomUUID() };
       guard();
       await this.rpc.request(
         "terminal.open",
         {
           ...id,
-          cwd: thread.worktreePath ?? project.workspaceRoot,
-          worktreePath: thread.worktreePath,
+          cwd: owner.worktreePath ?? project.workspaceRoot,
+          worktreePath: owner.worktreePath,
         },
         { mutation: true },
       );

@@ -1837,3 +1837,104 @@ test("a project that must keep its root still binds the named existing worktree,
   });
   assert.equal(sent.worktreePath, undefined);
 });
+
+for (const scenario of ["idle", "running", "same-provider", "pending"] as const) {
+  test(`explicit provider correction retains a usage-limited worker's task (${scenario})`, async (t) => {
+    const f = fixture(t, true);
+    const { reserveFocusedScope } = await import("../src/autonomous-coordination.ts");
+    const oldKey = "native-mcp:A:old";
+    const owner = {
+      threadId: "old",
+      runId: "limited",
+      projectId: "project",
+      environmentId: "tot",
+      routingReceipt: oldKey,
+      status: "failed",
+    };
+    const source = f.chat.work("A")!;
+    f.store.put("work", {
+      ...source,
+      request:
+        scenario === "same-provider"
+          ? "keep Opus working"
+          : "nvm dont use opus use 6.2 sol on high",
+    });
+    f.store.set("chat-catalog", {
+      providers: [
+        { instanceId: "codex", enabled: true, models: [{ slug: "gpt-6.2-sol" }] },
+        { instanceId: "claudeAgent", enabled: true, models: [{ slug: "claude-opus" }] },
+      ],
+    });
+    reserveFocusedScope(f.store, {
+      workId: "A",
+      projectId: "project",
+      environmentId: "tot",
+      scope: f.brief.coordination!,
+      workspace: { type: "root" },
+      receiptKey: oldKey,
+    });
+    f.store.set(oldKey, { phase: "accepted", accepted: { threadId: "old", runId: "limited" } });
+    f.store.set("workers:A", [owner]);
+    f.store.set("task-budget-wait:A", {
+      ...owner,
+      workId: "A",
+      phase: "waiting",
+      providerInstanceId: "claudeAgent",
+    });
+    f.store.set("budget-inspection:A:limited", {
+      ...owner,
+      workId: "A",
+      phase: "armed",
+      nativeRecovery: "snoozed",
+      resetAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    f.launch.modelSelection = {
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      options: { reasoningEffort: "high" },
+    };
+    f.launch.workspaceStrategy = { type: "root" };
+    t.mock.method(f.chat.worker, "call", async (name: string) => {
+      if (name === "t3_project_read") return { id: "project", workspaceRoot: "/project" };
+      if (name === "t3_pending_request_list")
+        return { requestIds: scenario === "pending" ? ["input"] : [] };
+      if (name === "t3_queue_list") return { items: [], nextCursor: null };
+      if (name === "t3_thread_read")
+        return {
+          thread: {
+            threadId: "old",
+            projectId: "project",
+            latestRunId: "limited",
+            activeRunId: scenario === "running" ? "another" : null,
+            pendingRequestCount: 0,
+          },
+          recentRuns: [{ runId: "limited", status: "failed" }],
+        };
+      return {
+        runtimeMode: "approval-required",
+        providers: [{ providerInstanceId: "codex", models: [{ id: "gpt-6.2-sol" }] }],
+      };
+    });
+    if (scenario !== "idle") {
+      await assert.rejects(f.dispatch(), /already has a worker|no longer idle/);
+      assert.deepEqual(f.store.get("workers:A"), [owner]);
+      assert.equal(f.calls.length, 0);
+      return;
+    }
+    await f.dispatch();
+    assert.deepEqual(
+      f.store.get("workers:A")?.map((worker) => worker.threadId),
+      ["worker-A"],
+    );
+    assert.deepEqual(f.store.get("accepted-runs:A"), [owner]);
+    assert.equal(f.store.get("task-budget-wait:A"), null);
+    assert.equal(f.store.get("budget-inspection:A:limited")?.phase, "none");
+    const call = f.calls[0];
+    assert.ok(isRecord(call) && isRecord(call.arguments));
+    assert.deepEqual(call.arguments.modelSelection, {
+      instanceId: "codex",
+      model: "gpt-6.2-sol",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+  });
+}

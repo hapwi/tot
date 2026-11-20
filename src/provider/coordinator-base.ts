@@ -503,12 +503,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       return prepareTaskReport(this.store, work, args);
     }
     if (name === "tot_lifecycle") {
+      // A scoped review may finish the same user's retained task after its turn ends.
+      // Only completion can reuse that evidence; the notification grants no authority.
+      const focus = this.store.get(`chat-request-focus:${work.id}`);
+      const reviewingOwnTask =
+        args.action === "complete" &&
+        this.store.get(`work-kind:${work.id}`) === "request-control" &&
+        focus &&
+        focus.workId === binding.workId &&
+        canonicalTaskId(this.store, focus.workId) === canonicalTaskId(this.store, args.workId);
+      const request = reviewingOwnTask ? this.work(binding.workId) : work;
       if (
         !this.taskLifecycle ||
         typeof args.evidence !== "string" ||
         !args.evidence.trim() ||
-        !work.request.includes(args.evidence) ||
-        this.store.get(`work-kind:${work.id}`)?.endsWith("control")
+        !request?.request.includes(args.evidence) ||
+        this.store.get(`work-kind:${request.id}`)?.endsWith("control")
       )
         throw new Error(
           "Lifecycle scope changes need exact current user authority, never a worker notification.",
@@ -517,8 +527,8 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       await authority.verify();
       authority.assertCurrent();
       const lifecycleAuthority = {
-        workId: work.id,
-        source: this.store.get(`work-source:${work.id}`),
+        workId: request.id,
+        source: this.store.get(`work-source:${request.id}`),
         evidence: args.evidence,
       };
       if (lifecycleAuthority.source?.backend === "tot-t3" && args.action === "complete")

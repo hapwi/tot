@@ -434,32 +434,41 @@ function workerDelivery(store: LifecycleRead, id: string): string | null {
   }
   return delivered.length ? hash(delivered) : null;
 }
-function canComplete(store: LifecycleRead, id: string, deliveryVerified = false) {
-  const rows = taskRows(store, id),
-    workers = workersOf(store, rows);
-  return (
-    workers.length &&
-    !held(store, rows) &&
-    !taskReview(store, id) &&
-    !openParts(store, id) &&
-    !taskCleanups(store, id).length &&
-    !untakenHandoff(store, rows) &&
-    workers.every((worker: { status: string }) => worker.status === "completed") &&
-    workers.every((worker) =>
-      rows.some(
-        (row) =>
-          (deliveryVerified || outcome(store, row)?.status === "completed") &&
-          store
-            .get(`workers:${row.id}`, [])
-            .some(
-              (saved) =>
-                saved.environmentId === worker.environmentId &&
-                saved.threadId === worker.threadId &&
-                saved.runId === worker.runId,
-            ),
-      ),
-    ) &&
-    !store
+function completionBlocker(store: LifecycleRead, id: string, deliveryVerified = false) {
+  const rows = taskRows(store, id);
+  const workers = workersOf(store, rows);
+  if (!workers.length) return "This task has no accepted worker.";
+  if (held(store, rows)) return "The task is on hold or waiting for a user decision.";
+  const review = taskReview(store, id);
+  if (review) return `The task is waiting for review: ${review.needs}`;
+  if (openParts(store, id))
+    return "The goal still has unfinished parts. Reconcile those parts against the delivered work.";
+  const cleanup = taskCleanups(store, id)[0];
+  if (cleanup) return cleanup.reason || "Shipment cleanup is unfinished.";
+  if (untakenHandoff(store, rows)) return "A worker handoff is waiting for the coordinator.";
+  const unfinished = workers.find((worker) => worker.status !== "completed");
+  if (unfinished) return `The accepted worker ${unfinished.threadId} is ${unfinished.status}.`;
+  if (
+    !deliveryVerified &&
+    workers.some(
+      (worker) =>
+        !rows.some(
+          (row) =>
+            outcome(store, row)?.status === "completed" &&
+            store
+              .get(`workers:${row.id}`, [])
+              .some(
+                (saved) =>
+                  saved.environmentId === worker.environmentId &&
+                  saved.threadId === worker.threadId &&
+                  saved.runId === worker.runId,
+              ),
+        ),
+    )
+  )
+    return "The worker finished, but its requested outcome still needs assessment. Inspect the handoff and record the result.";
+  if (
+    store
       .get("pending-input-records", [])
       .some(
         (input) =>
@@ -469,7 +478,9 @@ function canComplete(store: LifecycleRead, id: string, deliveryVerified = false)
               worker.environmentId === input.environmentId && worker.threadId === input.threadId,
           ),
       )
-  );
+  )
+    return "The worker has a pending input or approval.";
+  return null;
 }
 
 export class TaskLifecycle {
@@ -534,7 +545,7 @@ export class TaskLifecycle {
     )) {
       if (taskLifecycle(store, id)) continue;
       const direct = workerDelivery(store, id);
-      if (!canComplete(store, id, !!direct)) continue;
+      if (completionBlocker(store, id, !!direct)) continue;
       const rows = taskRows(store, id),
         releases = verifiedShipments(store, rows).filter((release) => !release.partial),
         report = reportsOf(store, rows)[0];
@@ -866,10 +877,8 @@ export class TaskLifecycle {
       const saved = this.store.get(key)!;
       const receipt = saved.receipt as BackgroundLifecycleReceipt;
       try {
-        if (receipt.status === "running")
-          throw new Error(
-            "Reconciliation was interrupted. Inspect its saved evidence before an explicit retry.",
-          );
+        // Completion verifies evidence and commits the result and receipt atomically.
+        // A restart during verification can repeat those reads under the original guards.
         this.assertBackgroundAuthority(receipt.authority);
         if (basis(this.store, receipt.workId) !== receipt.basis)
           throw new Error("The original task owner, scope or gates changed before reconciliation.");
@@ -1152,8 +1161,14 @@ export class TaskLifecycle {
     }
     if (held(store, rows))
       throw new Error("Explicit holds, stops and user checks must remain unfinished.");
-    if (!Array.isArray(input.results) || !input.results.length)
-      throw new Error("Supply exact accepted terminal item identities.");
+    const delivered = input.action === "complete" ? workerDelivery(store, id) : null;
+    if (
+      (input.results != null && !Array.isArray(input.results)) ||
+      (!input.results?.length && !delivered)
+    )
+      throw new Error(
+        "Supply exact accepted terminal item identities or a verified worker handoff.",
+      );
     const results = await this.verify(
       id,
       input.results,
@@ -1178,8 +1193,10 @@ export class TaskLifecycle {
             receipt?.status === "completed" && receipt.inventoryComplete && !!receipt.checkedAt
           );
         });
-      if (!canComplete(store, id, cleanupVerified))
-        throw new Error("The assessment or remaining scope does not support completion.");
+      if (delivered && workerDelivery(store, id) !== delivered)
+        throw new Error("The worker handoff changed during completion verification.");
+      const blocker = completionBlocker(store, id, cleanupVerified || !!delivered);
+      if (blocker) throw new Error(blocker);
       const releases = verifiedShipments(store, rows).filter((release) => !release.partial);
       if (
         (rows.some((row) => store.get(`release-required:${row.id}`)) ||
@@ -1193,6 +1210,7 @@ export class TaskLifecycle {
         status: releases.length ? "shipped" : "done",
         completion: "delivery",
         releaseIds: releases.map((release) => release.id),
+        ...(delivered ? { workerDeliveryId: delivered } : {}),
       };
     } else if (input.action === "supersede") {
       if (!input.successorWorkId) throw new Error("Choose a distinct canonical remaining owner.");
