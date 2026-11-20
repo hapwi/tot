@@ -9,12 +9,12 @@ struct NotificationSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle(isOn: Binding(get: { notifications.enabled }, set: { on in
+                PhoneToggle(isOn: Binding(get: { notifications.pendingEnabled ?? notifications.enabled }, set: { on in
                     Task { await notifications.setEnabled(on, store: store) }
                 })) {
                     Label("Allow alerts from this host", systemImage: "bell.badge")
                 }
-                .disabled(!notifications.hostReady || notifications.updating || store.phase != "Connected" || store.restoredSnapshot)
+                .disabled(!notifications.hostReady || notifications.updating || notifications.savingCategories || store.phase != "Connected" || store.restoredSnapshot)
             } footer: {
                 Text(notifications.message)
             }.listRowBackground(theme.card)
@@ -48,7 +48,7 @@ struct NotificationSettingsView: View {
     }
 
     private func choice(_ id: String, _ title: String, _ symbol: String) -> some View {
-        Toggle(isOn: Binding(get: { notifications.categories?.contains(id) ?? true }, set: { on in
+        PhoneToggle(isOn: Binding(get: { notifications.categories?.contains(id) ?? true }, set: { on in
             Task { await notifications.setCategory(id, on: on, store: store) }
         })) { Label(title, systemImage: symbol) }
     }

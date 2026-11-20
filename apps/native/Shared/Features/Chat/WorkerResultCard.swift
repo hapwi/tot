@@ -17,61 +17,88 @@ struct WorkerResultCard: View {
         task?.resultSummaries.first { $0.messageId == message.sourceID }?.summary ?? result.result
     }
 
-    /// The first prose line; a result card is presentation data, never preview text.
+    /// Keep a whole opening sentence when the full result is longer than a chat preview.
     private var preview: String {
+        if result.unreported { return result.summary }
         let prose = ResultSegment.prose(narrative).trimmingCharacters(in: .whitespacesAndNewlines)
-        return String((result.unreported ? result.summary : prose.split(separator: "\n").first.map(String.init) ?? "").prefix(240))
+        guard let line = prose.split(whereSeparator: \.isNewline).first else { return "" }
+        if line.count <= 150 { return String(line) }
+        let paragraph = String(line)
+        var first = ""
+        paragraph.enumerateSubstrings(in: paragraph.startIndex..., options: .bySentences) { text, _, _, stop in
+            if let text, text.count <= 220 { first = text }
+            stop = true
+        }
+        return first
     }
 
-    private var hasDetails: Bool {
-        !result.unreported && narrative.trimmingCharacters(in: .whitespacesAndNewlines) != preview.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var project: String? {
+        if let name = task?.project, !name.isEmpty { return name }
+        return nil
+    }
+
+    private var title: String {
+        if let project, result.title.hasPrefix(project + ": ") {
+            return String(result.title.dropFirst(project.count + 2))
+        }
+        return result.title
     }
 
     var body: some View {
-        let showsDetails = expanded && hasDetails
-        VStack(alignment: .leading, spacing: 8) {
-            Label(result.title, systemImage: result.failed ? "exclamationmark.circle" : result.unreported ? "circle.dashed" : "checkmark.circle")
-                .font(.tot(.subheadline, weight: .medium)).lineLimit(2)
-            if !showsDetails {
-                Text((try? AttributedString(markdown: preview, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(preview))
-                    .font(.tot(.subheadline)).foregroundStyle(.secondary).lineLimit(hasDetails ? 2 : nil)
-                    .accessibilityIdentifier("tot.result-preview")
-            }
-            HStack {
-                Text(result.status).foregroundStyle(result.failed ? theme.destructive : theme.foreground)
-                Spacer()
-                if let task, let first = task.workers.first {
-                    Button(task.workers.count == 1 ? "Thread" : "Threads", systemImage: "bubble.left.and.bubble.right") {
-                        if task.workers.count == 1 { worker = first.reference } else { taskDetails = true }
-                    }
-                    .accessibilityLabel("Open thread for \(result.title)")
-                }
-                if store.canReply(to: message) {
-                    Button("Reply", systemImage: "arrowshape.turn.up.left") {
-                        if let task { store.reference(task) }
-                        store.reply(to: message)
+        let excerpt = preview
+        let hasDetails = !result.unreported && narrative.trimmingCharacters(in: .whitespacesAndNewlines) != excerpt
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label(result.status, systemImage: result.failed ? "exclamationmark.circle.fill" : result.unreported ? "circle.dashed" : "checkmark.circle.fill")
+                        .font(.tot(.caption, weight: .medium))
+                        .foregroundStyle(result.failed ? theme.destructive : result.unreported ? theme.mutedForeground : theme.settled)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    if let project {
+                        Label(project, systemImage: "folder").font(.tot(.caption))
+                            .foregroundStyle(theme.mutedForeground)
+                            .multilineTextAlignment(.trailing)
                     }
                 }
-                if hasDetails {
-                    Button(showsDetails ? "Less" : "Details", systemImage: showsDetails ? "chevron.up" : "chevron.down") { expanded.toggle() }
+                Text(title).font(.tot(.headline)).foregroundStyle(theme.foreground)
+                    .fixedSize(horizontal: false, vertical: true)
+                if expanded && hasDetails {
+                    ResultMarkdown(text: narrative, resultDetails: true)
+                } else if !excerpt.isEmpty {
+                    Text((try? AttributedString(markdown: excerpt, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(excerpt))
+                        .font(.tot(.subheadline)).foregroundStyle(theme.mutedForeground)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("tot.result-preview")
                 }
-            }.font(.tot(.caption)).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
-            if showsDetails {
+            }.padding(14)
+            if hasDetails || task?.workers.first != nil || store.canReply(to: message) {
                 Divider()
-                ResultMarkdown(text: narrative, resultDetails: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 14) { actions(hasDetails) }
+                    VStack(alignment: .leading, spacing: 0) { actions(hasDetails) }
+                }.padding(.horizontal, 14)
+            }
+            if expanded && hasDetails {
+                Divider()
                 HStack {
                     if task != nil {
                         Button("Work details", systemImage: "checklist") { taskDetails = true }
                     }
                     Spacer()
                     Button("Copy result", systemImage: "doc.on.doc") { Clipboard.copy(narrative) }
-                }.font(.tot(.caption)).buttonStyle(WorkerResultActionStyle()).labelStyle(.titleOnly).foregroundStyle(.secondary)
+                }.padding(.horizontal, 14)
             }
         }
-        .padding(14)
-        .tint(.primary)
-        .glassEffect(.regular, in: .rect(cornerRadius: 12))
-        .contextMenu { Button("Copy result", systemImage: "doc.on.doc") { Clipboard.copy(narrative) } }
+        .font(.tot(.footnote, weight: .medium))
+        .buttonStyle(WorkerResultActionStyle())
+        .foregroundStyle(theme.foreground)
+        .background(theme.card, in: .rect(cornerRadius: 16))
+        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(theme.border).allowsHitTesting(false) }
+        .contextMenu {
+            Button("Copy result", systemImage: "doc.on.doc") { Clipboard.copy(narrative) }
+            ShareLink(item: narrative, subject: Text(title))
+        }
         .accessibilityActions { Button("Copy result") { Clipboard.copy(narrative) } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("tot.worker-result.\(message.sourceID)")
@@ -91,11 +118,31 @@ struct WorkerResultCard: View {
             }
         }
     }
+    @ViewBuilder
+    private func actions(_ hasDetails: Bool) -> some View {
+        if let task, let first = task.workers.first {
+            Button(task.workers.count == 1 ? "Thread" : "Threads", systemImage: "bubble.left.and.bubble.right") {
+                if task.workers.count == 1 { worker = first.reference } else { taskDetails = true }
+            }.accessibilityLabel("Open thread for \(result.title)")
+        }
+        if store.canReply(to: message) {
+            Button("Reply", systemImage: "arrowshape.turn.up.left") {
+                if let task { store.reference(task) }
+                store.reply(to: message)
+            }
+        }
+        if hasDetails {
+            Button(expanded ? "Less" : "Details", systemImage: expanded ? "chevron.up" : "chevron.down") {
+                expanded.toggle()
+            }.accessibilityValue(expanded ? "Expanded" : "Collapsed")
+        }
+    }
+
 }
 
 private struct WorkerResultActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        configuration.label.fixedSize(horizontal: true, vertical: true).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             .opacity(configuration.isPressed ? 0.55 : 1)
     }
 }
