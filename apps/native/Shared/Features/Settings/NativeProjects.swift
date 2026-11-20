@@ -15,7 +15,7 @@ struct NativeProjects: View {
     @State private var working: String?
     @State private var adding = false
     @State private var connecting = false
-    @State private var cleaning: ProjectsPayload.Project?
+    @State private var cleaning: ProjectFolder?
     @State private var deleting: ProjectInspection?
     @State private var disconnecting = false
 
@@ -23,11 +23,11 @@ struct NativeProjects: View {
 
     var body: some View {
         ZStack {
-            if store.api == nil {
+            if store.api == nil || store.phase == "Pairing required" {
                 ContentUnavailableView("Host unavailable", systemImage: "network.slash",
                                        description: Text("Reconnect to manage projects."))
-            } else if let view {
-                list(view)
+            } else if let projects = view?.projects ?? store.api?.projectFolders.rows {
+                list(projects, details: view)
             } else if let loadError {
                 ContentUnavailableView {
                     Label("Projects unavailable", systemImage: "exclamationmark.circle")
@@ -96,16 +96,16 @@ struct NativeProjects: View {
 
     private var importState: ProjectImportState { ProjectImportState(source: view?.importSource, result: view?.importResult) }
 
-    @ViewBuilder private func list(_ view: ProjectsPayload) -> some View {
+    @ViewBuilder private func list(_ projects: [ProjectFolder], details: ProjectsPayload?) -> some View {
         List {
             Section {
-                if let error = view.error {
+                if let error = details?.error ?? loadError {
                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(theme.waiting).font(.callout)
                 }
-                if !view.ready, view.error == nil, view.projects.isEmpty {
+                if details?.ready == false, details?.error == nil, projects.isEmpty {
                     Text("Connect the project backend on your Tot host to see repositories here.")
                         .font(.callout).foregroundStyle(.secondary)
-                } else if view.ready, view.projects.isEmpty {
+                } else if details?.ready == true, projects.isEmpty {
                     if canWrite {
                         Button { adding = true } label: {
                             Label("Add a repository folder from this host", systemImage: "folder.badge.plus")
@@ -114,18 +114,18 @@ struct NativeProjects: View {
                         Text("No projects yet.").foregroundStyle(.secondary)
                     }
                 }
-                ForEach(view.projects) { project in row(project, ready: view.ready) }
+                ForEach(projects) { project in row(project, ready: details?.ready == true) }
             } header: { Text("Repositories") } footer: {
                 if !canWrite { Text("This device can view projects. Pair with settings access to change them.") }
             }
             .listRowBackground(theme.card)
 
-            importSection(view)
+            if let details { importSection(details) }
         }
         .phoneListSurface()
     }
 
-    private func row(_ project: ProjectsPayload.Project, ready: Bool) -> some View {
+    private func row(_ project: ProjectFolder, ready: Bool) -> some View {
         HStack(spacing: 12) {
             ProjectIconView(projectId: project.id)
                 .frame(width: 32, height: 32)
@@ -139,7 +139,7 @@ struct NativeProjects: View {
                             .background(theme.muted, in: .capsule)
                     }
                 }
-                Text(project.displayPath(home: home)).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text(project.remote ? (project.remoteWorkspaceRoot ?? "On another computer") : shortPath(project.workspaceRoot ?? "", home: home)).font(.caption.monospaced()).foregroundStyle(.secondary)
                     .lineLimit(2).truncationMode(.middle)
             }
             Spacer(minLength: 0)
@@ -224,6 +224,7 @@ struct NativeProjects: View {
         do {
             if view == nil { view = await api.cachedSetting("/api/projects") }
             let next: ProjectsPayload = try await api.setting("/api/projects")
+            guard !Task.isCancelled, store.api === api else { return }
             view = next; loadError = nil
             if canWrite, home == nil, !next.projects.isEmpty,
                let listing: FolderListing = try? await api.postResult("/api/projects/browse", ["path": ""]) {
@@ -235,6 +236,8 @@ struct NativeProjects: View {
             }
         } catch is CancellationError {
         } catch {
+            guard !Task.isCancelled, store.api === api else { return }
+            if case TotError.http(let status, _) = error, [401, 403].contains(status) { view = nil }
             if view == nil { loadError = error.localizedDescription } else { failure = error.localizedDescription }
         }
     }
@@ -249,7 +252,7 @@ struct NativeProjects: View {
         }
     }
 
-    private func clean(_ project: ProjectsPayload.Project) async {
+    private func clean(_ project: ProjectFolder) async {
         guard let api = store.api else { return }
         working = project.id
         defer { working = nil }
@@ -259,7 +262,7 @@ struct NativeProjects: View {
         } catch { failure = error.localizedDescription }
     }
 
-    private func inspect(_ project: ProjectsPayload.Project) async {
+    private func inspect(_ project: ProjectFolder) async {
         guard let api = store.api else { return }
         working = project.id
         defer { working = nil }
@@ -510,20 +513,9 @@ private struct DeleteProjectSheet: View {
 // MARK: - Host contracts
 
 private struct ProjectsPayload: Decodable, Sendable {
-    struct Project: Decodable, Identifiable, Sendable {
-        let id: String
-        let title: String
-        let location: String?
-        let remoteWorkspaceRoot: String?
-        let workspaceRoot: String?
-        var remote: Bool { location == "remote" }
-        func displayPath(home: String?) -> String {
-            remote ? (remoteWorkspaceRoot ?? "On another computer") : shortPath(workspaceRoot ?? "", home: home)
-        }
-    }
     let ready: Bool
     let error: String?
-    let projects: [Project]
+    let projects: [ProjectFolder]
     let importResult: ImportResult?
     let importSource: ImportSource?
 
@@ -532,7 +524,7 @@ private struct ProjectsPayload: Decodable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         ready = (try? c.decode(Bool.self, forKey: .ready)) ?? false
         error = try? c.decodeIfPresent(String.self, forKey: .error)
-        projects = (try? c.decode([Lossy<Project>].self, forKey: .projects))?.compactMap(\.value) ?? []
+        projects = (try? c.decode([Lossy<ProjectFolder>].self, forKey: .projects))?.compactMap(\.value) ?? []
         importResult = try? c.decodeIfPresent(ImportResult.self, forKey: .importResult)
         importSource = try? c.decodeIfPresent(ImportSource.self, forKey: .importSource)
     }

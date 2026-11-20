@@ -81,6 +81,7 @@ struct RootView: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase != .inactive { store.setForeground(phase == .active) }
             NativeNotifications.shared.lifecycle(active: phase == .active, store: store)
+            if phase == .active { openNotification() }
         }
         .sheet(item: $notificationRoutine) { route in
             NavigationStack { NativeRoutines(routineID: route.routineId).toolbar { Button("Done") { notificationRoutine = nil } } }
@@ -100,7 +101,8 @@ struct RootView: View {
         }
         .onChange(of: store.jumpTarget) { _, target in if target != nil { section = nil; notificationTask = nil } }
         .onChange(of: store.composerFocusRequest) { _, _ in section = nil }
-        .onChange(of: NativeNotifications.shared.route) { _, _ in openNotification() }
+        .onChange(of: store.restoredSnapshot) { _, restored in if !restored { openNotification() } }
+        .onChange(of: NativeNotifications.shared.route, initial: true) { _, _ in openNotification() }
         .onChange(of: NativeNotifications.shared.token) { _, _ in
             Task { await NativeNotifications.shared.synchronize(store: store, active: scenePhase == .active) }
         }
@@ -139,7 +141,7 @@ struct RootView: View {
     }
 
     private func openNotification() {
-        guard let route = NativeNotifications.shared.route, let connection = store.connection,
+        guard scenePhase == .active, let route = NativeNotifications.shared.route, let connection = store.connection,
               store.phase == "Connected", !store.restoredSnapshot else { return }
         defer { NativeNotifications.shared.clearRoute() }
         guard route.instanceId == connection.instanceId else {

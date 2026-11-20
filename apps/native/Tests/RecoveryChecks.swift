@@ -21,9 +21,9 @@ extension ProtocolChecks {
         check(restored.pendingInputs.isEmpty && restored.coordinator == nil)
         check(!String(decoding: saved.payload, as: UTF8.self).contains("never-cache-this"))
         check(restored.rev == 42)
-        check(ConnectionIssue.describe(URLError(.notConnectedToInternet)).title == "Network unavailable")
-        check(ConnectionIssue.describe(TotError.http(503, "unavailable")).title == "Host needs attention")
-        check(ConnectionIssue.describe(TotError.http(401, "expired")).title == "Pairing required")
+        check(ConnectionIssue.describe(URLError(.notConnectedToInternet), endpoint: nil).title == "Network unavailable")
+        check(ConnectionIssue.describe(TotError.http(503, "unavailable"), endpoint: nil).title == "Host needs attention")
+        check(ConnectionIssue.describe(TotError.http(401, "expired"), endpoint: nil).title == "Pairing required")
         print("Saved conversation: result/task restoration, secret and approval exclusion, and actionable connection errors passed")
     }
 }

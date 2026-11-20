@@ -42,6 +42,22 @@ extension ProtocolChecks {
         check(isolated == nil, "Pairings must not share settings")
         other.close()
 
+        let host = UUID().uuidString
+        func pairing(_ device: String) -> ConnectionRecord {
+            ConnectionRecord(endpoint: record.endpoint, instanceId: host, origin: record.origin,
+                             deviceId: device, accessToken: "", expiresAt: nil, scopes: ["read"])
+        }
+        let paired = pairing(UUID().uuidString)
+        let folders = ProjectFolders(record: paired)
+        defer { folders.clear() }
+        folders.accept(Data(#"{"ready":true,"projects":[{"id":"one","title":"Nicolette"}]}"#.utf8))
+        check(ProjectFolders(record: paired).rows?.first?.title == "Nicolette", "Folders must be available before a host read")
+        check(ProjectFolders(record: pairing(UUID().uuidString)).rows == nil, "Other pairings must not see these folders")
+        folders.accept(Data(#"{"ready":true,"projects":[]}"#.utf8))
+        check(ProjectFolders(record: paired).rows == [], "Removed folders must disappear on refresh")
+        folders.clear()
+        check(ProjectFolders(record: paired).rows == nil, "Forgetting a pairing must clear saved folders")
+
         let original = ChatMessage(id: "start", role: "user", text: "First", work_id: "start",
                                    run_id: nil, created_at: "2026-11-19T00:00:00.000Z", localEcho: true)
         let followUp = ChatMessage(id: "steer", role: "user", text: "Second", work_id: "steer",
