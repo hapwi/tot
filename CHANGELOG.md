@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot checks delivered worker results against the task and continues unfinished work. Ready requests beyond the first batch keep their place for an automatic follow-up.
+
 - Completed routines appear after their findings, including delegated replies. Chat clears abandoned partial answers when a steered Codex turn delivers its final reply.
 
 - Project workers get reporting and proof tools from their own signed session after host restarts and updates. Workers can open independent host browser tabs while the requesting desktop is offline, and Tot and workers can see which threads hold tabs.

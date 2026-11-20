@@ -1185,3 +1185,31 @@ test("a user acceptance settled after its turn releases the request's awaiting r
   assert.equal(store.get("chat-retained-request:first")?.status, "addressed");
   assert.equal(chat.work("first").status, "completed");
 });
+
+test("queued requests beyond the first review batch get their own follow-up without another user message", async (t) => {
+  const { store, chat, message, overlap, finish } = fixture(t);
+  overlap();
+  for (const id of ["third", "fourth", "fifth"]) {
+    chat.receiveMessage(message(id, "Check this separate result"));
+    store.set(`chat-retained-request:${id}`, {
+      ...store.get(`chat-retained-request:${id}`)!,
+      retained: true,
+      retention: "explicit",
+      reason: "An outstanding check",
+      revision: 1,
+    });
+  }
+  finish();
+  const events: string[] = [];
+  t.mock.method(chat, "dispatch", async (_work: unknown, notification: unknown) => {
+    events.push(JSON.stringify(notification));
+  });
+  assert.equal(chat.recoverRequests(), true);
+  await Promise.resolve();
+  assert.equal(chat.recoverRequests(), true);
+  await Promise.resolve();
+  assert.equal(chat.recoverRequests(), false);
+  assert.equal(events.length, 2);
+  for (const id of ["first", "second", "third", "fourth", "fifth"])
+    assert.ok(events.some((event) => event.includes(id)));
+});

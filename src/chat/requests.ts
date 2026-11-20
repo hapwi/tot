@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { taskLifecycle } from "../task-lifecycle.ts";
 import type { ReadStore } from "../store.ts";
 import type { Store } from "../store.ts";
 import type { ChatProviderSession } from "../shared/settings.ts";
@@ -392,12 +394,7 @@ export function settleRequests(
     });
 }
 
-/**
- * A request kept open for its task closes once that task has finished: the user dismissed or
- * accepted it, or every worker run ended and the conversation was told each result. Without this,
- * a task that finished after its request's own turn left the request pending forever, and every
- * later request check carried all of them. Requests with no workers stay with the conversation.
- */
+/** Settle verified outcomes and queue one assessment per distinct set of delivered worker results. */
 export function settleFinishedTaskRequests(store: Store) {
   const pending = store.db
     .prepare(
@@ -414,11 +411,37 @@ export function settleFinishedTaskRequests(store: Store) {
     const ran = taskRows(store, taskId).filter(
       (work) => store.get(`workers:${work.id}`, []).length,
     );
-    return ran.length &&
-      !taskHasLiveWorker(store, taskId) &&
-      ran.every((work) => toldTaskStatus(store, work.id))
-      ? [{ row, reason: "Its task finished and the conversation was told every worker result." }]
-      : [];
+    if (
+      !ran.length ||
+      taskHasLiveWorker(store, taskId) ||
+      !ran.every((work) => toldTaskStatus(store, work.id))
+    )
+      return [];
+    const lifecycle = taskLifecycle(store, taskId);
+    if (lifecycle && ["done", "shipped", "superseded"].includes(lifecycle.status))
+      return [{ row, reason: lifecycle.reason }];
+    if (continuationGate(store, row.workId) || pendingReconciliation(store, row.workId)) return [];
+    const runs = ran
+      .flatMap((work) =>
+        store
+          .get(`workers:${work.id}`, [])
+          .map((worker) => JSON.stringify([worker.environmentId, worker.threadId, worker.runId])),
+      )
+      .sort();
+    const basis = createHash("sha256")
+      .update(JSON.stringify([row.epoch, row.workId, runs]))
+      .digest("hex");
+    const runId = `task-result-${basis}`;
+    const key = `chat-request-review:${row.sessionId}:${runId}` as const;
+    if (!store.get(key))
+      store.set(key, {
+        sessionId: row.sessionId,
+        epoch: row.epoch,
+        runId,
+        workIds: [row.workId],
+        phase: "pending",
+      });
+    return [];
   });
   if (finished.length)
     store.transaction(() => {

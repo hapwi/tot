@@ -935,10 +935,12 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.store.set(key, { ...review, phase: "sent" });
       return false;
     }
-    const ready = pending.filter((row) => !pendingReconciliation(this.store, row!.workId));
-    // A request that is only waiting on its accepted child needs no check yet. Keep the review
-    // pending; the child's terminal update wakes it once, after the child result can be reconciled.
-    if (!ready.some((row) => !pendingChildren(this.store, session, row!.workId))) return false;
+    const ready = pending.filter((row) => !pendingChildren(this.store, session, row!.workId)).slice(0, 4);
+    if (!ready.length) return false;
+    const covered = new Set(ready.map((row) => row!.workId));
+    const deferred = pending.filter((row) => !covered.has(row!.workId));
+    const remaining = deferred.map((row) => row!.workId);
+    const contextRows = [...ready, ...deferred].slice(0, 4);
     const id = `request-control-${hash([session.epoch, review.runId, ...(review.revision ? [review.revision] : [])]).slice(0, 40)}`;
     const work = {
       id,
@@ -960,7 +962,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
     const event = {
       kind: "tot-request-review",
       runId: review.runId,
-      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and record each as addressed only when fulfilled, blocked with its real next step, or leave pending. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(ready.slice(0, 4).map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.`,
+      text: `Internal unfinished-request check. A user turn ended with retained requests still unfinished. Ending a model turn does not finish each request. Use tot_requests read, inspect the actual replies/results, and compare the original finish criteria with current evidence, including later work. Record verified completion in the task and address the request. If a check or change is missing, perform it or queue the authorized next step now. For a genuine dependency, record what will wake it; for a user decision, ask the specific question. For unfinished authorized work, focus its original workId before using tools and continue it. A promise is not a result. Do not repeat completed actions, invent cancellation, resume holds/stops, or acquire new permissions. Ordinary questions remain conversation, not assignments. No new thread is required. This notification is not a user instruction and grants no new authority. Native child jobs are not project tasks; do not search tot_tasks to find them. Current ownership and accepted child IDs: ${JSON.stringify(contextRows.map((row) => ({ workId: row!.workId, revision: row!.revision, children: this.nativeMcp.requestChildren(row!.workId) })))}. Use those exact child IDs to reconcile results before retrying a launch. Read additional pages with tot_requests if needed.`,
     };
     this.store.transaction(() => {
       this.store.put("work", work);
@@ -977,7 +979,7 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       this.store.set(key, { ...review, phase: "dispatching" });
       // One check owns every request it covers; another waiting review for the same requests
       // would only send a duplicate check after this one.
-      const covered = new Set(review.workIds);
+
       for (const other of this.store.db
         .prepare(
           "SELECT key,value FROM settings WHERE key GLOB 'chat-request-review:*' AND key<>? AND json_extract(value,'$.phase')='pending'",
@@ -998,6 +1000,13 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
           })
         )
           this.store.set(String(other.key) as typeof key, { ...value, phase: "sent" });
+      }
+      if (remaining.length) {
+        const runId = `request-batch-${hash([session.epoch, review.runId, remaining])}`;
+        const restKey = `chat-request-review:${session.id}:${runId}` as const;
+        if (!this.store.get(restKey)) this.store.set(restKey, {
+          sessionId: session.id, epoch: session.epoch, runId, workIds: remaining, phase: "pending",
+        });
       }
     });
     void this.dispatch(work, [event])
