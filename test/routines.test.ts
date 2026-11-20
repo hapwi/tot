@@ -929,3 +929,189 @@ test("a provider-reset routine follows verified account windows, deduplicates ac
     "2026-10-21T21:07:00.000Z",
   );
 });
+
+function webhookRoutine(
+  f: ReturnType<typeof fixture>,
+  maxRunsPerDay = 50,
+  timeZone = "America/Phoenix",
+) {
+  return f.scheduler.command(
+    {
+      ...f.input,
+      clientRequestId: `webhook-${maxRunsPerDay}-${timeZone}`,
+      timeZone,
+      schedule: {
+        type: "event",
+        event: "webhook",
+        taskId: "saved-task",
+        maxRunsPerDay,
+      },
+    },
+    "user-source",
+  ) as Routine;
+}
+
+test("webhook bursts queue in order, survive restart and run one at a time", async (t) => {
+  const f = fixture(t);
+  const routine = webhookRoutine(f);
+  let wakes = 0;
+  f.scheduler.onEventPending = () => void wakes++;
+  assert.throws(() =>
+    f.scheduler.observe({ id: "x", kind: "webhook", repository: "" }, routine.id),
+  );
+  const deliver = (id: string) =>
+    f.scheduler.deliverWebhook(routine.id, {
+      id,
+      data: { taskId: "sender-task" },
+    });
+  assert.deepEqual(
+    ["a", "b", "c"].map((id) => {
+      const result = deliver(id);
+      return result.outcome === "accepted" ? [result.status, result.queuePosition] : result;
+    }),
+    [
+      ["pending", undefined],
+      ["queued", 1],
+      ["queued", 2],
+    ],
+  );
+  assert.equal(wakes, 2, "additional queued events share the first waiting event’s wake");
+  const replay = deliver("b");
+  assert.equal(replay.outcome === "accepted" && replay.duplicate, true);
+  assert.equal(wakes, 2, "a duplicate delivery does not wake the scheduler");
+  assert.equal(f.scheduler.history(routine.id).length, 1, "queued events are not runs yet");
+
+  await f.scheduler.tick();
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 1, "only one webhook run executes at a time");
+  assert.equal(f.calls[0]!.event?.taskId, "saved-task", "the routine, not the sender, scopes it");
+
+  f.reopen();
+  f.scheduler.onEventPending = () => void wakes++;
+  const restarted = f.scheduler.deliverWebhook(routine.id, { id: "c" });
+  assert.deepEqual(
+    restarted.outcome === "accepted" && [restarted.status, restarted.queuePosition],
+    ["queued", 2],
+  );
+  const running = f.scheduler.deliverWebhook(routine.id, { id: "a" });
+  assert.equal(running.outcome === "accepted" && running.status, "running");
+
+  f.states.set(f.calls[0]!.id, "succeeded");
+  await f.scheduler.tick();
+  assert.deepEqual(
+    f.calls.map((run) => run.event?.id),
+    ["a", "b"],
+    "the tick that sees completion starts the next delivery",
+  );
+  const done = f.scheduler.deliverWebhook(routine.id, { id: "a" });
+  assert.equal(done.outcome === "accepted" && done.status, "succeeded");
+  const next = f.scheduler.deliverWebhook(routine.id, { id: "c" });
+  assert.equal(next.outcome === "accepted" && next.queuePosition, 1);
+
+  const before = wakes;
+  f.states.set(f.calls[1]!.id, "succeeded");
+  await f.scheduler.tick();
+  assert.deepEqual(
+    f.calls.map((run) => run.event?.id),
+    ["a", "b", "c"],
+  );
+  assert.equal(wakes, before, "a successor still running asks for no follow-up");
+});
+
+test("webhook follow-up wakes after a run settles during a busy tick", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "tot-routine-webhook-busy-"));
+  const store = new Store(directory);
+  t.after(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const done = new Set<string>();
+  const runner: RoutineRunner = {
+    ready: () => true,
+    start: async (run) => void done.add(run.id),
+    inspect: (run) => ({
+      status: done.has(run.id) ? "succeeded" : "pending",
+      error: null,
+    }),
+  };
+  const scheduler = new RoutineScheduler(store, runner, () => Date.parse("2026-10-21T15:59:00Z"));
+  const routine = scheduler.command(
+    {
+      action: "create",
+      clientRequestId: "busy",
+      title: "Hook",
+      prompt: "Summarize the delivery.",
+      timeZone: "America/Phoenix",
+      schedule: { type: "event", event: "webhook", maxRunsPerDay: 5 },
+    },
+    "user-source",
+  ) as Routine;
+  let wakes = 0;
+  scheduler.onEventPending = () => void wakes++;
+  scheduler.deliverWebhook(routine.id, { id: "one" });
+  scheduler.deliverWebhook(routine.id, { id: "two" });
+  wakes = 0;
+  await scheduler.tick();
+  assert.equal(done.size, 1);
+  assert.equal(wakes, 1, "the finished run's queued successor gets an immediate tick");
+  await scheduler.tick();
+  assert.equal(done.size, 2);
+  assert.equal(wakes, 1, "the drained queue stops waking");
+});
+
+test("webhook backpressure is retryable and pause or deletion refuses queued deliveries", async (t) => {
+  const f = fixture(t);
+  const routine = webhookRoutine(f);
+  f.scheduler.deliverWebhook(routine.id, { id: "active" });
+  for (let index = 0; index < 20; index++)
+    assert.equal(f.scheduler.deliverWebhook(routine.id, { id: `q${index}` }).outcome, "accepted");
+  assert.deepEqual(f.scheduler.deliverWebhook(routine.id, { id: "overflow" }), {
+    outcome: "backpressure",
+    reason: "queue_full",
+    retryAfterSeconds: 60,
+  });
+  await f.scheduler.tick();
+  f.states.set(f.calls[0]!.id, "succeeded");
+  await f.scheduler.tick();
+  const retried = f.scheduler.deliverWebhook(routine.id, { id: "overflow" });
+  assert.deepEqual(
+    retried.outcome === "accepted" && [retried.duplicate, retried.status, retried.queuePosition],
+    [false, "queued", 20],
+    "a refused delivery id was never claimed",
+  );
+
+  f.scheduler.command({ action: "pause", id: routine.id }, "user-source");
+  assert.deepEqual(f.scheduler.deliverWebhook(routine.id, { id: "new" }), {
+    outcome: "paused",
+  });
+  const cancelled = f.scheduler.deliverWebhook(routine.id, { id: "q5" });
+  assert.equal(cancelled.outcome === "accepted" && cancelled.status, "cancelled");
+  f.scheduler.command({ action: "resume", id: routine.id }, "user-source");
+  f.states.set(f.calls[1]!.id, "succeeded");
+  await f.scheduler.tick();
+  assert.equal(f.calls.length, 2, "cancelled deliveries never run after resume");
+  f.scheduler.command({ action: "delete", id: routine.id }, "user-source");
+  assert.deepEqual(f.scheduler.deliverWebhook(routine.id, { id: "late" }), {
+    outcome: "not_found",
+  });
+});
+
+test("webhook daily caps reset at the routine's local midnight, across DST", (t) => {
+  const f = fixture(t);
+  f.now("2026-11-01T04:30:00Z"); // 00:30 EDT on the 25-hour day in New York
+  const routine = webhookRoutine(f, 1, "America/New_York");
+  assert.equal(f.scheduler.deliverWebhook(routine.id, { id: "first" }).outcome, "accepted");
+  assert.deepEqual(f.scheduler.deliverWebhook(routine.id, { id: "second" }), {
+    outcome: "backpressure",
+    reason: "daily_limit",
+    retryAfterSeconds: 88200,
+  });
+  f.now("2026-11-02T04:59:59Z");
+  assert.equal(f.scheduler.deliverWebhook(routine.id, { id: "second" }).outcome, "backpressure");
+  f.now("2026-11-02T05:00:00Z");
+  const next = f.scheduler.deliverWebhook(routine.id, { id: "second" });
+  assert.equal(next.outcome === "accepted" && next.status, "queued");
+  assert.deepEqual(f.scheduler.deliverWebhook("routine-missing", { id: "x" }), {
+    outcome: "not_found",
+  });
+});

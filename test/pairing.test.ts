@@ -100,10 +100,10 @@ test("task event APIs enforce device grants and routine webhooks authenticate an
   });
   assert.equal(response.status, 200);
   const { path, secret } = (await response.json()) as { path: string; secret: string };
-  const send = (authorization?: string) =>
+  const send = (authorization?: string, id = "delivery-1") =>
     call(host, path, {
       method: "POST",
-      body: { id: "delivery-1", data: { message: "A fictional failure" } },
+      body: { id, data: { message: "A fictional failure" } },
       headers: authorization ? { Authorization: authorization } : {},
     });
   assert.equal((await send()).status, 401);
@@ -111,7 +111,17 @@ test("task event APIs enforce device grants and routine webhooks authenticate an
   const first = await send(`Bearer ${secret}`);
   assert.equal(first.status, 202);
   const body = await first.json();
-  assert.deepEqual(await (await send(`Bearer ${secret}`)).json(), body);
+  assert.equal(body.duplicate, false);
+  const replay = await (await send(`Bearer ${secret}`)).json();
+  assert.equal(replay.duplicate, true);
+  assert.equal(replay.runId, body.runId);
+  assert.equal(replay.runs[0].id, body.runs[0].id);
+  const second = await send(`Bearer ${secret}`, "delivery-2");
+  assert.equal(second.status, 202);
+  const capped = await send(`Bearer ${secret}`, "delivery-3");
+  assert.equal(capped.status, 429);
+  assert.ok(Number(capped.headers.get("retry-after")) > 0);
+  assert.equal((await capped.json()).reason, "daily_limit");
   const list = await (await call(host, "/api/routines", { record: reader })).text();
   assert.ok(!list.includes(secret));
 });

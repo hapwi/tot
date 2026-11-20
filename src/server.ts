@@ -13,6 +13,7 @@ import { TaskNamer } from "./task-names.ts";
 import { THEME_CSS_MAX } from "./shared/theme-css.ts";
 import { uiThemeCss, uiThemeCommand } from "./ui-theme.ts";
 import { taskEventSettings, configureTaskEvents } from "./task-events.ts";
+import { routineRelayWake } from "./routine-relay-wake.ts";
 import { rotateRoutineWebhook, verifyRoutineWebhook } from "./routine-events.ts";
 import { clearTaskHistory } from "./task-history.ts";
 import { workSummary } from "./work-summary.ts";
@@ -106,7 +107,7 @@ import { Engine, terminal } from "./engine.ts";
 import { HapstackUpdates, HAPSTACK_CHECK_MS } from "./hapstack-updates.ts";
 import { allAgents, currentAgents } from "./agents.ts";
 import { PendingInputConnections } from "./pending-input.ts";
-import { RoutineScheduler, type RoutineProjectTarget } from "./routines.ts";
+import { RoutineScheduler, type RoutineProjectTarget, type WebhookDelivery } from "./routines.ts";
 import { ActAs } from "./act-as.ts";
 import { PersonaThreads } from "./chat/persona-threads.ts";
 import { Processes } from "./processes.ts";
@@ -181,10 +182,15 @@ function setNetworkOrigin(next: string) {
   pairing.endpoint = publicOrigin;
   pairing.requireRemoteDevices = true;
 }
+const webhookRelays = routineRelayWake(process.env.TOT_WEBHOOK_RELAY_WAKE_FILE);
+let tailnetReady = false;
 const builtinTailnet = new BuiltinTailnet({
   dataDir,
   origin,
   onStatus(value) {
+    const ready = value.state === "ready";
+    if (ready && !tailnetReady) webhookRelays.online();
+    tailnetReady = ready;
     const saved = store.get("private-network");
     if (
       !process.env.TOT_PUBLIC_ORIGIN &&
@@ -678,19 +684,35 @@ const server = createServer(async (req, res) => {
       const input = await body(req, 32000);
       if (typeof input.id !== "string" || !input.id || input.id.length > 200)
         return json(res, 400, { error: "Provide a stable event id for deduplication." });
-      const trigger = routines.list().find((routine) => routine.id === routineHook[1])?.schedule;
-      const runs = routines.observe(
-        {
+      let delivery: WebhookDelivery;
+      try {
+        delivery = routines.deliverWebhook(routineHook[1], {
           id: input.id,
-          kind: "webhook",
-          repository: typeof input.repository === "string" ? input.repository : "",
+          repository: typeof input.repository === "string" ? input.repository : undefined,
           branch: typeof input.branch === "string" ? input.branch : undefined,
-          taskId: trigger?.type === "event" ? trigger.taskId : undefined,
           data: input.data,
-        },
-        routineHook[1],
-      );
-      return json(res, 202, { runs });
+        });
+      } catch (error) {
+        console.error("Routine webhook storage or scheduling failed.", errorMessage(error));
+        res.setHeader("Retry-After", "5");
+        return json(res, 503, { error: "Retry this delivery using the same event id." });
+      }
+      switch (delivery.outcome) {
+        case "accepted":
+          return json(res, 202, {
+            ...delivery,
+            runs: [{ id: delivery.runId, status: delivery.status }],
+          });
+        case "ignored":
+          return json(res, 202, { ...delivery, runs: [] });
+        case "paused":
+          return json(res, 409, { ...delivery, error: "The routine is paused." });
+        case "not_found":
+          return json(res, 404, { ...delivery, error: "This webhook routine no longer exists." });
+        case "backpressure":
+          res.setHeader("Retry-After", String(delivery.retryAfterSeconds));
+          return json(res, 429, { ...delivery, error: delivery.reason });
+      }
     }
     if (url.pathname === "/oauth/apps/callback" && req.method === "GET") {
       const page = oauthCallbackPage();
@@ -2825,6 +2847,7 @@ privateSettlement.start();
 keepIdleConnections(server);
 server.listen(port, "127.0.0.1", () => {
   console.log(`Tot is ready at ${origin}`);
+  webhookRelays.online();
   if (!process.env.TOT_PUBLIC_ORIGIN && savedNetwork?.enabled && savedNetwork.mode === "embedded") {
     try {
       builtinTailnet.start(savedNetwork.hostname ?? tailnetHostname(pairing.instanceId));
@@ -3008,6 +3031,7 @@ const pullRequestRefresh = setInterval(async () => {
   }
 }, 60000);
 function close() {
+  webhookRelays.close();
   void builtinTailnet.stop();
   mergedWorktreeCleanup.close();
   stopEnvironments();
