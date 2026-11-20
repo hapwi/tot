@@ -235,11 +235,18 @@ test("a request kept open for its task closes once the task is finished, and onl
   assert.equal(settleFinishedTaskRequests(f.store), 0, "an untold result keeps the request open");
 
   f.report("run", "completed", true);
-  assert.equal(settleFinishedTaskRequests(f.store), 1);
-  assert.equal(state(), "addressed");
-  assert.equal(f.store.get("chat-retained-request:task")!.revision, 4);
-  assert.equal(f.status(), "completed");
-  assert.equal(settleFinishedTaskRequests(f.store), 0, "an addressed request is left alone");
+  assert.equal(settleFinishedTaskRequests(f.store), 0);
+  assert.equal(state(), "pending");
+  settleFinishedTaskRequests(f.store);
+  assert.equal(
+    f.store.db
+      .prepare(
+        "SELECT count(*) AS n FROM settings WHERE key GLOB 'chat-request-review:s:task-result-*'",
+      )
+      .get()?.n,
+    1,
+    "worker delivery schedules one assessment of the original request",
+  );
 
   // A task the user dismissed closes its request even before its results were told.
   f.store.set("chat-retained-request:task", request);
