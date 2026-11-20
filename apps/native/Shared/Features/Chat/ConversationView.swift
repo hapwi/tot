@@ -94,9 +94,8 @@ struct ConversationView: View {
                     // lazy transcript can leave the viewport below its last rendered message.
                     ForEach(rows) { row in
                         transcriptRow(row)
-                            .transition(outgoingTransition(for: row))
+                            .transition(.identity)
                     }
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: store.lastOutgoingMessageId)
                     Color.clear.frame(height: 4)
                         .accessibilityHidden(true)
                         .overlay(alignment: .bottom) {
@@ -202,11 +201,6 @@ struct ConversationView: View {
         }
     }
 
-    private func outgoingTransition(for row: ConversationRow) -> AnyTransition {
-        guard !reduceMotion, case .user(let message) = row, message.id == store.lastOutgoingMessageId else { return .identity }
-        return .asymmetric(insertion: .offset(y: 14), removal: .identity)
-    }
-
     // The inset reserves exactly the dock’s intrinsic height in the same layout pass as a send.
     private func composerDock(in geometry: GeometryProxy) -> some View {
         let bottom = geometry.frame(in: .global).maxY
@@ -269,7 +263,7 @@ struct ConversationView: View {
     private func rowView(_ row: ConversationRow, after speaker: Speaker?) -> some View {
         switch row {
         case .day(let date): DayMarker(date: date)
-        case .user(let message): UserMessageView(message: message)
+        case .user(let message): UserMessageView(message: message, arriving: store.sendEntrances.contains(message.id))
         case .workerResult(let message): ResponseView(workId: nil, messages: [message], continues: speaker)
         case .response(let workId, let messages):
             ResponseView(workId: workId, messages: messages, continues: speaker, openQuestion: { dockFocus = $0 })

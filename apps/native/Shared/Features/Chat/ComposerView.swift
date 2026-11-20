@@ -551,6 +551,7 @@ struct ComposerView: View {
         let submitting = store.sending || store.draft.pending != nil
         let voice = voiceActive || (emptyInput && !store.uploading && !submitting)
         let enabled = voiceActive ? voicePhase == .recording : voice ? canDictate : store.canSend && store.composerNotice == nil
+        let dimIcon = voicePhase == .preparing || !(voiceActive || enabled || submitting)
         let symbol = switch voicePhase {
         case .idle: voice ? "waveform" : store.activeChatRunId != nil ? "arrow.turn.up.right" : "arrow.up"
         case .preparing, .recording, .transcribing: "checkmark"
@@ -570,28 +571,35 @@ struct ComposerView: View {
             }
         } label: {
             ZStack {
-                Circle().fill(voiceActive || enabled || submitting ? Color(uiColor: .label) : Color(uiColor: .secondarySystemFill))
                 // Transcription keeps Finish in place and spins inside the same circle.
                 if voicePhase == .transcribing {
                     ProgressView().controlSize(.small).tint(Color(uiColor: .systemBackground))
                         .transition(.identity)
                 } else {
                     Image(systemName: symbol).font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(voiceActive || enabled || submitting ? Color(uiColor: .systemBackground) : theme.mutedForeground)
+                        .foregroundStyle(Color(uiColor: .systemBackground))
                         .contentTransition(.identity)
-                        .transaction { $0.animation = nil }
-                        .opacity(voicePhase == .preparing ? 0.5 : 1)
+                        .opacity(dimIcon ? 0.5 : 1)
                         .transition(.identity)
                 }
             }
-            .frame(width: 32, height: 32)
-            .frame(width: 44, height: 44).contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(ComposerPrimaryButtonStyle())
         .disabled(!enabled || (!voice && store.busy))
         .accessibilityIdentifier(voiceActive ? "tot.dictation.finish" : voice ? "tot.dictate" : "tot.send")
         .accessibilityValue(ProcessInfo.processInfo.environment["TOT_TEST_SEND_PROBE"] == "1" ? store.deliveryMeasurement : "")
         .accessibilityLabel(label)
+    }
+}
+
+private struct ComposerPrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .frame(width: 32, height: 32)
+            .background(Color(uiColor: .label), in: Circle())
+            .frame(width: 44, height: 44).contentShape(.rect)
+            .transaction { $0.animation = nil }
     }
 }
 
