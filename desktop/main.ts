@@ -330,12 +330,7 @@ async function setComposerOverlay(input: {
   if (composerView && !composerView.webContents.isDestroyed())
     composerView.webContents.setZoomFactor(window.webContents.getZoomFactor());
   syncComposerOverlay();
-  if (
-    input.focus &&
-    composerRequested &&
-    composerView &&
-    !composerView.webContents.isDestroyed()
-  )
+  if (input.focus && composerRequested && composerView && !composerView.webContents.isDestroyed())
     composerView.webContents.focus();
 }
 
@@ -402,7 +397,7 @@ function closeWorkArea() {
   for (const tab of tabs.values()) {
     hide(tab);
     window?.contentView.removeChildView(tab.view);
-    if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+    if (tab.view.webContents && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
   }
   tabs.clear();
   activeTabId = null;
@@ -411,7 +406,8 @@ function closeWorkArea() {
 }
 function current(id: string) {
   const tab = tabs.get(id);
-  if (!tab) throw new Error("This preview tab has closed.");
+  if (!tab?.view.webContents || tab.view.webContents.isDestroyed())
+    throw new Error("This preview tab has closed.");
   return tab;
 }
 function activate(id: string) {
@@ -584,6 +580,12 @@ async function createTab(
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
   window.contentView.addChildView(view);
   const wc = view.webContents;
+  // window.close() and CDP can destroy a guest without going through the workbench.
+  wc.once("destroyed", () => {
+    if (tabs.get(id) !== tab) return;
+    forgetNativeTab(tab);
+    emit();
+  });
   tab.toggleVideoPictureInPicture = videoPictureInPicture(wc, (active) => {
     if (tabs.get(id) !== tab || wc.isDestroyed()) return;
     tab.state.videoPictureInPicture = active;
@@ -851,14 +853,17 @@ async function command(input: DesktopCommand) {
   emit();
   return snapshot();
 }
-function closeNativeTab(tab: NativePreview) {
-  const wc = tab.view.webContents;
-  if (!wc.isDestroyed()) hide(tab);
-  window?.contentView.removeChildView(tab.view);
+function forgetNativeTab(tab: NativePreview) {
+  if (window && !window.isDestroyed()) window.contentView.removeChildView(tab.view);
   tabs.delete(tab.state.id);
-  if (!wc.isDestroyed()) wc.close();
   if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
   syncBrowserShield();
+}
+function closeNativeTab(tab: NativePreview) {
+  const wc = tab.view.webContents;
+  if (wc && !wc.isDestroyed()) hide(tab);
+  forgetNativeTab(tab);
+  if (wc && !wc.isDestroyed()) wc.close();
 }
 /**
  * While Tot holds the visible tab, a transparent native view covers it. The user's pointer lands
@@ -871,6 +876,7 @@ function syncBrowserShield() {
   const tab = activeTabId ? tabs.get(activeTabId) : undefined;
   const cover =
     tab?.attached &&
+    tab.view.webContents &&
     !tab.view.webContents.isDestroyed() &&
     browserAutomation?.controlOf(tab.state.id) === "tot"
       ? tab
@@ -1319,6 +1325,7 @@ async function start() {
       if (!frame || !window || window.isDestroyed()) return null;
       const tab = [...tabs.values()].find(
         (tab) =>
+          tab.view.webContents &&
           !tab.view.webContents.isDestroyed() &&
           tab.view.webContents.mainFrame === frame &&
           tab.view.webContents.isFocused(),
@@ -1716,7 +1723,7 @@ async function start() {
     hosting: hostingHere,
     pages: () =>
       [...tabs.values()]
-        .filter((tab) => !tab.view.webContents.isDestroyed())
+        .filter((tab) => tab.view.webContents && !tab.view.webContents.isDestroyed())
         .map((tab) => ({
           id: tab.state.id,
           wc: tab.view.webContents,

@@ -201,6 +201,11 @@ test(
     report("attached", other);
     report("detached", first);
     report("cdp", first, "late reply");
+    const originalRequest = browsers.chat.rpc.request.bind(browsers.chat.rpc);
+    t.mock.method(browsers.chat.rpc, "request", async (name: string, args: never) => {
+      if (name === "preview.close") throw new Error("Preview already removed");
+      return originalRequest(name as "preview.list", args);
+    });
     report("closed", first);
     report("closed", first);
     report("detached", first);
@@ -465,7 +470,7 @@ test("a restarted desktop's confirmed missing page does not block implicit statu
     );
     const rejected =
       operation === "preview_snapshot"
-        ? assert.rejects(pending, /tab or connection changed/)
+        ? assert.rejects(pending, /browser tab closed/)
         : undefined;
     await new Promise<void>((resolve) => setImmediate(resolve));
     // The device reports that this exact saved page is absent, without a disconnect.
@@ -505,7 +510,7 @@ test("closing a newly requested page before attachment never replays open", asyn
       throw Error("No operation should run");
     },
   );
-  const rejected = assert.rejects(pending, /tab or connection changed/);
+  const rejected = assert.rejects(pending, /browser tab closed/);
   await new Promise<void>((resolve) => setImmediate(resolve));
   const frame = mac.frames.find((frame) => frame.type === "open")!;
   await browsers.event(mac.clientId, mac.auth, {

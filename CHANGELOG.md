@@ -6,6 +6,8 @@
 
 ## 0.39.0 - pending publication
 
+- Closing an agent browser removes its tab from the work area, even if the page closes itself. Agents can open a fresh background tab to continue requested work.
+
 - Closing a browser tab no longer disconnects other tabs when a final debugger event arrives late.
 - “Open my own tab” opens the agent’s current address in a separate user tab. The tab strip marks pages under agent control.
 

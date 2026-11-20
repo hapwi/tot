@@ -461,10 +461,17 @@ export class DesktopBrowsers {
       const wasClosed = tab.closed;
       tab.closed = true;
       tab.attached = false;
-      if (!wasClosed) await this.chat.rpc.request("preview.close", key);
-      this.waiting.get(id)?.reject(this.connectionChanged());
+      this.waiting
+        .get(id)
+        ?.reject(
+          new Error(
+            "This browser tab closed. Open a new background tab if the task still needs one.",
+          ),
+        );
       if (this.tabs.get(id) === tab) this.tabs.delete(id);
       this.save();
+      // The local close is authoritative even if the provider already removed its preview.
+      if (!wasClosed) await this.chat.rpc.request("preview.close", key).catch(() => {});
     } else if (value.type === "error") {
       if (typeof value.message !== "string" || !value.message || value.message.length > 2000)
         throw new Error("Invalid browser failure.");
@@ -989,7 +996,9 @@ export class DesktopBrowsers {
             ? (owned.filter((item) => item.attached).at(-1) ?? owned.at(-1))
             : undefined;
       if (args.tabId !== undefined && !tab)
-        throw new Error("That browser tab is not on the requesting computer.");
+        throw new Error(
+          "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
+        );
       reused = Boolean(tab);
       if (!tab) {
         tab = await this.open(clientId, threadId, args, true, false, ownerId);
@@ -997,7 +1006,10 @@ export class DesktopBrowsers {
       }
     } else if (args.tabId !== undefined) {
       tab = owned.find((tab) => tab.tabId === args.tabId);
-      if (!tab) throw new Error("That browser tab is not on the requesting computer.");
+      if (!tab)
+        throw new Error(
+          "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
+        );
     } else tab = owned.filter((item) => item.attached).at(-1) ?? owned.at(-1);
     const label = this.client(clientId).label;
     const discoverExisting = async () => {

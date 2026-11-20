@@ -88,7 +88,7 @@ export const totBrowserText = (text: string) =>
     .replace(/\bbrowser preview\b/g, "Tot browser");
 
 const routing =
-  "Independent jobs use separate tabs. Keep each task on its selected computer. Close owned tabs when done; preserve user tabs, pending approvals and active work. Desktop requests use that desktop’s profile. Web and phone requests prefer the hosting desktop, then another connected desktop; standalone hosts use the host profile. Check the selected browser’s sign-in state. A disconnected bound browser never falls back to another machine.";
+  "If a tab closes while work is still requested, open another background tab on the same computer and inspect it before continuing. Honor any instruction to stop or leave it closed. Independent jobs use separate tabs. Keep each task on its selected computer. Close owned tabs when done; preserve user tabs, pending approvals and active work. Desktop requests use that desktop’s profile. Web and phone requests prefer the hosting desktop, then another connected desktop; standalone hosts use the host profile. Check the selected browser’s sign-in state. A disconnected bound browser never falls back to another machine.";
 
 const descriptions: Record<string, string> = {
   preview_status:
