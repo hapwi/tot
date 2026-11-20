@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { CheckIcon, ChevronDownIcon, StarIcon } from "@/components/icons";
+import { machineStorageKey } from "@/lib/machines";
 import { compactModelLabel } from "@/lib/model-label";
 
 import { post, providerName, type Provider, type TotState } from "@/lib/api";
@@ -110,7 +111,9 @@ function modelPickerSources(
   const activeModel = activeProvider?.models.find((model) => model.id === selection?.modelId);
   const known = Boolean(activeProvider && isReady(activeProvider) && activeModel);
   const shownProviderId =
-    railProvider ?? (known ? selection?.providerId : ready[0]?.providerInstanceId) ?? null;
+    railProvider === "__favorites__" || ready.some((p) => p.providerInstanceId === railProvider)
+      ? railProvider
+      : ((known ? selection?.providerId : ready[0]?.providerInstanceId) ?? null);
   const shownProvider = providers.find(
     (provider) => provider.providerInstanceId === shownProviderId,
   );
@@ -337,7 +340,7 @@ function useLegacyModelPickerController({
   } | null>(null);
   const favoriting = useRef(false);
   const [query, setQuery] = useState("");
-  const [railProvider, setRailProvider] = useState<string | null>(null);
+  const [railProvider, setRailState] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const storedKey = selectionKey(state.selection);
   if (pending && pending.from !== storedKey) setPending(null);
@@ -452,10 +455,24 @@ function useLegacyModelPickerController({
     }
   }
 
+  const railKey = machineStorageKey("tot.model-picker.section");
+  function setRailProvider(id: string) {
+    setRailState(id);
+    try {
+      localStorage.setItem(railKey, id);
+    } catch {
+      /* Storage can be unavailable. */
+    }
+  }
+
   function openList() {
     setOpen(true);
     setQuery("");
-    setRailProvider(null);
+    try {
+      setRailState(localStorage.getItem(railKey));
+    } catch {
+      /* Keep the in-memory choice. */
+    }
     if (state.coordinator?.backend === "tot-t3") {
       void post<{ sourceError?: string }>("/api/chat/catalog", {})
         .then((catalog) => {
@@ -768,7 +785,7 @@ function LegacyModelPickerContent({
         {composer && (
           <section
             ref={effortRef}
-            className="w-40 shrink-0 border-l sm:w-52"
+            className="w-[40%] max-w-56 shrink-0 overflow-y-auto overscroll-contain border-l bg-muted/25"
             aria-label="Conversation controls"
           >
             <ComposerSettings

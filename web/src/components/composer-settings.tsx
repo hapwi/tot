@@ -196,18 +196,27 @@ function useComposerSettingsController({
   );
   const content = (
     <>
-      {!inline && <ComposerSettingsControllerHeader sectionState={{ provider, model }} />}
+      <ComposerSettingsControllerHeader sectionState={{ provider, model }} />
       {locked && (
-        <p className="px-3 pt-3 text-xs leading-relaxed text-muted-foreground">{locked}</p>
+        <p className="mx-3 mt-2 rounded-md bg-muted px-2 py-1.5 text-xs leading-snug text-muted-foreground">
+          {locked}
+        </p>
       )}
-      <div className="flex flex-col gap-4 p-3">
+      <div className={inline ? "flex flex-col gap-0 px-3 pb-2" : "flex flex-col gap-4 p-3"}>
         {options
           .filter((option) => !dockedEffort || option !== reasoning)
           .map((option) => {
             const id = `composer-option-${option.id}`;
             return (
-              <section key={option.id} className="flex flex-col gap-2">
-                <label htmlFor={id} className="text-xs text-muted-foreground">
+              <section
+                key={option.id}
+                className={
+                  inline
+                    ? "grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 border-b border-border/60 py-2.5"
+                    : "flex flex-col gap-2"
+                }
+              >
+                <label htmlFor={id} className="text-xs font-medium text-foreground">
                   {option.label}
                 </label>
                 {option.type === "boolean" ? (
@@ -227,7 +236,11 @@ function useComposerSettingsController({
                       id={id}
                       size="sm"
                       aria-label={option.label}
-                      className="w-full text-xs"
+                      className={
+                        inline
+                          ? "w-full min-w-0 justify-between gap-1 rounded-md border-transparent bg-muted px-2 text-xs font-medium text-foreground disabled:opacity-80"
+                          : "w-full text-xs"
+                      }
                     >
                       <SelectValue />
                     </SelectTrigger>
@@ -250,8 +263,15 @@ function useComposerSettingsController({
             );
           })}
         {accessModes.length > 0 && (
-          <section aria-label="Access" className="flex flex-col gap-2">
-            <label htmlFor="composer-access" className="text-xs text-muted-foreground">
+          <section
+            aria-label="Access"
+            className={
+              inline
+                ? "grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 gap-y-1 border-b border-border/60 py-2.5"
+                : "flex flex-col gap-2"
+            }
+          >
+            <label htmlFor="composer-access" className="text-xs font-medium text-foreground">
               Access
             </label>
             <Select value={accessValue ?? ""} disabled={optionsDisabled} onValueChange={setAccess}>
@@ -259,7 +279,11 @@ function useComposerSettingsController({
                 id="composer-access"
                 size="sm"
                 aria-label="Execution access"
-                className="w-full text-xs"
+                className={
+                  inline
+                    ? "w-full min-w-0 justify-between gap-1 rounded-md border-transparent bg-muted px-2 text-xs font-medium text-foreground disabled:opacity-80"
+                    : "w-full text-xs"
+                }
               >
                 <SelectValue />
               </SelectTrigger>
@@ -274,13 +298,13 @@ function useComposerSettingsController({
               </SelectContent>
             </Select>
             {accessValue && (
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="col-span-full text-xs leading-relaxed text-muted-foreground">
                 {runtimeModeConfig[accessValue]?.description}
               </p>
             )}
           </section>
         )}
-        <section aria-label="Workflow" className="border-t border-border pt-3">
+        <section aria-label="Workflow" className={inline ? "py-3" : "border-t border-border pt-3"}>
           <label
             htmlFor="composer-hapstack"
             className="flex items-center justify-between gap-3 text-xs"

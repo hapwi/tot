@@ -7,7 +7,10 @@ struct MarkdownView: View {
     @Environment(TotStore.self) private var store
     let text: String
     var resultDetails = false
-    @ScaledMetric(relativeTo: .body) private var paragraphLineHeight: CGFloat = 24
+    var lead = false
+    @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 24
+    @ScaledMetric(relativeTo: .subheadline) private var leadLineHeight: CGFloat = 21
+    private var paragraphLineHeight: CGFloat { lead ? leadLineHeight : bodyLineHeight }
     @ScaledMetric(relativeTo: .footnote) private var tableLineHeight: CGFloat = 22
 
     var body: some View {
@@ -16,7 +19,7 @@ struct MarkdownView: View {
             VStack(alignment: .leading, spacing: resultDetails ? 8 : 12) {
                 ForEach(paragraphs.indices, id: \.self) { index in
                     Text(verbatim: String(paragraphs[index]))
-                        .modifier(TranscriptBodyStyle())
+                        .modifier(TranscriptBodyStyle(lead: lead))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -32,7 +35,7 @@ struct MarkdownView: View {
     private var richText: some View {
         EnrichedMarkdownText(text)
             .markdownTheme {
-                Paragraph().lineHeight(paragraphLineHeight).font(.tot(.body)).foregroundStyle(theme.foreground).marginBottom(resultDetails ? 8 : 12)
+                Paragraph().lineHeight(paragraphLineHeight).font(.tot(lead ? .subheadline : .body)).foregroundStyle(lead ? theme.mutedForeground : theme.foreground).marginBottom(resultDetails ? 8 : 12)
                 Heading(1).font(.tot(.title3)).foregroundStyle(theme.foreground)
                 Heading(2).font(.tot(.headline)).foregroundStyle(theme.foreground)
                 Heading(3).font(.tot(.subheadline, weight: .medium)).foregroundStyle(theme.foreground)

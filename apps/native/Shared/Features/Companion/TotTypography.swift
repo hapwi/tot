@@ -36,10 +36,12 @@ enum TotTypography {
 
 /// Message prose shares a type size and line spacing across both sides of the transcript.
 struct TranscriptBodyStyle: ViewModifier {
+    var lead = false
+    @ScaledMetric(relativeTo: .subheadline) private var leadHeight: CGFloat = 21
     @ScaledMetric(relativeTo: .body) private var lineHeight: CGFloat = 24
 
     func body(content: Content) -> some View {
-        content.font(.tot(.body))
-            .lineSpacing(max(0, lineHeight - TotTypography.uiFont(.body, size: 17).lineHeight))
+        content.font(.tot(lead ? .subheadline : .body))
+            .lineSpacing(max(0, (lead ? leadHeight : lineHeight) - TotTypography.uiFont(lead ? .subheadline : .body, size: lead ? 15 : 17).lineHeight))
     }
 }
