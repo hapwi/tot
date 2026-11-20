@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Webhook routines queue up to 20 waiting deliveries in arrival order. Retries return the same run and its current status. Full queues and daily limits tell senders when to try again.
+- An optional self-hosted relay keeps events while the Tot host is offline and resumes delivery when it returns.
+
 - On iPhone, finished-work cards separate project, status, task title and result. Thread, reply and disclosure actions use labeled controls, and a long press offers the system share sheet.
 - Settings switches use the native iOS track and thumb. Notification category changes respond immediately while their host save is pending.
 

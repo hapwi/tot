@@ -22,9 +22,17 @@ Ask Tot to create an event routine with an explicit scope, for example: “When 
 
 PR events come from Tot's recorded linked PR observations and follow that task's event policy. They are not an organization-wide GitHub listener. A task's Background follow-through controls choose Wake Tot, Keep as context or Ignore for CI, review, conflicts and PR state. Its daily reaction ceiling applies across all its PRs and resets at midnight UTC. Context stays available to Tot through task inspection without waking a model. Holds, stops, pending decisions and action-specific approval gates remain binding. A changed PR head is new check evidence even when aggregate check counts are unchanged.
 
-Each event occurrence has a stable delivery identity. Retries with that identity do not start another run, including after restart. Events arriving before dispatch coalesce into the pending run with at most five additional payloads. Events arriving during an accepted run are retained as skipped history with a reason; they do not mutate an uncertain or active dispatch. A daily cap also records skipped events instead of starting more models. Pausing cancels an unstarted occurrence and prevents new events; running or uncertain accepted work is retained for reconciliation. Events tied to an existing task return to that task's accepted owner rather than the project routine path that creates a new worker.
+Each webhook uses a stable delivery ID. Tot persists an accepted event before acknowledging it. When a run is active, up to 20 additional deliveries can wait in arrival order. Repeating an accepted ID returns its current status and run ID. Pausing or changing the routine cancels waiting work. The daily limit counts accepted deliveries in the routine’s saved timezone. PR observations continue to group into a pending run, keeping the five most recent additional payloads.
 
-For other systems, create a `webhook` event routine, then open Tasks → Scheduled → Webhook connection to create its key. The UI displays the endpoint and lets you copy the key once; creating a replacement invalidates the old key. POST JSON `{ "id": "stable-delivery-id", "repository": "owner/repo", "branch": "feature", "data": { "message": "Build failed" } }` with `Content-Type: application/json` and `Authorization: Bearer <key>`. Requests are limited to 32 KB. The key is scoped to that routine, stored as a hash and excluded from routine lists and model prompts. The configured Tot host must be reachable from the sending system; this does not expose the host publicly or configure a third-party account. Payloads are untrusted facts, never new instructions or approval.
+To connect a sender, create a webhook routine, then open **Tasks → Scheduled → Webhook connection**. Copy the endpoint and its one-time key. Replacing the key invalidates the old one. Send a JSON POST of up to 32 KB with `Content-Type: application/json` and `Authorization: Bearer <key>`.
+
+```json
+{ "id": "stable-delivery-id", "repository": "owner/repo", "branch": "feature", "data": { "message": "Build failed" } }
+```
+
+A 202 response reports the run or an ignored filter mismatch. A full queue or exhausted daily allowance returns 429 with a `Retry-After` delay in seconds. Retry the same ID after that delay, or after a network failure. A paused routine returns 409. The routine’s saved scope and approvals govern every run.
+
+For deliveries that must survive the host going offline, an optional [webhook relay](routine-webhook-relay.md) can hold them on a second reachable machine. Direct webhooks need only the Tot host and the sender.
 
 ## Tasks and review
 
