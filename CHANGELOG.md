@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Read-only project reviews can run beside a writer in the same checkout with edits subject to approval.
+
 - Tot opens separate background browser tabs. Take over a tab to drive or close it, hand it back to Tot, or open your own tab alongside it.
 
 - The desktop browser reconnects to the same computer after a stalled connection, including after sleep or a network change.

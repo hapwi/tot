@@ -1132,9 +1132,14 @@ test("read-only research beside a busy writer starts now in the project checkout
   });
   assert.equal(research.contract?.readOnly, true);
   assert.match(research.message, /Read only: inspect and report/);
+  const session = f.store.get("chat-session:session")!;
+  f.store.set("chat-session:session", {
+    ...session,
+    selection: { ...session.selection, runtimeMode: "full-access" },
+  });
   t.mock.method(f.chat.worker, "call", async (name: string) => {
     if (name === "t3_project_read") return { id: "project", workspaceRoot: "/project" };
-    if (name === "orchestrator_capabilities") return { runtimeMode: "approval-required" };
+    if (name === "orchestrator_capabilities") return { runtimeMode: "full-access" };
     if (name === "t3_thread_read")
       return {
         thread: {
@@ -1155,10 +1160,16 @@ test("read-only research beside a busy writer starts now in the project checkout
     projectId: "project",
     message: research.message,
     title: "Search investigation",
+    runtimeMode: "full-access",
   });
   assert.equal(f.calls.length, 2, "research does not wait for the busy writer");
   const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
   assert.equal(sent.workspaceStrategy, undefined, "research needs no worktree");
+  assert.equal(
+    sent.runtimeMode,
+    "approval-required",
+    "a full-access caller cannot launch a read-only worker that writes the shared checkout",
+  );
   const reservations = f.store.db
     .prepare("SELECT value FROM settings WHERE key GLOB 'focused-scope:*'")
     .all()
