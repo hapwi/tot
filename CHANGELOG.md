@@ -6,7 +6,7 @@
 
 - Completed routines appear after their findings, including delegated replies. Chat clears abandoned partial answers when a steered Codex turn delivers its final reply.
 
-- Project workers get reporting and proof tools from their own signed session after host restarts and updates. Workers can open independent host browser tabs while the requesting desktop is offline, and Tot and workers can see which threads hold tabs.
+- Project workers get reporting and proof tools from their own signed session after host restarts and updates. Previously prepared briefs pick up the current reporting tools at dispatch. Workers can open independent host browser tabs while the requesting desktop is offline, and Tot and workers can see which threads hold tabs.
 
 - Updated the desktop to Electron 45 and refreshed the web UI, push notification and build dependencies.
 

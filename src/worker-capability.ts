@@ -212,10 +212,13 @@ export function workerForCapability(
 export const nativeWorkerReporting =
   "Tot reads this worker's native completion and final reply. Put results, checks, unfinished work and any reporting error in your final message. Do not reuse reporting tools or endpoints from an earlier brief.";
 
+export const hasSignedWorkerTools = (connection: unknown) =>
+  localWorkerConnection(connection) && "owner" in connection && connection.owner === "tot";
+
 /** A loopback gateway observation never establishes a channel on another machine. */
 export function workerReportingChannels(store: Store, connection: unknown) {
   // Every provider session on the bundled backend receives the signed Tot project gateway.
-  if (localWorkerConnection(connection) && "owner" in connection && connection.owner === "tot")
+  if (hasSignedWorkerTools(connection))
     return { mcp: true, url: null };
   const local = localWorkerConnection(connection);
   return {

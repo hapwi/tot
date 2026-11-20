@@ -49,6 +49,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   const nativeCalls: string[] = [];
   const browserCalls: string[] = [];
   let browserCatalog = false;
+  let activeProviderThreadId: string | null = "provider-thread";
   let queueCatalog = false;
   const queueCalls: unknown[] = [];
   const native = {
@@ -81,7 +82,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
         providers: [{ instanceId: "codex-one", driver, enabled, installed: true, availability }],
       }),
       request: async () => ({
-        thread: { id: "project", projectId: "repo", activeProviderThreadId: "provider-thread" },
+        thread: { id: "project", projectId: "repo", activeProviderThreadId },
         providerThreads: [
           {
             id: "provider-thread",
@@ -241,6 +242,13 @@ test("project gateway preserves native tools and enforces signed environment, pr
     kind: "progress",
     summary: "Verified the requested change.",
   };
+  activeProviderThreadId = null;
+  const startingTools = (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name);
+  assert.ok(startingTools.includes("tot_report"));
+  assert.ok(startingTools.includes("tot_proof"));
+  assert.ok(!startingTools.includes("app_fixture_lookup"));
+  assert.equal((await request("tools/call", "tot_report", {}, payload)).result.isError, true);
+  activeProviderThreadId = "provider-thread";
   assert.equal(
     (await request("tools/call", "tot_report", {}, payload)).result.structuredContent.kind,
     "progress",

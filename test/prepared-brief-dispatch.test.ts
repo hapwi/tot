@@ -988,6 +988,28 @@ test("short follow-ups renew exact-run reporting without replaying policy or acc
   assert.doesNotMatch(message, /Worker handoff|Task contract|tot-workflow-context/);
 });
 
+for (const legacyListener of [false, true]) {
+  test(`a bundled worker upgrades a saved brief prepared with ${legacyListener ? "a legacy report URL" : "native final replies only"}`, async (t) => {
+    const f = fixture(t, true);
+    const connection = { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" };
+    if (legacyListener) {
+      f.store.set("connection", { ...connection, owner: undefined });
+      f.store.set("worker-transport", { phase: "listening", reportUrl: "http://127.0.0.1:43210/report" } as never);
+      f.launch.message = f.prepare().message;
+      assert.match(String(f.launch.message), /43210/);
+    }
+    f.store.set("connection", connection);
+    await f.dispatch();
+    const receipt = f.store.get(f.store.get("workers:A", [])[0].routingReceipt! as `native-mcp:${string}`)!;
+    const message = receipt.brief!.message;
+    assert.match(message, /Use Tot's tot_report and tot_proof/);
+    assert.match(message, /Retain task pin and exact accepted assignment/);
+    assert.doesNotMatch(message, /43210|Do not reuse reporting tools/);
+    const token = message.match(/capability (totcap_[\w-]+)/)![1];
+    assert.equal(workerForCapability(f.store, "tot", token, "worker-A").worker.runId, "worker-run");
+  });
+}
+
 test("a prepared local reporting channel cannot be dispatched after its worker becomes remote", async (t) => {
   const f = fixture(t, true);
   f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
