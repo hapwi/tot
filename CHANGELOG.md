@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.39.0 - pending publication
+
 - Click a task row in the Tasks popover to add it to the chat draft. Its side-panel button opens the task in the work area.
 
 - Tot, workers and personas can identify their browser tabs across turns and close the exact tab you request, including a tab in use. You can also close a tab while Tot controls it.
