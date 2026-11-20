@@ -74,9 +74,10 @@ function browserLabel(
         <span className="absolute -top-1 -right-0.5 flex size-2.5 items-center justify-center rounded-full bg-primary text-primary-foreground ring-[1.5px] ring-background">
           <SparklesIcon aria-hidden className="size-1.5!" />
         </span>
-      ) : (
-        <TabFavicon src={tab?.favicon} />
-      ),
+      </span>
+    ) : (
+      <TabFavicon src={tab?.favicon} />
+    ),
     live: Boolean(tab?.loading),
     badge: project ? (isScratch(project) ? "Workspace" : project.title) : undefined,
     title:
