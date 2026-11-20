@@ -979,8 +979,8 @@ Published as [`v0.9.12`](https://github.com/hapwi/tot/releases/tag/v0.9.12) from
 
 - Give the work area the conversation’s inset pane, border, background and rounded corners, including expanded mode. Align Mac traffic lights with the inset header controls and retain mobile edge-to-edge layout and browser corner clearance.
 - Accept item-only screenshot pastes in native chat and retain the local preview when a completed upload loses its preview connection. Sending reuses the uploaded image.
-
 - Remove the composer context label, pointer-focus outline and empty activity area. Keep a keyboard focus cue, compact attachment previews and measured activity clearance. Describe initial conversation connection and sync separately from reconnecting.
+
 
 ## 0.9.11 - 2026-11-03
 
@@ -1059,8 +1059,8 @@ Published as [`v0.9.3`](https://github.com/hapwi/tot/releases/tag/v0.9.3) from `
 Published as [`v0.9.2`](https://github.com/hapwi/tot/releases/tag/v0.9.2) from `b4aff10002e2cd897df07a4368836d7d0f2d7298` by [release workflow run 41557192546](https://github.com/hapwi/tot/actions/runs/41557192546). The release is marked Latest and carries ten verified assets for Linux x64 and Apple Silicon Mac, the installer and Linux update feed. Installation remains separate.
 
 - Allow explicitly authorized exact-target cleanup of verified merged legacy worktrees, including local and ignored files. Preserve active workers, open PRs, explicit holds and changed branch heads; keep routine cleanup conservative.
-
 - Keep mobile web dialogs within the keyboard and safe-area bounds, including project selection and app/plugin details. Enlarge project-picker touch controls, keep long folder lists scrollable and restore focus when dialogs close.
+
 
 ## 0.9.1 - 2026-11-02
 
@@ -1086,8 +1086,8 @@ Published as [`v0.9.0`](https://github.com/hapwi/tot/releases/tag/v0.9.0) from `
 - Support explicitly authorized remote branch cleanup after native checkout and local branch removal, with verified merge, dependency and expected-head checks.
 - Restore shared MCP connection setup and exact conversation access controls in Apps & connections. Extend shared tool eligibility to the existing Cursor, Pi, Muse and ACP transports while rejecting stale sessions and disabled providers. Native plugins and accounts remain provider-specific.
 
-
 - Continue interrupted project work with natural requests such as “Continue this, please” or “Resume”. Follow the backend’s verified update restart in the existing worker thread before checking interrupted state; preserve deliberate stops, task holds and retry identities.
+
 
 - Show coded Node installer errors and timeout causes instead of the Node version footer. Retain failed backend installer output in private desktop diagnostics for investigation across retries and restarts.
 
@@ -1370,11 +1370,11 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 - Keep Tot's working status anchored above the composer as messages arrive, and tighten the space below message copy controls.
 - Re-enable follow-up sending when the backend acknowledges a message, without waiting for the streamed history to catch up. Uncertain delivery still requires reconciliation.
 
-
 - Keep Tot's working indicator in a stable reserved row so it does not shift the conversation or restart its animation when another message is sent.
 
 
 - Answer questions that arrive alongside change requests. Tot separates them, answers what it already knows, sends project questions to the worker, and relays each answer as soon as it is available while implementation continues, instead of replying only that it started work. Answers flag where current behavior differs from what you assumed and keep current, in-progress and verified changes distinct.
+
 
 - Stop finished tasks sticking at “Checking result” after Tot has answered them in chat. Tot's chat answer now settles the worker report, so the background coordinator is not woken again for the same result, and until Tot records an outcome the task shows “Waiting for review”. No outcome is invented, and the conversation is never delayed for this bookkeeping.
 
@@ -1389,10 +1389,10 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 - Move Tasks to a header button beside Changes, with an open count and a dot when something needs you. The panel groups Tot's list into Needs you, Working, To review and Up next, with finished work behind one row, so opening it no longer pushes the composer controls up. Project activity chips above the composer gain live status dots, readable text and a structured thread list. Changes no longer counts “No project” scratch folders as skipped, and its redundant footer is gone.
 
 - Fix rows and buttons turning see-through on hover in dark mode by giving the dark muted, secondary and accent fills solid tones. Tidy the Saved prompts and Project changes popovers with aligned headers, clear hover rows and divided footers, and replace the Changes popover's “not included” disclosure with a chevron row listing each skipped project and why. Rebuild the finished-work card around one title line, a short summary without the leaked “Handoff” heading, and details that open smoothly instead of jumping.
-
-
-
 - Own the chat engine as editable `backend/` source with T3's MIT attribution. Build, native checks and fixtures use it directly, preserving installed artifact fields and immutable runtime packaging. Retire the vendor archive and patch chain; retain compact advertised schemas and restore remote-environment and ACP tool guidance.
+
+
+
 
 - Bring Tot's look in line with T3's design overhaul across the app: a near-white zinc canvas in light, a true black canvas with lifted cards and composer in dark, stronger text contrast, a tighter 0.5rem radius, a lighter composer shadow, and system type with Inter as the fallback in place of Geist. Sent messages, inline code and bold text now stand out more clearly, and badges and status chips are rounded rectangles instead of pills. Desktop connection and service screens and the app's launch colors use the same palette.
 
@@ -1463,7 +1463,6 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 
 - Accept a user’s confirmation that a task is fixed or satisfactory without another worker-proof verification job. Remove accepted tasks from the active bar immediately, retain their history and reopen them for new scope or explicit corrections without fabricating merge/shipment evidence.
 - Support complete paginated task reviews in chat with outcomes, status explanations, linked PR states and observed head/merge commits, including older completed tasks.
-
 - Settle idle Tot-owned project and private threads after accepted completion or retained private results, using native snapshot guards. Keep history, active work, pending decisions, holds and keep-active controls; skip shared threads still serving unfinished tasks and avoid polling acknowledged settlements.
 
 
@@ -1472,10 +1471,11 @@ Published [v0.1.0](https://github.com/hapwi/tot/releases/tag/v0.1.0) from `2f0af
 
 - Clean up Projects settings with a compact repository list, padded add form and secondary T3 import. Hide Tot’s internal conversation/scratch folders in this view without changing their records. Discover Zen browser profiles on Mac and Linux using the existing Firefox cookie reader and consent/lock protections.
 
+
 - Correct Grok’s flat catalog status parsing and expose owned-plugin management using native inspected state, keeping inherited plugins read-only and preserving new-install trust. Keep Muse installed packages visible alongside marketplace discovery.
 - Unify Apps & connections around provider-native catalogs using the compact Connections layout, automatic discovery, searchable available apps and a separate Installed section. Prefer native package names, descriptions and safe logos, retain supported native actions and review gates, and preserve installed entries when discovery fails. Keep existing shared connection data intact.
-
 - Remove duplicate decision/Answer cards from Provider settings. Keep real conversation approvals and repair controls, and move executable/install details into Configure.
+
 
 - Manage routines from chat with the existing Tot routine tools and from Settings with direct on/off controls and recent run history. Follow T3's ten-minute grace for missed fixed-time runs and wait a full interval after a run finishes. Repeated enable actions and title-only edits preserve cadence; accepted and uncertain runs retain their original receipts.
 
