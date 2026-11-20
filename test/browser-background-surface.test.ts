@@ -88,8 +88,15 @@ test("covering a page preserves its bounds and emulation without selecting or sh
     "AUTOMATION_VIEWPORT",
     "applyViewport",
     "cancelBrowserAnnotation",
+    "syncBrowserShield",
     `${code};return hide`,
-  )(window, AUTOMATION_VIEWPORT, () => calls.push(["emulation"]), () => {});
+  )(
+    window,
+    AUTOMATION_VIEWPORT,
+    () => calls.push(["emulation"]),
+    () => {},
+    () => {},
+  );
   for (const [viewport, videoPictureInPicture] of [
     [undefined, false],
     [{ width: 1920, height: 1080 }, false],
@@ -122,45 +129,53 @@ test("covering a page preserves its bounds and emulation without selecting or sh
   }
 });
 
-test("popups follow their originating tab's visible state instead of opening a background worker", () => {
-  const start = source.indexOf("wc.setWindowOpenHandler(({ url: target }) => {");
-  assert.notEqual(start, -1);
-  const handler = source.slice(start, source.indexOf('wc.on("did-fail-load"', start));
-  const callbacks: ((input: { url: string }) => unknown)[] = [];
-  const opens: Record<string, unknown>[] = [];
-  const tab = { attached: false, state: { projectId: null } };
-  new Function("wc", "create", "tab", "activeTabId", "id", handler)(
-    {
-      setWindowOpenHandler: (callback: (input: { url: string }) => unknown) =>
-        callbacks.push(callback),
-    },
-    async (input: Record<string, unknown>) => opens.push(input),
-    tab,
-    "foreground",
-    "background",
+test("only popups from a visible user-controlled tab open in the foreground", () => {
+  const start = source.indexOf("const acceptsUserFocus = ");
+  const until = source.indexOf('wc.on("before-input-event"', start);
+  const handler = source.indexOf("wc.setWindowOpenHandler(({ url: target }) => {", until);
+  assert.ok(start >= 0 && until > start && handler > until);
+  const bind = new Function(
+    "wc",
+    "create",
+    "tab",
+    "activeTabId",
+    "id",
+    "browserAutomation",
+    "randomUUID",
+    source.slice(start, until) +
+      source.slice(handler, source.indexOf('wc.on("did-fail-load"', handler)),
   );
-  assert.deepEqual(callbacks[0]({ url: "https://example.com" }), { action: "deny" });
-  assert.equal(opens[0].activate, false);
-  assert.equal(
-    opens[0].origin,
-    "tot",
-    "background page popups must not look like foreground user popups",
-  );
-  tab.attached = true;
-  const foreground: ((input: { url: string }) => unknown)[] = [];
-  new Function("wc", "create", "tab", "activeTabId", "id", handler)(
-    {
-      setWindowOpenHandler: (callback: (input: { url: string }) => unknown) =>
-        foreground.push(callback),
-    },
-    async (input: Record<string, unknown>) => opens.push(input),
-    tab,
-    "visible",
-    "visible",
-  );
-  foreground[0]({ url: "https://example.com" });
-  assert.equal(opens[1].origin, "popup");
-  assert.equal(opens[1].activate, true);
+  for (const [attached, selected, controller, foreground] of [
+    [false, false, "tot", false],
+    [true, true, "tot", false],
+    [true, false, null, false],
+    [true, true, "you", true],
+    [true, true, null, true],
+  ] as const) {
+    const opens: Record<string, unknown>[] = [];
+    bind(
+      {
+        setWindowOpenHandler(open: (args: { url: string }) => unknown) {
+          assert.deepEqual(open({ url: "https://example.com" }), { action: "deny" });
+        },
+      },
+      async (input: Record<string, unknown>) => opens.push(input),
+      { attached, state: { projectId: null } },
+      selected ? "tab" : "other",
+      "tab",
+      { controlOf: () => controller },
+      () => "popup-request-identity",
+    );
+    assert.deepEqual(opens, [
+      {
+        url: "https://example.com",
+        projectId: null,
+        origin: foreground ? "popup" : "tot",
+        activate: foreground,
+        ...(foreground ? {} : { requestId: "popup-request-identity" }),
+      },
+    ]);
+  }
 });
 
 test("hidden manual tabs emulate the default canvas, while visible manual tabs regain normal sizing", async () => {
@@ -230,7 +245,10 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
       setVisible: (value: boolean) => calls.push(["visible", value]),
     },
   };
-  const hide = new Function("cancelBrowserAnnotation", `${code}; return hide`)(() => {});
+  const hide = new Function("cancelBrowserAnnotation", "syncBrowserShield", `${code}; return hide`)(
+    () => {},
+    () => {},
+  );
   const start = source.indexOf("async function bounds(");
   const fn = source.slice(start, source.indexOf("async function start()", start));
   const applyViewport = () => applyBrowserViewport(wc, AUTOMATION_VIEWPORT, rectangle);
@@ -245,6 +263,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     "hide",
     "applyViewport",
     "syncComposerOverlay",
+    "syncBrowserShield",
     `${fn}; return bounds`,
   )(
     () => tab,
@@ -259,6 +278,7 @@ test("repeated menu cover/reveal keeps a scaled page stable without reparenting"
     () => rectangle,
     hide,
     applyViewport,
+    () => {},
     () => {},
   );
   for (let i = 0; i < 3; i++) {
@@ -328,7 +348,10 @@ test("browser annotation starts in the page and delivers the result without togg
     "annotationQueue",
     `return async request => { switch (request.action) { ${pick} } }`,
   )(
-    () => ({ view: { webContents: wc, getBounds: () => ({ width: 400, height: 300 }) }, state: {} }),
+    () => ({
+      view: { webContents: wc, getBounds: () => ({ width: 400, height: 300 }) },
+      state: {},
+    }),
     async (...args: unknown[]) => {
       calls.push(args);
       return annotation;
