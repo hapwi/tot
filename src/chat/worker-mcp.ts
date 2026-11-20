@@ -66,7 +66,7 @@ function acceptance(value: unknown): NativeMcpAcceptance {
   };
 }
 import { preparedBriefForId, preparedBriefForMessage, preparedBriefId } from "./developer-brief.ts";
-import { requestedModelSelection } from "./requested-provider.ts";
+import { requestedModelSelection, savedProjectModel } from "./requested-provider.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
@@ -912,6 +912,7 @@ export class WorkerMcp {
         const projectDefault = store.get("selection");
         args.modelSelection =
           requested ??
+          savedProjectModel(store, catalog.providers) ??
           (projectDefault?.providerId && projectDefault.modelId
             ? {
                 instanceId: projectDefault.providerId,

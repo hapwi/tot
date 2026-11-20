@@ -1,5 +1,7 @@
 import type { Store } from "../store.ts";
 
+import type { T3ToolOutput } from "../shared/t3-contracts.ts";
+
 type CatalogProvider = {
   instanceId: string;
   driver?: string;
@@ -50,4 +52,60 @@ export function requestedModelSelection(store: Pick<Store, "get">, text: string)
   );
   const model = named ?? models.find((item) => item.isDefault) ?? models[0]!;
   return { instanceId: provider.instanceId, model: model.slug };
+}
+
+/** Only an explicit workspace project-work default controls launches across projects. */
+export function savedProjectModel(
+  store: Store,
+  providers: T3ToolOutput<"orchestrator_capabilities">["providers"],
+) {
+  const fact = store
+    .statement(
+      `SELECT value FROM memory_facts WHERE scope='__workspace__' AND category='preference'
+     AND status='current' AND key IN ('project-work.default-model','project-work.model')
+     ORDER BY updated_at DESC, key ASC LIMIT 1`,
+    )
+    .get();
+  if (!fact) return null;
+  const normalize = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const preference = normalize(String(fact.value)).replace(/^use (?:the )?/, "") + " ";
+  const matches = providers.flatMap((provider) =>
+    provider.models.flatMap((model) => {
+      const names = [model.id, model.label ?? ""].map(normalize).filter(Boolean);
+      const length = Math.max(
+        0,
+        ...names.filter((name) => preference.startsWith(name + " ")).map((name) => name.length),
+      );
+      return length ? [{ provider, model, length }] : [];
+    }),
+  );
+  const longest = Math.max(0, ...matches.map((match) => match.length));
+  const candidates = matches.filter((match) => match.length === longest);
+  const previous = store.get("selection");
+  const chosen =
+    candidates.find(({ provider }) => provider.providerInstanceId === previous?.providerId) ??
+    (candidates.length === 1 ? candidates[0] : undefined);
+  if (!chosen)
+    throw new Error(
+      "The saved project-work model could not be matched to one provider in this worker’s catalog. Check the saved model and available providers.",
+    );
+  const options =
+    chosen.provider.providerInstanceId === previous?.providerId
+      ? Object.entries(previous.options ?? {})
+          .filter(([id, value]) =>
+            chosen.model.options?.some(
+              (option) =>
+                option.id === id &&
+                (option.type === "boolean"
+                  ? typeof value === "boolean"
+                  : option.options.some((choice) => choice.id === value)),
+            ),
+          )
+          .map(([id, value]) => ({ id, value }))
+      : [];
+  return { instanceId: chosen.provider.providerInstanceId, model: chosen.model.id, options };
 }
