@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-## 0.42.0 - pending publication
+## 0.42.0 - 2026-11-20
+
+Published as [`v0.42.0`](https://github.com/hapwi/tot/releases/tag/v0.42.0) from `9e18ff76db1012e06a9abd6dc83a123ce722865b`. GitHub release `452638548` was marked Latest stable with twelve verified assets.
 
 - Browser steps in the same task reuse its tab on the same site. Tot, personas and workers can open separate tabs for parallel checks. Background threads without a requesting device can use the host browser.
 - Follow-up messages promoted into a new turn keep their request tracking. Worker selection recognizes requests to continue with Opus, Sonnet or Haiku.
