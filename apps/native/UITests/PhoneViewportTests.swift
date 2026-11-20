@@ -221,6 +221,8 @@ final class PhoneViewportTests: XCTestCase {
             if jump.exists { jump.tap() }
             editor.tap()
             XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+            let model = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Choose conversation model")).firstMatch
+            XCTAssertTrue(model.isHittable, "Opening the software keyboard expands the composer toolbar")
             let origin = app.coordinate(withNormalizedOffset: .zero)
             let start = origin.withOffset(CGVector(dx: app.frame.midX, dy: editor.frame.minY - 35))
             let end = origin.withOffset(CGVector(dx: app.frame.midX, dy: app.frame.maxY - 45))

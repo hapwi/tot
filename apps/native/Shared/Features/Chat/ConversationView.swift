@@ -19,7 +19,7 @@ struct ConversationView: View {
     private static let historyBatch = 20
     @State private var firstDisplayedID: String?
     @State private var pageAnchor: String?
-    @State private var dockHeight: CGFloat = 0
+    @State private var dockMetrics = ComposerDockMetrics()
     @State private var initialBottomApplied = false
     @Binding var questionTarget: String?
     init(questionTarget: Binding<String?> = .constant(nil)) { _questionTarget = questionTarget }
@@ -27,8 +27,6 @@ struct ConversationView: View {
     @State private var workerQuestion: String?
     @State private var dockFocus: String?
     @State private var position = ScrollPosition(edge: .bottom)
-    /// The composer glass's current inset from the dock edge; activity pills align inside it.
-    @State private var composerInset: CGFloat = ComposerView.compactInset
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -60,7 +58,7 @@ struct ConversationView: View {
                         // Measure the current page at its real height. Estimated heights in a long
                         // lazy transcript can leave the viewport below its last rendered message.
                         ForEach(rows) { row in transcriptRow(row) }
-                        Color.clear.frame(height: dockHeight + 4)
+                        ComposerSpacer(metrics: dockMetrics)
                             .accessibilityHidden(true)
                             .overlay(alignment: .bottom) {
                                 // Observe the last 96 points of actual content. A long transcript’s
@@ -83,7 +81,7 @@ struct ConversationView: View {
                             }
                     }
                     .scrollTargetLayout()
-                    .background(TranscriptScrollerLocator(scroller: scroller, dismissPadding: max(0, dockHeight - cardSlot - 6)))
+                    .background(TranscriptScrollerLocator(scroller: scroller, metrics: dockMetrics, reservedHeight: cardSlot + 6))
                 }
                 // History that arrives after an empty first frame gets a fresh scroll view, so its initial
                 // offset is placed at the end of real rows instead of carried over from no content.
@@ -192,19 +190,28 @@ struct ConversationView: View {
     // geometry reader so dragging the keyboard does not rebuild the message list at every height.
     private var composerDock: some View {
         GeometryReader { geometry in
+            let bottom = geometry.frame(in: .global).maxY
+            let lift = max(0, (dockMetrics.restingBottom ?? bottom) - bottom)
+            let travel = min(300, max(120, (geometry.size.height + lift) * 0.38))
             VStack(spacing: 0) {
                 Color.clear.frame(height: cardSlot)
                     .allowsHitTesting(false).accessibilityHidden(true)
-                ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))))
+                ComposerView(maxEditorLines: max(1, min(8, Int(min(208, geometry.size.height * 0.32) / editorLineHeight))),
+                             keyboardExpansion: min(1, lift / travel))
             }
-            .onPreferenceChange(ComposerGlassInset.self) { composerInset = $0 }
+            .onPreferenceChange(ComposerGlassInset.self) { dockMetrics.inset = $0 }
             .overlay(alignment: .top) { dockCards(height: geometry.size.height) }
             .frame(maxWidth: 736).frame(maxWidth: .infinity)
             .padding(.horizontal, 12).padding(.top, 6).padding(.bottom, 8)
             .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { dockHeight = $0 }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { dockMetrics.height = $0 }
             .transformAnchorPreference(key: DockBounds.self, value: .bounds) { $0.append($1) }
             .frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .background {
+            Color.clear
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { dockMetrics.restingBottom = $0 }
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
     }
 
@@ -218,7 +225,7 @@ struct ConversationView: View {
             VStack(spacing: Self.cardGap) {
                 // Pills keep the same small inset from the composer glass whether it is compact or expanded.
                 AgentsBar(maxListHeight: min(256, max(72, height * 0.3)))
-                    .padding(.horizontal, composerInset)
+                    .padding(.horizontal, dockMetrics.inset)
                 // Bounded by the room above the keyboard; the transcript keeps a readable strip.
                 DockSlot(present: !docked.isEmpty) {
                     RequestDock(requests: docked, maxHeight: min(520, max(200, height * 0.6)),
@@ -310,6 +317,18 @@ struct ConversationView: View {
 
 
 
+// Only the spacer and dock observe its changing dimensions during a keyboard drag.
+@MainActor @Observable private final class ComposerDockMetrics {
+    var height: CGFloat = 0
+    var inset = ComposerView.compactInset
+    var restingBottom: CGFloat?
+}
+
+private struct ComposerSpacer: View {
+    let metrics: ComposerDockMetrics
+    var body: some View { Color.clear.frame(height: metrics.height + 4) }
+}
+
 /// The transcript's UIKit scroll view, so jump-to-latest can end momentum SwiftUI has no API to stop.
 @MainActor private final class TranscriptScroller {
     weak var view: UIScrollView?
@@ -346,7 +365,8 @@ private struct RowExtent: Equatable {
 
 private struct TranscriptScrollerLocator: UIViewRepresentable {
     let scroller: TranscriptScroller
-    let dismissPadding: CGFloat
+    let metrics: ComposerDockMetrics
+    let reservedHeight: CGFloat
 
     func makeUIView(context: Context) -> Probe {
         let probe = Probe()
@@ -358,7 +378,7 @@ private struct TranscriptScrollerLocator: UIViewRepresentable {
 
     func updateUIView(_ probe: Probe, context: Context) {
         probe.scroller = scroller
-        probe.dismissPadding = dismissPadding
+        probe.dismissPadding = max(0, metrics.height - reservedHeight)
     }
 
     static func dismantleUIView(_ probe: Probe, coordinator: ()) {
