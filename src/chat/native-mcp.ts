@@ -1045,12 +1045,19 @@ export class NativeMcp {
             ),
           ),
       );
+    // Changing task focus keeps explicit access to tabs this turn opened. Implicit picks stay task-local.
+    const tabOwner = (tabId: unknown) =>
+      sourceWorkId !== binding.workId &&
+      typeof tabId === "string" &&
+      this.browsers!.ownsCreatedTab(browserId, sessionThread, tabId, sourceWorkId)
+        ? sourceWorkId
+        : binding.workId;
     if (operation === BROWSER_ACT) {
       if (!this.browsers) throw new Error("Tot's browser router is unavailable on this host.");
       const plan = prepareBrowserAction(await this.tools(claims), forwarded);
       return runBrowserAction(
         plan,
-        () => this.browsers!.pin(browserId, sessionThread, plan.tabId, binding.workId),
+        () => this.browsers!.pin(browserId, sessionThread, plan.tabId, tabOwner(plan.tabId)),
         assertCurrent,
         (tool, input) => invoke(tool, input).then(totBrowserResult),
       );
@@ -1066,7 +1073,7 @@ export class NativeMcp {
         forwarded,
         assertCurrent,
         scopeId,
-        binding.workId,
+        tabOwner(forwarded.tabId),
       );
     const result = !browserOperation(operation)
       ? await invoke(operation, forwarded)
@@ -1078,7 +1085,7 @@ export class NativeMcp {
                 operation,
                 forwarded,
                 invoke,
-                binding.workId,
+                tabOwner(forwarded.tabId),
                 route.binding === "device" ? { scopeId, assertCurrent } : undefined,
               )
             : await this.browsers!.callHost(
@@ -1086,7 +1093,7 @@ export class NativeMcp {
                 operation,
                 forwarded,
                 invoke,
-                binding.workId,
+                tabOwner(forwarded.tabId),
               ),
         );
     if (name === "delegate_task" && !result.isError && isRecord(result.structuredContent)) {
