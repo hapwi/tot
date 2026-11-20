@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The iPhone composer’s attachment button has a smaller, higher-contrast plus in both layouts.
+
 - On iPhone, a sent message and its timestamp settle together above the composer, including when a multiline draft clears. Reduce Motion places the message immediately.
 
 - Returning to a paired iPhone chat on cellular lets you send once the host verifies the conversation, while history continues loading. Network changes keep in-progress downloads and wake a stalled connection.
