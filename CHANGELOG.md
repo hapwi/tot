@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- In the compact iPhone composer, “Ask Tot anything” and the caret sit closer to the attachment button.
+
 - On iPhone, swiping down to dismiss the keyboard starts at the composer. The empty composer changes shape with the keyboard. Its text and buttons settle into place before the glass finishes moving, and a draft stays at its editing width. The chat keeps following the latest reply until you scroll away.
 
 - The iPhone composer switches between compact and expanded layouts without repeatedly rewrapping the draft during the keyboard transition.
