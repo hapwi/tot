@@ -6,6 +6,9 @@
 
 ## 0.39.0 - pending publication
 
+- Closing a browser tab no longer disconnects other tabs when a final debugger event arrives late.
+- “Open my own tab” opens the agent’s current address in a separate user tab. The tab strip marks pages under agent control.
+
 - Click a task row in the Tasks popover to add it to the chat draft. Its side-panel button opens the task in the work area.
 
 - Tot, workers and personas can identify their browser tabs across turns and close the exact tab you request, including a tab in use. You can also close a tab while Tot controls it.

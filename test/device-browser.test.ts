@@ -170,6 +170,52 @@ test("desktop browser routes automation to its exact owner, reuses a local tab, 
   assert.equal(requests.filter((r) => r.name === "preview.open").length, 1);
 });
 
+test(
+  "late events after a tab closes leave the desktop socket usable for its other tabs",
+  { timeout: 5000 },
+  async (t) => {
+    const { browsers, connect, runtime } = fixture(t);
+    const mac = connect("mac");
+    const { createServer } = await import("node:http");
+    const { connectBrowserDuplex } = await import("../src/shared/browser-duplex.ts");
+    const server = createServer();
+    server.on("upgrade", (req, socket, head) => browsers.sockets.upgrade(req, socket, head));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert(address && typeof address === "object");
+    const peer = await connectBrowserDuplex(
+      `http://127.0.0.1:${address.port}/api/desktop-browser/socket`,
+      browsers.deviceTicket(mac.clientId, mac.auth, () => {}),
+      { role: "device", signal: new AbortController().signal, onMessage: () => {} },
+    );
+    t.after(() => {
+      peer.close();
+      browsers.close();
+      server.close();
+    });
+    const first = await browsers.open(mac.clientId, "one", {});
+    const other = await browsers.open(mac.clientId, "two", {});
+    const report = (type: string, tab: typeof first, message?: string) =>
+      peer.send({ type, threadId: tab.threadId, tabId: tab.tabId, message });
+    report("attached", first);
+    report("attached", other);
+    report("detached", first);
+    report("cdp", first, "late reply");
+    report("closed", first);
+    report("closed", first);
+    report("detached", first);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    report("cdp", other, "sibling reply");
+    const deadline = Date.now() + 2000;
+    while (!runtime.frames.some((frame) => frame.message === "sibling reply")) {
+      assert(browsers.connected(mac.clientId));
+      assert(Date.now() < deadline, "sibling reply never arrived");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert(!runtime.frames.some((frame) => frame.message === "late reply"));
+  },
+);
+
 test("tab management references require the same device, connection, request and explicit authorization", async (t) => {
   const { browsers, connect, requests } = fixture(t);
   const mac = connect("mac"),

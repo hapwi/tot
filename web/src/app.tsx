@@ -526,7 +526,7 @@ function ShellSurface({ surface, context }: { surface: Surface; context: ShellSu
           onRebind={(next) => dispatch({ type: "rebind", id: surface.id, surface: next })}
           onClose={() => closeSurface(surface)}
           onCapture={(file) => attachRef.current?.([file])}
-          onOpenOwnTab={add.newBrowser}
+          onOpenTab={open}
         />
       );
     case "file":
