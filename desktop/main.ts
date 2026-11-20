@@ -578,7 +578,8 @@ async function createTab(
   }
   view.setVisible(false);
   view.setBounds({ x: 0, y: 0, ...AUTOMATION_VIEWPORT });
-  window.contentView.addChildView(view);
+  // Keep the focused composer in place when inserting a background browser surface.
+  window.contentView.addChildView(view, 0);
   const wc = view.webContents;
   // window.close() and CDP can destroy a guest without going through the workbench.
   wc.once("destroyed", () => {
@@ -892,7 +893,7 @@ function syncBrowserShield() {
   ) {
     closeViewContents(browserShield?.view ?? null);
     const view = new WebContentsView({
-      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, focusOnNavigation: false },
     });
     view.setBackgroundColor("#00000000");
     view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
