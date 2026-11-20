@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Returning to a paired iPhone chat on cellular lets you send once the host verifies the conversation, while history continues loading. Network changes keep in-progress downloads and wake a stalled connection.
+
 - When iPhone chat retries a conversation refresh, it shows a single “Reconnecting to host” notice.
 
 - In the compact iPhone composer, “Ask Tot anything” and the caret sit closer to the attachment button.
