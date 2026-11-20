@@ -166,6 +166,13 @@ struct ResponseView: View {
         let settled = store.settled(workId)
         let parts = self.parts
         let heads = speakerHeads(parts)
+        let leads = Set(zip(messages, messages.dropFirst()).compactMap { message, next -> String? in
+            let text = message.visibleText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard message.streaming != true, message.speaker == next.speaker,
+                  message.run_id == next.run_id, !text.isEmpty, text.utf16.count <= 280,
+                  text.firstMatch(of: /(?m)\n\s*\n|^\s*[-*#>|`]/) == nil else { return nil }
+            return message.id
+        })
         VStack(alignment: .leading, spacing: 10) {
             ForEach(parts) { part in
                 switch part {
@@ -184,7 +191,7 @@ struct ResponseView: View {
                                 if !text.isEmpty { replyText(message) }
                             }
                         } else if !text.isEmpty {
-                            replyText(message)
+                            replyText(message, lead: leads.contains(message.id))
                         }
                     }
                     .accessibilityIdentifier("tot.reply.\(message.id)")
@@ -204,8 +211,9 @@ struct ResponseView: View {
         .accessibilityIdentifier("tot.message.\(messages.first?.id ?? workId ?? "response")")
     }
 
-    private func replyText(_ message: ChatMessage) -> some View {
-        PublishedMessageBody(message: message).equatable().foregroundStyle(theme.foreground.opacity(0.9))
+    private func replyText(_ message: ChatMessage, lead: Bool = false) -> some View {
+        PublishedMessageBody(message: message, lead: lead).equatable()
+            .foregroundStyle(lead ? theme.mutedForeground : theme.foreground.opacity(0.9))
             .contextMenu {
                 Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(message.visibleText) }
                 if store.canReply(to: message) {

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The desktop model picker remembers Favorites or the last provider for each host. The right pane identifies the selected model and groups its settings in compact rows.
+- iPhone chat renders a short acknowledgment in smaller, secondary text when the answer follows, matching desktop.
+
 - Desktop and iPhone open saved worker history while the live thread catches up.
 - Project workers record their reasoning effort when available, and Tot and the worker previews show the setting for the run.
 
