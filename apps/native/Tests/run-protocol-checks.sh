@@ -4,8 +4,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
+checks=(Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift)
+if [[ "${1:-}" == "--chat-readiness" ]]; then
+  checks=(Tests/ChatReadinessChecks.swift)
+fi
 swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
-  Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/EventStreamParser.swift \
+  Shared/Connection/TotError.swift Shared/Connection/BackendClient.swift Shared/Connection/ConversationSocket.swift Shared/Connection/EventStreamParser.swift \
   Shared/Connection/ConnectionRecord.swift Shared/Connection/NoRedirectDelegate.swift \
   Shared/Connection/PairingInvitation.swift Shared/Connection/PairingLink.swift Shared/Domain/TotPlatform.swift \
   Shared/Domain/SendAvailability.swift Shared/Domain/ComposerDraft.swift Shared/Domain/MarkdownDocument.swift \
@@ -16,5 +20,5 @@ swiftc -swift-version 6 -parse-as-library -o "$out/tot-protocol-checks" \
   Shared/Domain/LiveThread.swift Shared/Domain/PendingRequest.swift Shared/Domain/WorkerReference.swift \
   Shared/Upstream/NativeTimestampParser.swift Shared/Domain/TaskSummary.swift Shared/Domain/BackendState.swift \
   Shared/Domain/CompanionAppearance.swift Shared/Domain/CompanionAccent.swift \
-  Tests/SettingsReadChecks.swift Tests/ComposerChecks.swift Tests/FidelityChecks.swift Tests/LiveHostChecks.swift Tests/RecoveryChecks.swift Tests/ProtocolChecks.swift
+  "${checks[@]}"
 "$out/tot-protocol-checks" "$@"

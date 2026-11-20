@@ -26,9 +26,11 @@ final class ConversationSocket {
     private let api: BackendClient
     private let session: URLSession
     private let onThreadEvent: @MainActor (Data) -> Void
+    private let onWriteAvailability: @MainActor (Bool) -> Void
     private let onAvailability: @MainActor (Bool) -> Void
     private var opening: Task<URLSessionWebSocketTask, Error>?
     private var socket: URLSessionWebSocketTask?
+    private var routeProbe: Task<Void, Never>?
     private var heartbeat: Task<Void, Never>?
     private var lastFrame = ContinuousClock.now
     private var closed = false
@@ -47,16 +49,18 @@ final class ConversationSocket {
     private var reconnectAttempts = 0
     private var reconnect: Task<Void, Never>?
 
-    init(api: BackendClient, target: ConversationTarget, onThreadEvent: @escaping @MainActor (Data) -> Void = { _ in },
+    init(api: BackendClient, target: ConversationTarget, configuration: URLSessionConfiguration = .ephemeral,
+         onThreadEvent: @escaping @MainActor (Data) -> Void = { _ in },
+         onWriteAvailability: @escaping @MainActor (Bool) -> Void = { _ in },
          onAvailability: @escaping @MainActor (Bool) -> Void = { _ in }) {
         self.api = api
         self.target = target
         self.onThreadEvent = onThreadEvent
+        self.onWriteAvailability = onWriteAvailability
         self.onAvailability = onAvailability
-        let config = URLSessionConfiguration.ephemeral
-        config.urlCache = nil
-        config.timeoutIntervalForRequest = 12
-        session = URLSession(configuration: config, delegate: NoRedirectDelegate(), delegateQueue: nil)
+        configuration.urlCache = nil
+        configuration.timeoutIntervalForRequest = 12
+        session = URLSession(configuration: configuration, delegate: NoRedirectDelegate(), delegateQueue: nil)
     }
 
     func close() {
@@ -86,6 +90,18 @@ final class ConversationSocket {
         reconnect?.cancel(); reconnect = nil
         resubscribe?.cancel(); resubscribe = nil
         await warm()
+    }
+
+    /// A real interface handoff can leave a synchronized socket pointing at the previous route.
+    func probeRoute() {
+        guard synchronized, let channel = socket, routeProbe == nil else { return }
+        let sent = ContinuousClock.now
+        send(["_tag": "Ping"], on: channel)
+        routeProbe = Task {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            routeProbe = nil
+            if socket === channel, lastFrame < sent { disconnect(channel) }
+        }
     }
 
     private func connect() async throws -> URLSessionWebSocketTask {
@@ -118,6 +134,9 @@ final class ConversationSocket {
             let channel = session.webSocketTask(with: url)
             socket = channel
             channel.resume()
+            // Both the paired host's thread grant and its socket ticket have been verified.
+            // URLSession can accept a write while the subscription history is downloading.
+            onWriteAvailability(true)
             Task { await self.listen(channel) }
             self.watch(channel)
             self.subscribe(channel)
@@ -445,6 +464,8 @@ final class ConversationSocket {
     private func disconnect(_ channel: URLSessionWebSocketTask) {
         guard self.socket === channel else { return }
         socket = nil
+        routeProbe?.cancel(); routeProbe = nil
+        onWriteAvailability(false)
         subscription = nil
         synchronized = false
         onAvailability(false)

@@ -29,6 +29,7 @@ final class TotStore {
     @ObservationIgnored private var threadProjection: ConversationProjection?
     @ObservationIgnored private var snapshotPayload: Data?
     @ObservationIgnored private var feedID = UUID()
+    private var chatWriteReady = false
     private var threadCurrent = false
     @ObservationIgnored private var windowTarget: ConversationTarget?
     private var threadWindow: ConversationWindow?
@@ -96,10 +97,13 @@ final class TotStore {
     private var foreground = false
     @ObservationIgnored private var networkMonitor: NWPathMonitor?
     @ObservationIgnored private var networkPath: NWPath?
+    @ObservationIgnored private var streamReceiving = false
+    @ObservationIgnored private var streamBackingOff = false
     private var connectionTask: Task<Void, Never>?
     private var snapshotTask: Task<Void, Never>?
     private var refreshID: UUID?
     private var refreshNeeded = false
+    private var refreshRevision: Int64?
     private var streamID: UUID?
     private var requestAttempts: Set<String> = []
     private var workerControls: Set<String> = []
@@ -329,7 +333,7 @@ final class TotStore {
         guard state != nil, connection != nil else { return false }
         switch phase {
         case "Paused", "Disconnected", "Pairing required": return false
-        default: return phase != "Connected" || restoredSnapshot || connectionIssue != nil
+        default: return !(restoredSnapshot && chatWriteReady) && (phase != "Connected" || restoredSnapshot || connectionIssue != nil)
         }
     }
     var running: Bool {
@@ -350,8 +354,16 @@ final class TotStore {
         if threadWindow != nil || conversationTarget != nil { return foreground && (running || (threadCurrent && !startingTurns.isEmpty) || !directInFlight.isEmpty || personaWorking || !delegatedChildren.isEmpty) }
         return phase == "Connected" && (running || !startingTurns.isEmpty || personaWorking || tasks.contains { $0.isWorking ?? ($0.state == "working") })
     }
+    // Before state catches up, only the ordinary socket send has an independently verified target.
+    private var verifiedForDraft: Bool {
+        guard let connection, state?.instanceId == connection.instanceId else { return false }
+        if !restoredSnapshot { return true }
+        return chatWriteReady && conversationTarget != nil && draft.photos.isEmpty && draft.reply == nil &&
+            selectedPersona == nil && !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("/")
+    }
+
     var sendAvailability: SendAvailability {
-        SendAvailability.evaluate(connection: connection, verifiedHost: !restoredSnapshot && state?.instanceId == connection?.instanceId && state != nil,
+        SendAvailability.evaluate(connection: connection, verifiedHost: verifiedForDraft,
                                   pairingRequired: phase == "Pairing required", busy: busy || sending, uploading: uploading,
                                   pending: draft.pending != nil, text: draft.text.isEmpty && (draft.task != nil || draft.contextRecords != nil) ? "Context" : draft.text, photos: draft.photos.count)
     }
@@ -459,7 +471,7 @@ final class TotStore {
         draft.parkSubmission()
         for message in draft.outbox { publish(message) }
         workByID = [:]; resetPersonas(); rebuildActivity(); rebuildConversation()
-        error = nil; lastSynced = nil; refreshNeeded = false; restoredSnapshot = false; connectionIssue = nil
+        error = nil; lastSynced = nil; refreshNeeded = false; refreshRevision = nil; restoredSnapshot = false; connectionIssue = nil
         restoreCachedConversation()
         phase = "Connecting"
         reconnect()
@@ -485,7 +497,7 @@ final class TotStore {
             if connection == nil { loadSavedConnection() } else if phase != "Pairing required" { restoreCachedConversation() }
             guard phase != "Pairing required" else { return }
             prepareConversationSocket()
-            if connectionTask == nil || phase != "Connected" { reconnect() }
+            if connectionTask == nil || streamBackingOff { reconnect() }
         } else {
             // The app may be suspended right after this; write the reading copy before returning.
             saveConversationSnapshot(immediately: true)
@@ -502,8 +514,9 @@ final class TotStore {
     func reconnect() {
         streamID = nil
         connectionTask?.cancel(); connectionTask = nil
-        refreshID = nil; snapshotTask?.cancel(); snapshotTask = nil
+        streamBackingOff = false; streamReceiving = false
         guard foreground, api != nil else { return }
+        prepareConversationSocket()
         watchNetwork()
         phase = "Reconnecting"
         connectionTask = Task { [weak self] in await self?.run() }
@@ -520,9 +533,16 @@ final class TotStore {
                 guard let self, let monitor, self.networkMonitor === monitor else { return }
                 let previous = self.networkPath
                 self.networkPath = path
-                if let previous, previous != path, self.phase != "Pairing required" {
+                guard let previous, path.status == .satisfied, self.phase != "Pairing required" else { return }
+                let interfaces: [NWInterface.InterfaceType] = [.wifi, .cellular, .wiredEthernet, .other, .loopback]
+                let changedRoute = interfaces.first(where: previous.usesInterfaceType) != interfaces.first(where: path.usesInterfaceType)
+                guard previous.status != .satisfied || changedRoute else { return }
+                // Leave an opening handshake and any state download in flight. Only reopen an
+                // established event stream on a route change, or wake one sleeping between retries.
+                if self.streamReceiving || self.streamBackingOff || self.connectionTask == nil {
                     self.reconnect()
                 }
+                self.conversationSocket?.probeRoute()
             }
         }
         monitor.start(queue: DispatchQueue(label: "Tot.network"))
@@ -627,6 +647,8 @@ final class TotStore {
         guard let api else { return }
         let id = UUID()
         streamID = id
+        // Cold starts and restricted devices also fetch state without waiting for the first event.
+        if (state == nil || restoredSnapshot) && snapshotTask == nil { scheduleRefresh() }
         var delay = 1
         defer {
             if streamID == id {
@@ -637,11 +659,11 @@ final class TotStore {
         while !Task.isCancelled && self.api === api && streamID == id {
             do {
                 phase = state == nil ? "Connecting" : "Reconnecting"
-                // Preserve the visible transcript and subscribe before fetching state.
-                // The stream starts with an authoritative revision and live snapshot.
+                // The opening revision catches any invalidation that happened during the state read.
                 try await api.events { [weak self] event, data in
                     try Task.checkCancellation()
                     guard let self, self.api === api, self.streamID == id else { throw CancellationError() }
+                    self.streamReceiving = true
                     if event == "user-message" {
                         let message = try JSONDecoder().decode(ChatMessage.self, from: data)
                         self.live.receiveUser(message)
@@ -664,7 +686,7 @@ final class TotStore {
                         // The host's initial unnamed event and subsequent `change` events carry revisions.
                         let revision = try JSONDecoder().decode(StateRevision.self, from: data)
                         if self.restoredSnapshot || self.state == nil || ((self.state?.rev ?? 0) < revision.rev && revision.affectsNativeState) {
-                            self.scheduleRefresh()
+                            self.scheduleRefresh(through: revision.rev)
                         }
                     }
                     if self.state != nil && !self.restoredSnapshot && self.phase != "Connected" {
@@ -682,9 +704,12 @@ final class TotStore {
                     retireConversationSocket(); limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
                     return
                 }
+                streamReceiving = false
+                streamBackingOff = true
                 phase = "Reconnecting"
                 connectionIssue = ConnectionIssue.describe(error, endpoint: api.record.endpoint)
                 do { try await Task.sleep(for: .seconds(min(30, Double(delay) * Double.random(in: 0.8...1.2)))) } catch { return }
+                streamBackingOff = false
                 delay = min(delay * 2, 30)
             }
         }
@@ -702,8 +727,9 @@ final class TotStore {
         }
     }
 
-    private func scheduleRefresh() {
-        refreshNeeded = true
+    private func scheduleRefresh(through revision: Int64? = nil) {
+        if let revision { refreshRevision = max(revision, refreshRevision ?? revision) }
+        else { refreshNeeded = true }
         guard snapshotTask == nil else { return }
         let id = UUID()
         refreshID = id
@@ -711,14 +737,18 @@ final class TotStore {
             guard let self else { return }
             defer { if self.refreshID == id { self.snapshotTask = nil } }
             var retryDelay = 1
-            // An event arriving during a read requires another read, not a dropped invalidation.
-            while self.refreshNeeded && !Task.isCancelled {
+            while (self.refreshNeeded || self.refreshRevision != nil) && !Task.isCancelled {
                 do {
                     if self.state != nil && !self.restoredSnapshot {
                         try await Task.sleep(for: .milliseconds(self.threadCurrent ? 900 : 180))
                     }
                     self.refreshNeeded = false
+                    self.refreshRevision = nil
                     try await self.refresh()
+                    // An overlapping revision already covered by this response costs no second download.
+                    if let wanted = self.refreshRevision, let received = self.state?.rev, received >= wanted {
+                        self.refreshRevision = nil
+                    }
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -762,7 +792,10 @@ final class TotStore {
             older = history.older; cursor = history.cursor
         }
         state = next
-        if foreground { limits?.load(); api.warmSettings() }
+        if foreground {
+            limits?.load()
+            if let path = networkPath, !path.isExpensive, !path.isConstrained { api.warmSettings() }
+        }
         restoredSnapshot = false; connectionIssue = nil; phase = "Connected"
         prepareConversationSocket()
         snapshotPayload = payload
@@ -1041,7 +1074,7 @@ final class TotStore {
 
     private func retireConversationSocket(keepMessages: Bool = false) {
         feedID = UUID()
-        threadCurrent = false
+        threadCurrent = false; chatWriteReady = false
         threadProjection?.close()
         threadProjection = nil
         if !keepMessages { threadWindow = nil; windowTarget = nil; followUps.removeAll() }
@@ -1076,7 +1109,10 @@ final class TotStore {
         threadProjection = feed
         feed.receivePersonas(Array(personaProfiles.values))
         let channel = ConversationSocket(api: api, target: target, onThreadEvent: { [weak feed] data in feed?.receive(data) },
-                                         onAvailability: { [weak self] ready in
+                                         onWriteAvailability: { [weak self] ready in
+            guard self?.feedID == id else { return }
+            self?.chatWriteReady = ready
+        }, onAvailability: { [weak self] ready in
             guard self?.feedID == id else { return }
             self?.threadCurrent = ready
             if ready { self?.advanceFollowUps() }
@@ -1123,7 +1159,7 @@ final class TotStore {
 
     private func sendDirect(_ message: ComposerDraft.Submission, from editor: ComposerState) -> Task<Void, Never>? {
         guard let api, !directInFlight.contains(message.id) else { return nil }
-        guard foreground, !restoredSnapshot, message.conversation == conversationTarget else {
+        guard foreground, (!restoredSnapshot || chatWriteReady), message.conversation == conversationTarget else {
             persist(immediately: true)
             return nil
         }
