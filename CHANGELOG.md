@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Provider limits opens at full sheet height from the iPhone chat menu.
+
 ## 0.39.0 - pending publication
 
 - Click a task row in the Tasks popover to add it to the chat draft. Its side-panel button opens the task in the work area.
