@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.36.0 - pending publication
+
 - On iPhone, the “Reconnecting to host” pill gently expands and fades when the connection returns. Reduce Motion makes the change immediate.
 
 - Ask Tot to remove a project from its project list, even if its folder is already gone. As in Settings, removing the registration also removes its Tot threads.
