@@ -14,7 +14,7 @@ struct NativeThemes: View {
     @AppStorage(PhoneAppearance.dark) private var dark = "tot-bot"
     @AppStorage(PhoneAppearance.motion) private var motion = true
     private let palettes = [
-        ("tot-bot", "Tot Bot"), ("t3-code", "T3 Code"), ("t3-chat", "T3 Chat")
+        ("tot-bot", "Tot"), ("t3-code", "T3 Code"), ("t3-chat", "T3 Chat")
     ]
 
     var body: some View {

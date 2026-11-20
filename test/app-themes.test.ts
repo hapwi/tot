@@ -43,10 +43,10 @@ function firstPaint(saved: unknown, { dark, phone }: { dark: boolean; phone: boo
   };
 }
 
-test("Tot Bot is the default, followed by every bundled T3 Code theme", () => {
+test("Tot is the default, followed by every bundled T3 Code theme", () => {
   assert.deepEqual(
     appThemeIds.map((id) => appThemeLabels[id]),
-    ["Tot Bot", "T3 Code", "T3 Chat", "Grove", "Ocean", "Ember", "Iris"],
+    ["Tot", "T3 Code", "T3 Chat", "Grove", "Ocean", "Ember", "Iris"],
   );
   assert.equal(normalizeAppTheme(undefined), "tot-bot");
   assert.equal(normalizeAppTheme("t3-chat-dark"), "tot-bot");
@@ -56,7 +56,7 @@ test("Tot Bot is the default, followed by every bundled T3 Code theme", () => {
 
 test("the stylesheet is rendered from the theme data", () => {
   assert.equal(read("../web/src/themes.css"), appThemeCss());
-  assert.doesNotMatch(appThemeCss(), /tot-bot/);
+  assert.match(appThemeCss(), /data-tot-dark-theme="tot-bot"/);
 });
 
 test("light and dark themes are saved independently, and earlier single choices still load", () => {
@@ -110,7 +110,7 @@ test("the first paint applies both saved themes and the shown one's background b
 
 test("theme rules are no more specific than one class, so a saved custom style wins", () => {
   const selectors = appThemeCss().match(/^[^\s/].*(?= \{$)/gm) ?? [];
-  assert.equal(selectors.length, (appThemeIds.length - 1) * 2);
+  assert.equal(selectors.length, appThemeIds.length * 2);
   for (const selector of selectors)
     assert.match(
       selector,

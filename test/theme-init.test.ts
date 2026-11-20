@@ -59,7 +59,7 @@ for (const [theme, systemDark, dark] of [
 ] as const) {
   test(`first paint respects ${theme} with system dark ${systemDark}`, () => {
     const result = boot(JSON.stringify({ theme, color: "violet" }), systemDark);
-    const background = dark ? "#1c1c1c" : "#f5f5f5";
+    const background = dark ? "oklch(0.22645 0 0)" : "oklch(0.952131 0 0)";
     assert.equal(result.root.style.backgroundColor, background);
     assert.equal(result.root.style.colorScheme, dark ? "dark" : "light");
     assert.equal(result.classes.dark, dark);
@@ -78,15 +78,15 @@ test("invalid or unavailable saved preferences still paint the system theme", ()
     [null, true],
     ["null", false],
   ] as const) {
-    assert.equal(boot(saved, true, unavailable).root.style.backgroundColor, "#1c1c1c");
-    assert.equal(boot(saved, false, unavailable).root.style.backgroundColor, "#f5f5f5");
+    assert.equal(boot(saved, true, unavailable).root.style.backgroundColor, "oklch(0.22645 0 0)");
+    assert.equal(boot(saved, false, unavailable).root.style.backgroundColor, "oklch(0.952131 0 0)");
   }
 });
 
 for (const dark of [true, false]) {
   test(`phone first paint matches the ${dark ? "dark" : "light"} thread and status contrast`, () => {
     const result = boot(JSON.stringify({ theme: dark ? "dark" : "light" }), !dark, false, true);
-    const background = dark ? "#1c1c1c" : "#fafafa";
+    const background = dark ? "oklch(0.191251 0 0)" : "oklch(0.973146 0 0)";
     assert.equal(result.root.style.backgroundColor, background);
     assert.deepEqual(result.metas, [{ content: background }, { content: background }]);
     assert.equal(result.statusBar.content, dark ? "black-translucent" : "default");
