@@ -36,6 +36,7 @@ function fixture(t: test.TestContext) {
         {
           runId,
           type: "error",
+          status: "failed",
           failure: { class: "usage_limit", ...(resetAt ? { resetAt } : {}) },
         },
       ],
@@ -75,7 +76,7 @@ test("a coordinator usage limit with a verified reset arms T3's own resume contr
       type: "thread.metadata.update",
       commandId: `tot-limit:${runId}:${resetAt}`,
       threadId: "chat-thread",
-      limitRecovery: { runId, resetAt, autoResume: true },
+      limitRecovery: { runId, resetAt, autoResume: true, snooze: true },
     },
   ]);
   assert.deepEqual([f.state().phase, f.state().resetAt], ["armed", resetAt]);

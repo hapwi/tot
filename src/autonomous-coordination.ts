@@ -39,7 +39,7 @@ export function isolatedWorkspace(workId: string): Extract<WorkspaceBinding, { t
 /** Only brand-new work in the project's own checkout moves into its own worktree. */
 export const isolatesOnBusyCheckout = (workspace: WorkspaceBinding) => workspace.type === "root";
 
-const lifecycleStatus = (store: ReadStore, id: string): string | null => {
+export const lifecycleStatus = (store: ReadStore, id: string): string | null => {
   const receipt = taskLifecycle(store, id);
   return receipt &&
     typeof receipt === "object" &&

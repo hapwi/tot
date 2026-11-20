@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot snoozes usage-limited project threads until the provider’s reset and resumes the same work automatically. A manual hold keeps the work paused.
+
 - Agent browser tabs and the links they open stay in the background by default, preserving the selected tab and keyboard focus.
 
 - Read-only project reviews can run beside a writer in the same checkout with edits subject to approval.

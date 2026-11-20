@@ -16,6 +16,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
+import { workSummary } from "../src/work-summary.ts";
+import { T3ChatClient } from "../src/chat/t3-client.ts";
 import { WorkerStream } from "../src/provider/worker-stream.ts";
 import { T3ChatCoordinator } from "../src/chat/coordinator.ts";
 import { PendingInputs } from "../src/pending-input.ts";
@@ -1247,10 +1249,7 @@ test("a visible report reads as a short reply to the original request and keeps 
 test("verified budget failure schedules a durable same-owner wake while manual holds never arm one", async (t) => {
   const f = fixture(t);
   const resetAt = new Date(Date.now() - 1000).toISOString();
-  t.mock.method(f.stream, "threadControls", async () => ({
-    thread: { id: "worker", latestRunId: "run1", providerInstanceId: "codex" },
-    turnItems: [{ runId: "run1", type: "error", failure: { class: "usage_limit", resetAt } }],
-  }));
+  t.mock.method(f.stream, "threadControls", limitControls(resetAt));
   const call = f.worker.call;
   t.mock.method(f.worker, "call", async (name: T3ToolName, args: Record<string, unknown>) =>
     name === "t3_queue_list" ? { items: [], nextCursor: null } : call(name, args),
@@ -1818,11 +1817,30 @@ test("Tot signs facts exactly as the Tot Chat backend verifies them", () => {
 
 const pastIso = () => new Date(Date.now() - 1000).toISOString();
 const limitControls = (resetAt?: string) => async () => ({
-  thread: { id: "worker", latestRunId: "run1", providerInstanceId: "codex", projectId: "project" },
+  thread: {
+    id: "worker",
+    providerInstanceId: "codex",
+    projectId: "project",
+    modelSelection: { model: "test" },
+  },
+  runs: [
+    {
+      id: "run1",
+      ordinal: 1,
+      status: "failed",
+      rootNodeId: "root",
+      providerInstanceId: "codex",
+      modelSelection: { model: "test" },
+      completedAt: "2026-01-01T00:00:00Z",
+    },
+  ],
+  runtimeRequests: [],
   turnItems: [
     {
       runId: "run1",
       type: "error",
+      nodeId: "root",
+      status: "failed",
       failure: { class: "usage_limit", ...(resetAt ? { resetAt } : {}) },
     },
   ],
@@ -1878,6 +1896,60 @@ test("a task-owned wake reaches the coordinator with no worker, reads nothing fr
   f.store.set(`worker-control:${control.id}`, proof);
   f.store.set(`stop:${control.id}`, { requestedAt: "2026-10-20", completed: false });
   assert.equal(taskControlActivity(f.store, "owner"), false);
+});
+
+test("an owned limited worker snoozes and resumes once after restart and a later hold", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  const connection = { ...f.store.get("connection")!, owner: "tot" as const };
+  f.store.set("connection", connection);
+  f.store.set("chat-t3-runtime", connection as never);
+  const resetAt = new Date(Date.now() + 60_000).toISOString();
+  const projection = await limitControls(resetAt)();
+  const commands: {
+    threadId: string;
+    commandId: string;
+    limitRecovery: { autoResume: boolean; snooze: boolean };
+  }[] = [];
+  t.mock.method(T3ChatClient.prototype, "request", async (name: string, input: (typeof commands)[number]) => {
+    if (name === "orchestration.getThreadProjection") return projection;
+    assert.equal(name, "orchestration.dispatchCommand");
+    commands.push(input);
+    Object.assign(projection.thread, {
+      limitRecovery: { ...input.limitRecovery, requestId: input.commandId },
+    });
+    return { sequence: commands.length };
+  });
+  Object.assign(f.session, { state: "running" });
+  await f.receive("failed", 1);
+  assert.equal(f.store.get(inspectionKey)?.nativeRecovery, "snoozed");
+  const summary = workSummary(f.store, []).items.find((item) => item.id === "owner");
+  assert.equal(summary?.state, "budget-wait");
+  assert.equal(summary?.nextWake?.at, resetAt);
+  assert.equal(f.store.get("task-budget-wait:owner")?.at, resetAt);
+  assert.equal(wakeCount(f.store), 0);
+  assert.equal(f.facts.length, 0);
+  f.store.set("ordered-work", {
+    version: 1,
+    items: [{ workId: "owner", id: "hold", gate: "deferred", title: "Hold" }],
+  });
+  t.mock.timers.tick(65_000);
+  const reopened = workerStream(t, f.store, f.worker, f.chat, () => {});
+  await reopened.observeNativeResumes();
+  assert.equal(commands.length, 1);
+  f.store.set("ordered-work", { version: 1, items: [] });
+  t.mock.timers.tick(35_000);
+  await reopened.observeNativeResumes();
+  t.mock.timers.tick(35_000);
+  await reopened.observeNativeResumes();
+  assert.deepEqual(
+    commands.map(({ threadId, limitRecovery }) => [threadId, limitRecovery]),
+    [
+      ["worker", { runId: "run1", resetAt, snooze: true, autoResume: false }],
+      ["worker", { runId: "run1", resetAt, snooze: false, autoResume: true }],
+    ],
+  );
+  assert.equal(f.deliveries.length, 0);
 });
 
 test("a failed budget read is kept and retried until the native state is actually read", async (t) => {

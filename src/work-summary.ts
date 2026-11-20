@@ -523,12 +523,17 @@ function buildWorkSummary(
       wakes.find(
         (wake) => wake.kind === "usage-reset" && ["waiting", "queued"].includes(wake.phase),
       ) ?? (resume && !holds.length ? resume : null);
-    const nextWake = wakes[0]
+    const wake =
+      wakes[0] ??
+      (resume && "at" in resume && !resume.probes && resume.phase === "waiting" && !holds.length
+        ? resume
+        : undefined);
+    const nextWake = wake
       ? {
-          at: wakes[0].at,
-          timeZone: wakes[0].timeZone,
-          reason: wakes[0].reason,
-          status: wakes[0].phase,
+          at: wake.at,
+          timeZone: wake.timeZone,
+          reason: wake.reason,
+          status: wake.phase,
         }
       : null;
     const latestReport = group.rows
