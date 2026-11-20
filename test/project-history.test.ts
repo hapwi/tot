@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { hasCommittedHistory, canIsolateProject } from "../src/chat/project-history.ts";
+import {
+  hasCommittedHistory,
+  canIsolateProject,
+  existingWorktreeBinding,
+} from "../src/chat/project-history.ts";
 
 test("only a repository with a commit can host worktrees", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "tot-project-history-"));
@@ -58,4 +62,60 @@ test("automatic isolation preserves local-only and uncommitted project source", 
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "update");
   writeFileSync(join(root, "keyboard.swift"), "untracked keyboard");
   assert.equal(await canIsolateProject(root), false);
+});
+
+test("an existing worktree binding is verified against the project's own worktrees", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "tot-existing-binding-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "project"),
+    other = join(base, "other"),
+    linked = join(base, "linked"),
+    detached = join(base, "detached");
+  for (const repo of [root, other]) {
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", [
+      "-C",
+      repo,
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "x",
+    ]);
+  }
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", "-b", "tot-work-review", linked]);
+  execFileSync("git", ["-C", root, "worktree", "add", "-q", "--detach", detached]);
+
+  assert.equal(await existingWorktreeBinding(root, { type: "root" }), null);
+  assert.equal(await existingWorktreeBinding(root, undefined), null);
+  assert.deepEqual(
+    await existingWorktreeBinding(root, { type: "existing_worktree", worktreePath: linked }),
+    { type: "existing_worktree", worktreePath: realpathSync(linked), branch: "tot-work-review" },
+  );
+  await assert.rejects(
+    existingWorktreeBinding(root, { type: "existing_worktree", worktreePath: other }),
+    /one of this project's git worktrees/,
+  );
+  await assert.rejects(
+    existingWorktreeBinding(root, { type: "existing_worktree", worktreePath: detached }),
+    /no branch checked out/,
+  );
+  await assert.rejects(
+    existingWorktreeBinding(root, { type: "existing_worktree", worktreePath: "relative" }),
+    /absolute worktreePath/,
+  );
+  rmSync(linked, { recursive: true });
+  await assert.rejects(
+    existingWorktreeBinding(root, { kind: "existing", path: linked }),
+    /no longer available/,
+  );
+  execFileSync("git", ["init", "-q", linked]);
+  await assert.rejects(
+    existingWorktreeBinding(root, { kind: "existing", path: linked }),
+    /project's git worktrees/,
+  );
 });

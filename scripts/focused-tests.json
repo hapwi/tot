@@ -76,6 +76,7 @@
   "test/chat-direct-session.test.ts",
   "test/chat-rpc-recovery.test.ts",
   "test/push.test.ts",
+  "test/live-activities.test.ts",
   "test/task-projection-performance.test.ts",
   "test/persona-outbox.test.ts",
   "test/persona-routines.test.ts",

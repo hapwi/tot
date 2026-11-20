@@ -1,6 +1,10 @@
 import { retainWorkerDelivery, acceptWorkerDelivery } from "./requests.ts";
 import { controlAgent } from "../job-control.ts";
-import { canIsolateProject, isLocalEnvironment } from "./project-history.ts";
+import {
+  canIsolateProject,
+  existingWorktreeBinding,
+  isLocalEnvironment,
+} from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
 import { assertExternalProjectIdle } from "../projects.ts";
 import { listMcpTools, type T3 } from "../t3.ts";
@@ -1070,7 +1074,17 @@ export class WorkerMcp {
         throw new Error(
           "Select the independent accepted request for this project before launching. Use tot_requests read, focus that pending request at its current revision, then prepare a fresh brief.",
         );
-      // Read-only research reads the project checkout beside any writers: no reservation, no worktree.
+      const localRoot =
+        launch &&
+        worker.connection()?.owner === "tot" &&
+        isLocalEnvironment(this.chat, environmentId)
+          ? contract?.workspaceRoot
+          : undefined;
+      const existing = localRoot
+        ? await existingWorktreeBinding(localRoot, args.workspaceStrategy)
+        : null;
+      if (existing) args.workspaceStrategy = existing;
+      // Read-only reviews can share the selected checkout without a writer reservation.
       if (launch && !contract?.readOnly) {
         const reserve = (workspace: WorkspaceBinding) =>
           reserveAvailableScope(store, worker, {
@@ -1088,18 +1102,16 @@ export class WorkerMcp {
           });
         // Local source absent from HEAD must stay in the project folder: an automatic
         // worktree would silently omit uncommitted/untracked files or an empty initial tree.
-        const localRootRequired =
-          worker.connection()?.owner === "tot" &&
-          !!contract?.workspaceRoot &&
-          isLocalEnvironment(this.chat, environmentId) &&
-          !(await canIsolateProject(contract.workspaceRoot));
+        const localRootRequired = !existing && localRoot && !(await canIsolateProject(localRoot));
         // New writers start in their own worktree so the project checkout stays free; the project
         // checkout itself is an explicit choice.
-        const requested: WorkspaceBinding = localRootRequired
-          ? { type: "root" }
-          : args.workspaceStrategy
-            ? workspaceBinding(args.workspaceStrategy)
-            : isolatedWorkspace(requestWorkId);
+        const requested: WorkspaceBinding =
+          existing ??
+          (localRootRequired
+            ? { type: "root" }
+            : args.workspaceStrategy
+              ? workspaceBinding(args.workspaceStrategy)
+              : isolatedWorkspace(requestWorkId));
         try {
           await reserve(requested);
           args.workspaceStrategy = requested;
@@ -1107,6 +1119,11 @@ export class WorkerMcp {
           if (localRootRequired && error instanceof WriterBusyError)
             throw new Error(
               "This project needs its local files, and another writer is using the folder. Continue that writer's thread, or start this once it finishes.",
+            );
+          // Another worktree would omit the changes this work exists to build on.
+          if (existing && error instanceof WriterBusyError)
+            throw new Error(
+              "Another writer is still working in that worktree. Steer it with worker_t3_thread_send, or start this once it finishes.",
             );
           // New work never waits for another writer: it starts now in its own worktree.
           if (!(error instanceof WriterBusyError) || !isolatesOnBusyCheckout(requested))

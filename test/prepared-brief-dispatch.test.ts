@@ -2,6 +2,10 @@ import { T3ChatClient } from "../src/chat/t3-client.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { workerForCapability } from "../src/worker-capability.ts";
 import { coordinatorFixture } from "./fixtures/coordinator.ts";
 import { nativeMessage, nativeProjection, nativeRun } from "./fixtures/native-projection.ts";
@@ -1522,5 +1526,94 @@ test("explicit independent feedback escapes a prior same-turn focus without movi
   assert.notDeepEqual(
     (f.calls[0] as { arguments: Record<string, unknown> }).arguments.workspaceStrategy,
     (f.calls[1] as { arguments: Record<string, unknown> }).arguments.workspaceStrategy,
+  );
+});
+
+test("a review thread reuses the finished writer's verified worktree without moving its changes", async (t) => {
+  const base = mkdtempSync(join(tmpdir(), "tot-existing-worktree-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const root = join(base, "project"),
+    checkout = join(base, "worktrees", "fix-hapstack");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+  mkdirSync(root);
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "initial");
+  git("worktree", "add", "-q", "-b", "fix/hapstack", checkout);
+  writeFileSync(join(checkout, "redesign.tsx"), "unmerged redesign");
+
+  const f = fixture(t, true);
+  await f.dispatch();
+  assert.equal(f.store.get("workers:A")?.[0]?.threadId, "worker-A");
+  f.store.set("discovery", { projects: [{ id: "project", workspaceRoot: root }] });
+  t.mock.method(f.chat.rpc, "runtime", () => ({ environmentId: "tot" }));
+  let writerRunning = true;
+  t.mock.method(f.chat.worker, "call", async (name: string) => {
+    if (name === "t3_project_read") return { id: "project", workspaceRoot: root };
+    if (name === "orchestrator_capabilities") return { runtimeMode: "approval-required" };
+    if (name === "t3_thread_read")
+      return {
+        thread: {
+          threadId: "worker-A",
+          projectId: "project",
+          latestRunId: "worker-run",
+          activeRunId: writerRunning ? "worker-run" : null,
+          pendingRequestCount: 0,
+          worktreePath: checkout,
+        },
+        recentRuns: [
+          { runId: "worker-run", ordinal: 1, status: writerRunning ? "running" : "completed" },
+        ],
+      };
+    if (name === "t3_pending_request_list") return { requestIds: [] };
+    if (name === "t3_queue_list") return { items: [], nextCursor: null };
+    throw Error(`Unexpected ${name}`);
+  });
+  const review = prepareDeveloperBrief(f.store, f.chat.work("B"), {
+    feedbackIds: ["B"],
+    projectId: "project",
+    intendedBehavior: "Review and refine the unmerged redesign.",
+    context: "Work on the existing redesign checkout.",
+    acceptanceCriteria: ["The redesign is cohesive."],
+  });
+  const launch = (workspaceStrategy: unknown) =>
+    f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
+      projectId: "project",
+      message: review.message,
+      title: "Review redesign",
+      workspaceStrategy,
+    });
+
+  await assert.rejects(
+    launch({ type: "existing_worktree", worktreePath: root }),
+    /project checkout itself/,
+  );
+  await assert.rejects(
+    launch({ type: "existing_worktree", worktreePath: base }),
+    /one of this project's git worktrees/,
+  );
+  await assert.rejects(
+    launch({ type: "existing_worktree", worktreePath: checkout, branch: "other" }),
+    /on branch fix\/hapstack, not other/,
+  );
+  await assert.rejects(
+    launch({ kind: "existing", path: checkout }),
+    /Another writer is still working in that worktree/,
+  );
+  assert.equal(f.calls.length, 1, "nothing launches while the checkout's writer is active");
+
+  writerRunning = false;
+  await launch({ kind: "existing", path: checkout });
+  assert.equal(f.calls.length, 2);
+  const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+  assert.deepEqual(sent.workspaceStrategy, {
+    type: "existing_worktree",
+    worktreePath: realpathSync(checkout),
+    branch: "fix/hapstack",
+  });
+  assert.equal(readFileSync(join(checkout, "redesign.tsx"), "utf8"), "unmerged redesign");
+  assert.equal(
+    execFileSync("git", ["-C", checkout, "branch", "--show-current"]).toString().trim(),
+    "fix/hapstack",
   );
 });
