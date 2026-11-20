@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.34.0 - pending publication
+
 - The desktop model picker remembers Favorites or the last provider for each host. The right pane identifies the selected model and groups its settings in compact rows.
 - iPhone chat renders a short acknowledgment in smaller, secondary text when the answer follows, matching desktop.
 
