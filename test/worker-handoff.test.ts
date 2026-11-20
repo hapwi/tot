@@ -447,6 +447,55 @@ test("the local HTTP route runs the same operation, and refuses non-local caller
   assert.equal((await post(report, { host: "tot.example.com" })).status, 403);
 });
 
+test("a damaged capability copy is refused with a correction, and the exact capability then hands off", async (t) => {
+  const f = fixture(t);
+  const post = async (body: Record<string, unknown>) => {
+    let status = 0,
+      payload = "";
+    await f.gateway.report(
+      { headers: { host: "127.0.0.1:4317" }, method: "POST" } as never,
+      {
+        writeHead: (code: number) => (status = code),
+        end: (value?: string) => (payload = value ?? ""),
+      } as never,
+      body,
+    );
+    return { status, body: JSON.parse(payload) };
+  };
+  const handoff = {
+    kind: "handoff-ready",
+    summary: "Restored the icon; pairing stays untested.",
+    changedFiles: ["src/backend.cpp"],
+    checks: [{ command: "bin/test", result: "passed", note: "Exit 0." }],
+    unfinished: ["Pairing and playback are untested."],
+    proof: [],
+  };
+  // A worker that retyped its capability kept the first characters and lost the rest.
+  const damaged = `${f.capability.A.slice(0, 35)}X8`;
+  const refused = await post({ ...handoff, capability: damaged });
+  assert.equal(refused.status, 422);
+  assert.match(refused.body.error, /not a complete capability/);
+  assert.match(refused.body.error, /followed by 43 .*this one has 30/);
+  assert.match(refused.body.error, /send the same report again/);
+  const handoffs = () =>
+    f.store.db.prepare("SELECT value FROM settings WHERE key GLOB 'worker-handoff:*'").all() as {
+      value: string;
+    }[];
+  assert.equal(handoffs().length, 0, "nothing saved");
+  const wrong = await post({ ...handoff, capability: `${f.capability.A.slice(0, -1)}_` });
+  assert.equal(wrong.status, 422);
+  assert.match(wrong.body.error, /not issued or has been revoked\. Compare it/);
+  const accepted = await post({ ...handoff, capability: f.capability.A });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.kind, "handoff-ready");
+  const [saved] = handoffs();
+  const receipt = JSON.parse(saved.value);
+  assert.equal(receipt.threadId, "thread-A", "the accepted worker, resolved from its capability");
+  assert.equal(receipt.runId, "run-A");
+  assert.deepEqual(receipt.handoff.checks, handoff.checks);
+  assert.deepEqual(receipt.handoff.unfinished, handoff.unfinished);
+});
+
 test("configured worker computers can report, while project scope and host-only file proof remain enforced", async (t) => {
   const f = fixture(t);
   const slot = "env-abcdefghij";
@@ -534,6 +583,9 @@ test("reporting instructions keep internal thread discovery away from the user",
   assert.match(text, /Omit threadId unless it was supplied/);
   assert.match(text, /Do not .*ask the user for internal IDs/);
   assert.doesNotMatch(text, /t3_thread_list/);
+  assert.match(text, /Copy the capability character for character/);
+  assert.match(text, /HTTP 422 with JSON \{"error"\}.*curl -f or --fail hides it/);
+  assert.match(text, /fix only what the error names and send it once more/);
 });
 
 test("reporting follows verified update and explicit Play receipts while unrelated later runs remain refused", async (t) => {

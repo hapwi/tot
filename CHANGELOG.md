@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Workers can correct a truncated handoff credential and retry the report with the host’s specific error.
+
 - Webhook routines queue up to 20 waiting deliveries in arrival order. Retries return the same run and its current status. Full queues and daily limits tell senders when to try again.
 - An optional self-hosted relay keeps events while the Tot host is offline and resumes delivery when it returns.
 
