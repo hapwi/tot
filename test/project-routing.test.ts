@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { Store } from "../src/store.ts";
 import { ProjectRouter } from "../src/project-routing.ts";
 import { Engine } from "../src/engine.ts";
@@ -84,13 +85,14 @@ function fixture(t: test.TestContext, workspaceRoot = "/projects/client") {
     },
   ]);
   let failLaunch = false,
-    prState = "merged";
+    prState = "merged",
+    providers: unknown[] = [];
   const t3 = new T3(store);
   store.set("connection", { environmentId: "fixture", credentialId: "credential" });
   t.mock.method(t3, "call", async (name: T3ToolName, args: Record<string, unknown>) => {
     calls.push({ name, args });
     if (name === "orchestrator_capabilities")
-      return { runtimeMode: "approval-required", providers: [] };
+      return { runtimeMode: "approval-required", providers };
     if (name === "t3_project_read") return { id: "project", title: "Client", workspaceRoot };
     if (name === "t3_thread_read") {
       assert.ok(typeof args.threadId === "string");
@@ -158,6 +160,9 @@ function fixture(t: test.TestContext, workspaceRoot = "/projects/client") {
     },
     prState(value: string) {
       prState = value;
+    },
+    providers(value: unknown[]) {
+      providers = value;
     },
   };
 }
@@ -619,4 +624,78 @@ test("Tot-owned local source launches in the original folder without requiring G
   const launch = f.calls.find((call) => call.name === "t3_thread_launch");
   assert.ok(launch);
   assert.deepEqual(launch.args.workspaceStrategy, { type: "root" });
+});
+
+const effortCatalog = [
+  {
+    providerInstanceId: "codex",
+    enabled: true,
+    models: [
+      {
+        id: "gpt-5",
+        options: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            currentValue: "medium",
+            options: [{ id: "low" }, { id: "medium", isDefault: true }, { id: "high" }],
+          },
+        ],
+      },
+    ],
+  },
+];
+const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+test("a launch that omits its model uses the saved supported selection and effort", async (t) => {
+  const launched = async (options: Record<string, unknown>) => {
+    const f = fixture(t);
+    f.providers(effortCatalog);
+    f.store.set("selection", { providerId: "codex", modelId: "gpt-5", options });
+    await f.router.dispatch(f.input);
+    return f.calls.find((call) => call.name === "t3_thread_launch")!.args.modelSelection;
+  };
+  assert.deepEqual(await launched({ reasoningEffort: "low" }), {
+    instanceId: "codex",
+    model: "gpt-5",
+    options: [{ id: "reasoningEffort", value: "low" }],
+  });
+  // A saved effort the model no longer advertises yields to the model's advertised current effort.
+  assert.deepEqual(await launched({ reasoningEffort: "xhigh" }), {
+    instanceId: "codex",
+    model: "gpt-5",
+    options: [{ id: "reasoningEffort", value: "medium" }],
+  });
+});
+
+test("pre-upgrade accepted and uncertain route receipts replay, but a changed explicit effort is new work", async (t) => {
+  const explicit = (f: ReturnType<typeof fixture>) => ({
+    ...f.input,
+    modelSelection: {
+      instanceId: "codex",
+      model: "gpt-5",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    },
+  });
+  for (const phase of ["accepted", "dispatching"]) {
+    const f = fixture(t);
+    f.providers(effortCatalog);
+    f.store.set("selection", { providerId: "codex", modelId: "gpt-5", options: {} });
+    const accepted = { threadId: "old", runId: "old-run", projectId: "project", status: "running" };
+    f.store.set("project-route:current:routing-fixture-0001", {
+      fingerprint: sha(f.input),
+      intent: "new",
+      projectId: "project",
+      assignmentWorkId: "current",
+      environmentId: "fixture",
+      phase,
+      ...(phase === "accepted" ? { accepted } : {}),
+      createdAt: "2026-11-01",
+    } as never);
+    if (phase === "accepted") assert.deepEqual(await f.router.dispatch(f.input), accepted);
+    else await assert.rejects(f.router.dispatch(f.input), /acceptance is uncertain/);
+    await assert.rejects(f.router.dispatch(explicit(f)), /another routing decision/);
+    assert.equal(mutations(f).length, 0);
+  }
 });

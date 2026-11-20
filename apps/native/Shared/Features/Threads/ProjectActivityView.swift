@@ -32,6 +32,11 @@ struct ProjectActivityView: View {
                 }.listRowBackground(theme.card)
             }
         }.phoneListSurface()
+        // Listed threads are the likely next open; read their recent window ahead of the tap.
+        .task {
+            guard let api = store.api, let instance = store.connection?.instanceId else { return }
+            for agent in (current?.agents ?? group.agents).prefix(4) { WorkerThreadCache.warm(agent.reference, instance: instance, api: api) }
+        }
         .navigationTitle(group.project ?? "Project activity").inlineNavigationTitle()
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }

@@ -374,7 +374,7 @@ export class StateProjector {
     const selections = (store.selections ??= acceptedSelections(store)),
       providers = store.get("discovery")?.providers ?? [];
     const workers = store.get(`workers:${row.id}`, []).map((worker) => {
-      const { provider, model } = workerIdentity(worker, selections, providers);
+      const { provider, model, reasoning } = workerIdentity(worker, selections, providers);
       return provider
         ? {
             ...worker,
@@ -382,6 +382,7 @@ export class StateProjector {
             driverKind: provider.driverKind,
             providerName: provider.name,
             model,
+            ...(reasoning ? { reasoning } : {}),
           }
         : worker;
     });

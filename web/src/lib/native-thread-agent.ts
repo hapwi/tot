@@ -1,5 +1,6 @@
 import type { Agent, WorkSummaryItem } from "./api.ts";
 import type { ChatProjection } from "../../../src/chat/contracts.ts";
+import { isAgentExecuting } from "../../../src/work-execution.ts";
 
 /** The active run can use a different model from the thread's next-run selection. */
 export function nativeThreadModel(
@@ -92,4 +93,27 @@ export function knownThreadAgent(
       ownedByTot: true,
     };
   }
+}
+
+/** Saved or reconnecting history paints at once (T3 shows cached detail and syncs behind it, MIT).
+ * Until this open's stream is live, run state comes from the host's live agent list, never from
+ * the saved projection, so a reopened worker does not claim stale work or read as "Syncing". */
+export function nativeThreadStatus(input: {
+  stream: "connecting" | "synchronizing" | "live" | "disconnected" | "closed";
+  loaded: boolean;
+  run: { status: string } | null;
+  agent: Pick<Agent, "status" | "runId" | "attention">;
+}): { label: string; running: boolean } {
+  if (input.stream === "live") {
+    const run = input.run;
+    if (!run) return { label: "Finished", running: false };
+    return { label: run.status === "waiting" ? "Waiting for input" : "Working", running: true };
+  }
+  if (!input.loaded) return { label: "Loading…", running: false };
+  if (input.stream === "disconnected") return { label: "Reconnecting…", running: false };
+  if (input.agent.attention || input.agent.status === "waiting")
+    return { label: "Waiting for input", running: true };
+  return isAgentExecuting(input.agent) || input.agent.status === "running"
+    ? { label: "Working", running: true }
+    : { label: "Finished", running: false };
 }

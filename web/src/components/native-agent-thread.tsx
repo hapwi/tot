@@ -14,7 +14,8 @@ import { ProviderIcon } from "@/components/provider-icon";
 import { activeChatRun } from "@/lib/chat/session";
 import { useWorkSummary } from "@/components/work-summary";
 import { usePreferences } from "@/components/preferences";
-import { nativeThreadModel } from "@/lib/native-thread-agent";
+import { nativeThreadModel, nativeThreadStatus } from "@/lib/native-thread-agent";
+import { useStoreSelector } from "@/state/selectors";
 import { useThreadModel } from "@/hooks/use-thread-model";
 
 export function NativeAgentThread({
@@ -44,18 +45,34 @@ export function NativeAgentThread({
         (!thread.environmentId || thread.environmentId === environmentId),
     ),
   );
-  const run = activeChatRun(state.projection);
+  const projectionRun = activeChatRun(state.projection);
+  // The surface's agent is a navigation snapshot; the shell list carries the host's live status.
+  const shellAgent =
+    useStoreSelector((shell) =>
+      shell.agents?.agents.find(
+        (item) =>
+          item.threadId === agent.threadId &&
+          (!item.environmentId || item.environmentId === environmentId),
+      ),
+    ) ?? agent;
+  const { label: status, running } = nativeThreadStatus({
+    stream: state.status,
+    loaded: Boolean(state.projection),
+    run: projectionRun,
+    agent: shellAgent,
+  });
+  // Saved history can hold a run that has since ended; only a live stream supplies the run itself.
+  const run = state.status === "live" ? projectionRun : null;
   const { prefs } = usePreferences();
   const totName = prefs.nickname.trim() || "Tot";
-  const model = useThreadModel(nativeThreadModel(state.projection, run, agent), environmentId);
-  const status =
-    state.status !== "live"
-      ? "Syncing…"
-      : run?.status === "waiting"
-        ? "Waiting for input"
-        : run
-          ? "Working"
-          : "Finished";
+  const model = useThreadModel(
+    {
+      ...nativeThreadModel(state.projection, projectionRun, agent),
+      reasoning: agent.reasoning,
+      options: (projectionRun?.modelSelection ?? state.projection?.thread.modelSelection)?.options,
+    },
+    environmentId,
+  );
   const title = task?.current ?? task?.title ?? state.projection?.thread.title ?? agent.title;
   // A covered surface stays mounted. Retain until unmount so the bounded cache cannot close it;
   // resume() does not restart a session that eviction already stopped.
@@ -99,16 +116,22 @@ export function NativeAgentThread({
                   aria-hidden
                   className={cn(
                     "size-1.5 rounded-full",
-                    run ? "bg-(--tot-settled) motion-safe:animate-pulse" : "bg-muted-foreground/50",
+                    running
+                      ? "bg-(--tot-settled) motion-safe:animate-pulse"
+                      : "bg-muted-foreground/50",
                   )}
                 />
-                <span className={run ? "text-foreground/80" : undefined}>{status}</span>
+                <span className={running ? "text-foreground/80" : undefined}>{status}</span>
               </span>
-              {run && (
+              {running && (run || shellAgent.startedAt) && (
                 <span className="shrink-0 tabular-nums">
                   <AgentElapsed
-                    status={run.status}
-                    startedAt={run.startedAt ?? agent.startedAt ?? run.requestedAt}
+                    status={run?.status ?? shellAgent.status}
+                    startedAt={
+                      run
+                        ? (run.startedAt ?? shellAgent.startedAt ?? run.requestedAt)
+                        : shellAgent.startedAt
+                    }
                   />
                 </span>
               )}

@@ -109,3 +109,41 @@ export function savedProjectModel(
       : [];
   return { instanceId: chosen.provider.providerInstanceId, model: chosen.model.id, options };
 }
+
+/**
+ * A project worker's model when the launch names none: the provider the user asked for, then the
+ * user's project-work default, then the saved selection. Only options this worker's catalog
+ * advertises are kept. Null when there is no such evidence.
+ */
+export function defaultWorkerSelection(
+  store: Store,
+  request: string,
+  providers: T3ToolOutput<"orchestrator_capabilities">["providers"],
+) {
+  const requested = request.trim() ? requestedModelSelection(store, request) : null;
+  if (requested) return { ...requested, options: [] };
+  const project = savedProjectModel(store, providers);
+  if (project) return project;
+  const saved = store.get("selection");
+  if (!saved?.providerId || !saved.modelId) return null;
+  const model = providers
+    .find((provider) => provider.providerInstanceId === saved.providerId)
+    ?.models.find((item) => item.id === saved.modelId);
+  return {
+    instanceId: saved.providerId,
+    model: saved.modelId,
+    options: Object.entries(saved.options ?? {})
+      .filter(
+        ([id, value]) =>
+          !model ||
+          model.options?.some(
+            (option) =>
+              option.id === id &&
+              (option.type === "boolean"
+                ? typeof value === "boolean"
+                : option.options.some((choice) => choice.id === value)),
+          ),
+      )
+      .map(([id, value]) => ({ id, value })),
+  };
+}

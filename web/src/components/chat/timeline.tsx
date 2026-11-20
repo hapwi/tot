@@ -343,6 +343,20 @@ const TimelineRow = memo(
   },
 );
 
+/** Held back briefly, as T3 delays its loading status, so a quick cold read never flashes. */
+function WorkerHistoryLoading() {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(true), 400);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <p role="status" className={cn("m-auto text-sm text-muted-foreground", !shown && "opacity-0")}>
+      Loading thread history…
+    </p>
+  );
+}
+
 export function DirectTimeline({
   surface = "chat",
   emptyState,
@@ -637,9 +651,7 @@ export function DirectTimeline({
           contentContainerStyle={{ paddingBottom: composerInset + 16 }}
         />
       ) : state.error ? null : surface === "work-area" ? (
-        <p role="status" className="m-auto text-sm text-muted-foreground">
-          Loading thread history…
-        </p>
+        <WorkerHistoryLoading />
       ) : (
         <div
           aria-hidden="true"

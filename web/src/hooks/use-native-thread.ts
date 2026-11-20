@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useStoreSelector } from "@/state/selectors";
-import type { Agent } from "@/lib/api";
+import { getJson, type Agent, type AgentThreadResponse } from "@/lib/api";
+import { agentThreadUrl, threadCacheKey, warmThread } from "@/lib/agent-thread-cache";
 import { nativeThreadSessions } from "@/lib/native-thread-sessions";
 import { useDirectChat } from "@/components/chat/chat-context";
 
@@ -21,6 +22,10 @@ export function useWarmThread() {
   const main = useDirectChat();
   const native = useStoreSelector((state) => state.meta?.coordinator?.session);
   const primary = useStoreSelector((state) => state.meta?.connection?.environmentId);
+  // Matches AgentSurface's key, so a warmed external thread opens from the same cache entry.
+  const environmentKey = useStoreSelector(
+    (state) => `${state.meta?.connection?.endpoint}:${state.meta?.connection?.environmentId ?? ""}`,
+  );
   return useCallback(
     (agent: Agent) => {
       const environment = agent.environmentId ?? primary;
@@ -31,7 +36,16 @@ export function useWarmThread() {
         agent.threadId !== native.threadId
       )
         nativeThreadSessions.warm(environment, agent.threadId);
+      else if (agent.threadId !== native?.threadId)
+        warmThread(
+          threadCacheKey(`${environmentKey}:${agent.environmentId ?? "primary"}`, agent.threadId),
+          () =>
+            getJson<AgentThreadResponse>(
+              agentThreadUrl(agent.threadId, { window: "recent" }, agent.environmentId),
+              { signal: AbortSignal.timeout(30_000) },
+            ),
+        );
     },
-    [main, native?.environmentId, native?.threadId, primary],
+    [main, native?.environmentId, native?.threadId, primary, environmentKey],
   );
 }

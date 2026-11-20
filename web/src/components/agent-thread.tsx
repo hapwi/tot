@@ -50,7 +50,12 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { AgentElapsed } from "@/components/agent-task";
 import { ProviderIcon } from "@/components/provider-icon";
 import { useThreadModel } from "@/hooks/use-thread-model";
-import { cachedThread, cacheThread, threadCacheKey } from "@/lib/agent-thread-cache";
+import {
+  agentThreadUrl,
+  cachedThread,
+  cacheThread,
+  threadCacheKey,
+} from "@/lib/agent-thread-cache";
 import { useStoreSelector } from "@/state/selectors";
 import { useNativeThreadEnvironment } from "@/hooks/use-native-thread";
 import { NativeAgentThread } from "@/components/native-agent-thread";
@@ -61,13 +66,6 @@ const threadDisclosures = new Map<string, Set<string>>();
 const POLL_MS = 5000;
 const READ_TIMEOUT_MS = 30_000;
 const ThreadEnvironment = createContext<string | undefined>(undefined);
-function threadUrl(
-  threadId: string,
-  params: Record<string, string | number> = {},
-  environmentId?: string | null,
-) {
-  return `/api/agent?${new URLSearchParams({ threadId, ...(environmentId ? { environmentId } : {}), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })}`;
-}
 
 function threadChrome(snapshot: AgentThreadResponse | null, agent: Agent) {
   const thread = snapshot?.thread;
@@ -157,6 +155,7 @@ function AgentThreadContext({
       providerInstanceId,
       driverKind: providerInstanceId === known.providerInstanceId ? known.driverKind : null,
       model: run?.model ?? (typeof thread?.model === "string" ? thread.model : known.model),
+      reasoning: known.reasoning,
     },
     agent.environmentId,
   );
@@ -333,7 +332,7 @@ function useLegacyAgentThreadViewController({
             ? { window: "recent" }
             : { afterPosition: cursor.current };
         const res = await getJson<AgentThreadResponse>(
-          threadUrl(agent.threadId, params, agent.environmentId),
+          agentThreadUrl(agent.threadId, params, agent.environmentId),
           {
             signal: AbortSignal.timeout(READ_TIMEOUT_MS),
           },
@@ -777,7 +776,7 @@ function MoreText({
     setLoading(true);
     try {
       const res = await getJson<AgentThreadResponse>(
-        threadUrl(
+        agentThreadUrl(
           threadId,
           { itemId: item.itemId!, textOffset: item.nextTextOffset! },
           environmentId,

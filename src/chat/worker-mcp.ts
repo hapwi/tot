@@ -66,7 +66,8 @@ function acceptance(value: unknown): NativeMcpAcceptance {
   };
 }
 import { preparedBriefForId, preparedBriefForMessage, preparedBriefId } from "./developer-brief.ts";
-import { requestedModelSelection, savedProjectModel } from "./requested-provider.ts";
+import { defaultWorkerSelection } from "./requested-provider.ts";
+import { withResolvedEffort } from "../shared/reasoning-effort.ts";
 import type { WorkflowPin } from "../shared/settings.ts";
 import { requestWorkflow, workerWorkflowContext } from "../hapstack-context.ts";
 import { taskTarget, versionedTitle } from "../task-target.ts";
@@ -908,21 +909,29 @@ export class WorkerMcp {
         const request = [requestWorkId, sourceWorkId]
           .map((id) => store.all("work", "id=?", id)[0]?.request ?? "")
           .find((text) => text.trim());
-        const requested = request ? requestedModelSelection(store, request) : null;
-        const projectDefault = store.get("selection");
         args.modelSelection =
-          requested ??
-          savedProjectModel(store, catalog.providers) ??
-          (projectDefault?.providerId && projectDefault.modelId
-            ? {
-                instanceId: projectDefault.providerId,
-                model: projectDefault.modelId,
-                options: Object.entries(projectDefault.options ?? {}).map(([id, value]) => ({
-                  id,
-                  value,
-                })),
-              }
-            : chat.modelSelection(session.selection));
+          defaultWorkerSelection(store, request ?? "", catalog.providers) ??
+          chat.modelSelection(session.selection);
+      }
+      // Send a known effort so Tot can report what the worker runs with; T3 otherwise falls back
+      // to the provider's own unrecorded default. An explicit effort is kept as chosen.
+      if (isRecord(args.modelSelection)) {
+        const selection = args.modelSelection;
+        const instanceId = selection.instanceId ?? selection.providerInstanceId;
+        const modelId = selection.model ?? selection.modelId;
+        const model = catalog.providers
+          ?.find((provider) => provider.providerInstanceId === instanceId)
+          ?.models.find((item) => item.id === modelId);
+        const saved = store.get("selection");
+        if (model)
+          args.modelSelection = {
+            ...selection,
+            options: withResolvedEffort(
+              selection.options ?? [],
+              model,
+              saved?.providerId === instanceId && saved?.modelId === modelId ? saved?.options : [],
+            ),
+          };
       }
       args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;
       if (projectRoutine?.target.interactionMode === "plan") args.interactionMode ??= "plan";
@@ -1258,6 +1267,9 @@ export class WorkerMcp {
                     modelSelection: {
                       instanceId: accepted.modelSelection.instanceId,
                       model: accepted.modelSelection.model ?? null,
+                      ...(Array.isArray(accepted.modelSelection.options)
+                        ? { options: accepted.modelSelection.options }
+                        : {}),
                     },
                   }
                 : {}),

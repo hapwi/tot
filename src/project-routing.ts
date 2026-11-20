@@ -13,6 +13,8 @@ import { errorMessage, isRecord } from "./shared/json.ts";
 import { workerEnvironment, assertWorker, sourceClient, retainedSource } from "./connections.ts";
 import { createHash } from "node:crypto";
 import { normalizeModelSelection } from "./model-options.ts";
+import { defaultWorkerSelection } from "./chat/requested-provider.ts";
+import { withResolvedEffort } from "./shared/reasoning-effort.ts";
 import { coordinatorSource, retainUnassessedAssignment } from "./coordinator-source.ts";
 import { recordTaskTarget, taskTarget, versionedTitle } from "./task-target.ts";
 import { ensureGoal, goalView } from "./goal-progress.ts";
@@ -985,15 +987,23 @@ export class ProjectRouter {
             : isolatedWorkspace(workId),
         title: `${title} [tot:${routeId}]`,
         message: workerMessage,
-        ...(input.modelSelection
-          ? {
-              modelSelection: normalizeModelSelection(
-                input.modelSelection,
-                await t3.call("orchestrator_capabilities"),
-              ),
-            }
-          : {}),
       };
+      // An omitted model uses the same known evidence as native launches, so the worker's effort is
+      // recorded rather than left to T3's default. The saved route keeps the request's own shape.
+      const catalog = await t3.call("orchestrator_capabilities");
+      const fallback = input.modelSelection
+        ? null
+        : defaultWorkerSelection(store, work.request, catalog.providers);
+      const model = catalog.providers
+        .find((provider) => provider.providerInstanceId === fallback?.instanceId)
+        ?.models.find((item) => item.id === fallback?.model);
+      if (input.modelSelection)
+        launch.modelSelection = normalizeModelSelection(input.modelSelection, catalog);
+      else if (fallback && model)
+        launch.modelSelection = normalizeModelSelection(
+          { ...fallback, options: withResolvedEffort(fallback.options, model) },
+          catalog,
+        );
     } else {
       if (!threadId) throw new Error("An exact owner threadId is required.");
       if (store.get(`closed-worker:${environmentId}:${threadId}`))

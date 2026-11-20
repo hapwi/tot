@@ -37,3 +37,32 @@ export function cacheThread(key: string, snapshot: ThreadSnapshot) {
   )
     cache.delete(cache.keys().next().value!);
 }
+
+export function agentThreadUrl(
+  threadId: string,
+  params: Record<string, string | number> = {},
+  environmentId?: string | null,
+) {
+  return `/api/agent?${new URLSearchParams({ threadId, ...(environmentId ? { environmentId } : {}), ...Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])) })}`;
+}
+
+const warming = new Set<string>();
+/** Read the recent window a viewer would open with, ahead of a likely open. A cached thread is left
+ * to its viewer's continuation read, so warming never rewinds what a reader already has. */
+export function warmThread(key: string, read: () => Promise<AgentThreadResponse>) {
+  if (cache.has(key) || warming.has(key)) return;
+  warming.add(key);
+  void read()
+    .then((res) => {
+      if (cache.has(key)) return;
+      const items = [...res.items].sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+      cacheThread(key, {
+        ...res,
+        items,
+        afterPosition: items.length ? Math.max(0, (items.at(-1)?.position ?? 1) - 1) : null,
+        historyBefore: res.historyBefore ?? null,
+      });
+    })
+    .catch(() => {})
+    .finally(() => warming.delete(key));
+}
