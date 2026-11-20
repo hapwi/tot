@@ -12,13 +12,8 @@ struct UserMessageView: View {
     @Environment(TotStore.self) private var store
     let message: ChatMessage
     @State private var expanded = false
-    @State private var entered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        // Only a bubble this device just sent rises from the composer; the row's layout never moves.
-        // It is fully visible in its first frame, so the rise never delays seeing the message.
-        let entering = !entered && store.awaitsSendEntrance(message.id)
         let presentation = message.userPresentation
         let content = store.userText.content(for: presentation.text)
         let text = content.source
@@ -62,19 +57,14 @@ struct UserMessageView: View {
                 .background(theme.muted, in: .rect(cornerRadius: 12))
                 .accessibilityIdentifier("tot.bubble.\(message.id)")
                 .contextMenu { Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) } }
-                .scaleEffect(entering && !reduceMotion ? 0.97 : 1, anchor: .bottomTrailing)
-                .offset(y: entering && !reduceMotion ? 8 : 0)
-                .onAppear {
-                    guard store.claimSendEntrance(message.id) else { return }
-                    store.markSendVisible(message.id)
-                    guard !reduceMotion else { entered = true; return }
-                    withAnimation(.smooth(duration: 0.2)) { entered = true }
-                }
             }
             DeliveryNotice(messageId: message.id)
             MessageMeta(text: text, createdAt: message.created_at)
         }
         .accessibilityElement(children: .contain)
+        .onAppear {
+            if store.claimSendEntrance(message.id) { store.markSendVisible(message.id) }
+        }
         .accessibilityLabel("You")
         .accessibilityIdentifier("tot.message.\(message.id)")
     }

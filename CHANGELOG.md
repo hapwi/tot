@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, a sent message and its timestamp settle together above the composer, including when a multiline draft clears. Reduce Motion places the message immediately.
+
 - Returning to a paired iPhone chat on cellular lets you send once the host verifies the conversation, while history continues loading. Network changes keep in-progress downloads and wake a stalled connection.
 
 - When iPhone chat retries a conversation refresh, it shows a single “Reconnecting to host” notice.
