@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-- Project-worker completions wake ready requests. Queued launches keep their original request, provider and checkout through restarts and resume when the writer finishes. Removing the task clears its queued launch, and independent tracks can use separate providers and worktrees from a shared local preview commit.
+## 0.41.0 - pending publication
 
-- Project workers keep their existing browser tabs across follow-up messages and host restarts, including when the new message arrives without a desktop browser connection.
+- Tot starts ready tasks when a worker finishes, even after a host restart. Queued work remembers the provider and checkout you chose. Removing a task clears its queued launch.
+- Independent workers can use different providers and work from the same local preview commit in separate worktrees. Tasks that need a busy checkout wait for its writer to finish.
+- Workers keep their existing browser tabs when you send a follow-up or the host restarts.
 - Mini chat keeps its pickers inside the panel. Hovering over the work area’s expand and sidebar controls keeps the chat and browser preview in place.
-- The desktop terminal button and iPhone More menu show how many host terminals are running. iPhone identifies older hosts that need an update to share terminals.
-- Fixed a desktop shutdown error during updates when Electron had already closed a browser view.
+- The desktop terminal button shows how many host terminals are running. The companion iPhone build shows the count in More and identifies older hosts that need an update to share terminals.
+- Fixed an error that could appear when the desktop app closed during an update.
 
 ## 0.40.0 - 2026-11-20
 
