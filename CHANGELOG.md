@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Grok shows the weekly or monthly allowance after a reset when billing supplies the complete period and omits the zero usage percentage.
+
 - Workers can correct a truncated handoff credential and retry the report with the host’s specific error.
 
 - Webhook routines queue up to 20 waiting deliveries in arrival order. Retries return the same run and its current status. Full queues and daily limits tell senders when to try again.
