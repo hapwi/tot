@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot catches up on production deployments for registered GitHub projects when the host comes back online. Successful deployments appear in chat, and failed deployments include the commit and available log details.
+
 ## 0.35.0 - 2026-11-20
 
 Published as [`v0.35.0`](https://github.com/hapwi/tot/releases/tag/v0.35.0) from `5242a04e064acd3aa41ab2659b2b9fe4f22a4b75`. GitHub release `452238525` was marked Latest stable with twelve verified assets.

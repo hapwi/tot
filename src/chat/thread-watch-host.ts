@@ -1,3 +1,4 @@
+import { deliverProjectReport } from "./project-report.ts";
 import { createHash } from "node:crypto";
 import type { T3ChatCoordinator } from "./coordinator.ts";
 import type { ChatCommand, ChatProjection } from "./contracts.ts";
@@ -253,64 +254,7 @@ export class ThreadWatchHost {
     };
     // Upgrades must retry the original report text, even if the template changes later.
     if (!this.chat.store.get(reportKey)) this.chat.store.set(reportKey, event);
-    const events = [event];
-    const inputId = `worker:${hash(events)}`;
-    const receipt = this.chat.store.get(`provider-input:${inputId}`);
-    if (receipt) {
-      if (["accepted", "terminal"].includes(receipt.phase)) return true;
-      if (!receipt.command || receipt.phase === "rejected")
-        throw new Error("The thread report is not accepted.");
-      // An uncertain send retries the same persisted command, never a second notification.
-      if (!this.chat.synchronized) return false;
-      const result = await this.chat.command(receipt.command);
-      this.chat.store.set(`provider-input:${inputId}`, {
-        ...this.chat.store.get(`provider-input:${inputId}`),
-        phase: "accepted",
-        commandSequence: result.sequence,
-      });
-      return true;
-    }
-    if (
-      !this.chat.synchronized ||
-      session.state !== "idle" ||
-      session.activeInputId ||
-      this.chat.blockingPending().length
-    )
-      return false;
-    const id = `thread-report:${batch.id}`;
-    const at = new Date().toISOString();
-    const work = {
-      id,
-      project_id: "__workspace__",
-      coordinator_id: `tot-t3:${session.id}`,
-      request: "",
-      prompt: "",
-      status: "queued",
-      thread_id: session.threadId,
-      run_id: null,
-      message_id: null,
-      credential_id: null,
-      result: null,
-      error: null,
-      activity: "[]",
-      created_at: at,
-      updated_at: at,
-    };
-    this.chat.store.transaction(() => {
-      this.chat.store.put("work", work);
-      this.chat.store.set(`work-kind:${id}`, "thread-report");
-      this.chat.store.set(`report-only:${id}`, id);
-      this.chat.store.set(`work-source:${id}`, {
-        backend: "tot-t3",
-        sessionId: owner.id,
-        epoch: owner.epoch,
-        threadId: owner.threadId,
-        environmentId: owner.environmentId,
-      });
-      this.chat.store.set(`work-environment:${id}`, owner.environmentId);
-    });
-    await this.chat.dispatch(work, events);
-    return true;
+    return deliverProjectReport(this.chat, owner, `thread-report:${batch.id}`, "thread-report", event);
   }
   async tick() {
     if (this.busy || this.closed) return;
