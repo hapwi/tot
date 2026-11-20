@@ -1343,14 +1343,14 @@ export function BrowserSurfaceView({
   surface,
   onRebind,
   onCapture,
-  onOpenOwnTab,
+  onOpenTab,
 }: {
   surface: BrowserSurface;
   onRebind: (surface: Surface) => void;
   onClose: () => void;
   onCapture: (file: File) => void;
   /** Opens a separate tab for the user while Tot keeps the one it is using. */
-  onOpenOwnTab?: (projectId: string | null) => void;
+  onOpenTab?: (surface: Surface) => void;
 }) {
   const shared = useSharedBrowsers();
   const sharedState = useSharedBrowserState();
@@ -1403,6 +1403,25 @@ export function BrowserSurfaceView({
     ) : (
       <ClosedBrowser surface={surface} bridge={bridge} error={error} onRebind={onRebind} />
     );
+  const openOwnTab = () =>
+    void run(async (api) => {
+      const creationKey = crypto.randomUUID();
+      const identified = hasCapability(snapshot, "idempotentCreate");
+      const next = await api.createPreview({
+        url: tab.url,
+        projectId: tab.projectId,
+        origin: "user",
+        activate: true,
+        ...(identified && { creationKey }),
+      });
+      const copy = next.tabs.find((item) =>
+        identified ? item.creationKey === creationKey : item.id === next.activeTabId,
+      );
+      if (!copy || copy.id === tab.id || copy.origin !== "user")
+        throw new Error("The desktop did not confirm your new browser tab.");
+      onOpenTab?.(surfaces.browser(copy.id, false, copy.projectId));
+      return next;
+    }, tab.id);
   return (
     <OpenBrowser
       tab={tab}
@@ -1410,7 +1429,7 @@ export function BrowserSurfaceView({
       error={error}
       run={run}
       onCapture={onCapture}
-      onOpenOwnTab={onOpenOwnTab && (() => onOpenOwnTab(tab.projectId))}
+      onOpenOwnTab={onOpenTab && openOwnTab}
     />
   );
 }

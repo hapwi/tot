@@ -445,6 +445,10 @@ export class DesktopBrowsers {
     const key = { threadId: value.threadId, tabId: value.tabId };
     const id = desktopBrowserKey(key),
       tab = this.tabs.get(id);
+    // Final debugger frames and close notifications may outlive the tab binding.
+    // Discard them without forwarding anything or dropping the shared device socket.
+    if (!tab && (value.type === "closed" || value.type === "detached" || value.type === "cdp"))
+      return;
     if (!tab || tab.clientId !== client.id) throw new Error("This tab belongs to another device.");
     if (value.type === "control-released") {
       if (tab.pendingRelease && tab.pendingRelease === value.releaseId) {
@@ -502,7 +506,7 @@ export class DesktopBrowsers {
       typeof value.message === "string" &&
       value.message.length <= 32 * 1024 * 1024
     ) {
-      if (!tab.attached) throw new Error("This tab is detached.");
+      if (!tab.attached || tab.closed) return;
       this.write(this.runtime, { type: "cdp", ...key, message: value.message });
     } else throw new Error("Unsupported browser event.");
   }

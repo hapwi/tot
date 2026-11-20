@@ -655,7 +655,32 @@ try {
         totDesktop: {
           getState: async () => snapshot,
           subscribe: () => () => {},
-          command: async (input: { type: string; url?: string }) => {
+          createPreview: async (input: {
+            url: string;
+            origin: string;
+            projectId: null;
+            activate: boolean;
+          }) => {
+            if (!input.activate || input.origin !== "user") throw new Error("Expected a user tab");
+            snapshot = {
+              ...snapshot,
+              revision: snapshot.revision + 1,
+              activeTabId: "user-copy",
+              tabs: [
+                ...snapshot.tabs,
+                {
+                  ...snapshot.tabs[0],
+                  id: "user-copy",
+                  title: "My copy",
+                  url: input.url,
+                  origin: input.origin,
+                  controlledBy: null,
+                },
+              ],
+            };
+            return snapshot;
+          },
+          command: async (input: { type: string; url?: string; tabId?: string }) => {
             if (input.type === "navigate" && input.url) {
               snapshot = {
                 ...snapshot,
@@ -664,7 +689,11 @@ try {
               };
             }
             if (input.type === "close")
-              snapshot = { ...snapshot, revision: snapshot.revision + 1, tabs: [] };
+              snapshot = {
+                ...snapshot,
+                revision: snapshot.revision + 1,
+                tabs: snapshot.tabs.filter((tab) => tab.id !== input.tabId),
+              };
             if (input.type === "takeOver" || input.type === "handBack") {
               snapshot = {
                 ...snapshot,
@@ -799,8 +828,20 @@ try {
     await native.getByRole("button", { name: "Take over", exact: true }).click();
     await native.getByRole("button", { name: "Hand back", exact: true }).click();
     await native.getByRole("button", { name: "Open my own tab", exact: true }).click();
-    await centerSearch.waitFor();
-    await heldTab.locator("..").getByRole("button", { name: /^Close / }).click();
+    await native.getByRole("tab", { name: "My copy", selected: true }).waitFor();
+    assert.equal(
+      await addressBar.inputValue(),
+      "https://search.brave.com/search?q=fixture%20toolbar%20search",
+    );
+    assert.match((await heldTab.getAttribute("title")) ?? "", /Controlled by/);
+    assert.doesNotMatch(
+      (await native.getByRole("tab", { selected: true }).getAttribute("title")) ?? "",
+      /Controlled by|Opened by/,
+    );
+    await heldTab
+      .locator("..")
+      .getByRole("button", { name: /^Close / })
+      .click();
     await heldTab.waitFor({ state: "detached" });
     console.log("PASS: a Tot-controlled tab can be closed alongside the user's tab");
     await context.close();
