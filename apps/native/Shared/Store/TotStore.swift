@@ -329,7 +329,7 @@ final class TotStore {
         guard state != nil, connection != nil else { return false }
         switch phase {
         case "Paused", "Disconnected", "Pairing required": return false
-        default: return phase != "Connected" || restoredSnapshot
+        default: return phase != "Connected" || restoredSnapshot || connectionIssue != nil
         }
     }
     var running: Bool {
@@ -711,7 +711,6 @@ final class TotStore {
             guard let self else { return }
             defer { if self.refreshID == id { self.snapshotTask = nil } }
             var retryDelay = 1
-            var refreshError: String?
             // An event arriving during a read requires another read, not a dropped invalidation.
             while self.refreshNeeded && !Task.isCancelled {
                 do {
@@ -720,14 +719,10 @@ final class TotStore {
                     }
                     self.refreshNeeded = false
                     try await self.refresh()
-                    if self.error == refreshError { self.error = nil }
-                    refreshError = nil
                     retryDelay = 1
                 } catch {
                     guard !Task.isCancelled else { return }
                     self.connectionIssue = ConnectionIssue.describe(error, endpoint: self.connection?.endpoint)
-                    refreshError = "Conversation refresh failed. Retrying. \(error.localizedDescription)"
-                    self.error = refreshError
                     self.refreshNeeded = true
                     do { try await Task.sleep(for: .seconds(retryDelay)) } catch { return }
                     retryDelay = min(retryDelay * 2, 30)
