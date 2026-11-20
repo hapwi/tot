@@ -2,9 +2,11 @@
 
 ## Unreleased
 
+## 0.36.2 - pending publication
+
 - Opening or expanding desktop mini chat brings the newest message into view, including over a browser tab.
 
-- Desktop update controls respond immediately to Download and Install, show progress through restart, and prepare the download with fewer sequential requests.
+- Desktop update controls respond immediately to Download and Install, show progress through restart, and spend less time preparing the download.
 
 ## 0.36.1 - 2026-11-20
 
