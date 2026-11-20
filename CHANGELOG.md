@@ -2,7 +2,11 @@
 
 ## Unreleased
 
-- Project work can appear on the iPhone Lock Screen and Dynamic Island with its project icon, elapsed time and requests for input. Tap to open the project.
+## 0.37.0 - pending publication
+
+- Tot can hand off unfinished local changes to a new project worker in the same worktree. It verifies the checkout and branch and checks for an active writer before dispatch.
+
+- Project work can appear on the iPhone Lock Screen and Dynamic Island with its project icon, elapsed time and requests for input. The host keeps the activity updated while the phone is locked. Tap to open the project.
 
 - Tapping an iPhone notification opens Tot safely and routes to the alert after the app becomes active.
 

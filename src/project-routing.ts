@@ -1,4 +1,4 @@
-import { canIsolateProject } from "./chat/project-history.ts";
+import { canIsolateProject, existingWorktreeBinding } from "./chat/project-history.ts";
 import { verifyFreshTaskResume, taskResumeCurrent, withTaskLaunch } from "./task-resumption.ts";
 import { inspectPeerHandoff, type PeerHandoffInspection } from "./peer-handoff.ts";
 import type { PeerHandoffProof } from "./shared/routing.ts";
@@ -965,8 +965,13 @@ export class ProjectRouter {
       // New writers start in their own worktree so the project checkout stays free; the project
       // checkout itself is an explicit choice. The request keeps its original shape for hashing.
       const requestedWorkspace = input.workspaceStrategy;
+      const localProject = t3.connection()?.owner === "tot";
+      const reusedCheckout = localProject
+        ? await existingWorktreeBinding(workspaceRoot, requestedWorkspace)
+        : null;
       const localRootRequired =
-        t3.connection()?.owner === "tot" && !(await canIsolateProject(workspaceRoot));
+        localProject && !reusedCheckout && !(await canIsolateProject(workspaceRoot));
+      if (reusedCheckout) input.workspaceStrategy = reusedCheckout;
       input.workspaceStrategy ??= { type: "root" };
       if (
         !input.title?.trim() ||
