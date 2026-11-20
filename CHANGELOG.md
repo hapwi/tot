@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A sent iPhone message appears at its final size and slides into place. The Send button keeps its solid circle as it switches back to dictation.
+
 - The iPhone composer’s attachment button has a smaller, higher-contrast plus in both layouts.
 
 - On iPhone, a sent message and its timestamp settle together above the composer, including when a multiline draft clears. Reduce Motion places the message immediately.

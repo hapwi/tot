@@ -10,8 +10,15 @@ import AppKit
 struct UserMessageView: View {
     @Environment(\.conversationTheme) private var theme
     @Environment(TotStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let message: ChatMessage
     @State private var expanded = false
+    @State private var arriving: Bool
+
+    init(message: ChatMessage, arriving: Bool) {
+        self.message = message
+        _arriving = State(initialValue: arriving)
+    }
 
     var body: some View {
         let presentation = message.userPresentation
@@ -62,7 +69,12 @@ struct UserMessageView: View {
             MessageMeta(text: text, createdAt: message.created_at)
         }
         .accessibilityElement(children: .contain)
+        // Lay out the complete row first. Only its drawing offset animates on a local send.
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.18)) { content in
+            content.offset(y: arriving && !reduceMotion ? 10 : 0)
+        }
         .onAppear {
+            arriving = false
             if store.claimSendEntrance(message.id) { store.markSendVisible(message.id) }
         }
         .accessibilityLabel("You")
