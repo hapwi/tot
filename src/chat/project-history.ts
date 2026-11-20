@@ -69,6 +69,45 @@ function existingWorktreeRequest(value: unknown): { path: string; branch?: strin
   return { path, ...(typeof record.branch === "string" ? { branch: record.branch } : {}) };
 }
 
+const strategyTags = new Set(["root", "worktree", "existing_worktree", "existing"]);
+
+/**
+ * Coordinators have named the strategy as a bare string, with its checkout, branch or base beside
+ * it as launch arguments. Fold those into one strategy object so the verified binding sees the
+ * named worktree, and drop the loose fields so they never reach T3 beside a different strategy.
+ */
+export function foldWorkspaceArguments(args: Record<string, unknown>): void {
+  const value = args.workspaceStrategy;
+  if (value == null && args.worktreePath == null) return;
+  const strategy: Record<string, unknown> =
+    value == null
+      ? { type: "existing_worktree" }
+      : typeof value === "string"
+        ? { type: value }
+        : typeof value === "object"
+          ? { ...value }
+          : {};
+  const type = strategy.type ?? strategy.kind;
+  if (typeof type !== "string" || !strategyTags.has(type))
+    throw new Error(
+      'workspaceStrategy must be {type:"existing_worktree", worktreePath}, {type:"worktree", baseRef} or {type:"root"}.',
+    );
+  for (const key of ["worktreePath", "branch", "baseRef", "startFromOrigin"]) {
+    const field = args[key];
+    if (field === undefined) continue;
+    const nested = strategy[key] ?? (key === "worktreePath" ? strategy.path : undefined);
+    if (nested !== undefined && nested !== field)
+      throw new Error(
+        `The launch names two different values for ${key}. Use one checkout binding.`,
+      );
+    strategy[key] = field;
+    delete args[key];
+  }
+  if (strategy.worktreePath != null && type !== "existing" && type !== "existing_worktree")
+    throw new Error("Use an existing worktree strategy with a worktreePath.");
+  args.workspaceStrategy = strategy;
+}
+
 /**
  * Binds new work to a checkout that already holds a writer's uncommitted changes. The path must be
  * one of this project's linked git worktrees, never the project checkout itself, and the branch

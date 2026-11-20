@@ -1529,7 +1529,7 @@ test("explicit independent feedback escapes a prior same-turn focus without movi
   );
 });
 
-test("a review thread reuses the finished writer's verified worktree without moving its changes", async (t) => {
+async function existingWorktreeFixture(t: import("node:test").TestContext, committedSource = false) {
   const base = mkdtempSync(join(tmpdir(), "tot-existing-worktree-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const root = join(base, "project"),
@@ -1538,6 +1538,11 @@ test("a review thread reuses the finished writer's verified worktree without mov
     execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
   mkdirSync(root);
   git("init", "-q");
+  // Committed source lets new work isolate, as in a real project; an empty tree must keep the root.
+  if (committedSource) {
+    writeFileSync(join(root, "README.md"), "project");
+    git("add", "README.md");
+  }
   git("commit", "-q", "--allow-empty", "-m", "initial");
   git("worktree", "add", "-q", "-b", "fix/hapstack", checkout);
   writeFileSync(join(checkout, "redesign.tsx"), "unmerged redesign");
@@ -1576,6 +1581,20 @@ test("a review thread reuses the finished writer's verified worktree without mov
     context: "Work on the existing redesign checkout.",
     acceptanceCriteria: ["The redesign is cohesive."],
   });
+  return {
+    f,
+    root,
+    base,
+    checkout,
+    review,
+    finishWriter: () => {
+      writerRunning = false;
+    },
+  };
+}
+
+test("a review thread reuses the finished writer's verified worktree without moving its changes", async (t) => {
+  const { f, root, base, checkout, review, finishWriter } = await existingWorktreeFixture(t);
   const launch = (workspaceStrategy: unknown) =>
     f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
       projectId: "project",
@@ -1602,7 +1621,7 @@ test("a review thread reuses the finished writer's verified worktree without mov
   );
   assert.equal(f.calls.length, 1, "nothing launches while the checkout's writer is active");
 
-  writerRunning = false;
+  finishWriter();
   await launch({ kind: "existing", path: checkout });
   assert.equal(f.calls.length, 2);
   const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
@@ -1616,4 +1635,66 @@ test("a review thread reuses the finished writer's verified worktree without mov
     execFileSync("git", ["-C", checkout, "branch", "--show-current"]).toString().trim(),
     "fix/hapstack",
   );
+});
+
+// Recorded 0.37.0 retry payload: the coordinator named the strategy as a string and put the
+// checkout beside it, so the verified worktree was never consulted.
+test("a retry naming the existing strategy with sibling worktreePath and branch binds that verified worktree", async (t) => {
+  const { f, root, checkout, review, finishWriter } = await existingWorktreeFixture(t, true);
+  finishWriter();
+  const launch = (extra: Record<string, unknown>) =>
+    f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
+      projectId: "project",
+      briefId: preparedBriefId(review),
+      title: "Review redesign",
+      modelSelection: { provider: "claudeAgent", model: "claude-opus-5-5", options: { effort: "medium" } },
+      ...extra,
+    });
+
+  await assert.rejects(
+    launch({ workspaceStrategy: "existing", branch: "other", worktreePath: checkout }),
+    /on branch fix\/hapstack, not other/,
+  );
+  await assert.rejects(
+    launch({ workspaceStrategy: "existing", branch: "fix/hapstack", worktreePath: root }),
+    /project checkout itself/,
+  );
+  await assert.rejects(
+    launch({ workspaceStrategy: "existing", branch: "fix/hapstack" }),
+    /absolute worktreePath/,
+  );
+  await assert.rejects(launch({ workspaceStrategy: "somewhere" }), /existing_worktree/);
+  assert.equal(f.calls.length, 1, "nothing launches for an unverified checkout");
+
+  await launch({ workspaceStrategy: "existing", branch: "fix/hapstack", worktreePath: checkout });
+  assert.equal(f.calls.length, 2);
+  const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+  assert.deepEqual(sent.workspaceStrategy, {
+    type: "existing_worktree",
+    worktreePath: realpathSync(checkout),
+    branch: "fix/hapstack",
+  });
+  assert.equal(sent.worktreePath, undefined);
+  assert.equal(sent.branch, undefined);
+  assert.equal(readFileSync(join(checkout, "redesign.tsx"), "utf8"), "unmerged redesign");
+});
+
+test("a project that must keep its root still binds the named existing worktree, not the root", async (t) => {
+  const { f, checkout, review, finishWriter } = await existingWorktreeFixture(t);
+  finishWriter();
+  await f.bridge.call({ workId: "B", coordinatorRunId: "run" }, "t3_thread_launch", {
+    projectId: "project",
+    briefId: preparedBriefId(review),
+    title: "Review redesign",
+    workspaceStrategy: "existing",
+    branch: "fix/hapstack",
+    worktreePath: checkout,
+  });
+  const sent = (f.calls[1] as { arguments: Record<string, unknown> }).arguments;
+  assert.deepEqual(sent.workspaceStrategy, {
+    type: "existing_worktree",
+    worktreePath: realpathSync(checkout),
+    branch: "fix/hapstack",
+  });
+  assert.equal(sent.worktreePath, undefined);
 });

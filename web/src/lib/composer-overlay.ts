@@ -11,6 +11,13 @@ import { useDesktop } from "@/state/desktop-store";
 import { useNativeOverlaySurface, useOverlayOpen } from "@/hooks/use-desktop-preview";
 import { REPLY_EVENT } from "@/lib/chat/reply-context";
 
+export const referenceEvents = [
+  "tot-task-reference",
+  "tot-routine-reference",
+  REPLY_EVENT,
+] as const;
+const composerEvents = [...referenceEvents, "tot-compose", "tot-refine-goal"] as const;
+
 export const isComposerOverlay = () =>
   typeof location !== "undefined" &&
   (new URLSearchParams(location.search).has("tot-composer-overlay") ||
@@ -46,8 +53,7 @@ type HostMessage =
   | { type: "insert"; text: string; replace: boolean }
   | { type: "focus" }
   | { type: "bounds"; seq: number; height: number }
-  | { type: "task"; reference: unknown }
-  | { type: "reply"; record: unknown }
+  | { type: "context"; name: (typeof composerEvents)[number]; detail: unknown }
   | { type: "opened"; id: string; error?: string };
 /** What the overlay has rendered for a lease. `seq` names its latest popup expansion request. */
 type StatusMessage = {
@@ -487,25 +493,20 @@ export function useComposerOverlayHost(
       if (attachRef.current === forward) attachRef.current = null;
     };
   }, [native, attachRef]);
-  // So does a task attached from this window, such as an outcome's Reply, while no composer is here.
+  // Forward context to the document that owns the editor and its draft.
   useEffect(() => {
     if (!native) return;
-    const forward = (event: Event) =>
-      channel.current?.postMessage({
-        type: "task",
-        reference: (event as CustomEvent).detail,
-      } satisfies HostMessage);
-    window.addEventListener("tot-task-reference", forward);
-    const reply = (event: Event) =>
-      channel.current?.postMessage({
-        type: "reply",
-        record: (event as CustomEvent).detail,
-      } satisfies HostMessage);
-    window.addEventListener(REPLY_EVENT, reply);
-    return () => {
-      window.removeEventListener("tot-task-reference", forward);
-      window.removeEventListener(REPLY_EVENT, reply);
-    };
+    const remove = composerEvents.map((name) => {
+      const forward = (event: Event) =>
+        channel.current?.postMessage({
+          type: "context",
+          name,
+          detail: (event as CustomEvent).detail,
+        } satisfies HostMessage);
+      window.addEventListener(name, forward);
+      return () => window.removeEventListener(name, forward);
+    });
+    return () => remove.forEach((unsubscribe) => unsubscribe());
   }, [native]);
 
   return {
@@ -678,12 +679,8 @@ export function useComposerOverlayGuest({
       else if (message.type === "insert") handlers.current.onInsert(message.text, message.replace);
       // The shell has already given the overlay keyboard focus; place it in the composer.
       else if (message.type === "focus") handlers.current.onFocus();
-      // The overlay's composer listens for attached tasks in its own document.
-      else if (message.type === "task")
-        window.dispatchEvent(new CustomEvent("tot-task-reference", { detail: message.reference }));
-      else if (message.type === "reply") {
-        window.dispatchEvent(new CustomEvent(REPLY_EVENT, { detail: message.record }));
-        handlers.current.onFocus();
+      else if (message.type === "context" && composerEvents.includes(message.name)) {
+        window.dispatchEvent(new CustomEvent(message.name, { detail: message.detail }));
       } else if (message.type === "opened") {
         const pending = openings.current.get(message.id);
         if (!pending) return;
@@ -739,7 +736,8 @@ export function useComposerOverlayGuest({
       thread: (threadId: string, environmentId?: string) =>
         open({ kind: "thread", threadId, environmentId }),
       activity: (workId: string) => open({ kind: "activity", workId }),
-      refine: () => {},
+      refine: (workId: string, title: string) =>
+        window.dispatchEvent(new CustomEvent("tot-refine-goal", { detail: { workId, title } })),
     };
   });
 

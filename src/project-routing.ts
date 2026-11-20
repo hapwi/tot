@@ -37,7 +37,10 @@ import {
 import { nativeWorkerContinuation } from "./native-worker-continuation.ts";
 
 export function workspaceBinding(value: unknown): WorkspaceBinding {
-  if (!isRecord(value)) throw new Error("Provide an explicit native workspaceStrategy.");
+  if (!isRecord(value))
+    throw new Error(
+      'Provide workspaceStrategy as an object: {type:"existing_worktree", worktreePath}, {type:"worktree", baseRef} or {type:"root"}.',
+    );
   if (value.type === "root") return value as { type: "root" };
   if (typeof value.branch !== "string" || !value.branch)
     throw new Error("An isolated workspace needs an exact branch.");

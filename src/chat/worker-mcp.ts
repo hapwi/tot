@@ -3,6 +3,7 @@ import { controlAgent } from "../job-control.ts";
 import {
   canIsolateProject,
   existingWorktreeBinding,
+  foldWorkspaceArguments,
   isLocalEnvironment,
 } from "./project-history.ts";
 import { applySpecialist, withSpecialist } from "../specialists.ts";
@@ -430,6 +431,7 @@ export class WorkerMcp {
     delete args.then;
     delete args.label;
     if (name === "t3_thread_list") args.includeSubagents ??= false;
+    if (name === "t3_thread_launch") foldWorkspaceArguments(args);
     const freshCatalog = name === CATALOG_TOOL && this.catalogs.takeFresh(args);
     if (name === "t3_project_list") {
       const merged = this.projectList();
