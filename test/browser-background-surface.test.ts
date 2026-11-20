@@ -1,3 +1,4 @@
+import { closeViewContents } from "../desktop/lifecycle.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -378,6 +379,7 @@ test("closing the hosting window closes native pages and starts a new work-area 
   const start = source.indexOf("function closeWorkArea()");
   const fn = source.slice(start, source.indexOf("function current(", start));
   const run = new Function(
+    "closeViewContents",
     "tabs",
     "window",
     "hide",
@@ -386,6 +388,7 @@ test("closing the hosting window closes native pages and starts a new work-area 
     `let activeTabId = "first";let workAreaSessionId = "old";${fn};closeWorkArea();return {activeTabId,workAreaSessionId}`,
   );
   const state = run(
+    closeViewContents,
     tabs,
     { contentView: { removeChildView: (view: unknown) => removed.push(view) } },
     () => {},
