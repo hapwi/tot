@@ -771,7 +771,8 @@ export function AppUpdateSection({ active }: { active: boolean }) {
           <Button
             size="sm"
             variant="outline"
-            aria-disabled={Boolean(pendingAction) || !control.action}
+            disabled={!control.action}
+            aria-disabled={pendingAction ? true : undefined}
             aria-busy={Boolean(pendingAction) || !control.action}
             onClick={() => !pendingAction && control.action && press(control.action)}
           >
