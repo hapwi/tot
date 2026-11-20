@@ -300,14 +300,17 @@ export class NativeMcp {
     return projection;
   }
   /** Desktops retain their exact device; web/phone requests select a background browser on use. */
-  private browserRoute(sourceWorkId: string): BrowserRoute {
+  private browserRoute(sourceWorkId: string, assignmentWorkId?: string): BrowserRoute {
     const key = `work-client:${sourceWorkId}` as const;
     const saved = this.chat.store.get(key);
     const live = this.chat.engine?.workArea?.clientFor(sourceWorkId);
     if (!live && !saved) {
-      // A worker-result turn has no client of its own; it finishes the original request,
-      // so it shows pages on the computer that request came from.
-      const original = this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
+      // A queued request check can dispatch several workers for different desktops.
+      // Use the assignment bound to this call, even after the check focuses another task.
+      const original =
+        this.chat.store.get(`work-kind:${sourceWorkId}`) === "request-control"
+          ? assignmentWorkId
+          : this.chat.store.get(`worker-control:${sourceWorkId}`)?.workId;
       return original && original !== sourceWorkId
         ? this.browserRoute(original)
         : { binding: "unresolved" };
@@ -619,7 +622,7 @@ export class NativeMcp {
           this.chat.store.get(`stop:${receipt.source.workId}`)
         )
           continue;
-        const route = this.browserRoute(receipt.source.workId);
+        const route = this.browserRoute(receipt.source.workId, work.id);
         routes.set(JSON.stringify(route), route);
         sources.push({ workId: work.id, sourceId: receipt.source.workId, route });
       }
@@ -646,7 +649,8 @@ export class NativeMcp {
             !this.chat.store.get(`stop:${source.workId}`) &&
             !this.chat.store.get(`stop:${source.sourceId}`) &&
             (retained ||
-              JSON.stringify(this.browserRoute(source.sourceId)) === JSON.stringify(source.route)),
+              JSON.stringify(this.browserRoute(source.sourceId, source.workId)) ===
+                JSON.stringify(source.route)),
         )
       )
         throw new Error(
@@ -1020,7 +1024,7 @@ export class NativeMcp {
     const sourceWorkId = binding.sourceWorkId ?? binding.workId;
     const usesBrowser = operation === BROWSER_ACT || browserOperation(operation);
     if (usesBrowser) await this.awaitRequestLink(sourceWorkId, assertCurrent);
-    const route = this.browserRoute(sourceWorkId);
+    const route = this.browserRoute(sourceWorkId, binding.workId);
     const browserId = usesBrowser ? this.browserClient(route) : null;
     const sessionThread = this.chat.requireSession().threadId;
     this.chat.store.set(`desktop-browser-thread:${sessionThread}`, route);
