@@ -1350,9 +1350,9 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
       const requestReview = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-request-review",
       ) as { text: string } | undefined;
-      const threadReport = eventBatch?.find(
-        (event) => isRecord(event) && event.kind === "tot-thread-report",
-      ) as { text: string } | undefined;
+      const projectReport = eventBatch?.find(
+        (event) => isRecord(event) && (event.kind === "tot-thread-report" || event.kind === "tot-deployment-report"),
+      ) as { kind: string; text: string } | undefined;
       const personaMessage = eventBatch?.find(
         (event) => isRecord(event) && event.kind === "tot-persona-message",
       ) as { text: string; summary: string } | undefined;
@@ -1375,8 +1375,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
         messageId,
         text: requestReview
           ? requestReview.text
-          : threadReport
-            ? threadReport.text
+          : projectReport
+            ? projectReport.text
             : personaMessage
               ? personaMessage.text
               : routine
@@ -1405,8 +1405,8 @@ export class T3ChatCoordinator extends CoordinatorBase<ChatProviderSession> {
             outcome: "updated",
             summary: requestReview
               ? "Unfinished request check"
-              : threadReport
-                ? "Watched thread update"
+              : projectReport
+                ? (projectReport.kind === "tot-deployment-report" ? "Production deployment failed" : "Watched thread update")
                 : personaMessage
                   ? personaMessage.summary
                   : routine

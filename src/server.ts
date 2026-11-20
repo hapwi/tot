@@ -1,3 +1,5 @@
+import { DeploymentCatchup } from "./deployment-catchup.ts";
+import { deliverDeploymentNotice } from "./chat/deployment-notices.ts";
 import { sleeperAvatars } from "./sleeper-avatars.ts";
 import {
   collectLimitAccounts,
@@ -189,7 +191,10 @@ const builtinTailnet = new BuiltinTailnet({
   origin,
   onStatus(value) {
     const ready = value.state === "ready";
-    if (ready && !tailnetReady) webhookRelays.online();
+    if (ready && !tailnetReady) {
+      webhookRelays.online();
+      deploymentCatchup.online();
+    }
     tailnetReady = ready;
     const saved = store.get("private-network");
     if (
@@ -363,6 +368,18 @@ setTimeout(() => {
     if (provider.enabled && provider.installed)
       void providerPlugins.list(provider.instanceId).catch(() => {});
 }, 15_000).unref();
+// Deployment evidence belongs to the registered checkout on this host. Peers monitor their own projects.
+const deploymentCatchup = new DeploymentCatchup(store, {
+  owner: () => chatProvider.threadWatchHost.owner(),
+  projects: () => {
+    const runtime = store.get("chat-t3-runtime");
+    const connection = t3.connection();
+    const catalog = t3.catalog();
+    if (!runtime || !catalog || connection?.owner !== "tot" || connection.environmentId !== runtime.environmentId) return null;
+    return settingsProjects(catalog.projects, runtime).flatMap(p => p.workspaceRoot ? [{ id: p.id, title: p.title, workspaceRoot: p.workspaceRoot }] : []);
+  },
+  deliver: notice => deliverDeploymentNotice(chatProvider, notice),
+});
 const routineProjectTarget = (id: string): RoutineProjectTarget | null => {
   const runtime = store.get("chat-t3-runtime");
   const connection = t3.connection();
@@ -2857,6 +2874,7 @@ server.listen(port, "127.0.0.1", () => {
   }
   void backendReady.then(() => {
     engine.recover();
+    void deploymentCatchup.tick().catch(() => {});
     if (chatProvider.active() && chatProvider.session()?.state === "idle")
       void chatProvider
         .refreshInstructions()
@@ -2981,6 +2999,7 @@ const recovery = setInterval(() => {
   void reconcile();
   // Time-based work keeps its cadence: schedules, stream reconnects and native polls.
   tickRoutines();
+  void deploymentCatchup.tick().catch(() => {});
   environmentStreams.tick();
   void chatProvider.threadWatchHost.tick().catch(() => {});
   void pendingInputs.refresh();
@@ -3031,6 +3050,7 @@ const pullRequestRefresh = setInterval(async () => {
   }
 }, 60000);
 function close() {
+  deploymentCatchup.close();
   webhookRelays.close();
   void builtinTailnet.stop();
   mergedWorktreeCleanup.close();

@@ -71,6 +71,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { providerInstructions } from "./instructions.ts";
+import { recentDeploymentEvidence } from "../deployment-catchup.ts";
 import { readProjectStatus } from "../project-status.ts";
 import { readMemory } from "../memory.ts";
 import { applyMemoryCandidates, factEnvelope } from "../personal-memory.ts";
@@ -434,12 +435,15 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
     if (rawName === "tot_project_status") {
       const project = this.worker.catalog()?.projects.find(({ id }) => id === rawArgs.projectId);
       if (!project?.workspaceRoot) throw new Error("Choose the exact local project from worker_t3_project_list.");
+      const status = await readProjectStatus(project.workspaceRoot, {
+        localOnly: rawArgs.localOnly === true,
+        production: rawArgs.production === true,
+      });
       return {
         projectId: project.id,
-        ...(await readProjectStatus(project.workspaceRoot, {
-          localOnly: rawArgs.localOnly === true,
-          production: rawArgs.production === true,
-        })),
+        ...status,
+        ...(rawArgs.production === true && "repository" in status && typeof status.repository === "string"
+          ? { recordedDeploymentHistory: recentDeploymentEvidence(this.store, status.repository) } : {}),
       };
     }
     if (rawName === "tot_run" || rawName === "tot_process") {

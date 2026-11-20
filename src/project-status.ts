@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { commandEnvironment } from "./processes.ts";
+import { parseGithubRemote } from "./github-deployment-history.ts";
 
 const execute = promisify(execFile);
 const commitPattern = /^[a-f0-9]{40,64}$/;
@@ -72,7 +73,7 @@ export async function readProjectStatus(
     git("ls-remote", "--symref", "--", remoteName, "HEAD"),
   ]);
   // Match the registered remote only. Leave arbitrary paths and URL userinfo out of the result.
-  const github = address?.trim().match(/^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)$/)?.[1]?.replace(/\.git$/, "");
+  const github = address ? parseGithubRemote(address)?.fullName : undefined;
   const remoteBranch = refs?.match(/^ref: refs\/heads\/(.+)\tHEAD$/m)?.[1];
   const remoteCommit = refs?.match(/^([a-f0-9]{40,64})\tHEAD$/m)?.[1];
   const remote = remoteBranch && remoteCommit ? { branch: remoteBranch, commit: remoteCommit } : github
