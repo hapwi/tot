@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.40.0 - pending publication
+
 - Tot checks delivered worker results against the task and continues unfinished work. Ready requests beyond the first batch keep their place for an automatic follow-up.
 
 - Completed routines appear after their findings, including delegated replies. Chat clears abandoned partial answers when a steered Codex turn delivers its final reply.
