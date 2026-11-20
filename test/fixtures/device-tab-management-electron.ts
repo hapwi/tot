@@ -27,7 +27,9 @@ void app
       },
       pages: () => [...pages].map(([id, win]) => ({ id, wc: win.webContents })),
       closePage: async (id) => {
-        window.contentView.removeChildView(pages.get(id)!);
+        const page = pages.get(id)!;
+        window.contentView.removeChildView(page);
+        page.webContents.close();
         pages.delete(id);
       },
       changed: () => {},

@@ -296,70 +296,42 @@ test("human input stays immediate during automation, interrupts its result and d
   bridge.stop();
 });
 
-test("local close honors beforeunload, changed pages and current human input", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
+test("an authorized close targets the same local page through navigation, takeover and pending input", async (t) => {
   const bridge = fixture();
   bridge.connection = new AbortController();
   const debug = Object.assign(new EventEmitter(), { isAttached: () => true, attach() {} });
-  let closes = 0;
   const wc = Object.assign(new EventEmitter(), {
     debugger: debug,
     ipc: new EventEmitter(),
     isDestroyed: () => false,
     send() {},
-    getURL: () => "https://example.com",
-    close: (options: unknown) => {
-      assert.deepEqual(options, { waitForBeforeUnload: true });
-      closes++;
-      queueMicrotask(() => wc.emit("will-prevent-unload"));
-    },
+    getURL: () => "https://example.com/changed",
   });
   const page = { id: "page", wc: wc as never };
   t.mock.method(bridge, "pages", () => [page]);
-  const replies: { result: { error: string } }[] = [];
+  const closePage = t.mock.method(bridge, "closePage", async () => {});
+  const replies: { result: { error?: string; status?: string } }[] = [];
   t.mock.method(bridge, "send", (reply: unknown) => {
     replies.push(reply as never);
   });
-  t.mock.method(bridge, "closePage", async () => {
-    throw Error("A protected page must remain open");
-  });
-  bridge.attach(page, { threadId: "persona", tabId: "tab" });
-  const close = (
-    expectedUrl = "https://example.com",
-    expectedOwner?: { threadId: string; tabId: string },
-  ) =>
+  bridge.attach(page, { threadId: "persona", tabId: "tab" }, true);
+  bridge.takeOver(page.id);
+  bridge.attached.get(page.id)!.pendingCommands++;
+  const close = (expectedOwner?: { threadId: string; tabId: string }) =>
     bridge.command({
       type: "manage-tabs",
       operation: "close",
       localTabId: "page",
-      expectedUrl,
+      expectedUrl: "https://example.com",
       expectedOwner,
       requestId: "request",
     });
-  await close("https://example.com", { threadId: "different-owner", tabId: "tab" });
+  await close({ threadId: "different-owner", tabId: "tab" });
   assert.equal(replies.at(-1)!.result.error, "changed");
-  assert.equal(closes, 0, "routine cleanup cannot close a page after an ownership transfer");
-  await close("https://changed.example");
-  assert.equal(replies.at(-1)!.result.error, "changed");
-  wc.emit("before-input-event");
+  assert.equal(closePage.mock.callCount(), 0);
   await close();
-  assert.equal(replies.at(-1)!.result.error, "busy");
-  assert.equal(closes, 0);
-  t.mock.timers.tick(1501);
-  await close();
-  assert.equal(replies.at(-1)!.result.error, "protected");
-  assert.equal(closes, 1);
-  assert.equal(bridge.attached.has("page"), true);
-  bridge.attached.get("page")!.agentAt = Date.now();
-  await close();
-  assert.equal(replies.at(-1)!.result.error, "busy");
-  await close("https://example.com", { threadId: "persona", tabId: "tab" });
-  assert.equal(
-    replies.at(-1)!.result.error,
-    "protected",
-    "the owning agent can finish cleanup after its own completed input, retaining beforeunload protection",
-  );
-  assert.equal(closes, 2);
+  assert.equal(replies.at(-1)!.result.status, "closed");
+  assert.deepEqual(closePage.mock.calls[0]!.arguments, [page.id]);
   bridge.stop();
 });
 
@@ -394,16 +366,14 @@ test("queued agent input is marked at native dispatch and is not mistaken for hu
   t.mock.method(bridge, "send", (event: any) => {
     if (event.type === "cdp") reply(JSON.parse(event.message));
   });
-  bridge
-    .relay(tab)
-    .receive(
-      JSON.stringify({
-        id: 1,
-        sessionId: "t3-preview-page",
-        method: "Input.dispatchMouseEvent",
-        params: { type: "mousePressed", button: "left", x: 20, y: 20 },
-      }),
-    );
+  bridge.relay(tab).receive(
+    JSON.stringify({
+      id: 1,
+      sessionId: "t3-preview-page",
+      method: "Input.dispatchMouseEvent",
+      params: { type: "mousePressed", button: "left", x: 20, y: 20 },
+    }),
+  );
   assert.equal((await done).error, undefined);
   assert.equal(tab.humanRevision, 0);
   t.mock.timers.tick(500);

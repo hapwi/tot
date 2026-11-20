@@ -663,8 +663,8 @@ try {
                 tabs: [{ ...snapshot.tabs[0], url: input.url, controlledBy: "tot" }],
               };
             }
-            if (input.type === "close" && snapshot.tabs[0].controlledBy === "tot")
-              throw new Error("Tot is using this tab. Take over to close it.");
+            if (input.type === "close")
+              snapshot = { ...snapshot, revision: snapshot.revision + 1, tabs: [] };
             if (input.type === "takeOver" || input.type === "handBack") {
               snapshot = {
                 ...snapshot,
@@ -794,21 +794,15 @@ try {
       return compact && Math.abs(compact.getBoundingClientRect().bottom - bottom) <= 2;
     }, guestExpanded.y + guestExpanded.height);
     await checkCompactAttachment(guest, guestChat);
-    const heldTab = native
-      .locator(".tot-tab")
-      .filter({ has: native.getByRole("tab", { selected: true }) });
-    await heldTab.getByRole("button", { name: /^Close / }).click();
-    await native
-      .getByText("Tot is using this tab. Take over to close it.", { exact: true })
-      .waitFor();
-    await heldTab.waitFor();
+    const heldId = await native.getByRole("tab", { selected: true }).getAttribute("id");
+    const heldTab = native.locator(`[id="${heldId}"]`);
     await native.getByRole("button", { name: "Take over", exact: true }).click();
     await native.getByRole("button", { name: "Hand back", exact: true }).click();
     await native.getByRole("button", { name: "Open my own tab", exact: true }).click();
     await centerSearch.waitFor();
-    console.log(
-      "PASS: protected tab stays open on close, supports handover and opens a separate user tab",
-    );
+    await heldTab.locator("..").getByRole("button", { name: /^Close / }).click();
+    await heldTab.waitFor({ state: "detached" });
+    console.log("PASS: a Tot-controlled tab can be closed alongside the user's tab");
     await context.close();
 
     const detail = await browser.newPage({ viewport: { width: 941, height: 900 } });
