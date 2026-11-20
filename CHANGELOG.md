@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.35.0 - pending publication
+
 - Grok shows the weekly or monthly allowance after a reset when billing supplies the complete period and omits the zero usage percentage.
 
 - Workers can correct a truncated handoff credential and retry the report with the host’s specific error.
