@@ -630,8 +630,9 @@ private struct AttachmentMenuButton: UIViewRepresentable {
         if context.coordinator.showsActivity != showsActivity {
             var configuration = UIButton.Configuration.plain()
             configuration.image = UIImage(systemName: "plus")
+            configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
             configuration.showsActivityIndicator = showsActivity
-            configuration.baseForegroundColor = .secondaryLabel
+            configuration.baseForegroundColor = .label
             UIView.performWithoutAnimation {
                 button.configuration = configuration
                 button.layoutIfNeeded()
