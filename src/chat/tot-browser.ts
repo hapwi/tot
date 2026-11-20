@@ -152,6 +152,28 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
   ];
 }
 
+/** A worker can use its own backend browser even when the requesting desktop is asleep. */
+export function projectBrowserTools(tools: McpTool[]) {
+  return totBrowserTools(tools).map((tool) => {
+    if (!tool.name.startsWith(TOT_BROWSER_PREFIX)) return tool;
+    return {
+      ...tool,
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          ...(isRecord(tool.inputSchema?.properties) ? tool.inputSchema.properties : {}),
+          browserComputer: {
+            type: "string",
+            enum: ["request", "workerHost"],
+            description:
+              "Default request uses the requesting computer. For independent preview work use workerHost to open and manage your own background tab on the project host, including while the requesting desktop is offline. Pass workerHost on each call for that tab. It has its own sign-in state. Use request for a particular desktop page or login.",
+          },
+        },
+      },
+    };
+  });
+}
+
 /** Tool names the provider should use in backend errors and omitted-field hints. */
 export function totBrowserResult<T extends { content?: unknown; structuredContent?: unknown }>(
   value: T,

@@ -1,3 +1,5 @@
+import { workerTools, type WorkerGateway } from "../worker-gateway.ts";
+import { workerForCapability } from "../worker-capability.ts";
 import { terminalTool } from "./agent-terminals.ts";
 import {
   groupedProjectTools,
@@ -13,7 +15,7 @@ import type { AppSession } from "../shared/app-connections.ts";
 import type { AppConnections } from "../app-connections.ts";
 import { listMcpTools } from "../t3.ts";
 import { BROWSER_ACT } from "./browser-actions.ts";
-import { browserOperation, totBrowserTools } from "./tot-browser.ts";
+import { browserOperation, projectBrowserTools } from "./tot-browser.ts";
 import { isRecord } from "../shared/json.ts";
 
 export const supportsAppConnections = (driver: string) =>
@@ -86,12 +88,13 @@ export async function appConnectionGateway(
   req: IncomingMessage,
   res: ServerResponse,
   body: Record<string, unknown>,
+  reports: Pick<WorkerGateway, "call">,
 ) {
   const reply = (status: number, value?: unknown) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(value === undefined ? "" : JSON.stringify(value));
   };
-  let browserRequest = false;
+  let localRequest = false;
   try {
     const match = req.headers.authorization?.match(
       /^Bearer ([A-Za-z0-9_-]{1,16000})\.([A-Za-z0-9_-]{43})$/,
@@ -130,6 +133,7 @@ export async function appConnectionGateway(
     const nativeCall =
       typeof name === "string" &&
       !name.startsWith("app_") &&
+      !workerTools.some((tool) => tool.name === name) &&
       !isIssueTool(name) &&
       name !== terminalTool.name &&
       name !== BROWSER_ACT &&
@@ -169,11 +173,15 @@ export async function appConnectionGateway(
     else if (body.method === "ping") result = {};
     else if (body.method === "tools/list") {
       const [tools, { compatible }] = await Promise.all([listMcpTools(native), currentSession()]);
-      const catalog = groupedProjectTools(totBrowserTools(tools));
+      const catalog = groupedProjectTools(projectBrowserTools(tools));
       projectAliases.set(native, catalog.aliases);
       result = {
         tools: [
-          ...catalog.tools.filter((tool) => !isIssueTool(tool.name)),
+          ...catalog.tools.filter(
+            (tool) =>
+              !isIssueTool(tool.name) && !workerTools.some((worker) => worker.name === tool.name),
+          ),
+          ...workerTools,
           terminalTool,
           ...issueTools.filter((tool) => isIssueRead(tool.name)),
           ...(compatible ? apps.tools(identity) : []),
@@ -187,8 +195,34 @@ export async function appConnectionGateway(
       const name = body.params.name;
       const args = body.params.arguments ?? {};
       if (!isRecord(args)) throw new Error("Invalid tool arguments.");
-      if (name === terminalTool.name) {
-        browserRequest = true;
+      if (workerTools.some((tool) => tool.name === name)) {
+        localRequest = true;
+        const { projection, source } = await currentSession();
+        if (args.threadId !== undefined && args.threadId !== identity.threadId)
+          throw new Error("Use this worker’s own thread for assignment tools.");
+        const { worker } = workerForCapability(
+          chat.store,
+          identity.environmentId,
+          args.capability,
+          identity.threadId,
+        );
+        if (
+          worker.projectId !== projection.thread.projectId ||
+          !projection.runs.some(
+            (run) =>
+              run.id === worker.runId &&
+              run.providerThreadId === source.id &&
+              ["preparing", "starting", "running", "waiting"].includes(run.status),
+          )
+        )
+          throw new Error("The reporting assignment is no longer active in this session.");
+        const value = await reports.call(name, { ...args, threadId: identity.threadId });
+        result = {
+          content: [{ type: "text", text: JSON.stringify(value) }],
+          structuredContent: value,
+        };
+      } else if (name === terminalTool.name) {
+        localRequest = true;
         const { projection, source } = await currentSession();
         const run = projection.runs.find(
           (r) =>
@@ -230,7 +264,7 @@ export async function appConnectionGateway(
         );
         result = { content: [{ type: "text", text: JSON.stringify(issue) }] };
       } else if (name === BROWSER_ACT || browserOperation(name)) {
-        browserRequest = true;
+        localRequest = true;
         const { projection, source } = await currentSession();
         const run = projection.runs.find(
           (value) =>
@@ -331,7 +365,7 @@ export async function appConnectionGateway(
           {
             type: "text",
             text:
-              browserRequest && error instanceof Error
+              localRequest && error instanceof Error
                 ? error.message.slice(0, 1200)
                 : "This agent connection is unavailable or its service call failed. Check Apps & connections before retrying.",
           },

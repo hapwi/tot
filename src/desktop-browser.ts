@@ -124,6 +124,13 @@ export class DesktopBrowsers {
         attached: false,
       });
   }
+  private browserThreads() {
+    const owners = new Set<string>();
+    for (const tab of this.tabs.values())
+      if (!tab.closed && tab.claimed) owners.add(tab.threadId);
+    for (const key of this.hostOwners.keys()) owners.add(JSON.parse(key)[0]);
+    return [...owners];
+  }
   save() {
     this.store.set(
       "desktop-browser-tabs",
@@ -744,6 +751,7 @@ export class DesktopBrowsers {
         this.tabReferences.delete(this.tabReferences.keys().next().value!);
       return result({
         device: client.label,
+        browserThreads: this.browserThreads(),
         tabs,
         note: "References expire in 60 seconds. For an explicit request about the current page, use the selected tab. Ask if the target is ambiguous. Listing does not authorize closing.",
       });
@@ -1160,7 +1168,7 @@ export class DesktopBrowsers {
       );
       while (this.tabReferences.size > 512)
         this.tabReferences.delete(this.tabReferences.keys().next().value!);
-      return result({ device: "Tot host", tabs });
+      return result({ device: "Tot host", browserThreads: this.browserThreads(), tabs });
     }
     if (operation !== "preview_close")
       throw new Error("Claim and release require a device-local Tot Desktop tab.");

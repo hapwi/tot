@@ -655,7 +655,7 @@ test("a brief offers typed reporting where it can be used, with a capability for
   assert.match(mcp.message, /kind "progress"[\s\S]*"needs-input"[\s\S]*"handoff-ready"/);
   assert.match(
     mcp.message,
-    /If available in this session, use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/,
+    /Use Tot's tot_report and tot_proof tools \(MCP server "tot"\)/,
   );
   assert.ok(
     !mcp.message.includes("/worker/report"),
@@ -947,7 +947,7 @@ test("an unregistered settled thread is history and cannot receive new project c
 test("short follow-ups renew exact-run reporting without replaying policy or accepting an old capability", async (t) => {
   const f = fixture(t, true);
   f.store.set("connection", { ...f.store.get("connection")!, endpoint: "http://127.0.0.1:3773" });
-  f.store.set("worker-gateway-seen", { at: "2026-10-20" });
+  // A fresh bundled backend has no earlier catalog observation or HTTP listener.
   f.launch.message = f.prepare().message;
   const previousToken = (f.launch.message as string).match(/totcap_[\w-]+/)![0];
   await f.dispatch();
@@ -976,7 +976,7 @@ test("short follow-ups renew exact-run reporting without replaying policy or acc
   );
   const message = (f.calls[1] as { arguments: { message: string } }).arguments.message;
   assert.ok(message.length < 700);
-  assert.match(message, /If available in this session/);
+  assert.match(message, /Use Tot's tot_report and tot_proof/);
   assert.doesNotMatch(message, /Existing reporting instructions and endpoint still apply/);
   const token = message.match(/totcap_[\w-]+/)![0];
   assert.notEqual(token, previousToken);
@@ -1043,7 +1043,8 @@ for (const remote of [false, true])
       assert.match(message, /native completion and final reply/);
       assert.match(message, /Do not reuse reporting tools or endpoints/);
     } else {
-      assert.match(message, /POST JSON to http:\/\/127\.0\.0\.1:43211\/report/);
+      assert.match(message, /Use Tot's tot_report and tot_proof/);
+      assert.doesNotMatch(message, /127\.0\.0\.1|POST JSON/);
       assert.notEqual(message.match(/totcap_[\w-]+/)?.[0], previousToken);
     }
     assert.throws(

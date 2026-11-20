@@ -214,6 +214,9 @@ export const nativeWorkerReporting =
 
 /** A loopback gateway observation never establishes a channel on another machine. */
 export function workerReportingChannels(store: Store, connection: unknown) {
+  // Every provider session on the bundled backend receives the signed Tot project gateway.
+  if (localWorkerConnection(connection) && "owner" in connection && connection.owner === "tot")
+    return { mcp: true, url: null };
   const local = localWorkerConnection(connection);
   return {
     mcp: local && Boolean(store.get("worker-gateway-seen")),
@@ -222,7 +225,7 @@ export function workerReportingChannels(store: Store, connection: unknown) {
 }
 
 export const workerReportingRoute = (where: { mcp: boolean; url: string | null }) =>
-  `${where.mcp ? ` If available in this session, use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional). A refused report returns HTTP 422 with JSON {"error"} naming what to fix; read that body (curl -f or --fail hides it).` : ""}`;
+  `${where.mcp ? ` Use Tot's tot_report and tot_proof tools (MCP server "tot").` : ""}${where.url ? ` ${where.mcp ? "Otherwise" : "Use"} POST JSON to ${where.url} with fields capability, kind and the report's fields (threadId is optional). A refused report returns HTTP 422 with JSON {"error"} naming what to fix; read that body (curl -f or --fail hides it).` : ""}`;
 
 /** The brief's reporting step, restricted to channels on the worker's own host. */
 export const workerReportingInstructions = (

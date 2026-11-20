@@ -30,7 +30,8 @@ test("a native project worker uses its accepted request's exact browser computer
     ],
     ["work-client:request", { browserClientId: "mac-browser", nativePreview: true }],
   ]);
-  let liveClient: { clientId: string; nativePreview: boolean; browserClientId: string } | null = null;
+  let liveClient: { clientId: string; nativePreview: boolean; browserClientId: string } | null =
+    null;
   const chat = {
     store: {
       all: () => [{ id: "work" }],
@@ -48,8 +49,11 @@ test("a native project worker uses its accepted request's exact browser computer
       calls.push({ client, thread });
       return { content: [] };
     },
-    callHost: async () => {
-      throw Error("Wrong computer");
+    callHost: async (thread: string, name: string, input: unknown) => {
+      assert.equal(thread, projection.thread.id);
+      assert.equal(name, "preview_status");
+      assert.deepEqual(input, {});
+      return { content: [] };
     },
   } as never;
   let checked = 0;
@@ -90,6 +94,14 @@ test("a native project worker uses its accepted request's exact browser computer
   });
   liveClient = { clientId: "other-window", nativePreview: true, browserClientId: "linux-browser" };
   await assert.rejects(call(), /unresolved/);
+  await native.projectBrowserCall(
+    {},
+    projection,
+    "tot_browser_status",
+    { browserComputer: "workerHost" },
+    () => {},
+    async () => {},
+  );
   liveClient = { clientId: "mac-window", nativePreview: true, browserClientId: "mac-browser" };
   await call();
   liveClient = null;

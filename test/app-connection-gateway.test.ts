@@ -1,3 +1,6 @@
+import { mintWorkerCapability } from "../src/worker-capability.ts";
+import { WorkerGateway } from "../src/worker-gateway.ts";
+import { T3 } from "../src/t3.ts";
 import { Store } from "../src/store.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -69,7 +72,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
         : { content: [{ type: "text", text: "native result" }] };
     },
   };
-  const store = new Store(directory);
+  let store = new Store(directory);
   t.after(() => store.close());
   const chat = {
     rpc: {
@@ -141,16 +144,33 @@ test("project gateway preserves native tools and enforces signed environment, pr
         result = bytes ? JSON.parse(bytes) : null;
       },
     } as unknown as ServerResponse;
-    await appConnectionGateway(chat, apps, req, res, {
-      id: 1,
-      method,
-      ...(name ? { params: { name, arguments: args } } : {}),
-    });
+    await appConnectionGateway(
+      chat,
+      apps,
+      req,
+      res,
+      {
+        id: 1,
+        method,
+        ...(name ? { params: { name, arguments: args } } : {}),
+      },
+      new WorkerGateway(store, new T3(store), directory, () => null),
+    );
     return { status, ...result };
   }
   assert.deepEqual(
     (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
-    ["native_tool", "list_issues", "read_issue", "list_thread_issues", "app_fixture_lookup"],
+    [
+      "native_tool",
+      "tot_report",
+      "tot_proof",
+      "tot_routine",
+      "tot_terminal",
+      "list_issues",
+      "read_issue",
+      "list_thread_issues",
+      "app_fixture_lookup",
+    ],
   );
   assert.equal(
     (await request("tools/call", "native_tool")).result.content[0].text,
@@ -171,6 +191,68 @@ test("project gateway preserves native tools and enforces signed environment, pr
     { issues: [], nextOffset: null },
   );
   assert.equal((await request("tools/call", "create_issue")).result.isError, true);
+  // A new host instance serves the accepted assignment without a private listener or an earlier tools/list.
+  store.set("connection", {
+    owner: "tot",
+    environmentId: "host",
+    endpoint: "http://127.0.0.1:4000",
+  });
+  store.set("discovery", {
+    projects: [{ id: "repo", title: "Repo", workspaceRoot: directory }],
+  } as never);
+  const at = new Date().toISOString();
+  store.put("work", {
+    id: "work",
+    project_id: "repo",
+    coordinator_id: "tot",
+    request: "Review",
+    prompt: "",
+    status: "waiting_for_workers",
+    created_at: at,
+    updated_at: at,
+  });
+  const token = mintWorkerCapability(store, {
+    workId: "work",
+    projectId: "repo",
+    environmentId: "host",
+    scope: "brief",
+  });
+  store.set("work-worker-environment:work", "host");
+  store.set("workers:work", [
+    {
+      threadId: "project",
+      runId: "run",
+      environmentId: "host",
+      projectId: "repo",
+      status: "running",
+      routingReceipt: "native-mcp:receipt",
+    },
+  ]);
+  store.set("native-mcp:receipt", {
+    phase: "accepted",
+    accepted: { threadId: "project", runId: "run" },
+    brief: { message: token },
+  } as never);
+  store.close();
+  store = new Store(directory);
+  chat.store = store;
+  const payload = {
+    capability: token,
+    kind: "progress",
+    summary: "Verified the requested change.",
+  };
+  assert.equal(
+    (await request("tools/call", "tot_report", {}, payload)).result.structuredContent.kind,
+    "progress",
+  );
+  assert.equal(
+    (await request("tools/call", "tot_report", {}, { ...payload, threadId: "sibling" })).result
+      .isError,
+    true,
+  );
+  runtimeSession = "retired";
+  assert.equal((await request("tools/call", "tot_report", {}, payload)).result.isError, true);
+  runtimeSession = "provider-session";
   queueCatalog = true;
   const queueList = await request("tools/list");
   assert.ok(queueList.result.tools.some((tool: { name: string }) => tool.name === "t3_queue"));
@@ -228,7 +310,16 @@ test("project gateway preserves native tools and enforces signed environment, pr
   driver = "unknown";
   assert.deepEqual(
     (await request("tools/list")).result.tools.map((tool: { name: string }) => tool.name),
-    ["native_tool", "list_issues", "read_issue", "list_thread_issues"],
+    [
+      "native_tool",
+      "tot_report",
+      "tot_proof",
+      "tot_routine",
+      "tot_terminal",
+      "list_issues",
+      "read_issue",
+      "list_thread_issues",
+    ],
   );
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   driver = "codex";
@@ -248,7 +339,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
     "acpRegistry",
   ]) {
     driver = supported;
-    assert.equal((await request("tools/list")).result.tools.length, 5, supported);
+    assert.equal((await request("tools/list")).result.tools.length, 9, supported);
     assert.equal(
       (await request("tools/call", "app_fixture_lookup")).result.content[0].text,
       "app result",
@@ -257,7 +348,7 @@ test("project gateway preserves native tools and enforces signed environment, pr
   }
   const count = externalCalls;
   enabled = false;
-  assert.equal((await request("tools/list")).result.tools.length, 4);
+  assert.equal((await request("tools/list")).result.tools.length, 8);
   assert.equal((await request("tools/call", "app_fixture_lookup")).result.isError, true);
   enabled = true;
   availability = "unavailable";

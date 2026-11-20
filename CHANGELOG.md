@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project workers get reporting and proof tools from their own signed session after host restarts and updates. Workers can open independent host browser tabs while the requesting desktop is offline, and Tot and workers can see which threads hold tabs.
+
 - Updated the desktop to Electron 45 and refreshed the web UI, push notification and build dependencies.
 
 - Tot, personas and project workers can run dev servers in managed terminals. View and stop sessions in the desktop Terminals popover or the iPhone chat menu.
