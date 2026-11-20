@@ -15,6 +15,8 @@ import { connectBrowserDuplex, type BrowserDuplex } from "../src/shared/browser-
 import type { BrowserTabCommand, BrowserTabReply } from "../src/shared/browser-tab-management.ts";
 
 type Page = { id: string; wc: WebContents; selected?: boolean };
+/** Who may act on an attached tab. One controller at a time: Tot, the user, or nobody yet. */
+export type BrowserTabController = "tot" | "you" | null;
 type Attached = Page & {
   key: DesktopBrowserKey;
   relay: CdpRelayConnection | null;
@@ -22,10 +24,20 @@ type Attached = Page & {
   humanRevision: number;
   agentAt: number;
   pendingCommands: number;
+  /** Synthetic CDP input currently being dispatched; native events seen meanwhile are Tot's own. */
+  dispatchingInput: number;
+  lastRelease?: string;
   closing: boolean;
+  controller: BrowserTabController;
   focus: BrowserAutomationFocus;
   dispose: () => void;
 };
+/** Reads and session housekeeping. They never take a user's tab, and are all Tot may send after takeover. */
+const PASSIVE_CDP =
+  /^(?:(?!Fetch\.)[A-Za-z]+\.(?:enable|disable|get[A-Z]\w*)|DOM\.(?:describeNode|querySelector|querySelectorAll|resolveNode|requestChildNodes|pushNodesByBackendIdsToFrontend)|Page\.(?:captureScreenshot|startScreencast|stopScreencast|screencastFrameAck)|Runtime\.runIfWaitingForDebugger|Target\.setAutoAttach)$/;
+const TAKEN_OVER =
+  "The user took over this browser tab. Do not act on it until they hand it back; if the work cannot wait, open a separate tab with tot_browser_open.";
+const GUARDED_MOUSE = new Set(["mouseDown", "mouseUp", "mouseWheel", "contextMenu"]);
 /** The page stays in Electron on this device; only native automation messages reach the host. */
 export class DeviceBrowser {
   origin: string;
@@ -174,7 +186,11 @@ export class DeviceBrowser {
         });
         this.clientId = registration.clientId;
         this.error = undefined;
-        this.changed();
+        try {
+          this.changed();
+        } catch {
+          /* A UI refresh failure must not keep this computer's browser offline. */
+        }
         if (typeof registration.ticket === "string" && registration.transport === "websocket") {
           this.usingDuplex = true;
           const connection = this.connection;
@@ -205,15 +221,21 @@ export class DeviceBrowser {
           await readBrowserLines(response.body, (command) => this.command(command));
         }
       } catch (error) {
-        if (!this.closed) {
+        if (!this.closed)
           this.error = error instanceof Error ? error.message : "Browser connection lost";
-          this.changed();
+      }
+      // Nothing in teardown may end this loop: a stopped loop leaves the app open but
+      // permanently disconnected from its host.
+      try {
+        for (const tab of this.attached.values()) {
+          tab.relay = null;
+          tab.focus?.reset();
         }
+        if (!this.closed) this.changed();
+      } catch {
+        /* Reported state catches up on the next connection. */
       }
-      for (const tab of this.attached.values()) {
-        tab.relay = null;
-        tab.focus?.reset();
-      }
+      this.duplex?.close();
       this.connection?.abort();
       this.duplex = undefined;
       this.usingDuplex = false;
@@ -248,14 +270,17 @@ export class DeviceBrowser {
     this.pending.set(page.id, request);
     return request;
   }
-  attach(page: Page, key: DesktopBrowserKey) {
+  /** `reserve` marks a tab Tot opened or claimed; otherwise the tab keeps its current holder. */
+  attach(page: Page, key: DesktopBrowserKey, reserve = false) {
     const existing = this.attached.get(page.id);
     if (existing && desktopBrowserKey(existing.key) === desktopBrowserKey(key)) {
       if (!page.wc.debugger.isAttached()) page.wc.debugger.attach("1.3");
+      if (reserve && !existing.controller) this.setControl(existing, "tot");
       this.send({ type: "attached", ...key, localTabId: page.id });
       return;
     }
     existing?.dispose();
+    const controller = existing?.controller ?? (reserve ? "tot" : null);
     const wc = page.wc;
     if (!wc.debugger.isAttached()) wc.debugger.attach("1.3");
     const focus = new BrowserAutomationFocus(
@@ -270,7 +295,9 @@ export class DeviceBrowser {
       humanRevision: 0,
       agentAt: 0,
       pendingCommands: 0,
+      dispatchingInput: 0,
       closing: false,
+      controller,
       focus,
       dispose: () => {},
     };
@@ -281,12 +308,24 @@ export class DeviceBrowser {
       focus.reset();
       this.send({ type: "detached", ...key });
     };
+    // Synthetic CDP input also reaches these hooks. Events during an in-flight dispatch are Tot's
+    // own; the short window covers acknowledgements that land just after the command resolves.
+    const human = () => tab.dispatchingInput === 0 && Date.now() - tab.agentAt > 100;
     const input = () => {
-      if (Date.now() - tab.agentAt > 100) {
-        tab.humanAt = Date.now();
-        tab.humanRevision++;
-        wc.send("tot:browser-agent-pointer", null);
-      }
+      if (!human() || tab.controller === "tot") return;
+      tab.humanAt = Date.now();
+      tab.humanRevision++;
+      wc.send("tot:browser-agent-pointer", null);
+    };
+    // While Tot controls the tab, the user's keyboard and clicks are held back at the native
+    // entry point instead of racing Tot's actions. Taking over restores them.
+    const keyboard = (event: { preventDefault(): void }) => {
+      if (tab.controller === "tot" && human()) event.preventDefault();
+      else input();
+    };
+    const mouse = (event: { preventDefault(): void }, value: { type: string }) => {
+      if (tab.controller === "tot" && human() && GUARDED_MOUSE.has(value.type))
+        event.preventDefault();
     };
     const closed = () => {
       this.attached.delete(page.id);
@@ -295,7 +334,8 @@ export class DeviceBrowser {
     };
     wc.debugger.on("message", message);
     wc.debugger.on("detach", detached);
-    wc.on("before-input-event", input);
+    wc.on("before-input-event", keyboard);
+    wc.on("before-mouse-event", mouse);
     wc.ipc.on("tot:browser-human-input", input);
     const reopenDebugger = () => this.attach(page, key);
     wc.on("devtools-closed", reopenDebugger);
@@ -306,13 +346,43 @@ export class DeviceBrowser {
       if (wc.isDestroyed()) return;
       wc.debugger.off("message", message);
       wc.debugger.off("detach", detached);
-      wc.off("before-input-event", input);
+      wc.off("before-input-event", keyboard);
+      wc.off("before-mouse-event", mouse);
       wc.ipc.off("tot:browser-human-input", input);
       wc.off("destroyed", closed);
       wc.off("devtools-closed", reopenDebugger);
     };
     this.attached.set(page.id, tab);
+    if (tab.controller !== (existing?.controller ?? null)) this.changed();
     this.send({ type: "attached", ...key, localTabId: page.id });
+  }
+  /** The tab's single controller, as shown to the user and enforced on both input paths. */
+  controlOf(pageId: string): BrowserTabController {
+    return this.attached.get(pageId)?.controller ?? null;
+  }
+  private setControl(tab: Attached, next: BrowserTabController) {
+    if (tab.controller === next) return;
+    tab.controller = next;
+    if (this.attached.get(tab.id) === tab) this.changed();
+  }
+  /** The user takes the tab from Tot. In-flight Tot input is invalidated, and new actions are refused. */
+  takeOver(pageId: string) {
+    const tab = this.attached.get(pageId);
+    if (!tab || tab.wc.isDestroyed()) return false;
+    tab.humanAt = Date.now();
+    tab.humanRevision++;
+    tab.focus.reset();
+    tab.wc.send("tot:browser-agent-pointer", null);
+    this.setControl(tab, "you");
+    return true;
+  }
+  /** The user returns a taken-over tab; it is Tot's again immediately, without waiting for a command. */
+  handBack(pageId: string) {
+    const tab = this.attached.get(pageId);
+    if (tab?.controller !== "you") return false;
+    tab.humanAt = 0;
+    this.setControl(tab, "tot");
+    return true;
   }
   relay(tab: Attached) {
     if (tab.relay) return tab.relay;
@@ -324,6 +394,10 @@ export class DeviceBrowser {
           const interactive = /^(Input\.|Page\.navigate|Runtime\.(evaluate|callFunctionOn))/.test(
             method,
           );
+          const passive = PASSIVE_CDP.test(method);
+          const revisionAtStart = tab.humanRevision;
+          // After takeover only reads pass; anything that could change the page waits for hand back.
+          if (!passive && tab.controller === "you") throw new Error(TAKEN_OVER);
           if (interactive) {
             if (Date.now() - tab.humanAt < 1500) {
               if (!method.startsWith("Runtime."))
@@ -406,6 +480,9 @@ export class DeviceBrowser {
               }
               // A queued viewport or focus update must finish before mapping CSS input.
               await waitForBrowserViewport(tab.wc);
+              if (!passive && tab.controller === "you") throw new Error(TAKEN_OVER);
+              if (!passive && !interactive && revisionAtStart !== tab.humanRevision)
+                throw new Error("The user interacted with this tab before the action ran. Inspect it again.");
               if (interactive && humanRevision !== tab.humanRevision)
                 throw new Error(
                   "The user updated this page. Take a fresh snapshot and continue from their changes; the browser session is still connected.",
@@ -414,7 +491,10 @@ export class DeviceBrowser {
               try {
                 // Mark dispatch time, not queue-entry time: delayed synthetic input must
                 // not be mistaken for human intervention by the native/preload listeners.
-                if (method.startsWith("Input.")) tab.agentAt = Date.now();
+                if (method.startsWith("Input.")) {
+                  tab.agentAt = Date.now();
+                  tab.dispatchingInput++;
+                }
                 value = await tab.wc.debugger.sendCommand(
                   method,
                   sessionId ? params : browserInputParams(tab.wc, method, params),
@@ -423,6 +503,11 @@ export class DeviceBrowser {
               } catch (error) {
                 if (method === "Page.startScreencast") tab.focus.stream(stream, false);
                 throw error;
+              } finally {
+                if (method.startsWith("Input.")) {
+                  tab.dispatchingInput--;
+                  tab.agentAt = Date.now();
+                }
               }
               if (interactive && humanRevision !== tab.humanRevision)
                 throw new Error(
@@ -499,7 +584,8 @@ export class DeviceBrowser {
           existing ??
           (await this.create(typeof command.url === "string" ? command.url : "about:blank", key));
         if (connection !== this.connection || connection?.signal.aborted) return;
-        this.attach(page, key);
+        // A page Tot creates is Tot's; reopening a known local page keeps its current holder.
+        this.attach(page, key, !existing);
       } catch (reason) {
         if (connection !== this.connection || connection?.signal.aborted) return;
         this.error =
@@ -537,12 +623,24 @@ export class DeviceBrowser {
     }
     if (command.type === "cdp" && typeof command.message === "string")
       this.relay(tab).receive(command.message);
+    // The host sends release when its runtime pipe changes. That ends the CDP session only;
+    // a tab Tot holds stays reserved until a change of ownership.
+    if (command.type === "release-control") {
+      if (typeof command.releaseId !== "string") return;
+      if (command.releaseId !== tab.lastRelease) {
+        tab.lastRelease = command.releaseId;
+        if (tab.controller === "tot") this.setControl(tab, null);
+      }
+      this.send({ type: "control-released", ...key, releaseId: command.releaseId });
+      return;
+    }
     if (command.type === "release") {
       tab.relay = null;
       tab.focus.reset();
       tab.wc.send("tot:browser-agent-pointer", null);
     }
-    if (command.type === "close") await this.closePage(tab.id);
+    // Tot never closes a tab the user has taken over; it stays theirs.
+    if (command.type === "close" && tab.controller !== "you") await this.closePage(tab.id);
   }
   private async manageTabs(
     command: BrowserTabCommand,
@@ -578,6 +676,7 @@ export class DeviceBrowser {
     if (
       !tab ||
       tab.closing ||
+      tab.controller === "you" ||
       tab.pendingCommands > 0 ||
       Date.now() - tab.humanAt < 1500 ||
       (!ownedCleanup && Date.now() - tab.agentAt < 1500)
@@ -600,13 +699,15 @@ export class DeviceBrowser {
         desktopBrowserKey(tab.key) !== desktopBrowserKey(command.previous)
       )
         return { error: "changed" };
-      if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target))
+      if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target)) {
+        this.setControl(tab, "tot");
         return { status: "claimed" };
+      }
       // Rebind only the debugger identity. The page, login, URL and foreground stay intact.
       tab.relay = null;
       tab.wc.send("tot:browser-agent-pointer", null);
       this.send({ type: "detached", ...tab.key });
-      this.attach(page, command.target);
+      this.attach(page, command.target, true);
       return { status: "claimed" };
     }
     tab.closing = true;

@@ -145,3 +145,72 @@ test(
     assert.equal(received, 0);
   },
 );
+
+test(
+  "a host that goes silent without closing ends the channel so the device can reconnect",
+  { timeout: 10000 },
+  async (t) => {
+    const sockets = new BrowserSockets();
+    const peers = new Set<WebSocket>();
+    const server = createServer();
+    server.on("upgrade", (req, socket, head) => sockets.upgrade(req, socket, head));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    t.after(async () => {
+      for (const peer of peers) peer.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const ticket = sockets.ticket("/browser", (peer) => {
+      peers.add(peer);
+      peer.send(JSON.stringify({ type: "ready", heartbeatMs: 1000 }));
+      // A stalled path: no heartbeat, no FIN/RST, and no reply to the close handshake.
+      (peer as unknown as { _socket: import("node:net").Socket })._socket.pause();
+    });
+    const started = performance.now();
+    const channel = await connectBrowserDuplex(`http://127.0.0.1:${address.port}/browser`, ticket, {
+      signal: new AbortController().signal,
+      role: "device",
+      onMessage: () => {},
+    });
+    await channel.closed;
+    const elapsed = performance.now() - started;
+    assert.equal(channel.error, "Browser channel stopped responding.");
+    assert(elapsed >= 2900 && elapsed < 7000, `closed after ${Math.round(elapsed)}ms`);
+    assert.throws(() => channel.send({ type: "cdp" }), /closed/);
+  },
+);
+
+test("host heartbeats keep an idle channel open and never reach the message handler", async (t) => {
+  const sockets = new BrowserSockets();
+  const server = createServer();
+  server.on("upgrade", (req, socket, head) => sockets.upgrade(req, socket, head));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert(address && typeof address !== "string");
+  let peer!: WebSocket;
+  const ticket = sockets.ticket("/browser", (socket) => {
+    peer = socket;
+    socket.send(JSON.stringify({ type: "ready", heartbeatMs: 1000 }));
+    const beat = setInterval(() => socket.send(JSON.stringify({ type: "heartbeat" })), 400);
+    socket.once("close", () => clearInterval(beat));
+  });
+  const received: unknown[] = [];
+  const channel = await connectBrowserDuplex(`http://127.0.0.1:${address.port}/browser`, ticket, {
+    signal: new AbortController().signal,
+    role: "device",
+    onMessage: (value) => {
+      received.push(value);
+    },
+  });
+  t.after(async () => {
+    peer.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await new Promise((resolve) => setTimeout(resolve, 4000));
+  assert.equal(channel.error, undefined);
+  assert.deepEqual(received, []);
+  channel.send({ type: "probe" });
+  channel.close();
+  await channel.closed;
+});

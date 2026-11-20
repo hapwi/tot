@@ -202,3 +202,28 @@ test("saved native excerpts and stashed future context records keep their prompt
   const future = { version: 2, kind: "future-context", contextId: "future", text: "Retained" };
   assert.deepEqual(draftContextRecords({ records: [future] }), [future]);
 });
+
+test("annotation notes survive send, draft reuse and historical message display", async () => {
+  const { draftContextRecords } = await import("../web/src/lib/chat/draft-context.ts");
+  const { annotationMessageText, withAnnotationLinks } =
+    await import("../web/src/lib/chat/browser-references.ts");
+  const comment = "Align the [Overview] button.\nKeep its current color.";
+  const records = draftContextRecords({
+    previewAnnotations: [
+      { id: "first", comment, pageUrl: "https://example.test" },
+      { id: "second", comment: "Reduce the gap.", pageUrl: "https://example.test" },
+    ],
+  });
+  const body = withAnnotationLinks("Please review.", records);
+  assert.match(body, /t3-context:\/\/v1\/preview-annotation\/preview-annotation_first/);
+  assert.equal(withAnnotationLinks(body, records), body);
+  assert.equal(
+    annotationMessageText(body, { records }),
+    "Please review.\n\n" + comment + "\n\nReduce the gap.",
+  );
+  assert.equal(annotationMessageText("", { records }), comment + "\n\nReduce the gap.");
+  assert.equal(
+    annotationMessageText(withAnnotationLinks("", [records[0]]), { records: [records[0]] }),
+    comment,
+  );
+});

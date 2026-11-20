@@ -17,6 +17,7 @@ import { ChatAttachment } from "./assets";
 import { MessageTask } from "./message-extras";
 import { actAsNote, usePersonas } from "@/lib/act-as";
 import { PersonaIcon } from "@/components/act-as";
+import { annotationMessageText } from "@/lib/chat/browser-references";
 import { routineMessage } from "@/lib/chat/routine-references";
 import { RoutineCards } from "./routine-cards";
 import { MaskTheaterIcon } from "@/components/icons";
@@ -66,7 +67,7 @@ export const UserMessageRow = memo(function UserMessageRow({
   context?: unknown;
 }) {
   const session = useDirectChat();
-  const { text: visibleText, cards } = routineMessage(
+  const { text: body, cards } = routineMessage(
     stripAppMentionLinks(stripReplyLink(taskMessage(text).text)),
   );
   const source = useSyncExternalStore(
@@ -74,6 +75,7 @@ export const UserMessageRow = memo(function UserMessageRow({
     () => session?.getState().projection?.messages.find((message) => message.id === messageId),
     () => undefined,
   );
+  const visibleText = annotationMessageText(body, source?.context ?? context);
   const reply = messageReply(taskMessage(text).text, source?.context ?? context);
   const apps = messageAppMentions(text, source?.context ?? context);
   if (isAgentMessage(source))

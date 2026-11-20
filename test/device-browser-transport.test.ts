@@ -411,3 +411,55 @@ test("queued agent input is marked at native dispatch and is not mistaken for hu
   assert.equal(tab.humanRevision, 1, "subsequent real user input immediately retains priority");
   bridge.stop();
 });
+
+test(
+  "the device loop survives UI refresh failures and reconnects to the same host client",
+  { timeout: 15000 },
+  async (t) => {
+    const { browserHost } = await import("./fixtures/desktop-browser-host.ts");
+    const { mkdtemp, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const host = await browserHost();
+    const directory = await mkdtemp(join(tmpdir(), "tot-device-"));
+    let refreshes = 0;
+    const bridge = new DeviceBrowser({
+      origin: host.origin,
+      fetchHost: fetch,
+      identityFile: join(directory, "id"),
+      label: "Linux",
+      hosting: true,
+      create: async () => {
+        throw Error("Unexpected new page");
+      },
+      pages: () => [],
+      closePage: async () => {},
+      changed: () => {
+        refreshes++;
+        throw Error("Object has been destroyed");
+      },
+    });
+    t.after(async () => {
+      bridge.stop();
+      await host.kill();
+      await rm(directory, { recursive: true, force: true });
+    });
+    void bridge.start();
+    const connected = async () => {
+      const deadline = Date.now() + 5000;
+      for (;;) {
+        const id = host.browsers.store.get<string>("desktop-browser-host-client");
+        const response = id ? host.browsers.clients.get(id)?.response : undefined;
+        if (response && !response.destroyed) return { id, response };
+        assert(Date.now() < deadline, "device did not connect");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
+    const first = await connected();
+    first.response.destroy();
+    const second = await connected();
+    assert.equal(second.id, first.id, "same computer, same host client");
+    assert.notEqual(second.response, first.response);
+    assert(refreshes >= 2);
+  },
+);

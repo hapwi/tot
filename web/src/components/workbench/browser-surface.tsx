@@ -516,7 +516,13 @@ function NewTabPage({
         <div className="mx-auto flex w-full max-w-[30rem] flex-col items-center gap-5 pb-2">
           <Companion className="size-16" />
           <div className="w-full">
-            <Address startPage initial={initial} loading={loading} onEdit={onEdit} onOpen={onOpen} />
+            <Address
+              startPage
+              initial={initial}
+              loading={loading}
+              onEdit={onEdit}
+              onOpen={onOpen}
+            />
           </div>
         </div>
         {favorites.length > 0 && <FavoritesGrid favorites={favorites} onOpen={onOpen} />}
@@ -1104,18 +1110,65 @@ function ClosedBrowser({
 
 const blankUrl = (url: string) => url === "" || url === "about:blank";
 
+/**
+ * One controller at a time. While Tot drives a tab the desktop holds back the user's input and
+ * closing; this bar says so and offers the ways out.
+ */
+export function BrowserControlBar({
+  controlledBy,
+  onTakeOver,
+  onHandBack,
+  onOpenOwnTab,
+}: {
+  controlledBy: PreviewTab["controlledBy"];
+  onTakeOver: () => void;
+  onHandBack: () => void;
+  onOpenOwnTab?: () => void;
+}) {
+  if (!controlledBy) return null;
+  const tot = controlledBy === "tot";
+  return (
+    <div
+      role="status"
+      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground"
+    >
+      <span>
+        {tot
+          ? "Tot is using this tab. Your clicks, typing and closing are paused here."
+          : "You took over this tab. Tot is paused here until you hand it back."}
+      </span>
+      <span className="flex items-center gap-1">
+        {tot && onOpenOwnTab && (
+          <Button variant="ghost" size="sm" onClick={onOpenOwnTab}>
+            Open my own tab
+          </Button>
+        )}
+        <Button
+          variant={tot ? "secondary" : "ghost"}
+          size="sm"
+          onClick={tot ? onTakeOver : onHandBack}
+        >
+          {tot ? "Take over" : "Hand back"}
+        </Button>
+      </span>
+    </div>
+  );
+}
+
 function OpenBrowser({
   tab,
   snapshot,
   error,
   run,
   onCapture,
+  onOpenOwnTab,
 }: {
   tab: PreviewTab;
   snapshot: DesktopSnapshot | null;
   error: string | null;
   run: DesktopRun;
   onCapture: (file: File) => void;
+  onOpenOwnTab?: () => void;
 }) {
   const active = useSurfaceActive();
   const host = useRef<HTMLDivElement>(null);
@@ -1182,6 +1235,14 @@ function OpenBrowser({
         onCapture={onCapture}
         onToggleDeviceToolbar={toggleDeviceToolbar}
       />
+      {hasCapability(snapshot, "totControl") && (
+        <BrowserControlBar
+          controlledBy={tab.controlledBy}
+          onTakeOver={() => command({ type: "takeOver", tabId: tab.id })}
+          onHandBack={() => command({ type: "handBack", tabId: tab.id })}
+          onOpenOwnTab={onOpenOwnTab}
+        />
+      )}
       {tab.viewport && (
         <DeviceToolbar
           viewport={viewport!}
@@ -1282,11 +1343,14 @@ export function BrowserSurfaceView({
   surface,
   onRebind,
   onCapture,
+  onOpenOwnTab,
 }: {
   surface: BrowserSurface;
   onRebind: (surface: Surface) => void;
   onClose: () => void;
   onCapture: (file: File) => void;
+  /** Opens a separate tab for the user while Tot keeps the one it is using. */
+  onOpenOwnTab?: (projectId: string | null) => void;
 }) {
   const shared = useSharedBrowsers();
   const sharedState = useSharedBrowserState();
@@ -1340,7 +1404,14 @@ export function BrowserSurfaceView({
       <ClosedBrowser surface={surface} bridge={bridge} error={error} onRebind={onRebind} />
     );
   return (
-    <OpenBrowser tab={tab} snapshot={snapshot} error={error} run={run} onCapture={onCapture} />
+    <OpenBrowser
+      tab={tab}
+      snapshot={snapshot}
+      error={error}
+      run={run}
+      onCapture={onCapture}
+      onOpenOwnTab={onOpenOwnTab && (() => onOpenOwnTab(tab.projectId))}
+    />
   );
 }
 

@@ -368,11 +368,32 @@ try {
     const context = await browser.newContext({ viewport: { width: 1200, height: 800 } });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
+    const activity = {
+      agents: [
+        {
+          threadId: "fixture-worker",
+          runId: "fixture-run",
+          environmentId: "local",
+          ownedByTot: true,
+          status: "running",
+          title: "Check sidebar spacing",
+          projectId: "fixture-project",
+          projectTitle: "Fixture project",
+          startedAt: new Date().toISOString(),
+          driverKind: "codex",
+        },
+      ],
+      paused: [],
+      errors: [],
+      projectActivity: [],
+    };
     await context.route("**/api/**", (route) => {
       const path = new URL(route.request().url()).pathname;
+      if (path === "/api/agents") return route.fulfill({ json: activity });
       if (path === "/api/state")
         return route.fulfill({
           json: {
+            agents: activity,
             connection: {
               endpoint: "http://fixture.invalid",
               environmentId: "local",
@@ -478,6 +499,37 @@ try {
     };
     await atLatest(page);
     await readHistory(page, chat);
+    const checkPinnedComposer = async (target: typeof page, mini: typeof chat) => {
+      const input = mini.locator("[data-mini-chat-input] textarea");
+      await input.fill("Keep the spacing consistent across the navigation. ".repeat(18));
+      await mini.getByLabel("Upload photos or files").setInputFiles({
+        name: "expanded.png",
+        mimeType: "image/png",
+        buffer: Buffer.from(png, "base64"),
+      });
+      await mini.getByRole("img", { name: "expanded.png" }).waitFor();
+      const send = mini.getByRole("button", { name: "Send message" });
+      const button = (await send.boundingBox())!;
+      const frame = (await mini.boundingBox())!;
+      assert.ok(button.y + button.height <= frame.y + frame.height, "the entire send button fits");
+      assert.equal(
+        await mini.locator(".tot-composer-stack").evaluate((node) => {
+          node.scrollTop = 100;
+          return node.scrollTop;
+        }),
+        0,
+        "the dock cannot scroll",
+      );
+      await readHistory(target, mini);
+      assert.deepEqual(
+        await send.boundingBox(),
+        button,
+        "scrolling the messages leaves the toolbar in place",
+      );
+      await mini.getByRole("button", { name: "Remove expanded.png" }).click();
+      await input.fill("");
+    };
+    await checkPinnedComposer(page, chat);
     await editor.fill("Draft to keep");
     const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
     await moveHandle.press("ArrowUp");
@@ -575,13 +627,13 @@ try {
     );
 
     const native = await context.newPage();
-    await native.addInitScript(() => {
+    await native.addInitScript((image) => {
       let snapshot = {
         version: 2,
         revision: 1,
         platform: "linux",
         nativePreview: true,
-        capabilities: ["composerOverlay"],
+        capabilities: ["composerOverlay", "totControl"],
         activeTabId: "native",
         tabs: [
           {
@@ -590,6 +642,7 @@ try {
             projectId: null,
             url: "about:blank",
             title: "Native fixture",
+            controlledBy: null as "tot" | "you" | null,
             loading: false,
             canGoBack: false,
             canGoForward: false,
@@ -607,18 +660,30 @@ try {
               snapshot = {
                 ...snapshot,
                 revision: snapshot.revision + 1,
-                tabs: [{ ...snapshot.tabs[0], url: input.url }],
+                tabs: [{ ...snapshot.tabs[0], url: input.url, controlledBy: "tot" }],
+              };
+            }
+            if (input.type === "close" && snapshot.tabs[0].controlledBy === "tot")
+              throw new Error("Tot is using this tab. Take over to close it.");
+            if (input.type === "takeOver" || input.type === "handBack") {
+              snapshot = {
+                ...snapshot,
+                revision: snapshot.revision + 1,
+                tabs: [
+                  { ...snapshot.tabs[0], controlledBy: input.type === "takeOver" ? "you" : "tot" },
+                ],
               };
             }
             return snapshot;
           },
           setPreviewBounds: async () => {},
+          capturePreview: async () => ({ dataUrl: "data:image/png;base64," + image }),
           setComposerOverlay: async ({ visible }: { visible: boolean }) => {
             composerPlacements.push(visible);
           },
         },
       });
-    });
+    }, png);
     const placements = () =>
       (window as unknown as { composerPlacements: boolean[] }).composerPlacements;
     const url = "http://127.0.0.1:5201/__pane/mini-chat";
@@ -673,6 +738,54 @@ try {
     assert.equal(await stage.getAttribute("data-original-stage"), "");
     assert.ok((await native.evaluate(placements)).includes(true), "the native overlay was revealed");
     const guestChat = guest.getByRole("region", { name: "Mini chat" });
+    const card = guestChat.getByRole("button", { name: /Working in Fixture project/i });
+    const placementsBeforeCard = await native.evaluate(placements);
+    const latestBeforeCard = await stagedMessage.elementHandle();
+    const editorBeforeCard = await guestEditor.elementHandle();
+    await card.click();
+    const threadList = guestChat
+      .locator("[data-slot=popover-content]")
+      .filter({ hasText: "1 thread" });
+    await threadList.waitFor();
+    await threadList.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    assert.deepEqual(
+      await native.evaluate(placements),
+      placementsBeforeCard,
+      "activity list stays inside the guest without touching native window bounds",
+    );
+    assert.ok(
+      await latestBeforeCard!.evaluate((node) => node.isConnected),
+      "the message remains mounted",
+    );
+    assert.ok(
+      await editorBeforeCard!.evaluate((node) => node.isConnected),
+      "the draft editor remains mounted",
+    );
+    await atLatest(guest);
+    console.log(
+      "PASS: opening a project card keeps the transcript, editor and native window in place",
+    );
+    await guest.keyboard.press("Escape");
+    await threadList.waitFor({ state: "hidden" });
+    await checkPinnedComposer(guest, guestChat);
+    await guestEditor.fill("Draft while using browser controls");
+    await native.getByRole("button", { name: "More browser controls" }).click();
+    await native.getByRole("menuitem", { name: "Hard reload" }).waitFor();
+    const menuChat = native.locator(".tot-mini-chat");
+    await menuChat.waitFor();
+    assert.equal(
+      await menuChat.locator("[data-mini-chat-input] textarea").inputValue(),
+      "Draft while using browser controls",
+    );
+    await native.keyboard.press("Escape");
+    await guestEditor.waitFor();
+    assert.equal(await guestEditor.inputValue(), "Draft while using browser controls");
+    console.log("PASS: pinned mini-chat controls and retained chat beside the browser menu");
     const guestExpanded = (await guestChat.boundingBox())!;
     await guestChat.getByRole("button", { name: "Minimize mini chat" }).click();
     await guestChat.getByRole("button", { name: "Expand mini chat" }).waitFor();
@@ -681,6 +794,21 @@ try {
       return compact && Math.abs(compact.getBoundingClientRect().bottom - bottom) <= 2;
     }, guestExpanded.y + guestExpanded.height);
     await checkCompactAttachment(guest, guestChat);
+    const heldTab = native
+      .locator(".tot-tab")
+      .filter({ has: native.getByRole("tab", { selected: true }) });
+    await heldTab.getByRole("button", { name: /^Close / }).click();
+    await native
+      .getByText("Tot is using this tab. Take over to close it.", { exact: true })
+      .waitFor();
+    await heldTab.waitFor();
+    await native.getByRole("button", { name: "Take over", exact: true }).click();
+    await native.getByRole("button", { name: "Hand back", exact: true }).click();
+    await native.getByRole("button", { name: "Open my own tab", exact: true }).click();
+    await centerSearch.waitFor();
+    console.log(
+      "PASS: protected tab stays open on close, supports handover and opens a separate user tab",
+    );
     await context.close();
 
     const detail = await browser.newPage({ viewport: { width: 941, height: 900 } });

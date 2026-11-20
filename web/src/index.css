@@ -1305,16 +1305,23 @@ html[data-tot-overlay-pending]
 }
 .tot-mini-chat .tot-composer-dock {
   position: relative;
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
-  max-height: 58%;
+  max-height: calc(100% - 6rem);
   padding: 0 8px 8px;
 }
 .tot-mini-chat .tot-composer-shell.tot-composer-stack {
   width: 100%;
-  max-height: 100%;
+  max-height: none;
+  overflow: visible;
   margin: 0;
   padding: 0;
+}
+.tot-mini-chat:not([data-minimized]) {
+  container-type: size;
+}
+.tot-mini-chat:not([data-minimized]) .tot-composer-main textarea {
+  max-height: min(8rem, 24cqh);
 }
 .tot-mini-chat .tot-composer-previews {
   max-height: 6rem;
@@ -1340,10 +1347,6 @@ html[data-tot-overlay-pending]
 }
 .tot-mini-chat[data-minimized] .tot-composer-dock {
   max-height: none;
-}
-.tot-mini-chat[data-minimized] .tot-composer-shell.tot-composer-stack {
-  max-height: none;
-  overflow: visible;
 }
 .tot-mini-chat[data-minimized] .tot-composer-main textarea {
   scrollbar-width: none;

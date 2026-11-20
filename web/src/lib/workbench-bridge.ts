@@ -43,6 +43,12 @@ export type PreviewTab = {
   creationKey?: string | null;
   viewport?: BrowserViewport | null;
   videoPictureInPicture?: boolean;
+  /**
+   * Who controls this tab while Tot automation is attached (`totControl` shells only).
+   * "tot": Tot is acting, so user input and closing are paused until the user takes over.
+   * "you": the user took over; Tot cannot act here until the user hands it back.
+   */
+  controlledBy?: "tot" | "you" | null;
 };
 
 export type DesktopSnapshot = {
@@ -80,7 +86,9 @@ export type PreviewCommand =
         | "close"
         | "stop"
         | "hardReload"
-        | "devtools";
+        | "devtools"
+        | "takeOver"
+        | "handBack";
       tabId: string;
     }
   | { type: "navigate"; tabId: string; url: string }
