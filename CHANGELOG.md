@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.37.1 - pending publication
+
+- Discuss, file references, and other chat actions use the open desktop mini chat and preserve the current work tab and draft.
+
+- Project workers can resume in the verified redesign worktree when Tot supplies the path and branch as separate launch arguments.
+
 ## 0.37.0 - 2026-11-20
 
 Published as [`v0.37.0`](https://github.com/hapwi/tot/releases/tag/v0.37.0) from `934d5f46dca647a1e8edbf279c081d83c65de53c`. GitHub release `452346936` was marked Latest stable with twelve verified assets.

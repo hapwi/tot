@@ -654,6 +654,16 @@ try {
     await atLatest(guest);
     await readHistory(guest, guest.getByRole("region", { name: "Mini chat" }));
     await guestEditor.fill("Draft from the native overlay");
+    await native.evaluate(() =>
+      window.dispatchEvent(new CustomEvent("tot-compose", { detail: "Discuss the release" })),
+    );
+    await guest.waitForFunction(
+      () =>
+        document.querySelector<HTMLTextAreaElement>("[data-mini-chat-input] textarea")?.value ===
+        "Draft from the native overlay Discuss the release",
+    );
+    assert.ok(await addressBar.isVisible(), "a contextual prompt keeps the native browser tab open");
+    await guestEditor.fill("Draft from the native overlay");
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor({ state: "detached" });
     await native.keyboard.press("Control+m");
@@ -672,6 +682,81 @@ try {
     }, guestExpanded.y + guestExpanded.height);
     await checkCompactAttachment(guest, guestChat);
     await context.close();
+
+    const detail = await browser.newPage({ viewport: { width: 941, height: 900 } });
+    const task = {
+      id: "redesign",
+      title: "Review the redesign",
+      project: "Workspace",
+      projectId: null,
+      state: "blocked",
+      label: "Blocked",
+      updatedAt: new Date().toISOString(),
+      asked: "Review the redesign",
+      reason: "Waiting for review",
+      next: null,
+      progress: null,
+      threads: [],
+      workIds: ["redesign"],
+      chatRuns: [],
+      remaining: [],
+      pullRequests: [],
+      shipments: [],
+    };
+    await detail.route("**/api/**", (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/api/state")
+        return route.fulfill({
+          json: {
+            connection: { environmentId: "local", endpoint: "http://fixture.invalid" },
+            selection: { providerId: "fixture", modelId: "fixture" },
+            discovery: { projects: [], providers: [] },
+            preferences: { motion: false },
+            messages: [],
+            coordinator: { backend: "tot-t3", session: { environmentId: "local", threadId: "chat" } },
+            workSummary: { items: [task] },
+          },
+        });
+      return route.fulfill({
+        json: {
+          items: [task],
+          agents: [],
+          paused: [],
+          errors: [],
+          projectActivity: [],
+          entries: [],
+          personas: [],
+          unavailable: [],
+        },
+      });
+    });
+    await detail.goto(url);
+    await detail.locator("#tot-composer-dock textarea").waitFor();
+    await detail.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent("tot-overlay-open", {
+          detail: { target: { kind: "work", workId: "redesign" }, complete() {} },
+        }),
+      ),
+    );
+    const discuss = detail.getByRole("button", { name: "Discuss", exact: true });
+    await discuss.waitFor();
+    await detail.keyboard.press("Control+m");
+    const popover = detail.getByRole("region", { name: "Mini chat" });
+    const draft = popover.locator("textarea");
+    await draft.fill("Keep my draft");
+    await discuss.click();
+    await popover
+      .getByRole("button", { name: "Remove task reference: Review the redesign" })
+      .waitFor();
+    assert.equal(await draft.inputValue(), "Keep my draft");
+    assert.ok(await discuss.isVisible(), "Discuss leaves the task detail open");
+    assert.ok(
+      await draft.evaluate((el) => el === document.activeElement),
+      "the active popover receives focus",
+    );
+    await detail.close();
+    console.log("PASS: Discuss attaches the task to the open mini chat and preserves its draft");
     console.log(
       "PASS: native mini chat loads hidden, retains its transcript and mounts one draft writer on demand",
     );

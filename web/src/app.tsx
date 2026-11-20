@@ -102,6 +102,7 @@ import { WorkbenchPanel } from "@/components/workbench/workbench-panel";
 import { cn } from "@/lib/utils";
 import {
   isComposerOverlay,
+  referenceEvents,
   useComposerOverlayGuest,
   useComposerOverlayHost,
   OVERLAY_OPEN_EVENT,
@@ -221,11 +222,18 @@ function insertIntoComposer(input: HTMLTextAreaElement | null, text: string, rep
   input.setSelectionRange(caret, caret);
 }
 
-function useReplyTarget(
-  overlay: boolean,
-  dispatch: Dispatch<WorkbenchAction>,
-  composerRef: RefObject<HTMLTextAreaElement | null>,
-) {
+function useComposerPrompt(insert: (text: string) => void) {
+  const receive = useStableCallback((event: Event) => {
+    const text = (event as CustomEvent<unknown>).detail;
+    if (typeof text === "string" && text.trim()) insert(text);
+  });
+  useEffect(() => {
+    window.addEventListener("tot-compose", receive);
+    return () => window.removeEventListener("tot-compose", receive);
+  }, [receive]);
+}
+
+function useReplyTarget(showComposer: () => void) {
   const store = useTotStore();
   // A reply target persists like the draft, independently of its text and files.
   const REPLY_KEY = machineStorageKey("tot:replyTo");
@@ -256,12 +264,19 @@ function useReplyTarget(
       workId: message.work_id ?? undefined,
     };
     chooseReply(next);
-    // On a phone the work area covers the chat; replying returns to it.
-    if (overlay) dispatch({ type: "hide" });
-    composerRef.current?.focus();
+    showComposer();
   });
+  useEffect(() => {
+    const refine = (event: Event) => {
+      const { workId, title } = (event as CustomEvent).detail;
+      chooseReply({ id: workId, text: title, goalWorkId: workId });
+      showComposer();
+    };
+    window.addEventListener("tot-refine-goal", refine);
+    return () => window.removeEventListener("tot-refine-goal", refine);
+  }, [chooseReply, showComposer]);
   const clearReply = useCallback(() => chooseReply(null), [chooseReply]);
-  return { replyTo, reply, chooseReply, clearReply };
+  return { replyTo, reply, clearReply };
 }
 
 // The activity row's height (h-8) plus the dock's gap (gap-2) above the composer.
@@ -568,7 +583,6 @@ function useShellNavigation(
   openWork: ShellSurfaceContext["openWork"],
   returnConversation: () => void,
   showNotice: ShellSurfaceContext["showNotice"],
-  chooseReply: (next: ReplyTarget | null) => void,
 ) {
   const browsers = useSharedBrowsers();
   const store = useTotStore();
@@ -634,12 +648,10 @@ function useShellNavigation(
       changes: (projectId: string, threadId: string) =>
         open(surfaces.project(projectId, "changes", "", null, { kind: "thread", threadId })),
       refine: (workId: string, title: string) => {
-        const next: ReplyTarget = { id: workId, text: title, goalWorkId: workId };
-        chooseReply(next);
-        returnConversation();
+        window.dispatchEvent(new CustomEvent("tot-refine-goal", { detail: { workId, title } }));
       },
     }),
-    [open, openWork, returnConversation, showNotice, chooseReply, browsers, navigateThread],
+    [open, openWork, returnConversation, showNotice, browsers, navigateThread],
   );
   const pushReady = useStoreSelector((state) => state.loaded && state.connected);
   const pushEnvironment = useStoreSelector((state) => state.meta?.connection?.environmentId);
@@ -747,7 +759,7 @@ function useWorkbenchFrame(narrow: boolean) {
   useEffect(() => saveWorkbench(WORKBENCH_KEY, savedBench), [WORKBENCH_KEY, savedBench]);
   const overlay = bench.open && (narrow || bench.maximized);
   const current = bench.open ? activeSurface(bench) : null;
-  return { bench, savedBench, dispatch, overlay, current };
+  return { bench, savedBench, dispatch, overlay, current, mobile };
 }
 
 function Shell() {
@@ -777,7 +789,7 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   useVisualViewport();
   const { prefs, animate } = usePreferences();
   const narrow = useMediaQuery("(max-width: 1023px)");
-  const { bench, savedBench, dispatch, overlay, current } = useWorkbenchFrame(narrow);
+  const { bench, savedBench, dispatch, overlay, current, mobile } = useWorkbenchFrame(narrow);
   const browsers = useSharedBrowsers();
   const sharedBrowserState = useSharedBrowserState();
   const revealedBrowsers = useRef(new Set<string>());
@@ -819,11 +831,6 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   const miniChat = overlay && Boolean(current) && !composerCollapsed && composerHost.domComposer;
   const frame = composerHost.frame;
   const reserveNativePage = miniChat && nativeBrowser && desktopAvailable();
-  const { replyTo, reply, chooseReply, clearReply } = useReplyTarget(
-    overlay && !miniChat,
-    dispatch,
-    composerRef,
-  );
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
 
   const connected = useConnected();
@@ -851,6 +858,18 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     else composerRef.current?.focus({ preventScroll: true });
   });
 
+  const preferMini = !mobile && overlay && Boolean(current) && !composerCollapsed;
+  const showContextComposer = useStableCallback(() => {
+    if (overlay && !preferMini) dispatch({ type: "hide" });
+    returnToComposer();
+  });
+  const { replyTo, reply, clearReply } = useReplyTarget(showContextComposer);
+  const insertContext = useStableCallback((text: string, replace: boolean) => {
+    showContextComposer();
+    if (composerHost.native) composerHost.insert(text, replace);
+    else insertIntoComposer(composerRef.current, text, replace);
+  });
+
   // Leaving the cover (reply, reference, closing the work area) brings the composer back; focus it
   // unless focus is still in the work area, as after the Show composer button.
   const wasCollapsed = useRef(composerCollapsed);
@@ -871,26 +890,19 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   useShellShortcuts(benchRef, dispatch, composerRef, open);
   useEffect(() => {
     if (!directChat) return;
-    const close = () => dispatch({ type: "hide" });
-    window.addEventListener("tot-close-work-area", close);
-    return () => window.removeEventListener("tot-close-work-area", close);
-  }, [directChat, dispatch]);
-
-  const suggest = useCallback(
-    (text: string) => insertIntoComposer(composerRef.current, text, true),
-    [],
-  );
-  // Settings pages can offer a ready request: it lands in the composer for the user to send.
-  useEffect(() => {
-    const compose = (event: Event) => {
-      const text = (event as CustomEvent<unknown>).detail;
-      if (typeof text !== "string" || !text.trim()) return;
-      setSettingsOpen(false);
-      requestAnimationFrame(() => insertIntoComposer(composerRef.current, text, true));
+    for (const event of referenceEvents) window.addEventListener(event, showContextComposer);
+    return () => {
+      for (const event of referenceEvents) window.removeEventListener(event, showContextComposer);
     };
-    window.addEventListener("tot-compose", compose);
-    return () => window.removeEventListener("tot-compose", compose);
-  }, []);
+  }, [directChat, showContextComposer]);
+
+  const suggest = useStableCallback((text: string) => insertContext(text, !preferMini));
+  useComposerPrompt((text) => {
+    setSettingsOpen(false);
+    // The native composer receives this event in its own document.
+    if (composerHost.native) showContextComposer();
+    else requestAnimationFrame(() => suggest(text));
+  });
   // One derived activity value drives both the header companion and the chat's working line.
   const working = useTotWorking();
   const projects = useDiscoveryProjects();
@@ -947,22 +959,11 @@ function ShellContent({ directChat }: { directChat: boolean }) {
     showNotice,
     !harnessPending,
   );
-  const navigation = useShellNavigation(
-    open,
-    openWork,
-    returnConversation,
-    showNotice,
-    chooseReply,
-  );
+  const navigation = useShellNavigation(open, openWork, returnConversation, showNotice);
   useOpenedPreviews(dispatch);
   useOverlayOpens(navigation, showNotice);
 
-  const onReference = useStableCallback((text: string) => {
-    // The overlay inserts before it hands the composer, with the text in its draft, back to this window.
-    if (composerHost.native) composerHost.insert(text, false);
-    if (overlay) dispatch({ type: "hide" });
-    if (!composerHost.native) insertIntoComposer(composerRef.current, text);
-  });
+  const onReference = useStableCallback((text: string) => insertContext(text, false));
   const surfaceDispatch = dispatch;
   const surfaceContext = useMemo(
     () => ({
@@ -1491,7 +1492,9 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const attachRef = useRef<((files: File[]) => void) | null>(null);
   const { notice, setNotice, showNotice } = useShellNotice();
-  const { reply, replyTo, clearReply } = useReplyTarget(false, noop, composerRef);
+  const focus = useStableCallback(() => composerRef.current?.focus({ preventScroll: true }));
+  const { reply, replyTo, clearReply } = useReplyTarget(focus);
+  useComposerPrompt((text) => insertIntoComposer(composerRef.current, text));
   const overlay = useComposerOverlayGuest({
     dock: panel,
     onAttach: (files) => attachRef.current?.(files),
@@ -1539,7 +1542,7 @@ function ComposerOverlayShell({ directChat }: { directChat: boolean }) {
           }
           showNotice={showNotice}
           composerInset={0}
-          suggest={(text) => insertIntoComposer(composerRef.current, text, true)}
+          suggest={(text) => insertIntoComposer(composerRef.current, text)}
           onOpenWork={overlay.navigation.work}
         />
         {overlay.active && (
@@ -1598,8 +1601,6 @@ function useOverlayOpens(
     return () => window.removeEventListener(OVERLAY_OPEN_EVENT, receive);
   }, [navigation, showNotice]);
 }
-
-const noop = () => {};
 
 function deriveShellContentNativeBrowser(
   current: Surface | null,
