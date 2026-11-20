@@ -1034,7 +1034,6 @@ final class TotStore {
         return nil
     }
 
-    func awaitsSendEntrance(_ id: String) -> Bool { sendEntrances.contains(id) }
     /// Tap-to-visible: the bubble's first appearance, then the first display refresh after that frame is committed.
     func markSendVisible(_ id: String) {
         guard lastOutgoingMessageId == id, deliveryStarted != nil else { return }
