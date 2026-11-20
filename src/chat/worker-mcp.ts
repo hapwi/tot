@@ -940,6 +940,9 @@ export class WorkerMcp {
           };
       }
       args.runtimeMode ??= projectRoutine?.target.runtimeMode ?? session.selection.runtimeMode;
+      // A read-only worker shares a live checkout with its writers, so its claim is enforced by
+      // the provider's read-only runtime (sandboxed or approval-gated writes), not only its brief.
+      if (contract?.readOnly) args.runtimeMode = "approval-required";
       if (projectRoutine?.target.interactionMode === "plan") args.interactionMode ??= "plan";
       if (projectRoutine)
         assertProjectRoutineTarget(store, sourceWorkId, {
