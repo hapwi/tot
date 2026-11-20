@@ -2,7 +2,9 @@ import { closeTask } from "./task-closeout.ts";
 import { userTaskAcceptance } from "./task-acceptance.ts";
 import { taskChangeCurrent } from "./task-change.ts";
 import { retainDelegatedRequest, settleRequests } from "./chat/requests.ts";
-import { assertTaskEvidence } from "./task-evidence.ts";
+import { handoffForRun } from "./worker-handoff.ts";
+import type { RouteReceipt } from "./shared/routing.ts";
+import { assertTaskEvidence, handoffCheckError } from "./task-evidence.ts";
 import type { TaskCheckVerifier } from "./task-checks.ts";
 import {
   closeoutSubjects,
@@ -235,7 +237,13 @@ export function taskLifecycle(store: LifecycleRead, id: string) {
       },
     } satisfies LifecycleReceipt;
   const receipt = store.get(`task-lifecycle:${root(store, id)}`);
-  return receipt && receipt.basis === basis(store, id) ? receipt : null;
+  if (!receipt || receipt.basis !== basis(store, id)) return null;
+  if (
+    receipt.workerDeliveryId &&
+    receipt.workerDeliveryId !== workerDelivery(store, root(store, id))
+  )
+    return null;
+  return receipt;
 }
 export function taskResumeAuthorization(store: LifecycleRead, id: string) {
   const authorization =
@@ -368,7 +376,65 @@ function openParts(store: LifecycleRead, id: string) {
     .get(`goal:${root(store, id)}`)
     ?.parts?.some((part: { state: string }) => part.state !== "done");
 }
-function canComplete(store: LifecycleRead, id: string, cleanupVerified = false) {
+/** An accepted worker can deliver directly, without waiting for a second assessment turn. */
+function workerDelivery(store: LifecycleRead, id: string): string | null {
+  const rows = taskRows(store, id);
+  const delivered: string[] = [];
+  for (const worker of workersOf(store, rows)) {
+    if (
+      worker.status !== "completed" ||
+      !worker.environmentId ||
+      !worker.runId ||
+      store.get(`stopped-run:${worker.runId}`)
+    )
+      return null;
+    const owner = rows.find((row) =>
+      store
+        .get(`workers:${row.id}`, [])
+        .some(
+          (saved) =>
+            saved.threadId === worker.threadId &&
+            saved.environmentId === worker.environmentId &&
+            saved.runId === worker.runId,
+        ),
+    );
+    if (!owner) return null;
+    const ref = {
+      environmentId: worker.environmentId,
+      threadId: worker.threadId,
+      runId: worker.runId,
+    };
+    const handoff =
+      handoffForRun(store, { ...ref, workId: id }) ??
+      handoffForRun(store, { ...ref, workId: owner.id });
+    if (!handoff || handoff.handoff.unfinished.length) return null;
+    const assessment = outcome(store, owner);
+    if (
+      assessment &&
+      assessment.status !== "completed" &&
+      !(
+        assessment.status === "blocked" &&
+        assessment.assessedAt &&
+        handoff.savedAt > assessment.assessedAt
+      )
+    )
+      return null;
+    const route = worker.routingReceipt && store.get<RouteReceipt>(worker.routingReceipt);
+    if (
+      !route ||
+      route.phase !== "accepted" ||
+      route.environmentId !== ref.environmentId ||
+      route.projectId !== worker.projectId ||
+      route.accepted?.threadId !== ref.threadId ||
+      !route.contract
+    )
+      return null;
+    if (handoffCheckError(store, route.contract.requiredEvidence, handoff, owner.id)) return null;
+    delivered.push(handoff.receiptId);
+  }
+  return delivered.length ? hash(delivered) : null;
+}
+function canComplete(store: LifecycleRead, id: string, deliveryVerified = false) {
   const rows = taskRows(store, id),
     workers = workersOf(store, rows);
   return (
@@ -382,7 +448,7 @@ function canComplete(store: LifecycleRead, id: string, cleanupVerified = false) 
     workers.every((worker) =>
       rows.some(
         (row) =>
-          (cleanupVerified || outcome(store, row)?.status === "completed") &&
+          (deliveryVerified || outcome(store, row)?.status === "completed") &&
           store
             .get(`workers:${row.id}`, [])
             .some(
@@ -438,7 +504,7 @@ export class TaskLifecycle {
     this.unsubscribe = this.store.subscribe((table, key) => {
       if (
         table === "work" ||
-        /^(workers:|provider-outcome:|worker-report:|goal:|work-goal:|stop:|ordered-work$|release-events$|shipment-closeouts$|shipment-settlement:|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
+        /^(workers:|provider-outcome:|worker-handoff-run:|check-verification:|pull-request-cards$|worker-report:|goal:|work-goal:|stop:|ordered-work$|release-events$|shipment-closeouts$|shipment-settlement:|release-source:|release-coverages$|task-review:|task-cleanup-owner:|shipment-cleanup:|pending-input)/.test(
           key ?? "",
         )
       )
@@ -466,7 +532,9 @@ export class TaskLifecycle {
         .filter((work) => store.get(`workers:${work.id}`, []).length)
         .map((work) => root(store, work.id)),
     )) {
-      if (taskLifecycle(store, id) || !canComplete(store, id)) continue;
+      if (taskLifecycle(store, id)) continue;
+      const direct = workerDelivery(store, id);
+      if (!canComplete(store, id, !!direct)) continue;
       const rows = taskRows(store, id),
         releases = verifiedShipments(store, rows).filter((release) => !release.partial),
         report = reportsOf(store, rows)[0];
@@ -493,6 +561,7 @@ export class TaskLifecycle {
         (required && !releases.length) ||
         (!releases.length &&
           !assessed &&
+          !direct &&
           !(report?.phase === "delivered" && report.status === "completed"))
       )
         continue;
@@ -503,13 +572,16 @@ export class TaskLifecycle {
         basis: basis(store, id),
         releaseIds: releases.map((release) => release.id),
         reportKey: report?.key ?? null,
+        ...(direct ? { workerDeliveryId: direct } : {}),
         reason: releases.length
           ? "Verified shipment of the assessed scope."
-          : assessed
-            ? "Routine delivery assessed with no unresolved user or device check. Report delivery is tracked separately."
-            : "Assessed scope has a visibly delivered completion report.",
+          : direct
+            ? "The worker delivered the requested scope with no remaining work."
+            : assessed
+              ? "Routine delivery assessed with no unresolved user or device check. Report delivery is tracked separately."
+              : "Assessed scope has a visibly delivered completion report.",
         recordedAt: stamp(),
-        source: "default-reconciliation",
+        source: direct ? "worker-delivery" : "default-reconciliation",
       });
     }
   }

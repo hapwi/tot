@@ -9,6 +9,7 @@ import {
   settleRequests,
   retainWorkerDelivery,
   acceptWorkerDelivery,
+  originalRequestReply,
   settleFinishedTaskRequests,
   retainDelegatedRequest,
 } from "../src/chat/requests.ts";
@@ -1306,4 +1307,52 @@ test("queued requests beyond the first review batch get their own follow-up with
   assert.equal(events.length, 2);
   for (const id of ["first", "second", "third", "fourth", "fifth"])
     assert.ok(events.some((event) => event.includes(id)));
+});
+
+test("a delivered result settles blocked intake despite an obsolete worker send", async (t) => {
+  const { store, chat, start, message } = fixture(t);
+  start();
+  retainWorkerDelivery(store, chat.requireSession(), "first", "run", "old-worker");
+  await chat.requestToolCall("session", {
+    action: "blocked",
+    reason: "Waiting for the old worker.",
+  });
+  chat.receiveMessage(message("reconcile", "Reconcile the completed checks."));
+  const revision = store.get("chat-retained-request:first")!.revision;
+  const args = {
+    action: "addressed",
+    workId: "first",
+    revision,
+    reason: "Tot performed the requested check directly.",
+    evidence: "The signed-in Overview opened.",
+  };
+  await assert.rejects(chat.requestToolCall("session", args), /quoting the final reply/);
+  const saved = store.all("work", "id=?", "first")[0]!;
+  store.put("messages", {
+    id: "delivered",
+    work_id: "first",
+    project_id: saved.project_id,
+    role: "assistant",
+    text: args.evidence,
+    created_at: saved.created_at,
+  });
+  const source = {
+    sessionId: "session",
+    environmentId: "tot",
+    threadId: "thread",
+    runId: "run",
+    streaming: false,
+  };
+  store.set("message-source:delivered", { ...source, sessionId: "unrelated" });
+  await assert.rejects(chat.requestToolCall("session", args), /quoting the final reply/);
+  store.set("message-source:delivered", source);
+  assert.equal(
+    originalRequestReply(store, chat.requireSession(), store.get("chat-retained-request:first")!),
+    args.evidence,
+  );
+  await chat.requestToolCall("session", args);
+  const resolved = store.get("chat-retained-request:first")!;
+  assert.equal(resolved.deliveryMessageId, "delivered");
+  assert.equal(resolved.status, "addressed");
+  assert.equal(resolved.pendingWorkerDelivery, undefined);
 });

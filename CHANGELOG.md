@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Tot can settle a stale follow-up using a delivered reply from the same conversation. Finished worker handoffs and their matching merged pull requests can close routine work automatically. Explicit checks, holds and release requirements still apply.
+
 ## 0.42.0 - 2026-11-20
 
 Published as [`v0.42.0`](https://github.com/hapwi/tot/releases/tag/v0.42.0) from `9e18ff76db1012e06a9abd6dc83a123ce722865b`. GitHub release `452638548` was marked Latest stable with twelve verified assets.

@@ -1,7 +1,7 @@
 import type { ReadStore } from "./store.ts";
 import type { WorkerRecord } from "./shared/settings.ts";
-import { handoffForRun, handoffVerification } from "./worker-handoff.ts";
-import { checkedTaskContract } from "./task-contract.ts";
+import { handoffForRun, handoffVerification, type HandoffReceipt } from "./worker-handoff.ts";
+import { checkedTaskContract, type TaskContract } from "./task-contract.ts";
 import { acceptedRun } from "./accepted-runs.ts";
 
 /** Eligibility from saved exact-run reports, never independent execution or approval. */
@@ -90,25 +90,55 @@ export function assertTaskEvidence(
       throw new Error(
         "Task evidence requires a saved handoff for every exact accepted worker run.",
       );
-    const checks = handoff.handoff.checks;
-    if (checks.some((check) => check.result === "failed"))
-      throw new Error("Task evidence contains a failed check; keep the outcome unfinished.");
-    if (
-      contract.requiredEvidence.checks === "required" &&
-      !checks.some((check) => check.result === "passed")
-    )
-      throw new Error(
-        "Task evidence needs an executed passing check; empty or all-not-run checks cannot become ready for review or complete without a reasoned contract exemption.",
-      );
-    if (contract.requiredEvidence.checks === "required") {
-      const verified = handoffVerification(store, handoff.receiptId);
-      if (verified?.phase !== "verified" || verified.runStatus !== "completed")
-        throw new Error(
-          "Task evidence needs independently verified native command results for this handoff. Use tot_reconcile_checks to inspect actual native commands and correct mismatched handoff references through the authorized environment; do not rerun passing checks just to clear this gate.",
-        );
-      for (const command of contract.requiredEvidence.commands ?? [])
-        if (!checks.some((check) => check.command === command && check.result === "passed"))
-          throw new Error("A required contract check has no successful evidence.");
-    }
+    const error = handoffCheckError(store, contract.requiredEvidence, handoff, ownerId);
+    if (error) throw new Error(error);
   }
+}
+
+/** A merged revision can establish code delivery when the contract specifies no individual commands. */
+export function handoffCheckError(
+  store: ReadStore,
+  required: TaskContract["requiredEvidence"],
+  handoff: HandoffReceipt,
+  ownerId: string,
+) {
+  const checks = handoff.handoff.checks;
+  if (checks.some((check) => check.result === "failed"))
+    return "Task evidence contains a failed check; keep the outcome unfinished.";
+  if (required.checks === "not-applicable") return null;
+  if (!required.commands?.length && !handoff.handoff.unfinished.length) {
+    const heads = Object.entries(handoff.reviewHeads ?? {});
+    const cards = store.get("pull-request-cards", []);
+    if (
+      heads.length &&
+      heads.every(([id, head]) =>
+        cards.some(
+          (card) =>
+            card.id === id &&
+            card.source === "github_live" &&
+            !card.error &&
+            card.state?.toLowerCase() === "merged" &&
+            card.headCommit === head &&
+            (card.workId === ownerId ||
+              card.workId === handoff.workId ||
+              card.associations?.some(
+                (link) =>
+                  link.workId === ownerId &&
+                  link.threadId === handoff.threadId &&
+                  link.environmentId === handoff.environmentId,
+              )),
+        ),
+      )
+    )
+      return null;
+  }
+  if (!checks.some((check) => check.result === "passed"))
+    return "Task evidence needs an executed passing check; empty or all-not-run checks cannot become ready for review or complete without a reasoned contract exemption.";
+  const verified = handoffVerification(store, handoff.receiptId);
+  if (verified?.phase !== "verified" || verified.runStatus !== "completed")
+    return "Task evidence needs independently verified native command results for this handoff. Use tot_reconcile_checks to inspect actual native commands and correct mismatched handoff references through the authorized environment; do not rerun passing checks just to clear this gate.";
+  for (const command of required.commands ?? [])
+    if (!checks.some((check) => check.command === command && check.result === "passed"))
+      return "A required contract check has no successful evidence.";
+  return null;
 }
