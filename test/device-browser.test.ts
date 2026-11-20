@@ -326,8 +326,15 @@ test("tab management references require the same device, connection, request and
     /disconnected/,
   );
   await assert.rejects(
-    browsers.manage(null, "tot", "preview_list", {}, () => {}, "request-one"),
-    /Tot Desktop on the requesting computer/,
+    browsers.manage(
+      null,
+      "tot",
+      "preview_close",
+      { tabRef, userAuthorized: true },
+      () => {},
+      "request-one",
+    ),
+    /fresh host tab reference/,
   );
   assert.equal(
     requests.length,
