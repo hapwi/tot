@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Tot can settle a stale follow-up using a delivered reply from the same conversation. Finished worker handoffs and their matching merged pull requests can close routine work automatically. Explicit checks, holds and release requirements still apply.
+## 0.42.1 - pending publication
+
+- Tot can mark a blocked follow-up done when the conversation shows the requested result was delivered. Completed worker tasks and their matching merged pull requests can move to Done automatically. Requested checks and releases still have to finish.
 
 ## 0.42.0 - 2026-11-20
 
