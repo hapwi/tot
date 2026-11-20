@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Tot opens separate background browser tabs. Take over a tab to drive or close it, hand it back to Tot, or open your own tab alongside it.
+
+- The desktop browser reconnects to the same computer after a stalled connection, including after sleep or a network change.
+
+- Opening a project activity card shows its thread list inside mini chat without resizing the desktop browser.
+
+- Desktop mini chat stays open alongside browser menus and keeps the send controls visible while scrolling the conversation.
+
+- Browser annotations send the typed comment and selected page context with the screenshot. Desktop chat also shows comments saved with earlier annotations.
+
 ## 0.37.1 - 2026-11-20
 
 Published as [`v0.37.1`](https://github.com/hapwi/tot/releases/tag/v0.37.1) from `4236a327c9d0e64260e91bd1b096c6b79cc368ee`. GitHub release `452361380` was marked Latest stable with twelve verified assets.

@@ -799,7 +799,7 @@ function SharedPageContentDetails({
           send({ type: control?.controller === "you" ? "releaseControl" : "takeControl" })
         }
       >
-        {control?.controller === "you" ? "Let Tot use this tab" : "Use this tab"}
+        {control?.controller === "you" ? "Hand back" : "Take over"}
       </Button>
     </div>
   );

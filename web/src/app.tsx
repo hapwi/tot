@@ -70,6 +70,7 @@ import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { AgentThreadView } from "@/components/agent-thread";
+import { ActivityPopoverDock } from "@/components/ui/popover";
 import { MiniChatHeader } from "@/components/mini-chat-header";
 import { HeaderMotion } from "@/components/header-motion";
 import { SettingsButton } from "@/components/settings-menu";
@@ -525,6 +526,7 @@ function ShellSurface({ surface, context }: { surface: Surface; context: ShellSu
           onRebind={(next) => dispatch({ type: "rebind", id: surface.id, surface: next })}
           onClose={() => closeSurface(surface)}
           onCapture={(file) => attachRef.current?.([file])}
+          onOpenOwnTab={add.newBrowser}
         />
       );
     case "file":
@@ -725,8 +727,24 @@ function useWorkbenchTabActions(
             .catch((error) => browsers.failed(error));
           return;
         }
-        if (!surface.tabId.startsWith("t3:"))
-          void runDesktop((bridge) => bridge.command({ type: "close", tabId: surface.tabId }));
+        if (!surface.tabId.startsWith("t3:") && desktopBridge()) {
+          void runDesktop(async (bridge) => {
+            try {
+              const snapshot = await bridge.command({ type: "close", tabId: surface.tabId });
+              dispatch({ type: "close", id: surface.id });
+              return snapshot;
+            } catch (error) {
+              const state = await bridge.getState().catch(() => null);
+              if (state && !state.tabs.some((tab) => tab.id === surface.tabId)) {
+                dispatch({ type: "close", id: surface.id });
+                return state;
+              }
+              dispatch({ type: "activate", id: surface.id });
+              throw error;
+            }
+          }, surface.tabId);
+          return;
+        }
       }
       dispatch({ type: "close", id: surface.id });
     },
@@ -830,7 +848,8 @@ function ShellContent({ directChat }: { directChat: boolean }) {
   );
   const miniChat = overlay && Boolean(current) && !composerCollapsed && composerHost.domComposer;
   const frame = composerHost.frame;
-  const reserveNativePage = miniChat && nativeBrowser && desktopAvailable();
+  const reserveNativePage =
+    miniChat && nativeBrowser && !composerHost.hostMenuOpen && desktopAvailable();
   const scrollToEndRef = useRef<((animated?: boolean) => void) | null>(null);
 
   const connected = useConnected();
@@ -1411,9 +1430,11 @@ function ShellComposerDock({
         className="tot-composer-shell tot-composer-stack mx-auto flex min-h-0 w-full max-w-[46rem] flex-col gap-2"
       >
         {stage === "ready" && <CatchUp />}
-        <WorkSummary>
-          <BackgroundActivity />
-        </WorkSummary>
+        <ActivityPopoverDock.Provider value={composerOverlay}>
+          <WorkSummary>
+            <BackgroundActivity />
+          </WorkSummary>
+        </ActivityPopoverDock.Provider>
         <div
           className={cn(
             "tot-composer-tray flex min-h-0 flex-col rounded-2xl border bg-card",

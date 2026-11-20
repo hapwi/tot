@@ -24,8 +24,9 @@ const OVERLAYS = [
 const overlayPresent = () =>
   Array.from(document.body.querySelectorAll(OVERLAYS)).some(
     (element) =>
-      element.getAttribute("data-state") !== "closed" ||
-      element.getAnimations().some((animation) => animation.playState === "running"),
+      !element.closest(".tot-mini-chat [data-radix-popper-content-wrapper]") &&
+      (element.getAttribute("data-state") !== "closed" ||
+        element.getAnimations().some((animation) => animation.playState === "running")),
   );
 
 // One count for every mounted watcher. Cleanup clears the barrier only at zero.

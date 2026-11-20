@@ -360,6 +360,7 @@ const capabilities: BridgeCapability[] = [
   "capture",
   "openExternal",
   "idempotentCreate",
+  "totControl",
 ];
 const snapshot = (): DesktopSnapshot => ({
   version: 2,
@@ -372,7 +373,10 @@ const snapshot = (): DesktopSnapshot => ({
   automation: browserAutomation?.clientId ? "device" : "manual",
   browserClientId: browserAutomation?.clientId,
   browserError: browserAutomation?.error,
-  tabs: [...tabs.values()].map((tab) => ({ ...tab.state })),
+  tabs: [...tabs.values()].map((tab) => ({
+    ...tab.state,
+    controlledBy: browserAutomation?.controlOf(tab.state.id) ?? null,
+  })),
   activeTabId,
   workAreaSessionId,
 });
@@ -382,12 +386,14 @@ const emit = () => {
   if (window && !window.isDestroyed()) window.webContents.send("tot:desktop-state", snapshot());
   if (composerView && !composerView.webContents.isDestroyed())
     composerView.webContents.send("tot:desktop-state", snapshot());
+  syncBrowserShield();
 };
 const hide = (tab: NativePreview) => {
   if (!tab.attached) return;
   cancelBrowserAnnotation(tab.view.webContents);
   tab.view.setVisible(false);
   tab.attached = false;
+  syncBrowserShield();
   // Menus temporarily cover the native guest. Keep its bounds and emulation exactly
   // as displayed so a second overlay cannot capture a resized or reflowed page.
   tab.view.webContents.setAudioMuted(!tab.state.videoPictureInPicture);
@@ -692,7 +698,7 @@ async function createTab(
   if (input.activate !== false) activate(id);
   else emit();
   if (browserKey) {
-    browserAutomation?.attach({ id, wc }, browserKey);
+    browserAutomation?.attach({ id, wc }, browserKey, true);
     void navigate(tab, url).catch(() => {});
   } else {
     await navigate(tab, url);
@@ -705,10 +711,39 @@ async function createTab(
   syncComposerOverlay();
   return snapshot();
 }
+// User actions that would change a page Tot is driving. Selecting, inspecting and taking over stay open.
+const TOT_CONTROLLED_PAUSES = new Set<DesktopCommand["type"]>([
+  "navigate",
+  "back",
+  "forward",
+  "reload",
+  "stop",
+  "hardReload",
+  "close",
+  "viewport",
+  "zoom",
+  "colorScheme",
+  "clearData",
+]);
 async function command(input: DesktopCommand) {
   const tab = current(input?.tabId),
     wc = tab.view.webContents;
+  if (
+    TOT_CONTROLLED_PAUSES.has(input?.type) &&
+    browserAutomation?.controlOf(tab.state.id) === "tot"
+  )
+    throw new Error(
+      input.type === "close"
+        ? "Tot is using this tab. Take over to close it, or open your own tab."
+        : "Tot is using this tab. Take over to use it, or open your own tab.",
+    );
   switch (input?.type) {
+    case "takeOver":
+      if (!browserAutomation?.takeOver(tab.state.id)) throw new Error("Tot is not using this tab.");
+      break;
+    case "handBack":
+      browserAutomation?.handBack(tab.state.id);
+      break;
     case "viewport":
       tab.state.viewport = browserViewport(input.value);
       await applyViewport(tab);
@@ -808,19 +843,78 @@ async function command(input: DesktopCommand) {
       tab.environmentId = binding.environmentId;
       break;
     }
-    case "close": {
-      if (!wc.isDestroyed()) hide(tab);
-      window?.contentView.removeChildView(tab.view);
-      tabs.delete(tab.state.id);
-      if (!wc.isDestroyed()) wc.close();
-      if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
+    case "close":
+      closeNativeTab(tab);
       break;
-    }
     default:
       throw new Error("Unknown preview action.");
   }
   emit();
   return snapshot();
+}
+/** Removes a tab. The user's close command is guarded while Tot holds the tab; Tot's own close is not. */
+function closeNativeTab(tab: NativePreview) {
+  const wc = tab.view.webContents;
+  if (!wc.isDestroyed()) hide(tab);
+  window?.contentView.removeChildView(tab.view);
+  tabs.delete(tab.state.id);
+  if (!wc.isDestroyed()) wc.close();
+  if (activeTabId === tab.state.id) activeTabId = [...tabs.keys()].at(-1) ?? null;
+  syncBrowserShield();
+}
+/**
+ * While Tot holds the visible tab, a transparent native view covers it. The user's pointer lands
+ * on the shield and never reaches the page, while Tot's CDP input goes straight to the page, so
+ * the two are told apart by route rather than by timing.
+ */
+let browserShield: { view: WebContentsView; window: BrowserWindow } | null = null;
+function syncBrowserShield() {
+  if (!window || window.isDestroyed()) return;
+  const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+  const cover =
+    tab?.attached &&
+    !tab.view.webContents.isDestroyed() &&
+    browserAutomation?.controlOf(tab.state.id) === "tot"
+      ? tab
+      : undefined;
+  if (!cover) {
+    if (browserShield?.view.getVisible()) browserShield.view.setVisible(false);
+    return;
+  }
+  if (
+    !browserShield ||
+    browserShield.window !== window ||
+    browserShield.view.webContents.isDestroyed()
+  ) {
+    if (browserShield && !browserShield.view.webContents.isDestroyed())
+      browserShield.view.webContents.close();
+    const view = new WebContentsView({
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    view.setBackgroundColor("#00000000");
+    view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    view.webContents.on("will-navigate", (event) => event.preventDefault());
+    void view.webContents
+      .loadURL("data:text/html,<style>html{background:transparent;cursor:default}</style>")
+      .catch(() => {});
+    browserShield = { view, window };
+  }
+  const shield = browserShield.view;
+  if (window.contentView.children[window.contentView.children.indexOf(cover.view) + 1] !== shield) {
+    if (window.contentView.children.includes(shield)) window.contentView.removeChildView(shield);
+    window.contentView.addChildView(shield, window.contentView.children.indexOf(cover.view) + 1);
+  }
+  const rectangle = cover.view.getBounds();
+  const previous = shield.getBounds();
+  if (
+    Object.keys(rectangle).some(
+      (key) => rectangle[key as keyof typeof rectangle] !== previous[key as keyof typeof previous],
+    )
+  )
+    shield.setBounds(rectangle);
+  shield.setBorderRadius(cover.cornerRadius ?? 0);
+  if (!shield.getVisible()) shield.setVisible(true);
+  if (cover.view.webContents.isFocused()) shield.webContents.focus();
 }
 async function applyViewport(tab: NativePreview) {
   const wc = tab.view.webContents;
@@ -877,6 +971,7 @@ async function bounds(input: PreviewBounds) {
     tab.attached = true;
     tab.view.webContents.invalidate();
   }
+  syncBrowserShield();
   await applyViewport(tab);
   if (!tab.attached || tab.state.id !== activeTabId) return;
   tab.view.webContents.setAudioMuted(false);
@@ -1638,14 +1733,26 @@ async function start() {
       if (!tab) throw new Error("The local browser tab could not be opened.");
       return { id: tab.state.id, wc: tab.view.webContents };
     },
-    closePage: (tabId) => command({ type: "close", tabId }),
+    // Tot closing its own tab bypasses the user-facing guard that holds closes while Tot drives it.
+    closePage: async (tabId) => {
+      const tab = tabs.get(tabId);
+      if (!tab) return;
+      closeNativeTab(tab);
+      emit();
+    },
     changed: emit,
   });
   void browserAutomation.start().catch((error) => {
     browserAutomation!.error = error.message;
     emit();
   });
-  desktopWindow.once("closed", () => browserAutomation?.stop());
+  desktopWindow.once("closed", () => {
+    browserAutomation?.stop();
+    if (browserShield?.window === desktopWindow) {
+      if (!browserShield.view.webContents.isDestroyed()) browserShield.view.webContents.close();
+      browserShield = null;
+    }
+  });
   // Do not boot the old engine between app replacement and backend installation:
   // its sealed runs belong to the same coordinated update.
   if (hostingHere) {

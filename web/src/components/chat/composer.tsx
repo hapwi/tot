@@ -94,6 +94,7 @@ import { RoutineCards } from "./routine-cards";
 import { BrowserReferences } from "./browser-references";
 import {
   browserReferences,
+  withAnnotationLinks,
   isBrowserReference,
   screenshotAnnotationId,
   type BrowserReference,
@@ -353,7 +354,9 @@ function useDirectComposerController({
   const appToken = busy ? null : /(^|\s)@([^\s@]*)$/.exec(beforeCaret);
   const appOpen = Boolean(appToken && `${appToken.index}:${appToken[2]}` !== dismissedApp);
   const selectedApps = appMentionRecords(records);
-  const sendableReferences = selectedApps.length + records.filter(isRoutineReference).length;
+  const sendableReferences =
+    selectedApps.length +
+    records.filter((record) => isRoutineReference(record) || isBrowserReference(record)).length;
   const configuredProvider = useStoreSelector((store) => store.meta?.selection?.providerId ?? null);
   const providerInstance =
     typeof state.projection?.thread.modelSelection.instanceId === "string"
@@ -745,7 +748,9 @@ function useDirectComposerController({
       (!latest.current.draft.trim() &&
         !latest.current.photos.length &&
         !appMentionRecords(latest.current.records).length &&
-        !latest.current.records.some(isRoutineReference))
+        !latest.current.records.some(
+          (record) => isRoutineReference(record) || isBrowserReference(record),
+        ))
     )
       return;
     sendStarted.current = true;
@@ -781,19 +786,17 @@ function useDirectComposerController({
       onError("This persona is no longer available. Your draft is retained.");
       return;
     }
-    if (target) {
-      const text = withReplyLink(
-        withAppMentionLinks(
-          withRoutineLinks(
-            (invocation.type === "invoke" && invocation.command
-              ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
-              : draft
-            ).trim(),
-            records,
-          ),
-          records,
-        ),
+    const referencedText = (body: string) =>
+      withReplyLink(
+        withAppMentionLinks(withRoutineLinks(withAnnotationLinks(body, records), records), records),
         records,
+      );
+    if (target) {
+      const text = referencedText(
+        (invocation.type === "invoke" && invocation.command
+          ? draft.replace(/(^|\s)\/[a-z0-9-]+\b\s*/i, "$1")
+          : draft
+        ).trim(),
       );
       const photoIds = photos.map((photo) => photo.id);
       const messageId = crypto.randomUUID();
@@ -855,7 +858,7 @@ function useDirectComposerController({
         thread: state.projection.thread,
         text: withActAs(
           attachTaskReferences(
-            withReplyLink(withAppMentionLinks(withRoutineLinks(draft, records), records), records),
+            referencedText(draft),
             tasks,
           ),
           personas,

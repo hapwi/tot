@@ -22,11 +22,22 @@ type Tab = DesktopBrowserKey & {
   closed?: boolean;
   failure?: string;
   claimed?: boolean;
+  pendingRelease?: string;
   agentCreated?: boolean;
   ownerId?: string;
   claimPending?: boolean;
 };
 type Client = { id: string; device: string; response?: BrowserSink; label: string };
+/** Application-level liveness, so a device notices a path the host already dropped. */
+const SOCKET_HEARTBEAT_MS = 15000;
+function ready(socket: WebSocket) {
+  socket.send(JSON.stringify({ type: "ready", heartbeatMs: SOCKET_HEARTBEAT_MS }));
+  const heartbeat = setInterval(() => {
+    if (socket.readyState === socket.OPEN) socket.send(JSON.stringify({ type: "heartbeat" }));
+  }, SOCKET_HEARTBEAT_MS);
+  heartbeat.unref();
+  socket.once("close", () => clearInterval(heartbeat));
+}
 const device = (access: WorkClientAccess) => access.device?.deviceId ?? "local";
 const identity = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length < 500;
@@ -294,6 +305,15 @@ export class DesktopBrowsers {
         }
       this.failWaits((tab) => tab.clientId === client.id);
     });
+    // Restore released ownership if the previous connection dropped before the device saw it.
+    for (const tab of this.tabs.values())
+      if (tab.clientId === client.id && !tab.claimed && tab.pendingRelease)
+        this.write(response, {
+          type: "release-control",
+          threadId: tab.threadId,
+          tabId: tab.tabId,
+          releaseId: tab.pendingRelease,
+        });
     this.write(response, { type: "inventory" });
   }
   deviceTicket(id: unknown, access: WorkClientAccess, connected: (socket: WebSocket) => void) {
@@ -303,7 +323,7 @@ export class DesktopBrowsers {
       (socket) => {
         connected(socket);
         const sink = socketSink(socket);
-        socket.send(JSON.stringify({ type: "ready" }));
+        ready(socket);
         this.connectClient(client.id, access, sink);
         socket.on("message", (data, binary) => {
           if (client.response !== sink || sink.destroyed) return;
@@ -325,7 +345,7 @@ export class DesktopBrowsers {
       "/chat/browser-runtime/socket",
       (socket) => {
         const sink = socketSink(socket, "runtime");
-        socket.send(JSON.stringify({ type: "ready" }));
+        ready(socket);
         this.connectRuntime(sink);
         socket.on("message", (data, binary) => {
           if (this.runtime !== sink || sink.destroyed) return;
@@ -415,6 +435,13 @@ export class DesktopBrowsers {
     const id = desktopBrowserKey(key),
       tab = this.tabs.get(id);
     if (!tab || tab.clientId !== client.id) throw new Error("This tab belongs to another device.");
+    if (value.type === "control-released") {
+      if (tab.pendingRelease && tab.pendingRelease === value.releaseId) {
+        delete tab.pendingRelease;
+        this.save();
+      }
+      return;
+    }
     if (value.type === "closed") {
       const wasClosed = tab.closed;
       tab.closed = true;
@@ -709,8 +736,18 @@ export class DesktopBrowsers {
           !tab.closed,
       );
       if (!tab) throw new Error("This worker does not own that tab on this computer.");
-      tab.claimed = false;
-      this.save();
+      if (tab.claimed) {
+        tab.claimed = false;
+        tab.pendingRelease = randomUUID();
+        this.save();
+      }
+      if (tab.pendingRelease)
+        this.write(channel, {
+          type: "release-control",
+          threadId,
+          tabId: tab.tabId,
+          releaseId: tab.pendingRelease,
+        });
       return result({ status: "released", tabId: tab.tabId, device: client.label });
     }
     if (operation === "preview_claim") {

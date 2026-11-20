@@ -777,7 +777,8 @@ test("workers claim and release individual local tabs without navigating, creati
   t.mock.method(mac.res, "write", (line: string) => {
     write(line);
     const command = JSON.parse(line);
-    if (command.type === "manage-tabs") void device.command(command);
+    if (command.type === "manage-tabs" || command.type === "release-control")
+      void device.command(command);
     return true;
   });
   const list = async (thread: string) => {
@@ -878,7 +879,7 @@ test("workers claim and release individual local tabs without navigating, creati
     3,
     "each lease has native metadata, but all use the same existing local page",
   );
-  wc.ipc.emit("tot:browser-human-input");
+  assert.equal(device.controlOf("local"), "tot");
   await browsers.manage(
     mac.clientId,
     "worker-two",
@@ -887,6 +888,8 @@ test("workers claim and release individual local tabs without navigating, creati
     () => {},
     "run",
   );
+  assert.equal(device.controlOf("local"), null);
+  wc.ipc.emit("tot:browser-human-input");
   const busy = await list("worker-three");
   await assert.rejects(
     browsers.manage(

@@ -159,7 +159,10 @@ export function useComposerOverlayHost(
   const capable = Boolean(bridge?.setComposerOverlay) && hasCapability(snapshot, "composerOverlay");
   const visibleChat = coveringChat && !collapsed;
   const warm = coveringChat && nativePage && capable;
-  const want = visibleChat && warm;
+  // The native browser yields to the window while a host menu is open. Put the mini chat
+  // in that same window layer so the menu can cover it without hiding the conversation.
+  const menuOpen = useOverlayOpen(visibleChat && warm);
+  const want = visibleChat && warm && !menuOpen;
   const [position, setPosition] = useState<MiniChatPosition | null>(loadMiniChatPosition);
   const [minimized, setMinimized] = useState(false);
   const [measuredHeight, setMeasuredHeight] = useState(0);
@@ -193,9 +196,6 @@ export function useComposerOverlayHost(
     y: 0,
   });
   const acked = useRef(0);
-  // This hook lives in the shell, so watching for overlays only while the composer floats keeps every
-  // Settings or menu open from re-rendering the whole shell during its opening animation.
-  const menuOpen = useOverlayOpen(active);
   const activeNow = useRef(active);
   useLayoutEffect(() => {
     activeNow.current = active;
@@ -512,6 +512,7 @@ export function useComposerOverlayHost(
   return {
     /** The composer floats in the overlay; the work area need not reserve space for it. */
     floating: active,
+    hostMenuOpen: menuOpen,
     frame,
     maxHeight,
     minimized,
