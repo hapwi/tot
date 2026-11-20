@@ -41,14 +41,21 @@ safeStorage.isEncryptionAvailable = () => false;
 safeStorage.isAsyncEncryptionAvailable = async () => false;
 dialog.showErrorBox = (title, message) => { console.error(title, message); app.exit(1); };
 const timer = setTimeout(() => { console.error('Desktop entry never loaded its host.'); app.exit(1); }, 20000);
+let crashedContents;
 app.on('web-contents-created', (_event, contents) => {
   contents.on('did-finish-load', async () => {
     if (contents.getURL() !== ${JSON.stringify(`${origin}/`)}) return;
     try {
       const body = await contents.executeJavaScript('document.body.textContent');
       if (body !== 'Tot startup fixture') throw new Error('Unexpected desktop document.');
+      if (!crashedContents) {
+        crashedContents = contents;
+        process.kill(contents.getOSProcessId(), "SIGKILL");
+        return;
+      }
+      if (contents !== crashedContents) throw new Error('Expected the same window to recover.');
       clearTimeout(timer);
-      console.log('Real desktop entry loaded its selected host.');
+      console.log('Real desktop entry loaded its selected host. Chat recovered after renderer loss.');
       app.exit(0);
     } catch (error) { console.error(error); app.exit(1); }
   });
