@@ -1,5 +1,6 @@
 import SwiftUI
 import PhotosUI
+import GameController
 import AVFAudio
 import UniformTypeIdentifiers
 
@@ -28,6 +29,7 @@ struct ComposerView: View {
     /// Debug-only stand-in for a recording session, so layout and transitions can be checked without a microphone.
     @State private var previewVoice = false
     var maxEditorLines = 7
+    var keyboardExpansion: CGFloat = 0
 
     #if DEBUG
     private static let voicePreviewEnabled = ProcessInfo.processInfo.environment["TOT_UI_VOICE_PREVIEW"] == "1"
@@ -45,9 +47,11 @@ struct ComposerView: View {
     /// The compact glass sits this far inside the dock; expanded, it spans the dock's full width.
     static let compactInset: CGFloat = 12
 
-    private var expanded: Bool {
-        focused || !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
-        store.draft.task != nil || store.draft.pending != nil || store.personaSelectionApplies || dynamicTypeSize.isAccessibilitySize
+    private var expansion: CGFloat {
+        if !store.draft.text.isEmpty || !store.draft.photos.isEmpty || store.draft.reply != nil ||
+            store.draft.task != nil || store.draft.pending != nil || store.personaSelectionApplies ||
+            dynamicTypeSize.isAccessibilitySize || (focused && GCKeyboard.coalesced != nil) { return 1 }
+        return keyboardExpansion
     }
 
     private var voicePhase: ComposerDictation.Phase { previewVoice ? .recording : dictation.phase }
@@ -92,9 +96,9 @@ struct ComposerView: View {
             }
         }
         .glassEffect(.regular, in: .rect(cornerRadius: 26))
-        .padding(.horizontal, expanded ? 0 : Self.compactInset)
+        .padding(.horizontal, (1 - expansion) * Self.compactInset)
         // Status cards docked above follow the glass's leading edge in both sizes.
-        .preference(key: ComposerGlassInset.self, value: expanded ? 0 : Self.compactInset)
+        .preference(key: ComposerGlassInset.self, value: (1 - expansion) * Self.compactInset)
         // The plus sits outside the glass so its menu presents from the plus alone; UIKit then
         // leaves the composer drawn in place instead of morphing the whole glass into the menu.
         .overlayPreferenceValue(AttachmentSlot.self) { slot in
@@ -108,7 +112,6 @@ struct ComposerView: View {
                 }
             }
         }
-        .animation(nil, value: expanded)
         .overlay {
             if dropTargeted { RoundedRectangle(cornerRadius: 26).strokeBorder(Color.primary, lineWidth: 2) }
         }
@@ -175,7 +178,7 @@ struct ComposerView: View {
 
     private var editorInput: some View {
         @Bindable var composer = store
-        return ComposerInputLayout(expanded: expanded, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
+        return ComposerInputLayout(expansion: expansion, actionsWidth: (stopSlot || !emptyInput) ? 88 : 44) {
             Circle().fill(Color.secondary.opacity(voiceActive ? 0.16 : 0)).frame(width: 32, height: 32)
                 .animation(voiceAnimation, value: voiceActive)
                 .frame(width: 44, height: 44)
@@ -202,10 +205,10 @@ struct ComposerView: View {
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
                 .allowsHitTesting(!voiceActive)
                 .accessibilityHidden(voiceActive)
-            modelControls.opacity(expanded ? 1 : 0)
+            modelControls.opacity(max(0, (expansion - 0.5) * 2))
                 .animation(voiceAnimation) { $0.opacity(voiceActive ? 0 : 1) }
-                .allowsHitTesting(expanded && !voiceActive)
-                .accessibilityHidden(!expanded || voiceActive)
+                .allowsHitTesting(expansion > 0.9 && !voiceActive)
+                .accessibilityHidden(expansion <= 0.9 || voiceActive)
             submissionControl
             DictationWaveform(phase: voicePhase, active: voiceActive, reveal: voiceActive ? 1 : 0, level: {
                 previewVoice ? DictationWaveform.previewLevel(at: .now) : dictation.microphoneLevel()

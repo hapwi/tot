@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On iPhone, swiping down to dismiss the keyboard starts at the composer. The empty composer changes shape with the keyboard, and a draft stays at its editing width. The chat keeps following the latest reply until you scroll away.
+
 - The iPhone composer switches between compact and expanded layouts without repeatedly rewrapping the draft during the keyboard transition.
 
 - On iPhone, the dictation waveform beside Send lines up with the stop square. Starting voice turns the plus into Cancel along with the waveform, with the keyboard open or closed.
