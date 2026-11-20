@@ -19,9 +19,14 @@
   document.documentElement.classList.toggle("dark", dark);
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
   // Kept in step with src/shared/app-themes.ts by test/app-themes.test.ts: each theme's light canvas,
-  // light sidebar, dark canvas and dark sidebar. Tot Bot has no rule in themes.css.
+  // light sidebar, dark canvas and dark sidebar.
   const palettes: Record<string, string[]> = {
-    "tot-bot": ["#fafafa", "#f5f5f5", "#1c1c1c", "#1c1c1c"],
+    "tot-bot": [
+      "oklch(0.973146 0 0)",
+      "oklch(0.952131 0 0)",
+      "oklch(0.191251 0 0)",
+      "oklch(0.22645 0 0)",
+    ],
     "t3-code": ["#fcfcfc", "#fafafa", "#0a0a0a", "#000000"],
     "t3-chat": [
       "oklch(0.982446 0.010114 325.653)",
@@ -62,7 +67,7 @@
   document.documentElement.dataset.totLightTheme = light;
   document.documentElement.dataset.totDarkTheme = darkPalette;
   const palette = dark ? darkPalette : light;
-  // T3 Soft: phones paint the conversation canvas; wider windows paint the sidebar frame.
+  // Phones paint the conversation canvas; wider windows paint the sidebar frame.
   const phone = matchMedia("(max-width: 639px)").matches;
   const background = palettes[palette][(dark ? 2 : 0) + (phone ? 0 : 1)];
   document.documentElement.style.backgroundColor = background;

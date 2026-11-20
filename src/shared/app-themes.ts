@@ -1,4 +1,4 @@
-// Colour themes for Tot's interface. Tot Bot is Tot's own look and adds no overrides. The others are
+// Colour themes for Tot's interface. Tot is the default palette. The others are
 // T3 Code's bundled themes: T3 Code's default palette plus its built-in T3 Chat, Grove, Ocean, Ember
 // and Iris, copied from T3 Code's packages/shared/src/themePalettes.ts (MIT, see backend/LICENSE) at
 // commit c48825322d and reduced to the colour roles Tot maps onto its own tokens.
@@ -35,6 +35,57 @@ export type AppThemeRole = (typeof appThemeRoles)[number];
 export type AppThemeColors = Readonly<Record<AppThemeRole, string>>;
 
 export const bundledThemes = {
+  "tot-bot": {
+    label: "Tot",
+    light: {
+      canvas: "oklch(0.973146 0 0)",
+      surface: "oklch(0.988087 0 0)",
+      surfaceOverlay: "oklch(0.988087 0 0)",
+      text: "oklch(0.273936 0.005477 286.033)",
+      border: "oklch(0.907562 0.004045 286.319)",
+      input: "oklch(0.858774 0.005471 286.284)",
+      focus: "oklch(0.487701 0.217531 264.105)",
+      accent: "oklch(0.487701 0.217531 264.105)",
+      secondary: "oklch(0.964154 0 0)",
+      secondaryForeground: "oklch(0.273936 0.005477 286.033)",
+      muted: "oklch(0.964154 0 0)",
+      mutedForeground: "oklch(0.524253 0.015552 285.851)",
+      accentSurface: "oklch(0.946388 0.001333 286.374)",
+      accentSurfaceForeground: "oklch(0.210331 0.00586 285.885)",
+      messageSurface: "oklch(0.946388 0.001333 286.374)",
+      messageAction: "oklch(0.487701 0.217531 264.105)",
+      messageActionForeground: "oklch(1 0 0)",
+      error: "oklch(0.637823 0.237287 25.436)",
+      sidebar: "oklch(0.952131 0 0)",
+      sidebarForeground: "oklch(0.273936 0.005477 286.033)",
+      sidebarRowSelected: "oklch(0.979129 0 0)",
+      sidebarBorder: "oklch(0.907562 0.004045 286.319)",
+    },
+    dark: {
+      canvas: "oklch(0.191251 0 0)",
+      surface: "oklch(0.222129 0 0)",
+      surfaceOverlay: "oklch(0.222129 0 0)",
+      text: "oklch(0.970151 0 0)",
+      border: "oklch(0.260325 0 0)",
+      input: "oklch(0.285017 0 0)",
+      focus: "oklch(0.570912 0.210134 263.99)",
+      accent: "oklch(0.570912 0.210134 263.99)",
+      secondary: "oklch(0.222129 0 0)",
+      secondaryForeground: "oklch(0.970151 0 0)",
+      muted: "oklch(0.222129 0 0)",
+      mutedForeground: "oklch(0.646727 0 0)",
+      accentSurface: "oklch(0.235031 0 0)",
+      accentSurfaceForeground: "oklch(0.970151 0 0)",
+      messageSurface: "oklch(0.235031 0 0)",
+      messageAction: "oklch(0.570912 0.210134 263.99)",
+      messageActionForeground: "oklch(1 0 0)",
+      error: "oklch(0.655108 0.221148 23.473)",
+      sidebar: "oklch(0.22645 0 0)",
+      sidebarForeground: "oklch(0.963768 0.005758 264.532)",
+      sidebarRowSelected: "oklch(0.285017 0 0)",
+      sidebarBorder: "oklch(0.28908 0 0)",
+    },
+  },
   "t3-code": {
     label: "T3 Code",
     light: {
@@ -343,20 +394,13 @@ export const bundledThemes = {
   },
 } as const satisfies Record<string, { label: string; light: AppThemeColors; dark: AppThemeColors }>;
 
-export type BundledThemeId = keyof typeof bundledThemes;
-export const appThemeIds = [
-  "tot-bot",
-  ...(Object.keys(bundledThemes) as BundledThemeId[]),
-] as const;
-export type AppThemeId = "tot-bot" | BundledThemeId;
+export type AppThemeId = keyof typeof bundledThemes;
+export const appThemeIds = Object.keys(bundledThemes) as AppThemeId[];
 export const defaultAppTheme: AppThemeId = "tot-bot";
 
-export const appThemeLabels: Record<AppThemeId, string> = {
-  "tot-bot": "Tot Bot",
-  ...(Object.fromEntries(
-    Object.entries(bundledThemes).map(([id, theme]) => [id, theme.label]),
-  ) as Record<BundledThemeId, string>),
-};
+export const appThemeLabels = Object.fromEntries(
+  Object.entries(bundledThemes).map(([id, theme]) => [id, theme.label]),
+) as Record<AppThemeId, string>;
 
 export function parseAppTheme(value: unknown): AppThemeId | undefined {
   return appThemeIds.find((id) => id === value);
@@ -374,7 +418,7 @@ type SavedThemes = { palette?: unknown; lightPalette?: unknown; darkPalette?: un
 
 /**
  * A saved choice, read leniently: earlier builds saved one `palette` for both appearances, and
- * anything unknown shows Tot Bot.
+ * anything unknown shows Tot.
  */
 export function resolveThemePair(saved: SavedThemes | null | undefined): AppThemePair {
   const both = normalizeAppTheme(saved?.palette);
@@ -399,16 +443,9 @@ export function resolveThemePairSave(
   return light && dark ? { light, dark } : undefined;
 }
 
-/** Tot Bot's canvas and sidebar frame, matching :root and .dark in web/src/index.css. */
-export const totBotBackgrounds = {
-  light: { canvas: "#fafafa", sidebar: "#f5f5f5" },
-  dark: { canvas: "#1c1c1c", sidebar: "#1c1c1c" },
-} as const;
-
 /** The page colour behind the shell: phones paint the conversation canvas, wider windows the sidebar. */
 export function themeBackground(id: AppThemeId, dark: boolean, phone: boolean): string {
-  const colors = id === "tot-bot" ? totBotBackgrounds : bundledThemes[id];
-  const mode = colors[dark ? "dark" : "light"];
+  const mode = bundledThemes[id][dark ? "dark" : "light"];
   return phone ? mode.canvas : mode.sidebar;
 }
 
@@ -450,9 +487,8 @@ const tokenRoles: [token: string, role: AppThemeRole][] = [
 
 /**
  * The contents of web/src/themes.css. Each selector has the specificity of one class, the same as
- * :root and .dark in index.css: this sheet loads after index.css, so a theme replaces Tot Bot's
- * tokens, and the saved /customize sheet is adopted after both, so its overrides win. Tot Bot has
- * no rule and keeps index.css untouched.
+ * :root and .dark in index.css: this sheet loads after index.css, so a theme replaces the base
+ * tokens. The saved /customize sheet is adopted after both, so its overrides win.
  */
 export function appThemeCss(): string {
   const block = (selector: string, colors: AppThemeColors) =>

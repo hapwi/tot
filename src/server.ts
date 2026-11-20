@@ -1691,7 +1691,7 @@ const server = createServer(async (req, res) => {
         const theme = p.theme ?? store.get("preferences")?.theme ?? "system";
         if (!["system", "light", "dark"].includes(theme))
           throw new Error("Choose System, Light or Dark appearance.");
-        // A saved theme this host no longer knows shows Tot Bot; a bad request is still rejected.
+        // A saved theme this host no longer knows shows Tot; a bad request is still rejected.
         const palettes = resolveThemePairSave(stored, input);
         if (!palettes) throw new Error("Choose one of Tot's themes.");
         const customInstructions =

@@ -7,7 +7,6 @@ import { cn } from "@/lib/utils";
 import {
   appThemeLabels,
   bundledThemes,
-  totBotBackgrounds,
   type AppThemeId,
   type AppThemePair,
 } from "../../../src/shared/app-themes.ts";
@@ -26,30 +25,8 @@ type PreviewColors = {
   messageAction: string;
 };
 
-/** Tot Bot's swatch follows the companion colour, which is the accent Tot's own look uses. */
-const totBotPreview: Record<Mode, PreviewColors> = {
-  light: {
-    ...totBotBackgrounds.light,
-    surface: "#ffffff",
-    border: "#e5e5e5",
-    text: "#262626",
-    messageSurface: "#f5f5f5",
-    accent: "var(--tot-accent)",
-    messageAction: "#262626",
-  },
-  dark: {
-    ...totBotBackgrounds.dark,
-    surface: "#262626",
-    border: "#404040",
-    text: "#e5e5e5",
-    messageSurface: "#262626",
-    accent: "var(--tot-accent)",
-    messageAction: "#e5e5e5",
-  },
-};
-
 export function themePreviewColors(id: AppThemeId, mode: Mode): PreviewColors {
-  return id === "tot-bot" ? totBotPreview[mode] : bundledThemes[id][mode];
+  return bundledThemes[id][mode];
 }
 
 // The blurred swatch is T3 Code's theme preview circle (packages/shared/src/themePreview.ts and
