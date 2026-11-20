@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Tapping an iPhone notification opens Tot safely and routes to the alert after the app becomes active.
+
+- iPhone result cards show the same brand logos as desktop, including Vercel, in light and dark mode.
+- Projects in iPhone Settings opens with saved repository folders while the list and custom icons refresh.
+
 ## 0.36.2 - 2026-11-20
 
 Published as [`v0.36.2`](https://github.com/hapwi/tot/releases/tag/v0.36.2) from `1d8663dd25d11ac28746411e35d25c0f3e08837b`. GitHub release `452309307` was marked Latest stable with twelve verified assets.

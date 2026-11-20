@@ -18,7 +18,7 @@ final class NativeNotifications {
     private(set) var route: Route?
     private var heartbeat: Task<Void, Never>?
 
-    struct Route: Identifiable, Equatable {
+    struct Route: Identifiable, Equatable, Sendable {
         let instanceId: String
         let environmentId: String
         let threadId: String
@@ -41,14 +41,15 @@ final class NativeNotifications {
 
     func received(token: Data) { self.token = token.map { String(format: "%02x", $0) }.joined() }
     func failed(_ error: Error) { message = "Apple registration failed. \(error.localizedDescription)" }
-    func opened(_ values: [AnyHashable: Any]) {
+    nonisolated static func openedRoute(_ values: [AnyHashable: Any]) -> Route? {
         guard let value = values["tot"] as? [String: Any], let instance = value["instanceId"] as? String,
               let environment = value["environmentId"] as? String, let thread = value["threadId"] as? String,
-              let kind = value["kind"] as? String else { return }
-        route = Route(instanceId: instance, environmentId: environment, threadId: thread,
-                      workId: value["workId"] as? String, requestKey: value["requestKey"] as? String, kind: kind,
-                      routineId: value["routineId"] as? String, routineRunId: value["routineRunId"] as? String)
+              let kind = value["kind"] as? String else { return nil }
+        return Route(instanceId: instance, environmentId: environment, threadId: thread,
+                     workId: value["workId"] as? String, requestKey: value["requestKey"] as? String, kind: kind,
+                     routineId: value["routineId"] as? String, routineRunId: value["routineRunId"] as? String)
     }
+    func opened(_ route: Route) { self.route = route }
     func clearRoute() { route = nil }
 
     func setCategory(_ category: String, on: Bool, store: TotStore) async {
@@ -180,10 +181,13 @@ final class NotificationsDelegate: NSObject, UIApplicationDelegate, UNUserNotifi
         NativeNotifications.shared.failed(error)
     }
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions { [] }
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        let data = try? JSONSerialization.data(withJSONObject: response.notification.request.content.userInfo)
-        await MainActor.run {
-            if let data, let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { NativeNotifications.shared.opened(values) }
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping @Sendable () -> Void) {
+        let route = NativeNotifications.openedRoute(response.notification.request.content.userInfo)
+        Task { @MainActor in
+            if let route { NativeNotifications.shared.opened(route) }
+            // UIKit restores the window inside this callback. Finish on the main thread even for an unknown payload.
+            completionHandler()
         }
     }
 }

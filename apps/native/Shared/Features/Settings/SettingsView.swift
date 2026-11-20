@@ -42,6 +42,7 @@ struct SettingsView: View {
         }
         .fullScreenCover(isPresented: $showBrowser) { BrowserView(model: browser) }
         .searchable(text: $query, prompt: "Search settings")
+        .task(id: store.api.map(ObjectIdentifier.init)) { await store.api?.warmProjectFolders() }
         .navigationTitle("Settings").navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: WorkerReference.self) { WorkerThreadView(worker: $0) }
     }

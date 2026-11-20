@@ -2,13 +2,14 @@ import SwiftUI
 
 struct HostPanelView: View {
     @Environment(\.conversationTheme) private var theme
+    @Environment(TotStore.self) private var store
     let panel: HostPanel
     var taskID: String? = nil
 
     var body: some View {
         Group {
             switch panel {
-            case .projects: NativeProjects()
+            case .projects: NativeProjects().id(store.api.map(ObjectIdentifier.init))
             case .routines: NativeRoutines()
             case .personas: NativePersonas()
             case .providers: NativeProviders()

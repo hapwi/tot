@@ -14,11 +14,11 @@ struct ProjectIconView: View {
 
     var body: some View {
         Group {
-            if version == nil || missing {
-                Image(systemName: "folder").resizable().scaledToFit().foregroundStyle(.secondary)
-            } else if let image {
+            if let image, version != nil, !missing {
                 Image(decorative: image, scale: 2).resizable().scaledToFit().clipShape(.rect(cornerRadius: 2))
-            } else { Color.clear }
+            } else {
+                Image(systemName: "folder").resizable().scaledToFit().foregroundStyle(.secondary)
+            }
         }
         .frame(width: 14, height: 14)
         .accessibilityHidden(true)

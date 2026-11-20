@@ -181,17 +181,32 @@ private struct ResultFields: View {
     }
 }
 
-/// Source-confirmed artwork; a neutral initial when it is absent or fails, never a guessed logo.
+/// Prefer supplied artwork, then the same offline brand mark as desktop, then an initial.
 private struct ResultLogo: View {
     @Environment(\.conversationTheme) private var theme
     let url: URL?
     let name: String
     var size: CGFloat = 24
 
+    private static let brandBundle = Bundle.main.url(forResource: "BrandMarks", withExtension: "bundle",
+                                                      subdirectory: "HostPanels").flatMap(Bundle.init(url:))
+
+    private var brandImage: Image? {
+        let key = name.lowercased().filter { !$0.isWhitespace }
+        guard !key.isEmpty, let bundle = Self.brandBundle,
+              let image = UIImage(named: key, in: bundle, compatibleWith: nil) else { return nil }
+        return Image(uiImage: image)
+    }
+
     var body: some View {
         AsyncImage(url: url) { phase in
             if let image = phase.image { image.resizable().scaledToFit() }
-            else {
+            else if let brandImage {
+                brandImage.resizable().scaledToFit()
+                    .frame(width: size * 0.55, height: size * 0.55)
+                    .frame(width: size, height: size)
+                    .background(theme.muted, in: .rect(cornerRadius: size * 0.25))
+            } else {
                 Text(name.prefix(1).uppercased()).font(.tot(.caption, weight: .medium))
                     .foregroundStyle(theme.mutedForeground)
                     .frame(width: size, height: size).background(theme.muted, in: .circle)

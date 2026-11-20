@@ -114,15 +114,15 @@ extension ProtocolChecks {
         print("Markdown: block quote separation, headings, literal fenced and partial streamed code, lists, native links: passed")
 
         let facts = #"{"type":"facts","title":"Week 11 injury update","rows":[{"label":"Bijan Robinson","value":"Questionable"}],"source":{"label":"ESPN","url":"https://espn.com"}}"#
-        let reply = "Here is the update.\n\n```tot-result\n\(facts)\n```\n\nStart **Bijan** if he plays.\n\n```json\n{\"literal\": true}\n```"
-        let segments = ResultSegment.split(reply)
+        let resultReply = "Here is the update.\n\n```tot-result\n\(facts)\n```\n\nStart **Bijan** if he plays.\n\n```json\n{\"literal\": true}\n```"
+        let segments = ResultSegment.split(resultReply)
         check(segments.count == 3, "Prose, card and later prose with genuine code keep their order")
         if case .card(let card) = segments[1] { check(card.title == "Week 11 injury update") } else { check(false, "A valid tot-result block is a native card") }
         if case .markdown(let code) = segments[2] { check(code.hasPrefix("Start **Bijan**") && code.contains("```json")) } else { check(false, "Other fenced code stays Markdown") }
         check(ResultSegment.split("Before\n\n```tot-result\n{\"type\":\"facts\"}\n```") == [.markdown("Before")], "Invalid presentation data is hidden, not shown as code")
         check(ResultSegment.split("Streaming\n\n```tot-result\n{\"type\":\"fa") == [.markdown("Streaming")], "A still-streaming block stays hidden")
         check(ResultSegment.split("````md\n```tot-result\n\(facts)\n```\n````").count == 1, "An example inside a longer fence stays literal")
-        check(!ResultSegment.prose(reply).contains("tot-result"))
+        check(!ResultSegment.prose(resultReply).contains("tot-result"))
         check(TotResultCard(json: #"{"type":"score","league":"NFL","status":"final","teams":[{"name":"A","score":116.6},{"name":"B","score":98.25}],"source":{"label":"Sleeper"}}"#) != nil)
         check(TotResultCard(json: #"{"type":"score","league":"NFL","status":"final","teams":[{"name":"A","score":null},{"name":"B","score":3}],"source":{"label":"Sleeper"}}"#) == nil, "A final score needs both scores")
         check(TotResultCard(json: #"{"type":"agenda","title":"Today","timeZone":"America/New_York","events":[{"title":"Standup","allDay":null}],"source":{"label":"Calendar"}}"#) != nil)

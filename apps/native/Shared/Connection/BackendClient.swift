@@ -3,6 +3,7 @@ import Foundation
 @MainActor
 final class BackendClient {
     let record: ConnectionRecord
+    let projectFolders: ProjectFolders
     private var projectIcons: [String: Data] = [:]
     private let settingsData = NSCache<NSString, NSData>()
     private var settingsReads: [String: (id: UUID, task: Task<Data, Error>)] = [:]
@@ -14,6 +15,7 @@ final class BackendClient {
     init(record: ConnectionRecord, configuration: URLSessionConfiguration = .ephemeral) {
         settingsData.totalCostLimit = 12 * 1024 * 1024
         self.record = record
+        projectFolders = ProjectFolders(record: record)
         let config = configuration
         config.httpShouldSetCookies = false
         config.urlCache = nil
@@ -23,6 +25,7 @@ final class BackendClient {
 
     func close() {
         closed = true
+        projectFolders.clear()
         for read in settingsReads.values { read.task.cancel() }
         settingsReads.removeAll()
         latestSettingRead.removeAll()
@@ -94,15 +97,31 @@ final class BackendClient {
         do {
             let data = try await task.value
             if latestSettingRead[key] == id {
+                if key == "/api/projects" { projectFolders.accept(data) }
                 settingsData.setObject(data as NSData, forKey: key as NSString, cost: data.count)
             }
             return data
         } catch {
             if latestSettingRead[key] == id, case TotError.http(let status, _) = error, [401, 403].contains(status) {
+                if key == "/api/projects" { projectFolders.clear() }
                 settingsData.removeObject(forKey: key as NSString)
             }
             throw error
         }
+    }
+
+    func forgetProjectFolders() {
+        let path = "/api/projects"
+        latestSettingRead[path] = nil
+        settingsReads.removeValue(forKey: path)?.task.cancel()
+        settingsData.removeObject(forKey: path as NSString)
+        projectFolders.clear()
+    }
+
+    func warmProjectFolders() async {
+        let path = "/api/projects"
+        guard settingsData.object(forKey: path as NSString) == nil else { return }
+        _ = try? await readSetting(path, cacheAs: path)
     }
 
     func warmSettings() {

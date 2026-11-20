@@ -700,6 +700,7 @@ final class TotStore {
                 guard !Task.isCancelled, self.api === api, streamID == id else { return }
                 if (error as? TotError)?.requiresPairing == true {
                     if let instance = connection?.instanceId { try? ConversationSnapshot.remove(instance) }
+                    api.forgetProjectFolders()
                     stopWatchingNetwork()
                     retireConversationSocket(); limits?.close(forget: true); phase = "Pairing required"; state = nil; restoredSnapshot = false; rebuildConversation(); self.error = error.localizedDescription
                     return
