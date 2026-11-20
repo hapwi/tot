@@ -10,7 +10,7 @@ Native alerts use Apple Push Notification service, independently of browser Web 
 
 On the host, set `TOT_APNS_CREDENTIALS_FILE` to a private JSON file containing `keyId`, `teamId` and `privateKey` (the APNs-enabled `.p8` PEM). Keep it outside the source checkout and installed program files with permissions restricted to the host owner. Configure `TOT_APNS_TOPIC` and `TOT_APNS_ENVIRONMENT` to match the app. Never include these credentials in releases, logs, or chat. Existing host updates retain these environment settings.
 
-Alerts contain generic status text. Revoked devices stop receiving them. Temporary Apple rejections retry with a bounded delay; uncertain sends are retained without blind replay. Delivery status is visible in Notifications settings. Notification delivery never replaces the durable conversation or proves the user read a result.
+Alerts identify the routine or project task when a name is available. Choose alerts for chat replies, project work, routine results, and questions or approvals in Notifications settings. Revoked devices stop receiving them. Temporary Apple rejections retry with a bounded delay; uncertain sends are retained without blind replay. Delivery status is visible in Notifications settings. Notification delivery never replaces the durable conversation or proves the user read a result.
 
 ## Returning to Tot
 

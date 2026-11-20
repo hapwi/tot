@@ -8,6 +8,11 @@ final class NativeNotifications {
     private(set) var token: String?
     private(set) var enabled = false
     private(set) var message = "Enable alerts when work finishes or needs your input."
+    private(set) var categories: Set<String>?
+    private(set) var authorized = false
+    private(set) var hostReady = false
+    private(set) var updating = false
+    private var revision = 0
     private(set) var route: Route?
     private var heartbeat: Task<Void, Never>?
 
@@ -18,13 +23,16 @@ final class NativeNotifications {
         let workId: String?
         let requestKey: String?
         let kind: String
-        var id: String { instanceId + environmentId + threadId + kind }
+        let routineId: String?
+        let routineRunId: String?
+        var id: String { [instanceId, environmentId, threadId, kind, routineRunId ?? "", requestKey ?? "", workId ?? ""].joined(separator: "|") }
     }
     private struct Status: Decodable, Sendable {
         struct Delivery: Decodable, Sendable { let state: String; let statusCode: Int? }
         let configured: Bool
         let environment: String?
         let topic: String?
+        let categories: [String]?
         let subscribed: Bool
         let lastDelivery: Delivery?
     }
@@ -36,20 +44,47 @@ final class NativeNotifications {
               let environment = value["environmentId"] as? String, let thread = value["threadId"] as? String,
               let kind = value["kind"] as? String else { return }
         route = Route(instanceId: instance, environmentId: environment, threadId: thread,
-                      workId: value["workId"] as? String, requestKey: value["requestKey"] as? String, kind: kind)
+                      workId: value["workId"] as? String, requestKey: value["requestKey"] as? String, kind: kind,
+                      routineId: value["routineId"] as? String, routineRunId: value["routineRunId"] as? String)
     }
     func clearRoute() { route = nil }
 
-    func enable(store: TotStore) async {
+    func setCategory(_ category: String, on: Bool, store: TotStore) async {
+        guard !updating, let api = store.api, var choices = categories else { return }
+        updating = true; revision += 1
+        defer { updating = false }
+        if on { choices.insert(category) } else { choices.remove(category) }
+        do {
+            try await api.post("/api/push/native", ["categories": Array(choices).sorted()])
+            categories = choices
+        } catch { message = "Couldn’t save alert preferences. Try again when connected." }
+    }
+
+    func setEnabled(_ on: Bool, store: TotStore) async {
+        guard !updating, let instance = store.connection?.instanceId else { return }
+        updating = true; revision += 1
+        defer { updating = false }
+        let key = "Tot.notifications.\(instance)"
+        if on {
+            UserDefaults.standard.set(true, forKey: key)
+            await enable(store: store)
+        } else {
+            UserDefaults.standard.set(false, forKey: key)
+            await disable(store: store)
+            if enabled { UserDefaults.standard.set(true, forKey: key) }
+        }
+    }
+
+    private func enable(store: TotStore) async {
         do {
             let granted = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             guard granted else { message = "Notifications are off in iPhone Settings → Tot → Notifications."; return }
             UIApplication.shared.registerForRemoteNotifications()
-            await synchronize(store: store, active: true)
+            await synchronize(store: store, active: true, fromSettings: true)
         } catch { message = error.localizedDescription }
     }
 
-    func disable(store: TotStore) async {
+    private func disable(store: TotStore) async {
         guard let api = store.api else { return }
         do {
             try await api.post("/api/push/native", ["enabled": false])
@@ -73,10 +108,16 @@ final class NativeNotifications {
         }
     }
 
-    func synchronize(store: TotStore, active: Bool) async {
+    func synchronize(store: TotStore, active: Bool, fromSettings: Bool = false) async {
+        guard fromSettings || !updating else { return }
+        let generation = revision
         guard !store.restoredSnapshot, store.phase == "Connected", let api = store.api else { return }
         do {
             let status: Status = try await api.get("/api/push/native")
+            guard generation == revision, store.api === api else { return }
+            categories = status.categories.map { Set($0) }
+            hostReady = status.configured && status.topic == Bundle.main.bundleIdentifier &&
+                status.environment == Bundle.main.object(forInfoDictionaryKey: "TotPushEnvironment") as? String
             enabled = status.subscribed
             guard status.configured else { message = "Apple push needs configuration on your Tot host."; return }
             guard status.topic == Bundle.main.bundleIdentifier,
@@ -84,7 +125,9 @@ final class NativeNotifications {
                 message = "The host’s Apple push setup does not match this app build."; return
             }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
-            guard settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional else {
+            guard generation == revision, store.api === api else { return }
+            authorized = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            guard authorized else {
                 if status.subscribed { try await api.post("/api/push/native", ["enabled": false]); enabled = false }
                 message = settings.authorizationStatus == .denied ? "Allow notifications in iPhone Settings → Tot → Notifications." : "Enable alerts when work finishes or needs your input."
                 return
@@ -99,8 +142,8 @@ final class NativeNotifications {
                 try await api.post("/api/push/native", ["token": token, "focused": active])
                 enabled = true
                 if let delivery = status.lastDelivery, ["failed", "uncertain", "retry"].contains(delivery.state) {
-                    message = delivery.state == "retry" ? "Apple delivery is temporarily unavailable. The host will retry." : "The last Apple notification was not confirmed. Check the host’s push setup; your results remain in Tot."
-                } else { message = "Alerts are enabled for completed work and requests that need your reply." }
+                    message = delivery.state == "retry" ? "Apple delivery is temporarily unavailable. The host will retry." : "The last Apple notification was not confirmed. Your results are available in Tot."
+                } else { message = "Alerts are on while Tot is in the background." }
             } else { UIApplication.shared.registerForRemoteNotifications(); message = "Registering with Apple…" }
         } catch { message = "Notification setup could not reach the host. \(error.localizedDescription)" }
     }

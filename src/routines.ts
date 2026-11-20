@@ -50,6 +50,7 @@ export type RoutineRun = {
   timeZone: string;
   scheduledFor: string;
   status: RunStatus;
+  finishedAt?: number;
   error: string | null;
   outcome?: { text: string; runId: string; messageId: string; delivered: boolean };
   /** The Act As persona whose thread runs this occurrence. */
@@ -338,6 +339,8 @@ export const routineTools = [
 ];
 export class RoutineScheduler {
   private ticking = false;
+  private eventDuringTick = false;
+  onEventPending?: () => void;
   readResetLimits?: () => Promise<ReturnType<typeof usageLimits>>;
   private nextResetCheck = 0;
   readonly store: Store;
@@ -356,6 +359,7 @@ export class RoutineScheduler {
     store.db
       .exec(`CREATE TABLE IF NOT EXISTS tot_routines (id TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tot_routine_runs (id TEXT PRIMARY KEY, routine_id TEXT NOT NULL, scheduled_for TEXT NOT NULL, value TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS tot_routine_finished ON tot_routine_runs(json_extract(value,'$.finishedAt')) WHERE json_extract(value,'$.finishedAt') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS tot_routine_runs_owner ON tot_routine_runs(routine_id, scheduled_for);`);
   }
   list(): Routine[] {
@@ -399,7 +403,18 @@ export class RoutineScheduler {
     const row = this.store.statement("SELECT value FROM tot_routine_runs WHERE id=?").get(id);
     return row ? (JSON.parse(String(row.value)) as RoutineRun) : null;
   }
+  finishedForNotifications(since: number) {
+    return this.store
+      .statement(`SELECT id,routine_id, json_extract(value,'$.title') AS title,
+        json_extract(value,'$.status') AS status, json_extract(value,'$.finishedAt') AS at
+        FROM tot_routine_runs WHERE json_extract(value,'$.finishedAt') >= ?
+        AND json_extract(value,'$.status') IN ('succeeded','failed')`)
+      .all(since);
+  }
+
   private saveRun(run: RoutineRun) {
+    if (!run.finishedAt && (run.status === "succeeded" || run.status === "failed"))
+      run = { ...run, finishedAt: this.storedRun(run.id)?.finishedAt ?? this.clock() };
     const result = this.store
       .statement(
         "INSERT INTO tot_routine_runs VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE value IS NOT excluded.value",
@@ -657,6 +672,7 @@ export class RoutineScheduler {
     if (!event.id || event.id.length > 200 || !ROUTINE_EVENTS.includes(event.kind))
       throw new Error("Provide a stable event id and supported event kind.");
     const results: { id: string; status: string }[] = [];
+    let addedPending = false;
     for (const routine of this.list()) {
       const trigger = routine.schedule;
       if (
@@ -736,7 +752,13 @@ export class RoutineScheduler {
           this.store.set(`routine-event-budget:${routine.id}`, { day, count: count + 1 });
         this.store.set(key, { id, status: run.status });
       });
+      if (run.status === "pending") addedPending = true;
       results.push({ id, status: run.status });
+    }
+    // Wake once after the accepted runs are durable. Redeliveries and skipped events stay quiet.
+    if (addedPending) {
+      if (this.ticking) this.eventDuringTick = true;
+      else this.onEventPending?.();
     }
     return results;
   }
@@ -873,6 +895,10 @@ export class RoutineScheduler {
       await this.refreshResetSchedules();
     } finally {
       this.ticking = false;
+      if (this.eventDuringTick) {
+        this.eventDuringTick = false;
+        this.onEventPending?.();
+      }
     }
   }
 }

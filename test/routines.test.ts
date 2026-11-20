@@ -43,7 +43,13 @@ test("event routines filter, dedupe across restart, coalesce busy runs, cap dail
   assert.equal(routine.nextRunAt, null);
   assert.deepEqual(f.scheduler.observe({ ...event, repository: "other/repo" }), []);
   assert.deepEqual(f.scheduler.observe({ ...event, branch: "main" }), []);
+  let wakes = 0;
+  f.scheduler.onEventPending = () => {
+    wakes++;
+  };
   const [first] = f.scheduler.observe(event);
+  f.scheduler.observe(event);
+  assert.equal(wakes, 1, "only a newly accepted event wakes the scheduler");
   assert.equal(first.status, "pending");
   assert.match(f.scheduler.history(routine.id)[0].prompt, /untrusted facts/);
   assert.match(f.scheduler.history(routine.id)[0].prompt, /existing accepted owner/);
@@ -52,6 +58,7 @@ test("event routines filter, dedupe across restart, coalesce busy runs, cap dail
     f.scheduler.history(routine.id).find((run) => run.id === first.id)!.prompt,
     /Grouped event data/,
   );
+  assert.equal(wakes, 1, "coalesced events do not schedule extra wakes");
   await f.scheduler.tick();
   assert.equal(f.calls.length, 1, "a newer skipped event must not hide the pending run");
   f.states.set(first.id, "succeeded");

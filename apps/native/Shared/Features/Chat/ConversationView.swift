@@ -172,7 +172,7 @@ struct ConversationView: View {
                 // Web `REPLY_JUMP_EVENT`: show the replied response; reading it pauses live follow.
                 guard let target else { return }
                 store.jumpTarget = nil
-                guard let index = allRows.firstIndex(where: { $0.contains(message: target) }) else { return }
+                guard let index = allRows.firstIndex(where: { $0.id == target || $0.contains(message: target) }) else { return }
                 let row = allRows[index]
                 following = false
                 if index < start {
