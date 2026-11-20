@@ -288,42 +288,42 @@ export function prepareDeveloperBrief(
     ? focusedScope(input.coordination, assignmentWorkId)
     : null;
   const project = matches[0]?.project;
-  const contract =
-    project?.workspaceRoot &&
-    checkedTaskContract(
-      {
-        version: 1,
-        workId: assignmentWorkId,
-        projectId,
-        workspaceRoot: project.workspaceRoot,
-        goal: input.intendedBehavior,
-        scope: coordination?.files ?? ["*"],
-        constraints: [
-          ...(input.readOnly
-            ? [
-                "Read only: inspect and report. Do not modify, create or delete files, commit or push.",
-              ]
-            : []),
-          ...(input.constraints ?? [
-            "Preserve accepted user scope, repository rules, stops and action-specific authority.",
-          ]),
-        ].slice(0, 20),
-        doneWhen: input.acceptanceCriteria,
-        requiredEvidence:
-          input.checksNotApplicable === undefined
-            ? {
-                checks: "required",
-                ...(input.checkCommands ? { commands: input.checkCommands } : {}),
-              }
-            : {
-                checks: "not-applicable",
-                reason: input.checksNotApplicable,
-                ...(input.checkCommands ? { commands: input.checkCommands } : {}),
-              },
-        ...(input.readOnly ? { readOnly: true } : {}),
-      },
-      { workId: assignmentWorkId, projectId: project.id, workspaceRoot: project.workspaceRoot },
-    );
+  const contract = project?.workspaceRoot
+    ? checkedTaskContract(
+        {
+          version: 1,
+          workId: assignmentWorkId,
+          projectId,
+          workspaceRoot: project.workspaceRoot,
+          goal: input.intendedBehavior,
+          scope: coordination?.files ?? ["*"],
+          constraints: [
+            ...(input.readOnly
+              ? [
+                  "Read only: inspect and report. Do not modify, create or delete files, commit or push.",
+                ]
+              : []),
+            ...(input.constraints ?? [
+              "Preserve accepted user scope, repository rules, stops and action-specific authority.",
+            ]),
+          ].slice(0, 20),
+          doneWhen: input.acceptanceCriteria,
+          requiredEvidence:
+            input.checksNotApplicable === undefined
+              ? {
+                  checks: "required",
+                  ...(input.checkCommands ? { commands: input.checkCommands } : {}),
+                }
+              : {
+                  checks: "not-applicable",
+                  reason: input.checksNotApplicable,
+                  ...(input.checkCommands ? { commands: input.checkCommands } : {}),
+                },
+          ...(input.readOnly ? { readOnly: true } : {}),
+        },
+        { workId: assignmentWorkId, projectId: project.id, workspaceRoot: project.workspaceRoot },
+      )
+    : undefined;
   const target = projectId
     ? recordTaskTarget(
         store,

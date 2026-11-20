@@ -55,6 +55,21 @@ function tabSite(value: string) {
   }
   return "local or blank page";
 }
+/** Prefer the exact page, then another page of this task on the same web origin. */
+function matchingPage<T extends { navStatus?: { url?: string } | { _tag: string } }>(
+  pages: readonly T[],
+  url: unknown,
+) {
+  if (typeof url !== "string") return;
+  const site = tabSite(url);
+  if (site === "local or blank page") return;
+  const address = (page: T) =>
+    page.navStatus && "url" in page.navStatus ? page.navStatus.url : undefined;
+  return (
+    pages.findLast((page) => address(page) === url) ??
+    pages.findLast((page) => tabSite(address(page) ?? "") === site)
+  );
+}
 const unavailable = (value: NativeResult) => {
   if (value.isError) return false;
   if (isRecord(value.structuredContent)) return value.structuredContent.available === false;
@@ -160,8 +175,7 @@ export class DesktopBrowsers {
   }
   private browserThreads() {
     const owners = new Set<string>();
-    for (const tab of this.tabs.values())
-      if (!tab.closed && tab.claimed) owners.add(tab.threadId);
+    for (const tab of this.tabs.values()) if (!tab.closed && tab.claimed) owners.add(tab.threadId);
     for (const key of this.hostOwners.keys()) owners.add(JSON.parse(key)[0]);
     return [...owners];
   }
@@ -1030,6 +1044,7 @@ export class DesktopBrowsers {
     );
     let tab: Tab | undefined;
     let reused = false;
+    let alreadyOnPage = false;
     if (name === "preview_open") {
       tab =
         args.tabId !== undefined
@@ -1041,6 +1056,33 @@ export class DesktopBrowsers {
         throw new Error(
           "That tab is closed or unavailable on the requesting computer. If browser work must continue, open a new background tab unless the user asked you to stop.",
         );
+      if (
+        args.tabId === undefined &&
+        args.reuseExistingTab === undefined &&
+        typeof args.url === "string" &&
+        owned.length
+      ) {
+        const { sessions } = await this.chat.rpc.request("preview.list", { threadId });
+        if (this.connected(clientId).response !== channel || this.runtime !== runtime)
+          throw this.connectionChanged();
+        discovery?.assertCurrent();
+        const candidates = owned.filter(
+          (item) =>
+            item.agentCreated &&
+            item.claimed &&
+            !item.closed &&
+            !item.pendingRelease &&
+            !item.claimPending &&
+            (!ownerId || item.ownerId === ownerId),
+        );
+        const page = matchingPage(
+          sessions.filter((session) => candidates.some((item) => item.tabId === session.tabId)),
+          args.url,
+        );
+        tab = page && candidates.find((item) => item.tabId === page.tabId);
+        alreadyOnPage =
+          !!page?.navStatus && "url" in page.navStatus && page.navStatus.url === args.url;
+      }
       reused = Boolean(tab);
       if (!tab) {
         tab = await this.open(clientId, threadId, args, true, false, ownerId);
@@ -1122,7 +1164,7 @@ export class DesktopBrowsers {
       tab.claimed = true;
       this.save();
     }
-    if (reused && typeof args.url === "string") {
+    if (reused && !alreadyOnPage && typeof args.url === "string") {
       const navigated = await invoke("preview_navigate", { tabId: tab.tabId, url: args.url });
       if (navigated.isError) return navigated;
     }
@@ -1259,24 +1301,58 @@ export class DesktopBrowsers {
     if (args.tabId !== undefined && !tab)
       throw new Error("That tab belongs to a desktop device. Open a browser on this client.");
     if (name === "preview_open") {
+      const matching =
+        args.tabId === undefined && args.reuseExistingTab === undefined
+          ? matchingPage(
+              owned.filter(
+                (item) =>
+                  this.hostOwners.get(desktopBrowserKey({ threadId, tabId: item.tabId })) ===
+                    (ownerId ?? threadId) &&
+                  (item.profileId ?? "default") === (args.profileId ?? "default"),
+              ),
+              args.url,
+            )
+          : undefined;
+      const target =
+        matching ?? (args.tabId !== undefined || args.reuseExistingTab === true ? tab : undefined);
       const value = await invoke(name, {
         ...args,
         // Autonomous Tot/persona browsing must not reveal the work area by default.
         open: args.open ?? args.show ?? false,
         profileId: args.profileId ?? "default",
-        ...(tab && (args.tabId !== undefined || args.reuseExistingTab === true)
-          ? { tabId: tab.tabId, reuseExistingTab: true }
-          : { reuseExistingTab: false }),
+        ...(matching?.navStatus &&
+        "url" in matching.navStatus &&
+        matching.navStatus.url === args.url
+          ? { url: undefined }
+          : {}),
+        ...(target ? { tabId: target.tabId, reuseExistingTab: true } : { reuseExistingTab: false }),
       });
       const next = await this.chat.rpc.request("preview.list", { threadId });
-      if (!value.isError) {
+      if (!value.isError && !target) {
         const previous = new Set(sessions.map((item) => item.tabId));
-        for (const item of next.sessions)
-          if (!item.desktopRequired && !previous.has(item.tabId))
-            this.hostOwners.set(
-              desktopBrowserKey({ threadId, tabId: item.tabId }),
-              ownerId ?? threadId,
-            );
+        const created = next.sessions.filter(
+          (item) => !item.desktopRequired && !previous.has(item.tabId),
+        );
+        let opened = value.structuredContent;
+        if (!isRecord(opened)) {
+          const block = value.content?.find((item) => item.type === "text");
+          try {
+            opened = JSON.parse(String(block?.text));
+          } catch {
+            // Older providers may omit the structured preview status.
+          }
+        }
+        const openedId = isRecord(opened) ? opened.tabId : undefined;
+        const page = openedId
+          ? created.find((item) => item.tabId === openedId)
+          : created.length === 1
+            ? created[0]
+            : undefined;
+        if (page)
+          this.hostOwners.set(
+            desktopBrowserKey({ threadId, tabId: page.tabId }),
+            ownerId ?? threadId,
+          );
         while (this.hostOwners.size > 128)
           this.hostOwners.delete(this.hostOwners.keys().next().value!);
         this.store.set("browser-host-task-owners", Object.fromEntries(this.hostOwners));

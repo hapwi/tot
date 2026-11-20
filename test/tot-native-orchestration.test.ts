@@ -1057,10 +1057,16 @@ test("registered personas have native browser tools with exact per-request devic
   f.chat.nativeMcp.bindPersonaBrowser(threadId, "queued-message", "other-input");
   await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
   assert.equal(routed[1]?.[0], "device-one");
+  Object.assign(f.chat.nativeMcp.browsers!, {
+    workerTabClient: (_thread: string, tab: string) =>
+      tab === "persona-tab" ? "device-one" : undefined,
+  });
   // Only an accepted steer in this same run may select the follow-up's device.
   projection.messages.push(nativeMessage("queued-message", { threadId, runId: "persona-run" }));
   await f.invoke("tot_browser_open", { url: "https://sleeper.com" }, claims);
   assert.equal(routed.at(-1)?.[0], "device-two");
+  await f.invoke("tot_browser_open", { tabId: "persona-tab" }, claims);
+  assert.equal(routed.at(-1)?.[0], "device-one");
   projection.messages.pop();
   // A phone/PWA has no local native browser; its persona can use a connected workstation.
   f.store.set("work-client:input", { nativePreview: false });

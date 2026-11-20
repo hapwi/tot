@@ -94,7 +94,7 @@ const descriptions: Record<string, string> = {
   preview_status:
     "Report this request's browser tabs with URL, title, loading, control owner, dialog and attachment state. Pass tabId for a specific owned tab. Without an owned tab on the requesting desktop, existingTabs lists local tabs you can identify and claim. Use tot_browser_list first when the user refers to the current tab or another existing tab. attached=false means the debugger is still disconnected.",
   preview_open:
-    "Open a new background Tot browser tab. For independent work at a known URL, open your own tab even if someone else is using that site. Claim an existing tab only when you need that particular tab’s live state. Pass tabId or explicitly request reuse to continue an owned tab. Inspect the returned tabId directly when asked to check a page. Workers doing a separate check open the URL in their own tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. Separate independent jobs by tab.",
+    "Open a URL in the background. Continue in the same owned tab for successive steps. By default an open reuses this task’s page on the same site, or creates its own tab. For a parallel check needing another tab, pass reuseExistingTab=false. Claim an existing tab only when you need that particular tab’s live state. Pass tabId or explicitly request reuse to continue an owned tab. Inspect the returned tabId directly when asked to check a page. Workers doing a separate check open the URL in their own tab. Pass url to load it. Set open=true only when the user asks to see the page. Reuse your owned tab for another route of the same check. Use the exact preview origin to preserve its sign-in. Separate independent jobs by tab.",
   preview_navigate:
     "Navigate a Tot browser tab, selected by tabId or the most recent tab. Pass exactly one of url, or target {kind:'environment-port',port}. Prefer tot_browser_act to navigate and observe together with domContentLoaded readiness. Localhost means the browser's own computer.",
   preview_snapshot:
@@ -130,8 +130,11 @@ export function totBrowserTools(tools: McpTool[]): McpTool[] {
           tool.name === "preview_open" &&
           isRecord(inputSchema.properties) &&
           isRecord(inputSchema.properties.reuseExistingTab)
-        )
-          inputSchema.properties.reuseExistingTab.default = false;
+        ) {
+          delete inputSchema.properties.reuseExistingTab.default;
+          inputSchema.properties.reuseExistingTab.description =
+            "Omit to reuse this task’s tab on the same site. Set false for a separate parallel tab, or pass tabId to continue in a particular tab.";
+        }
         return {
           ...definition,
           name: totName(tool.name),

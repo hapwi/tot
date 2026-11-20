@@ -623,8 +623,14 @@ test("an unresolved child adopts one known device and a locked route never moves
   assert.deepEqual(f.store.get("desktop-browser-thread:child"), { clientId: null });
   f.store.db.prepare("DELETE FROM settings WHERE key=?").run("desktop-browser-thread:thread");
   f.store.db.prepare("DELETE FROM settings WHERE key=?").run("desktop-browser-thread:child");
-  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
-  assert.deepEqual(f.store.get("desktop-browser-thread:child"), { binding: "unresolved" });
+  Object.assign(f.chat.nativeMcp.browsers!, {
+    backgroundClientId: (hostOnly: boolean) => {
+      assert.equal(hostOnly, true);
+      return "hosting-device";
+    },
+  });
+  assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, false);
+  assert.equal(seen.at(-1), "hosting-device");
   f.store.set("work-client:mac-work", { browserClientId: "disconnected:mac" });
   f.store.set("chat-child-receipt:only", {
     taskId: "only",
@@ -632,7 +638,7 @@ test("an unresolved child adopts one known device and a locked route never moves
     sourceWorkId: "mac-work",
   });
   assert.equal((await f.invoke("tot_browser_act", input, claims)).isError, true);
-  assert.equal(seen.length, 3);
+  assert.equal(seen.length, 4);
 });
 
 test("children receive compound tool but must validate ancestry and provider on every invocation", async (t) => {

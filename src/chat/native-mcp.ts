@@ -371,7 +371,8 @@ export class NativeMcp {
         "SELECT value FROM settings WHERE key LIKE 'chat-child-receipt:%' AND json_extract(value, '$.childThreadId')=? LIMIT 2",
       )
       .all(childThreadId) as { value: string }[];
-    if (rows.length !== 1) return undefined;
+    if (!rows.length) return undefined;
+    if (rows.length !== 1) return { binding: "unresolved" };
     let receipt: { sourceWorkId?: unknown };
     try {
       receipt = JSON.parse(String(rows[0]?.value)) as { sourceWorkId?: unknown };
@@ -380,7 +381,7 @@ export class NativeMcp {
     }
     if (typeof receipt.sourceWorkId !== "string" || !receipt.sourceWorkId) return undefined;
     const route = this.browserRoute(receipt.sourceWorkId);
-    return route.binding === "unresolved" ? undefined : route;
+    return route;
   }
   private childBrowserRoute(projection: ChatProjection, claims?: unknown): BrowserRoute {
     const run = projection.runs.find((item) => {
@@ -441,9 +442,10 @@ export class NativeMcp {
       this.chat.store.set(key, adopted);
       return adopted;
     }
-    const unresolved: BrowserRoute = { binding: "unresolved" };
-    if (!current) this.chat.store.set(key, unresolved);
-    return unresolved;
+    // Autonomous threads without a requesting device use the host's background browser.
+    // A known but currently disconnected request still belongs to its original computer.
+    if (parent || adopted) return { binding: "unresolved" };
+    return { binding: "background", sourceWorkId: projection.thread.id, hostOnly: true };
   }
   /** Each queued persona input retains its own requesting device, including late client links. */
   bindPersonaBrowser(threadId: string, messageId: string, sourceWorkId?: string) {
@@ -572,8 +574,20 @@ export class NativeMcp {
         { name: operation, arguments: args },
         nativeTimeout(args),
       );
+    const retained =
+      typeof args.tabId === "string"
+        ? this.browsers?.workerTabClient?.(projection.thread.id, args.tabId)
+        : undefined;
+    const threadId = projection.thread.id;
+    const hostTab =
+      typeof args.tabId === "string" &&
+      this.browsers?.ownsCreatedTab?.(null, threadId, args.tabId, threadId);
     return this.callBrowser(
-      this.childBrowserRoute(projection, claims),
+      retained
+        ? { binding: "device", clientId: retained }
+        : hostTab
+          ? { binding: "host", clientId: null }
+          : this.childBrowserRoute(projection, claims),
       projection,
       operation,
       args,
