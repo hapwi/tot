@@ -43,7 +43,12 @@ function contentScrolls(state: LegendListState | undefined) {
 
 const rememberedPositions = new Map<string, { offset: number; following: boolean }>();
 
-export function useTimelineFollow(viewKey?: string, ready = true, smoothFollow = false) {
+export function useTimelineFollow(
+  viewKey?: string,
+  ready = true,
+  smoothFollow = false,
+  openAtLatest = false,
+) {
   const saved = useRef(viewKey ? rememberedPositions.get(viewKey) : undefined).current;
   const listRef = useRef<LegendListRef | null>(null);
   const followRef = useRef(saved?.following ?? true);
@@ -180,6 +185,12 @@ export function useTimelineFollow(viewKey?: string, ready = true, smoothFollow =
       jumpTimer.current = undefined;
     };
   }, [ready, viewKey]);
+
+  // The mini chat reuses a mounted timeline. Opening it or restoring it from compact
+  // mode starts a new viewing session, even if the reader previously left live follow.
+  useLayoutEffect(() => {
+    if (openAtLatest && scrollNode) scrollToEnd(false);
+  }, [openAtLatest, scrollNode, scrollToEnd]);
 
   useEffect(() => {
     const node = scrollNode;

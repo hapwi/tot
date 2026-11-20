@@ -401,6 +401,12 @@ try {
               },
             ],
             messages: [
+              ...Array.from({ length: 32 }, (_, index) => ({
+                id: `history-${index}`,
+                role: "user",
+                text: `Earlier fixture message ${index}`,
+                created_at: new Date(Date.now() - (32 - index) * 60000).toISOString(),
+              })),
               {
                 id: "sample",
                 role: "assistant",
@@ -452,6 +458,26 @@ try {
     await request.waitFor();
     const editor = chat.locator("[data-mini-chat-input] textarea");
     await message.waitFor();
+    const readHistory = async (target: typeof page, mini: typeof chat) => {
+      const latest = mini.getByText("Changes ready to review.");
+      await latest.hover();
+      await target.mouse.wheel(0, -650);
+      await mini.getByRole("button", { name: /jump to latest/i }).waitFor();
+    };
+    const atLatest = async (target: typeof page) => {
+      await target.waitForFunction(() => {
+        const stage = document.querySelector(".tot-mini-chat [data-mini-chat-stage]");
+        const list = Array.from(stage?.querySelectorAll<HTMLElement>("*") ?? []).find(
+          (node) =>
+            node.clientHeight > 0 &&
+            node.scrollHeight > node.clientHeight + 200 &&
+            /auto|scroll/.test(getComputedStyle(node).overflowY),
+        );
+        return list && list.scrollHeight - list.clientHeight - list.scrollTop < 4;
+      });
+    };
+    await atLatest(page);
+    await readHistory(page, chat);
     await editor.fill("Draft to keep");
     const moveHandle = chat.getByRole("button", { name: /Move .* mini chat/ });
     await moveHandle.press("ArrowUp");
@@ -522,6 +548,7 @@ try {
     assert.equal(await editor.inputValue(), "Draft to keep");
     await chat.getByRole("button", { name: "Expand mini chat" }).click();
     await message.waitFor();
+    await atLatest(page);
     assert.ok(await request.isVisible(), "expanding restores the pending card");
     await chat.getByRole("button", { name: /Move .* mini chat/ }).press("ArrowLeft");
     const moved = (await chat.boundingBox())!;
@@ -531,6 +558,13 @@ try {
     assert.ok(await chat.isVisible(), "retired shortcut leaves PiP alone");
     await editor.press("Control+m");
     await chat.waitFor({ state: "hidden" });
+    await page.keyboard.press("Control+m");
+    await atLatest(page);
+    await readHistory(page, chat);
+    await editor.press("Control+m");
+    await chat.waitFor({ state: "hidden" });
+    await page.keyboard.press("Control+m");
+    await atLatest(page);
     await page.reload();
     await openFullscreen();
     await chat.waitFor();
@@ -617,11 +651,14 @@ try {
 
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor();
+    await atLatest(guest);
+    await readHistory(guest, guest.getByRole("region", { name: "Mini chat" }));
     await guestEditor.fill("Draft from the native overlay");
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor({ state: "detached" });
     await native.keyboard.press("Control+m");
     await guestEditor.waitFor();
+    await atLatest(guest);
     assert.equal(await guestEditor.inputValue(), "Draft from the native overlay");
     assert.equal(await stage.getAttribute("data-original-stage"), "");
     assert.ok((await native.evaluate(placements)).includes(true), "the native overlay was revealed");

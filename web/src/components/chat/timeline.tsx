@@ -359,12 +359,14 @@ function WorkerHistoryLoading() {
 
 export function DirectTimeline({
   surface = "chat",
+  openAtLatest = false,
   emptyState,
   composerInset,
   scrollToEndRef,
   onError,
 }: {
   surface?: "chat" | "work-area";
+  openAtLatest?: boolean;
   emptyState?: ReactNode;
   composerInset: number;
   scrollToEndRef: RefObject<((animated?: boolean) => void) | null>;
@@ -382,7 +384,12 @@ export function DirectTimeline({
   const { animate } = usePreferences();
   const smoothFollow = deriveDirectTimelineSmoothFollow(initializing, animate, state);
   const { listRef, following, showJump, onScroll, scrollToEnd, pauseFollow, initialScrollOffset } =
-    useTimelineFollow(`tot:${session.thread.threadId}`, Boolean(state.projection), smoothFollow);
+    useTimelineFollow(
+      `tot:${session.thread.threadId}`,
+      Boolean(state.projection),
+      smoothFollow,
+      openAtLatest,
+    );
   const items = state.projection?.visibleTurnItems ?? NO_ITEMS;
   const resultOnly = useResultOnlyMessages(items, useOutcomePreviewIds());
   const personas = usePersonas();
