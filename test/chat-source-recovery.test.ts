@@ -185,7 +185,7 @@ test("replayed steering still rejects changed native payloads and run identities
   for (const changed of [
     { ...steer, text: "Changed request" },
     { ...steer, text: steer.text.replace('"worker"', '"foreign-worker"') },
-    { ...steer, runId: "foreign-run" },
+    { ...steer, runId: "current-run" },
   ])
     assert.throws(() => chat.receiveMessage(changed), /steering acknowledgement changed/);
 });
@@ -236,7 +236,10 @@ test("a live V2 follow-up retains its request and cannot rebind across source bo
   store.set("chat-run:session:old-run", { ...prior, status: "running" });
   assert.throws(() => chat.receiveRun(run), /run acceptance changed/);
   store.set("chat-run:session:old-run", prior);
+  chat.receiveMessage({ ...steer, runId: run.id });
+  assert.equal(store.get("provider-input:steer")?.runId, "old-run");
   chat.receiveRun(run);
+  assert.equal(store.get("chat-retained-request:steer")?.runId, run.id);
   chat.receiveMessage({ ...steer, runId: run.id });
   assert.equal(chat.requireSession().activeInputId, steer.id);
   assert.equal(chat.requireSession().activeRunId, run.id);
