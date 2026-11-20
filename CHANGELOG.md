@@ -14,7 +14,9 @@
 
 - Provider limits opens at full sheet height from the iPhone chat menu.
 
-## 0.39.0 - pending publication
+## 0.39.0 - 2026-11-20
+
+Published as [`v0.39.0`](https://github.com/hapwi/tot/releases/tag/v0.39.0) from `6453a4a1694f639897f0f58293d23cb34dbd1877`. GitHub release `452457016` was marked Latest stable with twelve verified assets.
 
 - Closing an agent browser removes its tab from the work area, even if the page closes itself. Agents can open a fresh background tab to continue requested work.
 
