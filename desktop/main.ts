@@ -611,7 +611,10 @@ async function createTab(
     if (input.direction === "forward" && wc.navigationHistory.canGoForward())
       wc.navigationHistory.goForward();
   });
+  const acceptsUserFocus = () =>
+    tab.attached && activeTabId === id && browserAutomation?.controlOf(id) !== "tot";
   wc.on("before-input-event", (event, input) => {
+    if (!acceptsUserFocus()) return;
     if (interceptWorkbenchTabShortcut(event, input)) return;
     if (
       input.type === "keyDown" &&
@@ -672,12 +675,13 @@ async function createTab(
   });
   wc.setWindowOpenHandler(({ url: target }) => {
     try {
-      const foreground = tab.attached && activeTabId === id;
+      const foreground = acceptsUserFocus();
       void create({
         url: target,
         projectId: tab.state.projectId,
         origin: foreground ? "popup" : "tot",
         activate: foreground,
+        ...(foreground ? {} : { requestId: randomUUID() }),
       }).catch(() => {});
     } catch {}
     return { action: "deny" };
@@ -695,7 +699,7 @@ async function createTab(
     tab.state.loading = false;
     emit();
   });
-  if (input.activate !== false) activate(id);
+  if (input.activate ?? input.origin !== "tot") activate(id);
   else emit();
   if (browserKey) {
     browserAutomation?.attach({ id, wc }, browserKey, true);

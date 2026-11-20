@@ -163,7 +163,7 @@ export const PreviewAutomationOpenInput = Schema.Struct({
   open: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Whether to open the thread-bound inline preview for the human. Defaults to true; set false for background-only automation.",
+        "Whether to open the thread-bound inline preview for the human. Defaults to false for background automation. Set true when the user asks to see the tab.",
     }),
   ),
   show: Schema.optional(

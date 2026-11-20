@@ -87,6 +87,12 @@ async function fixture(t: test.TestContext, options: { totOpened?: boolean } = {
 
 const input = (type = "mousePressed") => ({ type, x: 1, y: 1 });
 
+test("focusing an agent's automation target leaves native keyboard focus alone", async (t) => {
+  const f = await fixture(t, { totOpened: true });
+  assert.deepEqual((await f.cdp("Page.bringToFront")).result, {});
+  assert.ok(!f.debuggerCommands.includes("Page.bringToFront"));
+});
+
 test("a tab Tot opens stays Tot's through idle time and reconnects until the user takes over", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const f = await fixture(t, { totOpened: true });
