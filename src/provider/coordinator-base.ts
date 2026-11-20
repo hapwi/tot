@@ -71,6 +71,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { providerInstructions } from "./instructions.ts";
+import { unregisterProject } from "../chat/project-unregister.ts";
+import type { TotProjects } from "../projects.ts";
 import { recentDeploymentEvidence } from "../deployment-catchup.ts";
 import { readProjectStatus } from "../project-status.ts";
 import { readMemory } from "../memory.ts";
@@ -122,6 +124,7 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
   engine!: Engine;
   router!: Pick<ProjectRouter, "dispatch">;
   stream!: WorkerStream;
+  projects?: TotProjects;
   pendingInputs?: PendingInputConnections;
   taskLifecycle?: TaskLifecycle;
   autonomy?: AutonomousCoordination;
@@ -431,6 +434,22 @@ export abstract class CoordinatorBase<S extends ProviderSession> {
       await authority.verify();
       authority.assertCurrent();
       return configureTaskEvents(this.store, rawArgs.taskId, rawArgs.policy);
+    }
+    if (rawName === "tot_project_unregister") {
+      if (!this.projects) throw new Error("Project removal is unavailable on this host.");
+      const authority = this.source(binding);
+      const result = await unregisterProject(rawArgs, {
+        projects: this.projects,
+        store: this.store,
+        request: work.request,
+        control: input.kind !== "user" || Boolean(this.store.get(`work-kind:${work.id}`)),
+        authorize: async () => {
+          await authority.verify();
+          authority.assertCurrent();
+        },
+      });
+      this.notify(["discovery", "agents"]);
+      return result;
     }
     if (rawName === "tot_project_status") {
       const project = this.worker.catalog()?.projects.find(({ id }) => id === rawArgs.projectId);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Ask Tot to remove a project from its project list, even if its folder is already gone. As in Settings, removing the registration also removes its Tot threads.
+
 - Tot catches up on production deployments for registered GitHub projects when the host comes back online. Successful deployments appear in chat, and failed deployments include the commit and available log details.
 
 ## 0.35.0 - 2026-11-20

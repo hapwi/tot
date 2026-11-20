@@ -269,6 +269,7 @@ const mergedWorktreeCleanup = new MergedWorktreeCleanup(store, chatProvider.rpc,
   notify(["work", "agents"]),
 );
 const projects = new TotProjects(store, t3, chatProvider.rpc);
+nativeProvider.projects = chatProvider.projects = projects;
 const taskNamer = new TaskNamer(store, chatProvider.rpc, dataDir, () => notify(["workSummary"]));
 const privateSettlement = new PrivateThreadSettlement(chatProvider);
 const providerMaintenance = new ProviderMaintenance({

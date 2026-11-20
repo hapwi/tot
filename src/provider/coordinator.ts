@@ -28,6 +28,7 @@ import { actAsTools } from "../act-as.ts";
 import { uiThemeTools } from "../ui-theme.ts";
 import { processTools } from "../processes.ts";
 import { projectStatusTool } from "../project-status.ts";
+import { projectUnregisterTool } from "../chat/project-unregister.ts";
 
 import { rememberStoppedAgent } from "../job-control.ts";
 import { stopRun } from "../run-stop.ts";
@@ -83,6 +84,7 @@ const tools = [
   ...uiThemeTools,
   ...processTools,
   projectStatusTool,
+  projectUnregisterTool,
   {
     name: "tot_agent_control",
     description:
