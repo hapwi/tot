@@ -147,12 +147,16 @@ export class ReleaseDownloads {
 /** Exact-version Linux feed, resolved to a fresh direct CDN URL without request credentials. */
 export async function linuxUpdateInfo(downloads: ReleaseDownloads, version: string) {
   const { parseUpdateInfo } = await import("electron-updater/out/providers/Provider.js");
+  const expected = `Tot-${version}-linux-x64.AppImage`;
+  const [feed, ticket] = await Promise.all([
+    downloads.text(releaseFeedName(version)),
+    downloads.resolve(expected),
+  ]);
   const info = parseUpdateInfo(
-    await downloads.text(releaseFeedName(version)),
+    feed,
     releaseFeedName(version),
     new URL("https://github.com/hapwi/tot/"),
   );
-  const expected = `Tot-${version}-linux-x64.AppImage`;
   const file = info.files?.[0];
   if (
     info.version !== version ||
@@ -163,7 +167,6 @@ export async function linuxUpdateInfo(downloads: ReleaseDownloads, version: stri
     file.size! < 1
   )
     throw new Error("The direct Linux feed does not match the selected release.");
-  const ticket = await downloads.resolve(expected);
   if (file.size !== ticket.size)
     throw new Error("The Linux update asset size does not match its feed.");
   return { info, file: { url: releaseDownloadUrl(ticket.url), info: file } };
@@ -207,7 +210,11 @@ export async function createDirectLinuxUpdater(
  */
 export async function macUpdateInfo(downloads: ReleaseDownloads, version: string) {
   const archive = `Tot-${version}-darwin-arm64.zip`;
-  const manifest = JSON.parse(await downloads.text(`Tot-${version}-darwin-arm64.manifest.json`));
+  const [metadata, ticket] = await Promise.all([
+    downloads.text(`Tot-${version}-darwin-arm64.manifest.json`),
+    downloads.resolve(archive),
+  ]);
+  const manifest = JSON.parse(metadata);
   if (
     manifest?.product !== "Tot" ||
     manifest.version !== version ||
@@ -221,7 +228,6 @@ export async function macUpdateInfo(downloads: ReleaseDownloads, version: string
     !/^Developer ID Application\b/.test(manifest.signing ?? "")
   )
     throw new Error("The Mac release manifest does not match the selected signed release.");
-  const ticket = await downloads.resolve(archive);
   if (ticket.size !== manifest.archiveSize)
     throw new Error("The Mac update asset size does not match its manifest.");
   const file = { url: archive, sha512: manifest.archiveSha512 as string, size: ticket.size };

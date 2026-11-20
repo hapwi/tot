@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Desktop update controls respond immediately to Download and Install, show progress through restart, and prepare the download with fewer sequential requests.
+
 ## 0.36.1 - 2026-11-20
 
 Published as [`v0.36.1`](https://github.com/hapwi/tot/releases/tag/v0.36.1) from `3330b36fec627d887453dee290b3beb80d5eb28b`. GitHub release `452292945` was marked Latest stable with twelve verified assets.

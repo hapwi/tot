@@ -13,10 +13,12 @@ import {
 import type { UpdateState } from "../../../desktop/updates.ts";
 import {
   installStageLabels,
+  pendingLabels,
   updateControl,
   updateLabels as labels,
   updateStep,
   useDesktopUpdates,
+  type UpdateAction,
   type UpdateStep,
 } from "@/hooks/use-desktop-updates";
 import { Button } from "@/components/ui/button";
@@ -49,6 +51,80 @@ function updateTitle(state: UpdateState, step: UpdateStep) {
   return "Update available";
 }
 
+type PhaseStatus = "done" | "current" | "active" | "failed" | "upcoming";
+const phaseNames = ["Download", "Install", "Restart"] as const;
+const phaseStatusText: Record<PhaseStatus, string> = {
+  done: "done",
+  current: "next",
+  active: "in progress",
+  failed: "failed",
+  upcoming: "not started",
+};
+
+/** Where an automatic update stands among download, install and restart; null when no phases apply. */
+function updatePhase(
+  state: UpdateState,
+  step: UpdateStep,
+  pending: UpdateAction | null | undefined,
+): { at: number; status: PhaseStatus } | null {
+  if (state.mode !== "automatic") return null;
+  const failed = state.phase === "error";
+  if (step === "download")
+    return { at: 0, status: failed ? "failed" : pending === "download" ? "active" : "current" };
+  if (step === "downloading") return { at: 0, status: "active" };
+  if (step === "install")
+    return { at: 1, status: failed ? "failed" : pending === "install" ? "active" : "current" };
+  if (step === "installing")
+    return { at: state.installStage === "restarting" ? 2 : 1, status: "active" };
+  return null;
+}
+
+function UpdatePhases({ at, status }: { at: number; status: PhaseStatus }) {
+  return (
+    <ol aria-label="Update steps" className="flex min-w-0 items-center gap-1.5 text-ui-2xs">
+      {phaseNames.map((name, index) => {
+        const current: PhaseStatus = index < at ? "done" : index > at ? "upcoming" : status;
+        return (
+          <li
+            key={name}
+            aria-current={index === at ? "step" : undefined}
+            className={cn(
+              "flex min-w-0 items-center gap-1",
+              current === "upcoming" || current === "done"
+                ? "text-muted-foreground"
+                : current === "failed"
+                  ? "font-medium text-destructive"
+                  : "font-medium text-foreground",
+            )}
+          >
+            {index > 0 && <span aria-hidden className="mr-0.5 h-px w-3 shrink-0 bg-border" />}
+            <span aria-hidden className="flex size-3 shrink-0 items-center justify-center">
+              {current === "done" ? (
+                <CircleCheckIcon className="size-3 text-(--tot-settled)" />
+              ) : current === "failed" ? (
+                <TriangleAlertIcon className="size-3" />
+              ) : current === "active" ? (
+                <Spinner role="presentation" className="size-3 motion-reduce:animate-none" />
+              ) : (
+                <span
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    current === "current" ? "bg-primary" : "border border-muted-foreground/50",
+                  )}
+                />
+              )}
+            </span>
+            <span className="truncate">
+              {name}
+              <span className="sr-only">, {phaseStatusText[current]}</span>
+            </span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 const tones = {
   info: "text-primary",
   done: "text-(--tot-settled)",
@@ -73,15 +149,25 @@ function StatusIcon({ state, step }: { state: UpdateState; step: UpdateStep }) {
 }
 
 /** Plain text only: notes come from the release and are bounded and stripped before they reach here. */
-export function UpdateDetails({ state, step }: { state: UpdateState; step: UpdateStep }) {
+export function UpdateDetails({
+  state,
+  step,
+  pending,
+}: {
+  state: UpdateState;
+  step: UpdateStep;
+  /** An action pressed whose result the updater has not reported yet. */
+  pending?: UpdateAction | null;
+}) {
   const progress = Math.round(state.progress ?? 0);
   const releases = deriveUpdateDetailsReleases(state);
+  const phase = updatePhase(state, step, pending);
   const transferring =
     step === "downloading" &&
     ["downloading", "downloading-changes"].includes(state.downloadStage ?? "downloading");
   return (
     <section
-      aria-busy={step === "downloading" || step === "installing" || undefined}
+      aria-busy={step === "downloading" || step === "installing" || Boolean(pending) || undefined}
       aria-label="Tot update"
       className="flex min-w-0 flex-col gap-3 text-left"
     >
@@ -105,11 +191,15 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
           </div>
         </div>
       </div>
+      {phase && <UpdatePhases at={phase.at} status={phase.status} />}
       {(step === "downloading" || step === "installing") && (
         <UpdateDetailsDetails sectionState={{ state, step, transferring, progress }} />
       )}
       {state.phase === "error" && state.error && (
-        <p className="rounded-lg border border-destructive/20 bg-destructive/8 px-2.5 py-2 text-xs leading-snug break-words text-destructive">
+        <p
+          role="alert"
+          className="rounded-lg border border-destructive/20 bg-destructive/8 px-2.5 py-2 text-xs leading-snug break-words text-destructive"
+        >
           {state.error}
         </p>
       )}
@@ -145,10 +235,14 @@ export function UpdateDetails({ state, step }: { state: UpdateState; step: Updat
   );
 }
 
-/** The footnote under the action, only when pressing it does something worth knowing first. */
+/** The footnote under the action: what pressing it does to the running app, if anything. */
 function updateNote(state: UpdateState, step: UpdateStep) {
   if (state.mode !== "automatic") return state.manualReason ?? "This build is installed manually.";
-  return step === "install" ? "Tot reopens after restarting." : null;
+  if (step === "download" || step === "downloading")
+    return "Downloads in the background. Tot restarts only when you choose Install and restart.";
+  if (step === "install") return "Tot saves your work, then closes and reopens on the new version.";
+  if (step === "installing") return "Tot closes and reopens on its own.";
+  return null;
 }
 
 function ProgressRing({ percent }: { percent: number }) {
@@ -242,7 +336,7 @@ export function DesktopUpdateButton({
 }) {
   // Always mounted, so an "Update everything" plan continues after the host's reload.
   useUpdateEverythingRunner();
-  const { state, error, run } = useDesktopUpdates();
+  const { state, error, pendingAction, press: start } = useDesktopUpdates();
   const { snapshot, requested } = useProviders();
   const [open, setOpen] = useState(false);
   const touched = useRef(false);
@@ -262,7 +356,7 @@ export function DesktopUpdateButton({
     if (!step && hostUpdate) return setOpen(true);
     if (!step) return onOpenProviderSettings();
     if (step === "downloading" || step === "installing") return;
-    void run(step === "release" ? "release" : step);
+    start(step);
   };
   const show = () => {
     window.clearTimeout(closing.current);
@@ -275,11 +369,17 @@ export function DesktopUpdateButton({
   const providerLabel = deriveDesktopUpdateButtonProviderLabel(providersBusy, providers);
   const appLabel = deriveDesktopUpdateButtonAppLabel(step, state);
   const hostLabel = deriveDesktopUpdateButtonHostLabel(hostUpdate);
-  const label = deriveDesktopUpdateButtonLabel(step, providers, appLabel, providerLabel, hostLabel);
-  const hostBusy = hostUpdate?.phase === "waiting";
-  const working = deriveDesktopUpdateButtonWorking(step, providersBusy, hostBusy);
+  const label = pendingAction
+    ? `${pendingLabels[pendingAction]}${state?.version && pendingAction !== "host" ? ` ${state.version}` : ""}`
+    : deriveDesktopUpdateButtonLabel(step, providers, appLabel, providerLabel, hostLabel);
+  const hostBusy = hostUpdate?.phase === "waiting" || pendingAction === "host";
+  const working =
+    deriveDesktopUpdateButtonWorking(step, providersBusy, hostBusy) || Boolean(pendingAction);
   return (
     <Popover open={open} onOpenChange={setOpen}>
+      <span role="status" className="sr-only">
+        {pendingAction ? pendingLabels[pendingAction] : ""}
+      </span>
       <DesktopUpdateButtonAnchor
         sectionState={{
           label,
@@ -293,6 +393,7 @@ export function DesktopUpdateButton({
           state,
           hostBusy,
           providersBusy,
+          pendingAction,
         }}
       />
       <PopoverContent
@@ -322,7 +423,8 @@ export function DesktopUpdateButton({
             busy,
             onOpenProviderSettings,
             hostLabel,
-            run,
+            start,
+            pendingAction,
           }}
         />
       </PopoverContent>
@@ -424,22 +526,26 @@ function DesktopUpdateButtonSection({
     hostUpdate: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["hostUpdate"];
     hostLabel: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["hostLabel"];
     state: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["state"];
-    run: Parameters<typeof DesktopUpdateButtonDetails>[0]["sectionState"]["run"];
+    start: (action: UpdateAction) => void;
+    pending: boolean;
   };
 }) {
-  const { hostUpdate, hostLabel, state, run } = sectionState;
+  const { hostUpdate, hostLabel, state, start, pending } = sectionState;
   if (!hostUpdate) return null;
   return (
     <section
       aria-label="Tot update"
-      aria-busy={hostUpdate.phase === "waiting" || undefined}
+      aria-busy={hostUpdate.phase === "waiting" || pending || undefined}
       className="flex flex-col gap-1 text-left"
       role="status"
     >
-      <span className="text-sm font-medium">{hostLabel}</span>
+      <span className="text-sm font-medium">{pending ? pendingLabels.host : hostLabel}</span>
       <span className="text-xs text-muted-foreground">v{hostUpdate.version}</span>
-      {hostUpdate.phase === "waiting" && (
-        <UpdateBar percent={hostUpdate.progress} label={`${hostLabel} v${hostUpdate.version}`} />
+      {(hostUpdate.phase === "waiting" || pending) && (
+        <UpdateBar
+          percent={pending ? undefined : hostUpdate.progress}
+          label={`${hostLabel} v${hostUpdate.version}`}
+        />
       )}
       <p
         className={cn(
@@ -451,11 +557,46 @@ function DesktopUpdateButtonSection({
         {hostUpdate.phase === "waiting" && "You can keep using Tot; it will retry automatically."}
       </p>
       {state && updateControl(state).action === "host" && (
-        <Button variant="outline" size="sm" onClick={() => void run("host")}>
-          {updateControl(state).label}
-        </Button>
+        <PendingButton variant="outline" pending={pending} onClick={() => start("host")}>
+          {pending ? pendingLabels.host : updateControl(state).label}
+        </PendingButton>
       )}
     </section>
+  );
+}
+
+/**
+ * An action button that answers the press at once. It stays focusable while pending, so keyboard
+ * focus is not lost, and ignores further presses.
+ */
+function PendingButton({
+  pending,
+  variant,
+  className,
+  onClick,
+  children,
+}: {
+  pending: boolean;
+  variant: "default" | "outline";
+  className?: string;
+  onClick: () => void;
+  children: import("react").ReactNode;
+}) {
+  return (
+    <Button
+      size="sm"
+      variant={variant}
+      className={cn(pending && "cursor-progress opacity-80", className)}
+      aria-disabled={pending || undefined}
+      onClick={() => {
+        if (!pending) onClick();
+      }}
+    >
+      {pending && (
+        <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
+      )}
+      {children}
+    </Button>
   );
 }
 
@@ -542,7 +683,8 @@ function DesktopUpdateButtonDetails({
     busy: (row: ProviderRow) => boolean;
     onOpenProviderSettings: Parameters<typeof DesktopUpdateButton>[0]["onOpenProviderSettings"];
     hostLabel: ReturnType<typeof deriveDesktopUpdateButtonHostLabel>;
-    run: ReturnType<typeof useDesktopUpdates>["run"];
+    start: (action: UpdateAction) => void;
+    pendingAction: UpdateAction | null;
   };
 }) {
   const {
@@ -556,23 +698,29 @@ function DesktopUpdateButtonDetails({
     busy,
     onOpenProviderSettings,
     hostLabel,
-    run,
+    start,
+    pendingAction,
   } = sectionState;
+  const appPending = pendingAction && pendingAction !== "host" ? pendingAction : null;
   return (
     <div className="flex min-w-0 flex-col gap-3 divide-y divide-border/60 [&>*:not(:first-child)]:pt-3">
       {state && step && (
         <div className="flex min-w-0 flex-col gap-3">
-          <UpdateDetails state={state} step={step} />
-          {error && <p className="text-xs break-words text-destructive">{error}</p>}
+          <UpdateDetails state={state} step={step} pending={appPending} />
+          {error && (
+            <p role="alert" className="text-xs break-words text-destructive">
+              {error}
+            </p>
+          )}
           {step !== "downloading" && step !== "installing" && (
-            <Button
-              size="sm"
+            <PendingButton
               variant={state.phase === "error" ? "outline" : "default"}
               className="w-full"
+              pending={Boolean(appPending)}
               onClick={act}
             >
-              {updateControl(state).label}
-            </Button>
+              {appPending ? pendingLabels[appPending] : updateControl(state).label}
+            </PendingButton>
           )}
           {updateNote(state, step) && (
             <p className="-mt-1 text-center text-ui-2xs text-muted-foreground">
@@ -582,7 +730,9 @@ function DesktopUpdateButtonDetails({
         </div>
       )}
       {hostUpdate && (
-        <DesktopUpdateButtonSection sectionState={{ hostUpdate, hostLabel, state, run }} />
+        <DesktopUpdateButtonSection
+          sectionState={{ hostUpdate, hostLabel, state, start, pending: pendingAction === "host" }}
+        />
       )}
       {view && providers.length > 0 && (
         <ProviderUpdateSummary
@@ -611,10 +761,23 @@ function DesktopUpdateButtonAnchor({
     state: ReturnType<typeof useDesktopUpdates>["state"];
     hostBusy: boolean;
     providersBusy: boolean;
+    pendingAction: UpdateAction | null;
   };
 }) {
-  const { label, working, step, touched, show, hide, open, act, state, hostBusy, providersBusy } =
-    sectionState;
+  const {
+    label,
+    working,
+    step,
+    touched,
+    show,
+    hide,
+    open,
+    act,
+    state,
+    hostBusy,
+    providersBusy,
+    pendingAction,
+  } = sectionState;
   return (
     <PopoverAnchor asChild>
       <Button
@@ -622,7 +785,9 @@ function DesktopUpdateButtonAnchor({
         size="floating"
         aria-label={label}
         aria-busy={working || undefined}
-        aria-disabled={step === "downloading" || step === "installing" || undefined}
+        aria-disabled={
+          step === "downloading" || step === "installing" || Boolean(pendingAction) || undefined
+        }
         onPointerDown={(event) => {
           touched.current = event.pointerType === "touch";
         }}
@@ -646,7 +811,9 @@ function DesktopUpdateButtonAnchor({
         }}
         data-update-trigger
       >
-        {step === "downloading" ? (
+        {pendingAction && pendingAction !== "host" ? (
+          <Spinner aria-hidden role="presentation" className="motion-reduce:animate-none" />
+        ) : step === "downloading" ? (
           ["downloading", "downloading-changes"].includes(state?.downloadStage ?? "downloading") ? (
             <ProgressRing percent={state?.progress ?? 0} />
           ) : (

@@ -431,10 +431,15 @@ export class DesktopUpdates {
       throw new Error("Download the Tot update before restarting.");
     if (this.recovering) return this.recovering;
     if (this.installCommitted) return this.state;
+    if (this.installing) return this.installing;
+    this.set({
+      phase: "ready",
+      error: undefined,
+      errorContext: undefined,
+      installStage: this.options.beforeInstall ? "saving" : "preparing",
+    });
     if (this.options.beforeInstall || this.options.afterInstallFailure) {
-      if (this.installing) return this.installing;
       const version = this.state.version!;
-      this.set({ installStage: this.options.beforeInstall ? "saving" : "preparing" });
       this.installing = (async () => {
         try {
           await this.options.beforeInstall?.(version);
@@ -457,7 +462,6 @@ export class DesktopUpdates {
       });
       return this.installing;
     }
-    this.set({ installStage: "preparing" });
     return this.applyInstall();
   }
   private installing: Promise<UpdateState> | null = null;

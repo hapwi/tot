@@ -1,4 +1,5 @@
 import test from "node:test";
+import type { UpdateState } from "../desktop/updates.ts";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { resolve } from "node:path";
@@ -26,8 +27,11 @@ const host = (
     available: true,
     request,
   }) as never;
-const app = (phase: string, currentVersion = "0.5.2", mode = "automatic") =>
-  ({ phase, currentVersion, version: "0.5.3", mode }) as never;
+const app = (
+  phase: UpdateState["phase"],
+  currentVersion = "0.5.2",
+  mode: UpdateState["mode"] = "automatic",
+): UpdateState => ({ phase, currentVersion, version: "0.5.3", mode, track: "stable" });
 
 test("update everything waits without a host view, then downloads and installs after the receipt", () => {
   assert.deepEqual(planStep(plan, null, app("available")), { kind: "wait-host" });
@@ -42,6 +46,11 @@ test("update everything waits without a host view, then downloads and installs a
   assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), app("downloading")), {
     kind: "wait-app",
   });
+  assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), app("checking")), { kind: "wait-app" });
+  assert.deepEqual(
+    planStep(plan, host("0.5.3", "0.5.3"), { ...app("ready"), installStage: "saving" }),
+    { kind: "wait-app" },
+  );
   assert.deepEqual(planStep(plan, host("0.5.3", "0.5.3"), app("idle", "0.5.3")), { kind: "done" });
 });
 
@@ -61,7 +70,7 @@ test("this app may download while the host updates, but not install until the re
     kind: "app",
     action: "install",
   });
-  for (const phase of ["available", "ready"]) {
+  for (const phase of ["available", "ready"] as const) {
     const failed = planStep(
       plan,
       host("0.5.2", "0.5.2", {

@@ -471,7 +471,10 @@ test("a failed restart keeps the verified download; later checks do not discard 
   assert.equal(checked.phase, "error");
   assert.equal(checked.errorContext, "install");
   assert.equal(checked.version, "0.4.0-alpha.11");
-  await f.updates.install();
+  const restarted = await f.updates.install();
+  assert.equal(restarted.phase, "ready");
+  assert.equal(restarted.installStage, "restarting");
+  assert.equal(restarted.error, undefined);
   assert.equal(attempts, 2);
   assert.equal(f.updater.installed, true);
 });
