@@ -1,10 +1,12 @@
 /** Isolated, invisible-window acceptance entry. Never run against an installed Tot profile. */
 import { app, BrowserWindow, WebContentsView } from "electron";
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeviceBrowser } from "./device-browser.ts";
+import { BROWSER_SESSION_PREFERENCES } from "./browser-session.ts";
 import { AUTOMATION_VIEWPORT, applyBrowserViewport } from "./browser-viewport.ts";
 
 export async function verifyBackgroundBrowser() {
@@ -13,8 +15,11 @@ export async function verifyBackgroundBrowser() {
       "Choose Wayland or X11 for this fixture; native headless windows are not supported here.",
     );
   const capture = process.env.TOT_VERIFY_BROWSER_CAPTURE === "1";
-  if (capture && process.env.TOT_VERIFY_BROWSER_MAPPED_DISPLAY !== "1")
-    throw new Error("Native capture needs an explicitly permitted isolated mapped display.");
+  const typing = process.env.TOT_VERIFY_BROWSER_TYPING === "1";
+  if ((capture || typing) && process.env.TOT_VERIFY_BROWSER_MAPPED_DISPLAY !== "1")
+    throw new Error(
+      "Native capture and keyboard checks need an explicitly permitted isolated mapped display.",
+    );
   const directory = await mkdtemp(join(tmpdir(), "tot-native-browser-"));
   app.setPath("userData", directory);
   const retainUntilCleanup = () => {};
@@ -100,7 +105,7 @@ export async function verifyBackgroundBrowser() {
           sandbox: true,
           contextIsolation: true,
           nodeIntegration: false,
-          backgroundThrottling: false,
+          ...BROWSER_SESSION_PREFERENCES,
           preload: join(import.meta.dirname, "browser-input-preload.cjs"),
         },
       });
@@ -200,6 +205,53 @@ export async function verifyBackgroundBrowser() {
     );
     assert.equal(pages.size, 2);
     assert.equal(window.isVisible(), capture, "DOM-only mode never shows the test window");
+    // A focused window on a private display catches native focus theft that an invisible
+    // window cannot see. Exercise both the window editor and the mini chat’s child view.
+    if (typing) {
+      window.setFocusable(true);
+      window.show();
+      window.focus();
+      const fixture = createServer((_request, response) => {
+        response.setHeader("Content-Type", "text/html");
+        response.end("<input autofocus>");
+      });
+      await new Promise<void>((resolve) => fixture.listen(0, "127.0.0.1", resolve));
+      const address = fixture.address();
+      assert(address && typeof address !== "string");
+      const mini = new WebContentsView();
+      window.contentView.addChildView(mini);
+      try {
+        for (const editor of [window.webContents, mini.webContents]) {
+          await editor.loadURL("data:text/html,<textarea autofocus></textarea>");
+          editor.focus();
+          await editor.executeJavaScript("document.querySelector('textarea').focus()");
+          await editor.insertText("before");
+          for (const [id, view] of pages) {
+            view.setVisible(id === "two");
+            const loaded = new Promise<void>((resolve) =>
+              view.webContents.once("did-finish-load", () => resolve()),
+            );
+            await send(id, "Page.navigate", { url: `http://127.0.0.1:${address.port}/${id}` });
+            await loaded;
+            await evaluate(id, "document.querySelector('input').focus()");
+            await send(id, "Input.insertText", { text: id });
+            assert.equal(await evaluate(id, "document.querySelector('input').value"), id);
+            assert.ok(
+              editor.isFocused(),
+              "agent navigation must preserve the user's keyboard focus",
+            );
+          }
+          await editor.insertText(" after");
+          assert.equal(
+            await editor.executeJavaScript("document.querySelector('textarea').value"),
+            "before after",
+          );
+        }
+      } finally {
+        mini.webContents.close();
+        fixture.close();
+      }
+    }
     console.log(
       JSON.stringify({
         backgroundTabs: 2,
@@ -209,8 +261,9 @@ export async function verifyBackgroundBrowser() {
         scaledClick: true,
         cursorWithoutScrolling: true,
         captureVerified: capture,
-        foregroundFocus: false,
-        mappedWindow: capture,
+        foregroundFocus: typing,
+        editorFocusVerified: typing,
+        mappedWindow: capture || typing,
       }),
     );
   } finally {
