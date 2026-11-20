@@ -41,7 +41,7 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("http://127.0.0.1:5196/__tasks-focus");
-  const trigger = page.getByTitle("Tasks");
+  const trigger = page.getByRole("button", { name: /^Tasks:/ });
   await trigger.waitFor();
   const outlined = () =>
     page
@@ -93,6 +93,23 @@ try {
     ),
     false,
   );
+  await page.evaluate(() => {
+    const attached: string[] = [];
+    Reflect.set(window, "attachedTasks", attached);
+    window.addEventListener("tot-task-reference", (event) => {
+      attached.push((event as CustomEvent).detail.taskId);
+      document.getElementById("draft")?.focus();
+    });
+  });
+  const draft = page.getByLabel("Task draft");
+  await page.getByRole("button", { name: /Improve keyboard navigation.*Add to chat/ }).click();
+  await page.locator('[data-slot="popover-content"]').waitFor({ state: "detached" });
+  assert.deepEqual(await page.evaluate(() => Reflect.get(window, "attachedTasks")), ["working"]);
+  assert.equal(await draft.evaluate((element) => document.activeElement === element), true);
+  await trigger.click();
+  await page.getByRole("button", { name: "Open Improve keyboard navigation in work area" }).click();
+  await page.getByRole("button", { name: "Back to conversation" }).waitFor();
+  assert.deepEqual(await page.evaluate(() => Reflect.get(window, "attachedTasks")), ["working"]);
   assert.deepEqual(errors, []);
   console.log("tasks focus check passed");
 } finally {
