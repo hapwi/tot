@@ -639,8 +639,7 @@ export class DeviceBrowser {
       tab.focus.reset();
       tab.wc.send("tot:browser-agent-pointer", null);
     }
-    // Tot never closes a tab the user has taken over; it stays theirs.
-    if (command.type === "close" && tab.controller !== "you") await this.closePage(tab.id);
+    if (command.type === "close") await this.closePage(tab.id);
   }
   private async manageTabs(
     command: BrowserTabCommand,
@@ -665,75 +664,59 @@ export class DeviceBrowser {
     const page = this.pages().find((page) => page.id === command.localTabId);
     if (!page || page.wc.isDestroyed()) return { status: "already-closed" };
     const tab = this.attached.get(page.id);
-    const ownedCleanup =
-      command.operation === "close" &&
-      command.expectedOwner &&
-      tab &&
-      command.expectedOwner.threadId === tab.key.threadId &&
-      command.expectedOwner.tabId === tab.key.tabId;
-    if (command.operation === "close" && command.expectedOwner && !ownedCleanup)
-      return { error: "changed" };
+    if (command.operation === "close") {
+      // Unattended cleanup checks the live binding. An explicitly authorized close
+      // uses the local page ID even if navigation or input happened since listing.
+      if (command.expectedOwner) {
+        if (!tab || desktopBrowserKey(command.expectedOwner) !== desktopBrowserKey(tab.key))
+          return { error: "changed" };
+        if (tab.controller === "you") return { error: "busy" };
+      }
+      if (tab) tab.closing = true;
+      try {
+        await this.closePage(page.id);
+        return { status: "closed" };
+      } catch {
+        return { error: "failed" };
+      } finally {
+        if (tab) tab.closing = false;
+      }
+    }
     if (
       !tab ||
       tab.closing ||
       tab.controller === "you" ||
       tab.pendingCommands > 0 ||
       Date.now() - tab.humanAt < 1500 ||
-      (!ownedCleanup && Date.now() - tab.agentAt < 1500)
+      Date.now() - tab.agentAt < 1500
     )
       return { error: "busy" };
     if (page.wc.getURL() !== command.expectedUrl) return { error: "changed" };
-    if (command.operation === "claim") {
-      const validKey = (key: unknown): key is DesktopBrowserKey =>
-        Boolean(
-          key &&
-          typeof key === "object" &&
-          typeof (key as DesktopBrowserKey).threadId === "string" &&
-          (key as DesktopBrowserKey).threadId.length > 0 &&
-          typeof (key as DesktopBrowserKey).tabId === "string" &&
-          (key as DesktopBrowserKey).tabId.length > 0,
-        );
-      if (
-        !validKey(command.previous) ||
-        !validKey(command.target) ||
-        desktopBrowserKey(tab.key) !== desktopBrowserKey(command.previous)
-      )
-        return { error: "changed" };
-      if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target)) {
-        this.setControl(tab, "tot");
-        return { status: "claimed" };
-      }
-      // Rebind only the debugger identity. The page, login, URL and foreground stay intact.
-      tab.relay = null;
-      tab.wc.send("tot:browser-agent-pointer", null);
-      this.send({ type: "detached", ...tab.key });
-      this.attach(page, command.target, true);
+    const validKey = (key: unknown): key is DesktopBrowserKey =>
+      Boolean(
+        key &&
+        typeof key === "object" &&
+        typeof (key as DesktopBrowserKey).threadId === "string" &&
+        (key as DesktopBrowserKey).threadId.length > 0 &&
+        typeof (key as DesktopBrowserKey).tabId === "string" &&
+        (key as DesktopBrowserKey).tabId.length > 0,
+      );
+    if (
+      !validKey(command.previous) ||
+      !validKey(command.target) ||
+      desktopBrowserKey(tab.key) !== desktopBrowserKey(command.previous)
+    )
+      return { error: "changed" };
+    if (desktopBrowserKey(command.previous) === desktopBrowserKey(command.target)) {
+      this.setControl(tab, "tot");
       return { status: "claimed" };
     }
-    tab.closing = true;
-    try {
-      const outcome = await new Promise<"closed" | "protected" | "failed">((resolve) => {
-        const finish = (value: "closed" | "protected" | "failed") => {
-          clearTimeout(timer);
-          page.wc.off("destroyed", destroyed);
-          page.wc.off("will-prevent-unload", protectedPage);
-          resolve(value);
-        };
-        const destroyed = () => finish("closed");
-        const protectedPage = () => finish("protected");
-        const timer = setTimeout(() => finish("failed"), 3000);
-        page.wc.once("destroyed", destroyed);
-        page.wc.once("will-prevent-unload", protectedPage);
-        page.wc.close({ waitForBeforeUnload: true });
-      });
-      if (outcome !== "closed") return { error: outcome };
-      await this.closePage(page.id);
-      return { status: "closed" };
-    } catch {
-      return { error: "failed" };
-    } finally {
-      tab.closing = false;
-    }
+    // Rebind only the debugger identity. The page, login, URL and foreground stay intact.
+    tab.relay = null;
+    tab.wc.send("tot:browser-agent-pointer", null);
+    this.send({ type: "detached", ...tab.key });
+    this.attach(page, command.target, true);
+    return { status: "claimed" };
   }
   stop() {
     this.closed = true;

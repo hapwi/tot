@@ -45,7 +45,7 @@ export type PreviewTab = {
   videoPictureInPicture?: boolean;
   /**
    * Who controls this tab while Tot automation is attached (`totControl` shells only).
-   * "tot": Tot is acting, so user input and closing are paused until the user takes over.
+   * "tot": Tot is acting, so page input is paused until the user takes over.
    * "you": the user took over; Tot cannot act here until the user hands it back.
    */
   controlledBy?: "tot" | "you" | null;

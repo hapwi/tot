@@ -957,7 +957,14 @@ test("workers claim and release individual local tabs without navigating, creati
 test("routine cleanup closes only an agent-created page still owned by this exact thread", async (t) => {
   const { browsers, connect, store } = fixture(t);
   const device = connect("mac");
-  const tab = await browsers.open(device.clientId, "persona", { url: "https://example.com" }, true);
+  const tab = await browsers.open(
+    device.clientId,
+    "persona",
+    { url: "https://example.com" },
+    true,
+    false,
+    "opening-turn",
+  );
   await browsers.event(device.clientId, device.auth, {
     type: "attached",
     threadId: "persona",
@@ -1003,7 +1010,23 @@ test("routine cleanup closes only an agent-created page still owned by this exac
       { tabId: tab.tabId },
       () => {},
       "request",
+      "later-turn",
     );
+  const inventory = await browsers.manage(
+    device.clientId,
+    "persona",
+    "preview_list",
+    {},
+    () => {},
+    "request",
+    "later-turn",
+  );
+  assert.deepEqual(
+    (inventory.structuredContent as { tabs: { tabId: string; openedBy: string }[] }).tabs.map(
+      ({ tabId, openedBy }) => [tabId, openedBy],
+    ),
+    [[tab.tabId, "this conversation"]],
+  );
   await assert.rejects(close("another-persona"), /created and still owned/);
   tab.agentCreated = false; // User-created or legacy pages remain protected, even when claimed.
   await assert.rejects(close(), /created and still owned/);
@@ -1118,6 +1141,49 @@ test("host fallback opens fresh by default and honors an explicit owned tab", as
   await browsers.callHost("persona", "preview_open", { tabId: "existing" }, invoke);
   assert.equal(received.at(-1)!.reuseExistingTab, true);
   assert.equal(received.at(-1)!.tabId, "existing");
+});
+
+test("standalone host closes an agent tab on a later turn and an explicitly requested tab across threads", async (t) => {
+  const { browsers, store } = fixture(t);
+  store.set("browser-host-task-owners", { [JSON.stringify(["worker", "second"])]: "worker" });
+  const host = new DesktopBrowsers(store, browsers.chat);
+  Object.assign(host.chat, { requireSession: () => ({ threadId: "coordinator" }) });
+  const closed: unknown[] = [];
+  const page = (threadId: string, tabId: string, agent: boolean) => ({
+    threadId,
+    tabId,
+    runtime: "server",
+    automationOwner: agent ? "original-run" : null,
+    navStatus: { _tag: "Success", url: "https://example.com", title: "Preview" },
+  });
+  const pages = [
+    page("coordinator", "first", true),
+    page("worker", "second", true),
+    page("coordinator", "personal", false),
+  ];
+  t.mock.method(host.chat.rpc, "request", (async (
+    name: string,
+    input: { threadId: string; tabId?: string },
+  ) => {
+    if (name === "preview.list")
+      return { sessions: pages.filter((tab) => tab.threadId === input.threadId) };
+    assert.equal(name, "preview.close");
+    closed.push(input);
+    return null;
+  }) as never);
+  const manage = (name: string, args: Record<string, unknown>) =>
+    host.manage(null, "coordinator", name, args, () => {}, "new-run", "later-turn");
+  await manage("preview_close", { tabId: "first" });
+  await assert.rejects(manage("preview_close", { tabId: "personal" }), /agent-created/);
+  const list = (await manage("preview_list", {})).structuredContent as {
+    tabs: { tabRef: string; openedBy?: string }[];
+  };
+  const worker = list.tabs.find((tab) => tab.openedBy === "worker")!;
+  await manage("preview_close", { tabRef: worker.tabRef, userAuthorized: true });
+  assert.deepEqual(closed, [
+    { threadId: "coordinator", tabId: "first" },
+    { threadId: "worker", tabId: "second" },
+  ]);
 });
 
 test("an iPhone request uses only the paired host's browser, never another connected desktop", (t) => {

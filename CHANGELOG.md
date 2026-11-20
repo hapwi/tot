@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tot, workers and personas can identify their browser tabs across turns and close the exact tab you request, including a tab in use. You can also close a tab while Tot controls it.
+- Removed the divider beneath the browser address bar.
+
 ## 0.38.0 - 2026-11-20
 
 Published as [`v0.38.0`](https://github.com/hapwi/tot/releases/tag/v0.38.0) from `50bc812fb723e102818223dc9637c04b01015c10`. GitHub release `452419158` was marked Latest stable with twelve verified assets.

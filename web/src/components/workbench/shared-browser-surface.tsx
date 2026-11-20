@@ -540,7 +540,7 @@ function SharedPageContent({ model }: { model: ReturnType<typeof useSharedPageCo
       <div
         role="toolbar"
         aria-label="Browser controls"
-        className="flex shrink-0 items-center gap-1 border-b border-border/70 px-2 py-1.5 [&_svg]:size-4"
+        className="flex shrink-0 items-center gap-1 px-2 py-1.5 [&_svg]:size-4"
       >
         <Button
           variant="ghost"

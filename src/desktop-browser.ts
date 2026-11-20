@@ -24,6 +24,7 @@ type Tab = DesktopBrowserKey & {
   claimed?: boolean;
   pendingRelease?: string;
   agentCreated?: boolean;
+  creatorThreadId?: string;
   ownerId?: string;
   claimPending?: boolean;
 };
@@ -45,6 +46,15 @@ const result = (value: Record<string, unknown>) => ({
   content: [{ type: "text", text: JSON.stringify(value) }],
   structuredContent: value,
 });
+function tabSite(value: string) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" || url.protocol === "http:") return url.origin;
+  } catch {
+    // Omit local addresses and private page content from inventory.
+  }
+  return "local or blank page";
+}
 const unavailable = (value: NativeResult) => {
   if (value.isError) return false;
   if (isRecord(value.structuredContent)) return value.structuredContent.available === false;
@@ -81,9 +91,10 @@ export class DesktopBrowsers {
   private tabReferences = new Map<
     string,
     {
-      clientId: string;
+      clientId: string | null;
+      hostThreadId?: string;
       threadId: string;
-      channel: BrowserSink;
+      channel?: BrowserSink;
       runtime: BrowserSink | undefined;
       localTabId: string;
       url: string;
@@ -506,6 +517,8 @@ export class DesktopBrowsers {
         !old.closed,
     );
     for (const old of previous) {
+      // The page survives a claim. Its original opener survives the binding change too.
+      tab.creatorThreadId ??= old.creatorThreadId ?? (old.agentCreated ? old.threadId : undefined);
       old.closed = true;
       old.attached = false;
       this.tabs.delete(desktopBrowserKey(old));
@@ -580,10 +593,9 @@ export class DesktopBrowsers {
     ownerId?: string,
   ): Promise<NativeResult> {
     assertCurrent();
-    if (!clientId)
-      throw new Error(
-        "Tab management requires Tot Desktop on the requesting computer. No host browser or other device was used.",
-      );
+    for (const [key, ref] of this.tabReferences)
+      if (ref.expiresAt < Date.now()) this.tabReferences.delete(key);
+    if (!clientId) return this.manageHost(threadId, operation, args, assertCurrent, scopeId);
     const client = this.connected(clientId);
     const channel = client.response!;
     const runtime = this.runtime;
@@ -634,8 +646,6 @@ export class DesktopBrowsers {
       }
       return reply;
     };
-    for (const [key, ref] of this.tabReferences)
-      if (ref.expiresAt < Date.now()) this.tabReferences.delete(key);
     if (operation === "preview_list") {
       if (Object.keys(args).length) throw new Error("Tab listing takes no arguments.");
       const reply = await request({ operation: "list" });
@@ -693,19 +703,22 @@ export class DesktopBrowsers {
           expiresAt: Date.now() + 60000,
           scopeId,
         });
-        let site = "local or blank page";
-        try {
-          const url = new URL(row.url);
-          if (url.protocol === "https:" || url.protocol === "http:") site = url.origin;
-        } catch {
-          /* Local page addresses are intentionally omitted. */
-        }
         const owner = [...this.tabs.values()].find(
           (tab) => tab.clientId === clientId && tab.localTabId === row.localTabId && !tab.closed,
         );
+        const creator =
+          owner?.creatorThreadId ?? (owner?.agentCreated ? owner.threadId : undefined);
         return {
           tabRef,
-          site,
+          site: tabSite(row.url),
+          ...(creator && {
+            openedBy: creator === threadId ? "this conversation" : creator,
+          }),
+          ...(owner?.agentCreated &&
+            owner.threadId === threadId &&
+            owner.claimed && {
+              tabId: owner.tabId,
+            }),
           ...(row.selected === true && { selected: true }),
           owner: owner?.claimed
             ? owner.threadId === threadId
@@ -865,7 +878,6 @@ export class DesktopBrowsers {
         (item) =>
           item.clientId === clientId &&
           item.threadId === threadId &&
-          (!ownerId || item.ownerId === ownerId) &&
           item.tabId === args.tabId &&
           !item.closed,
       );
@@ -1087,6 +1099,89 @@ export class DesktopBrowsers {
     }
     return this.filtered(value, owned, label);
   }
+  private async manageHost(
+    threadId: string,
+    operation: string,
+    args: Record<string, unknown>,
+    assertCurrent: () => void,
+    scopeId: string,
+  ): Promise<NativeResult> {
+    if (operation === "preview_list") {
+      if (Object.keys(args).length) throw new Error("Tab listing takes no arguments.");
+      const threads = new Set([threadId, this.chat.requireSession().threadId]);
+      for (const key of this.hostOwners.keys()) threads.add(JSON.parse(key)[0]);
+      const inventories = await Promise.all(
+        [...threads].map((id) => this.chat.rpc.request("preview.list", { threadId: id })),
+      );
+      assertCurrent();
+      for (const [key, ref] of this.tabReferences)
+        if (ref.clientId === null && ref.threadId === threadId && ref.scopeId === scopeId)
+          this.tabReferences.delete(key);
+      const tabs = inventories.flatMap(({ sessions }) =>
+        sessions
+          .filter((tab) => tab.runtime === "server" && !tab.desktopRequired)
+          .map((tab) => {
+            const tabRef = randomUUID();
+            const url = tab.navStatus._tag === "Idle" ? "" : tab.navStatus.url;
+            this.tabReferences.set(tabRef, {
+              clientId: null,
+              threadId,
+              scopeId,
+              runtime: undefined,
+              hostThreadId: tab.threadId,
+              localTabId: tab.tabId,
+              url,
+              expiresAt: Date.now() + 60000,
+            });
+            const own = tab.threadId === threadId && Boolean(tab.automationOwner);
+            return {
+              tabRef,
+              site: tabSite(url),
+              ...(own && { tabId: tab.tabId }),
+              ...(tab.automationOwner && { openedBy: own ? "this conversation" : tab.threadId }),
+            };
+          }),
+      );
+      while (this.tabReferences.size > 512)
+        this.tabReferences.delete(this.tabReferences.keys().next().value!);
+      return result({ device: "Tot host", tabs });
+    }
+    if (operation !== "preview_close")
+      throw new Error("Claim and release require a device-local Tot Desktop tab.");
+    let targetThread = threadId;
+    let tabId = args.tabId;
+    const own = identity(tabId) && Object.keys(args).length === 1;
+    if (!own) {
+      const ref = identity(args.tabRef) && this.tabReferences.get(args.tabRef);
+      if (
+        !ref ||
+        args.userAuthorized !== true ||
+        Object.keys(args).length !== 2 ||
+        ref.clientId !== null ||
+        !ref.hostThreadId ||
+        ref.threadId !== threadId ||
+        ref.scopeId !== scopeId
+      )
+        throw new Error(
+          "Closing another tab requires user authorization and a fresh host tab reference.",
+        );
+      this.tabReferences.delete(args.tabRef as string);
+      targetThread = ref.hostThreadId;
+      tabId = ref.localTabId;
+    }
+    const { sessions } = await this.chat.rpc.request("preview.list", { threadId: targetThread });
+    assertCurrent();
+    const tab = sessions.find((item) => item.threadId === targetThread && item.tabId === tabId);
+    if (!tab && !own) return result({ status: "already-closed", device: "Tot host" });
+    if (!tab || tab.runtime !== "server" || tab.desktopRequired || (own && !tab.automationOwner))
+      throw new Error(
+        "Use an agent-created tabId from this conversation or list the requested host tab.",
+      );
+    await this.chat.rpc.request("preview.close", { threadId: targetThread, tabId: tab.tabId });
+    if (this.hostOwners.delete(desktopBrowserKey(tab)))
+      this.store.set("browser-host-task-owners", Object.fromEntries(this.hostOwners));
+    return result({ status: "closed", device: "Tot host" });
+  }
   async callHost(
     threadId: string,
     name: string,
@@ -1116,11 +1211,14 @@ export class DesktopBrowsers {
           : { reuseExistingTab: false }),
       });
       const next = await this.chat.rpc.request("preview.list", { threadId });
-      if (ownerId && !value.isError) {
+      if (!value.isError) {
         const previous = new Set(sessions.map((item) => item.tabId));
         for (const item of next.sessions)
           if (!item.desktopRequired && !previous.has(item.tabId))
-            this.hostOwners.set(desktopBrowserKey({ threadId, tabId: item.tabId }), ownerId);
+            this.hostOwners.set(
+              desktopBrowserKey({ threadId, tabId: item.tabId }),
+              ownerId ?? threadId,
+            );
         while (this.hostOwners.size > 128)
           this.hostOwners.delete(this.hostOwners.keys().next().value!);
         this.store.set("browser-host-task-owners", Object.fromEntries(this.hostOwners));

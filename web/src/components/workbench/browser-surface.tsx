@@ -425,7 +425,7 @@ function BrowserChrome({
     <div
       role="toolbar"
       aria-label="Browser controls"
-      className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border/70 px-2 py-1.5 [&_svg]:size-4"
+      className="flex min-h-11 shrink-0 items-center gap-1 px-2 py-1.5 [&_svg]:size-4"
     >
       <div role="group" aria-label="Navigation" className="flex items-center gap-0.5">
         <Button
@@ -1134,7 +1134,7 @@ export function BrowserControlBar({
     >
       <span>
         {tot
-          ? "Tot is using this tab. Your clicks, typing and closing are paused here."
+          ? "Tot is using this tab. Take over to click or type here."
           : "You took over this tab. Tot is paused here until you hand it back."}
       </span>
       <span className="flex items-center gap-1">

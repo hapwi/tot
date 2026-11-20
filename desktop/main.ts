@@ -723,7 +723,6 @@ const TOT_CONTROLLED_PAUSES = new Set<DesktopCommand["type"]>([
   "reload",
   "stop",
   "hardReload",
-  "close",
   "viewport",
   "zoom",
   "colorScheme",
@@ -736,11 +735,7 @@ async function command(input: DesktopCommand) {
     TOT_CONTROLLED_PAUSES.has(input?.type) &&
     browserAutomation?.controlOf(tab.state.id) === "tot"
   )
-    throw new Error(
-      input.type === "close"
-        ? "Tot is using this tab. Take over to close it, or open your own tab."
-        : "Tot is using this tab. Take over to use it, or open your own tab.",
-    );
+    throw new Error("Tot is using this tab. Take over to use it, or open your own tab.");
   switch (input?.type) {
     case "takeOver":
       if (!browserAutomation?.takeOver(tab.state.id)) throw new Error("Tot is not using this tab.");
@@ -856,7 +851,6 @@ async function command(input: DesktopCommand) {
   emit();
   return snapshot();
 }
-/** Removes a tab. The user's close command is guarded while Tot holds the tab; Tot's own close is not. */
 function closeNativeTab(tab: NativePreview) {
   const wc = tab.view.webContents;
   if (!wc.isDestroyed()) hide(tab);
@@ -1737,7 +1731,6 @@ async function start() {
       if (!tab) throw new Error("The local browser tab could not be opened.");
       return { id: tab.state.id, wc: tab.view.webContents };
     },
-    // Tot closing its own tab bypasses the user-facing guard that holds closes while Tot drives it.
     closePage: async (tabId) => {
       const tab = tabs.get(tabId);
       if (!tab) return;

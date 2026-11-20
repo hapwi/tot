@@ -178,7 +178,7 @@ test("after takeover Tot may only read; every other command is refused before it
   assert.equal((await f.cdp("DOM.getDocument")).error, undefined, "reads still work");
   assert.equal(f.device.controlOf(f.page.id), "you");
   await f.device.command({ type: "close", threadId: "thread", tabId: "tab" });
-  assert.deepEqual(f.closed, [], "Tot cannot close a taken-over tab");
+  assert.deepEqual(f.closed, [f.page.id], "closing the exact tab does not require handback");
 });
 
 test("Tot's own synthetic input is never held back, even when it lands late", async (t) => {

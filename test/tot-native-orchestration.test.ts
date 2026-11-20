@@ -1270,21 +1270,6 @@ test(
     );
     await action("manual-close", "stale");
     assert.equal((await close(tabs[3]!.tabRef)).structuredContent.status, "already-closed");
-    await action("automation-busy", "persona");
-    assert.match((await close(tabs[1]!.tabRef)).content[0].text, /using this tab/);
-    await new Promise((resolve) => setTimeout(resolve, 1600));
-    tabs = await list();
-    await action("busy", "persona");
-    assert.match((await close(tabs[1]!.tabRef)).content[0].text, /using this tab/);
-    await action("idle", "persona");
-    tabs = await list();
-    await action("protect", "persona");
-    assert.match((await close(tabs[1]!.tabRef)).content[0].text, /prevented closing/);
-    await action("unprotect", "persona");
-    tabs = await list();
-    await action("navigate", "persona");
-    assert.match((await close(tabs[1]!.tabRef)).content[0].text, /navigated/);
-    tabs = await list();
     f.store.set("stopped-run:persona-run", { requestedAt: "fixture" });
     assert.equal((await f.invoke("tot_browser_list", {}, claims)).result.isError, true);
     f.store.set("stopped-run:persona-run", null);
@@ -1293,6 +1278,10 @@ test(
         .result.isError,
       true,
     );
+    await action("navigate", "persona");
+    await action("protect", "persona");
+    await action("automation-busy", "persona");
+    await action("busy", "persona");
     assert.equal(
       (await close(tabs[1]!.tabRef)).structuredContent.status,
       "closed",
