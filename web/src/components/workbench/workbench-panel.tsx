@@ -258,7 +258,7 @@ export function WorkbenchPanel({
       )}
       <div
         data-slot="workbench-header"
-        className="flex h-[52px] shrink-0 items-center gap-1 border-b border-border/60 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
+        className="flex h-[52px] shrink-0 items-center gap-1 pr-3 pl-2 pt-[var(--tot-safe-top)] box-content"
       >
         {/* Center the 32px tabs on the same line as the 28px header controls. */}
         <div className="flex min-w-0 items-center gap-1.5">

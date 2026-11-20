@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The desktop Work area tab bar sits flush with the page below.
+
 - Manually scrolling back to the newest iPhone message keeps its native momentum as the jump button disappears.
 
 ## 0.36.0 - 2026-11-20
